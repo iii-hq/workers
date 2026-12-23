@@ -26,7 +26,7 @@ import { drawn, type Request, requestOf, type Span, since, spansOf } from '../mo
 import { HOUR, many, SECOND, why } from '../model/words'
 import { type Ask, useRead } from '../store'
 import { Boxes, type InkColor } from './ink'
-import { Each, Heading, room, TONE } from './parts'
+import { Each, Heading, room, TONE, theRest } from './parts'
 
 export interface Traced {
   request: Request | null
@@ -210,7 +210,7 @@ export function Near(props: {
     )
   })
   return (
-    <Column weight={1} testTag="near">
+    <Column weight={theRest(0.5)} testTag="near">
       <Column padding={[20, 20, 8, 20]} gap={4}>
         <Heading title="WRITTEN AROUND IT" />
         <Text role="small" tone="muted" testTag="near-state">

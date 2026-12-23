@@ -23,13 +23,13 @@ export function Field(props: TextFieldProps) {
 
 /** Longer than a keyboard takes to come or to go, and its field to say so. */
 const MOMENT = 1000
-/** Where a keyboard may be drawn over the page. On a computer a low window is a low window at once. */
-const drawsKeys = () => ['android', 'ios', 'ipados'].includes(iii.env.platform)
+/** A phone or a tablet: its keyboard is drawn over the page. On a computer a low window is a low window at once. */
+export const inHand = (): boolean => ['android', 'ios', 'ipados'].includes(iii.env.platform)
 
 const box = createRoot(() => {
   const is = createMemo<Box>(() => ({ width: iii.env.width, height: iii.env.height }))
   const [stands, setStands] = createSignal<Box | null>(null)
-  const box = createMemo<Box>((was) => laidOut(was, is(), !!typed(), !drawsKeys() || stands() === is()), {
+  const box = createMemo<Box>((was) => laidOut(was, is(), !!typed(), !inHand() || stands() === is()), {
     width: 0,
     height: 0,
   })

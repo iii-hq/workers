@@ -28,7 +28,7 @@ import { Gate } from '../ui/gate'
 import { HandButton } from '../ui/hand'
 import { huesIn } from '../ui/logplace'
 import { Near, Rails, RequestState, requestAsk, type Traced } from '../ui/logrequest'
-import { Deed, Deeds, How, huesOf, room, Silence, share } from '../ui/parts'
+import { Deed, Deeds, How, huesOf, part, room, Silence, share } from '../ui/parts'
 
 export function RequestPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -114,7 +114,7 @@ export function RequestPage(props: { params: JsonObject }) {
           <Show when={wide() && env() && r()} fallback={<Story />}>
             <Row weight={1} align="stretch">
               {/* As wide as each other, whatever is in them. */}
-              <Column width={Math.floor(iii.env.width / 2)}>
+              <Column {...part(0.5)}>
                 <Story />
               </Column>
               <Divider vertical />

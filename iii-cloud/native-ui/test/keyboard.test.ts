@@ -7,6 +7,7 @@ import { type Box, laidOut } from '../src/model/box'
 import { app, DESK, FOLD, tagged, type Worker, worker } from './fake'
 import { asked, asking, feed, mended, withHands } from './hands'
 import { giveInside, inside, SECRET } from './inside'
+import { answerSaid, LOGS, show } from './logs'
 import { type Json, world } from './world'
 
 let host: TestHost
@@ -133,7 +134,58 @@ describe('an answer in one’s own words, on an iPhone', () => {
   })
 })
 
-describe('a value, on an iPad on its side', () => {
+/** An environment’s own pages, with all that a worker of now can. */
+const whole = () => {
+  const w = giveInside(worker(world(), { without: new Set() }), inside())
+  Object.assign(w.more, LOGS, { 'iii-cloud::logs::said': (p: unknown) => answerSaid(p as Json) })
+  return w
+}
+describe('each field of a desk, on an iPad on its side', () => {
+  const FIELDS: [string, string, string, () => Promise<void>][] = [
+    [
+      'a value',
+      'value-field',
+      'made-up',
+      async () => {
+        await open(whole(), 'values', { id: 'supp-prod' }, IPAD)
+        if (there('missing-one')) await host.press('missing-one')
+      },
+    ],
+    [
+      'a setting',
+      'word',
+      'pnpm build:all',
+      async () => {
+        await open(whole(), 'settings', { id: 'cour-prod' }, IPAD)
+        await host.select('sentence:0', 'build' as never)
+      },
+    ],
+    [
+      'the words the log is searched for',
+      'search-field',
+      'parcels',
+      async () => {
+        await open(whole(), 'logs', { id: 'cour-prod' }, IPAD)
+        await show(host, 'Every line')
+        await host.tick(1500)
+      },
+    ],
+  ]
+  it.each(FIELDS)('is the same one all along: %s', async (_, tag, text, get) => {
+    await get()
+    const [id, tabs] = [field(tag), field('tabs')]
+    const drawn = JSON.stringify(host.tree()).length
+    await apple(414).tap(tag)
+    expect([host.envState.height, JSON.stringify(host.tree()).length]).toEqual([420, drawn])
+    await host.type(tag, text)
+    await host.tick(2000)
+    await host.env({ height: 834 })
+    await host.tick(2000)
+    expect([field(tag), field('tabs'), host.prop(tag, 'value')]).toEqual([id, tabs, text])
+  })
+})
+
+describe('a value a version waits for, on an iPad on its side', () => {
   it('is typed where it began: the page is a desk’s all along', async () => {
     await waits(IPAD)
     const keys = apple(414)

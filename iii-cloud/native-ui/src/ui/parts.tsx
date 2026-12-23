@@ -37,7 +37,7 @@ import { whenHeard } from '../model/heard'
 import { markOf, sameList } from '../model/same'
 import { short, why } from '../model/words'
 import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
-import { high } from './field'
+import { high, inHand } from './field'
 import { Keeps, useKeeps } from './kept'
 
 /** A page of the app: it hears the worker's news, and what is in it knows when another page covers it. */
@@ -68,6 +68,17 @@ export function room(): Room {
   if (iii.env.windowClass !== 'wide' || low()) return 'phone'
   return iii.env.width >= 1080 ? 'desk' : 'fold'
 }
+
+/**
+ * One of the columns that fill the page between them, `of` it wide. Never as
+ * a number of its own on a phone or a tablet: an iPad says that the page is as
+ * wide as what stands in it asks for, and a part of too much asks for more. On
+ * a computer a weight follows what is in it, and there it is that number.
+ */
+export const part = (of: number, all = iii.env.width): { weight?: number; width?: number } =>
+  inHand() ? { weight: of } : { width: Math.round(of * all) }
+/** The one among them that has what the others leave. */
+export const theRest = (of: number): number => (inHand() ? of : 1)
 
 /**
  * Under what is read, always in reach; on a page too low for both it comes

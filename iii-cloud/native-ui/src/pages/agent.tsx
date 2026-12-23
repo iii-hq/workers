@@ -13,7 +13,6 @@ import {
   EmptyState,
   For,
   type Hue,
-  iii,
   type JSX,
   type JsonObject,
   onMount,
@@ -90,7 +89,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { high } from '../ui/field'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { Heading, How, low, room, Small, TONE } from '../ui/parts'
+import { Heading, How, low, part, room, Small, TONE, theRest } from '../ui/parts'
 import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
 
 export function AgentPage(props: { params: JsonObject }) {
@@ -260,7 +259,7 @@ function Work(props: Shared) {
         </Column>
         <Divider />
         <Row weight={1} align="stretch">
-          <Side>
+          <Side of={third() ? 0.38 : 0.5} rest>
             <Trial {...props} given={given()} />
             <Got given={given()} all={props.all()} drawn={desk() && props.world.can(FN.said)} />
             <Show when={!desk()}>
@@ -268,14 +267,14 @@ function Work(props: Shared) {
             </Show>
           </Side>
           <Divider vertical />
-          <Side part={third() ? 0.31 : 0.5}>
+          <Side of={third() ? 0.31 : 0.5}>
             <Asks />
             <Did />
             <Then />
           </Side>
           <Show when={third()}>
             <Divider vertical />
-            <Side part={0.31}>
+            <Side of={0.31}>
               <After />
             </Side>
           </Show>
@@ -296,9 +295,9 @@ function Work(props: Shared) {
     </Column>
   )
 }
-/** A part of the page's width, or what the others leave: weights alone follow what is in them on the desktop. */
-const Side = (props: { part?: number; children: JSX.Element }) => (
-  <Column width={props.part ? Math.round(props.part * iii.env.width) : undefined} weight={props.part ? undefined : 1}>
+/** So much of the page. `rest`: what the others leave of it. */
+const Side = (props: { of: number; rest?: boolean; children: JSX.Element }) => (
+  <Column {...(props.rest ? { weight: theRest(props.of) } : part(props.of))}>
     <Scroll weight={1}>
       <Column gap={22} padding={[18, 20, 24, 20]}>
         {props.children}

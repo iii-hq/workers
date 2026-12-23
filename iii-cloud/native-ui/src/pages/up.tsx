@@ -50,7 +50,7 @@ import { commitsAsk, FN, planAsk, useCanWrite, useRead, useReads, useWorld, type
 import { Brick, bricksIn, Hatch, ROW, Shell } from '../ui/bricks'
 import { EnvFrame } from '../ui/envframe'
 import { Lack } from '../ui/lack'
-import { EnvTag, Footed, Heading, HoldButton, room, Small } from '../ui/parts'
+import { EnvTag, Footed, Heading, HoldButton, part, room, Small, theRest } from '../ui/parts'
 import { Until } from '../ui/until'
 
 export function UpPage(props: { params: JsonObject }) {
@@ -297,8 +297,7 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
           }
         >
           <Row weight={1} align="stretch">
-            {/* Told in numbers: a weight beside a longer text isn't kept by every host. */}
-            <Column width={main() - needs()}>
+            <Column {...part(1 - needs() / main(), main())}>
               <Scroll weight={1}>
                 <Column gap={20} padding={24}>
                   <Head />
@@ -308,7 +307,7 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
               </Scroll>
             </Column>
             <Divider vertical />
-            <Column weight={1}>
+            <Column weight={theRest(needs() / main())}>
               <Scroll weight={1}>
                 <Column padding={24}>
                   <Side />

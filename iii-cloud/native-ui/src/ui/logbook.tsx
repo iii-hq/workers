@@ -13,7 +13,6 @@ import {
   createSignal,
   Divider,
   IconButton,
-  iii,
   type JSX,
   List,
   Row,
@@ -32,6 +31,7 @@ import { cloud, envPath, now, useRead } from '../store'
 import { badOf, rightBefore, type Stream, Trouble, useRows, Voices } from './loglines'
 import type { LogPlace } from './logplace'
 import { BackButton } from './need'
+import { part, theRest } from './parts'
 import { Release } from './release'
 
 /** The hours told of each version, and the minutes of them on a page. */
@@ -98,7 +98,6 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
   const max = () => Math.max(1, ...[hours(), hoursBefore()].flatMap((h) => (h ? badOf(h.hour) : [])).map((n) => n ?? 0))
   const barAt = (h: Aged | null) => (h ? Math.min(h.hour.rest.length - 1, Math.floor((age() - h.from) / h.every)) : 0)
 
-  const half = () => Math.floor(iii.env.width / 2)
   let going = 0
   /** To an age: where something went wrong in it, right before that. */
   const toBar = (i: number, side: Accessor<Deployment | undefined>, h: Aged) => {
@@ -286,13 +285,13 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
       <Divider />
       <Row weight={1} align="stretch">
         {/* As wide as each other, whatever is in them. */}
-        <Column width={half()}>
+        <Column {...part(0.5)}>
           <Show when={!answers('gone')} fallback={<Answer of={before} />}>
             <Leaf of={before} only="gone" hour={hoursBefore} until={() => mine()?.finishedAt ?? null} />
           </Show>
         </Column>
         <Divider vertical />
-        <Column weight={1}>
+        <Column weight={theRest(0.5)}>
           <Show when={!answers('new')} fallback={<Answer of={mine} />}>
             <Leaf of={mine} only="new" hour={hours} until={() => null} />
           </Show>
