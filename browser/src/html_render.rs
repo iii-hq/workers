@@ -56,7 +56,11 @@ pub struct Renderer {
     next: tokio::sync::Mutex<()>,
     idle: Arc<Idle>,
     closed: watch::Sender<bool>,
+    /// The memory that is free.
+    free: Free,
 }
+
+type Free = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 
 /// Its turn is over when the call and its browser both let go of it: what the
 /// page held is free by then.
@@ -72,6 +76,7 @@ impl Default for Renderer {
             next: Default::default(),
             idle: Arc::default(),
             closed: watch::Sender::new(false),
+            free: Box::new(room::free),
         }
     }
 }
@@ -89,14 +94,17 @@ pub async fn sweep() {
     }
 }
 
-/// Whether two pages would be drawn at once with the memory free now. For the
-/// tests of what goes on beside a page.
-#[doc(hidden)]
-pub fn has_room_for_two() -> bool {
-    room::fits_two(room::free())
-}
-
 impl Renderer {
+    /// One that takes `free` for the bytes that are free, whatever the machine
+    /// has. For the tests.
+    #[doc(hidden)]
+    pub fn with_free(free: impl Fn() -> Option<u64> + Send + Sync + 'static) -> Self {
+        Self {
+            free: Box::new(free),
+            ..Self::default()
+        }
+    }
+
     /// Draws one page. A caller that goes away takes its page with it: the
     /// browser is this future's own, and ends when it drops. So it is when
     /// the worker stops.
@@ -112,7 +120,7 @@ impl Renderer {
     }
 
     async fn draw(&self, config: &WorkerConfig, job: &Job) -> Result<Rendered, String> {
-        let Ok(turn) = tokio::time::timeout(QUEUE, self.turn(room::free)).await else {
+        let Ok(turn) = tokio::time::timeout(QUEUE, self.turn(&self.free)).await else {
             return Err(format!(
                 "busy: other pages took all of {} s; try again",
                 QUEUE.as_secs()
@@ -128,7 +136,7 @@ impl Renderer {
         };
         let (drawn, spent) = tokio::select! {
             drawn = drawing => (drawn, false),
-            eaten = browser.eats_too_much() => (Err(eaten), true),
+            eaten = browser.eats_too_much(&self.free) => (Err(eaten), true),
             () = tokio::time::sleep(Duration::from_millis(job.timeout_ms)) => (Err(format!(
                 "timeout: the page wasn't drawn in {} ms",
                 job.timeout_ms
@@ -166,7 +174,7 @@ impl Renderer {
         };
         // What a warm one holds is the page's too.
         let held = warm.as_ref().and_then(Sealed::memory).unwrap_or(0);
-        room::fits_one(room::free().map(|free| free + held))?;
+        room::fits_one((self.free)().map(|free| free + held))?;
         match warm {
             Some(mut browser) => {
                 browser.set_turn(Some(turn.clone()));

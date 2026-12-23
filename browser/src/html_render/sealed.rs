@@ -517,11 +517,11 @@ impl Sealed {
 
     /// Ends the browser when its processes hold more than [`room::MOST`], or
     /// only the tabs' memory is left, and says which.
-    pub(super) async fn eats_too_much(&self) -> String {
+    pub(super) async fn eats_too_much(&self, free: impl Fn() -> Option<u64>) -> String {
         let mut looked = tokio::time::Instant::now();
         let why = loop {
             tokio::time::sleep(FREE_CHECK).await;
-            if room::is_gone(room::free()) {
+            if room::is_gone(free()) {
                 break "the machine has hardly any left".to_string();
             }
             if looked.elapsed() < MEMORY_CHECK {

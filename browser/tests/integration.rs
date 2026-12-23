@@ -3443,9 +3443,9 @@ async fn render_html_answers_over_the_bus_while_the_tabs_go_on() {
         .expect("a tab");
     let tab = started["session_id"].as_str().expect("session_id");
 
-    // One page that never ends, and meanwhile the tab and another page answer.
+    // One page that never ends, and meanwhile the tab answers. Another page is
+    // drawn too: beside it, or after it where the memory is for one.
     let ended = std::sync::atomic::AtomicBool::new(false);
-    let room = browser::html_render::has_room_for_two();
     let (stuck, ()) = tokio::join!(
         async {
             let endless = json!({ "html": "<script>for (;;) {}</script>", "timeout_ms": 20_000 });
@@ -3463,6 +3463,12 @@ async fn render_html_answers_over_the_bus_while_the_tabs_go_on() {
                 .await
                 .expect("the tab answers");
                 assert!(sum.to_string().contains(&(n + 1).to_string()), "{sum}");
+            }
+            assert!(
+                !ended.load(std::sync::atomic::Ordering::SeqCst),
+                "the tab waited for the page that never ends"
+            );
+            for _ in 0..3 {
                 let measure = "document.getElementById('it').textContent";
                 let drawn = render(json!({ "measure": measure, "scale": 2, "format": "webp" }))
                     .await
@@ -3476,10 +3482,6 @@ async fn render_html_answers_over_the_bus_while_the_tabs_go_on() {
                 assert_eq!(drawn["measured"], "Hi");
                 assert_eq!(drawn["errors"], json!([]));
             }
-            assert!(
-                !(room && ended.load(std::sync::atomic::Ordering::SeqCst)),
-                "they waited for the page that never ends"
-            );
         }
     );
     let error = format!("{:?}", stuck.expect_err("a page that never ends"));

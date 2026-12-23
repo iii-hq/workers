@@ -13,7 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use browser::config::WorkerConfig;
 use browser::functions::render_html::{Job, PageErrorKind, RenderHtmlInput};
-use browser::html_render::{Rendered, Renderer, has_room_for_two};
+use browser::html_render::{Rendered, Renderer};
 use serde_json::{Value, json};
 
 fn chromium_present() -> bool {
@@ -37,6 +37,11 @@ async fn draw(renderer: &Renderer, html: &str, more: Value) -> Result<Rendered, 
     renderer
         .render(&WorkerConfig::default(), &job(html, more))
         .await
+}
+
+/// A renderer told that this much is free, whatever this machine has.
+fn with_free_gib(free: u64) -> Renderer {
+    Renderer::with_free(move || Some(free << 30))
 }
 
 fn picture(drawn: &Rendered) -> image::RgbImage {
@@ -723,34 +728,35 @@ async fn a_worker_that_stops_ends_the_pages_it_draws_and_those_that_wait() {
     if !chromium_present() {
         return;
     }
-    let chromium = Watched::new("", "");
-    let renderer = Renderer::default();
-    let endless = "<script>onload = () => setTimeout(() => { for (;;) {} }, 1)</script>";
-    let slow = "<p>Hi";
-    let more = || json!({ "wait_ms": 20_000 });
-    let at_once = if has_room_for_two() { 2 } else { 1 };
-    let stop = async {
-        // One draws, one starts or draws where both fit, and the others wait.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(chromium.alive().len(), at_once);
-        renderer.close().await;
-        (chromium.alive(), chromium.folders())
-    };
-    let (one, two, three, four, left) = tokio::join!(
-        chromium.draw(&renderer, endless, more()),
-        chromium.draw(&renderer, slow, more()),
-        chromium.draw(&renderer, slow, more()),
-        chromium.draw(&renderer, slow, more()),
-        stop,
-    );
-    assert_eq!(left, (vec![], vec![]));
-    for drawn in [one, two, three, four] {
-        let error = drawn.err().expect("no picture");
-        assert!(error.starts_with("stopping:"), "{error}");
+    for (free, at_once) in [(24, 2), (3, 1)] {
+        let chromium = Watched::new("", "");
+        let renderer = with_free_gib(free);
+        let endless = "<script>onload = () => setTimeout(() => { for (;;) {} }, 1)</script>";
+        let slow = "<p>Hi";
+        let more = || json!({ "wait_ms": 20_000 });
+        let stop = async {
+            // One draws, one starts or draws where both fit, and the others wait.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(chromium.alive().len(), at_once);
+            renderer.close().await;
+            (chromium.alive(), chromium.folders())
+        };
+        let (one, two, three, four, left) = tokio::join!(
+            chromium.draw(&renderer, endless, more()),
+            chromium.draw(&renderer, slow, more()),
+            chromium.draw(&renderer, slow, more()),
+            chromium.draw(&renderer, slow, more()),
+            stop,
+        );
+        assert_eq!(left, (vec![], vec![]));
+        for drawn in [one, two, three, four] {
+            let error = drawn.err().expect("no picture");
+            assert!(error.starts_with("stopping:"), "{error}");
+        }
+        let later = chromium.draw(&renderer, slow, json!({})).await;
+        assert!(later.err().unwrap().starts_with("stopping:"));
+        assert_eq!(chromium.launched().len(), at_once);
     }
-    let later = chromium.draw(&renderer, slow, json!({})).await;
-    assert!(later.err().unwrap().starts_with("stopping:"));
-    assert_eq!(chromium.launched().len(), at_once);
 }
 
 /// The worker that `a_killed_workers_folder_is_swept` kills.
@@ -832,7 +838,7 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
         return;
     }
     let chromium = Watched::new("", "");
-    let renderer = Renderer::default();
+    let renderer = with_free_gib(24);
     for (what, endless) in [
         ("a loop", "<p>Hi<script>for (;;) {}</script>"),
         (
@@ -848,7 +854,6 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
             "<script>for (;;) console.log('x'.repeat(1000))</script>",
         ),
     ] {
-        let room = has_room_for_two();
         let done = std::sync::atomic::AtomicBool::new(false);
         let from = Instant::now();
         let (stuck, beside) = tokio::join!(
@@ -882,7 +887,7 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
             "{what}: {:?}",
             from.elapsed()
         );
-        assert!(beside > 0 || !room, "{what}: the others waited for it");
+        assert!(beside > 0, "{what}: the others waited for it");
         // Its processes are gone when it answers, and the other's are not.
         assert_eq!(chromium.alive().len(), 1, "{what}");
         assert_eq!(chromium.folders().len(), 1, "{what}");
@@ -891,6 +896,53 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
             .await
             .expect("the next page");
     }
+}
+
+// Prevents: two pages that together take more than there is; and one started
+// with no memory for it, for the system to kill the worker.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_page_waits_where_two_dont_fit_and_is_refused_where_one_doesnt() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let endless = "<script>for (;;) {}</script>";
+    // What is left when the second page's turn comes says whether it is drawn.
+    for (left, fits) in [(3000, true), (700, false)] {
+        let mib = std::sync::Arc::new(AtomicU64::new(3000));
+        let free = mib.clone();
+        let renderer = Renderer::with_free(move || Some(free.load(Ordering::SeqCst) << 20));
+        let ended = AtomicBool::new(false);
+        let (stuck, next) = tokio::join!(
+            async {
+                let more = json!({ "timeout_ms": 2000 });
+                let stuck = chromium.draw(&renderer, endless, more).await;
+                ended.store(true, Ordering::SeqCst);
+                stuck
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                mib.store(left, Ordering::SeqCst);
+                let next = chromium.draw(&renderer, "<p>Next", json!({})).await;
+                assert!(ended.load(Ordering::SeqCst), "{left}: it didn't wait");
+                next
+            }
+        );
+        let error = stuck.err().unwrap();
+        assert!(error.starts_with("timeout:"), "{error}");
+        match next.err() {
+            None => assert!(fits),
+            Some(error) => assert!(!fits && error.starts_with("no_memory:"), "{error}"),
+        }
+    }
+    let launched = chromium.launched().len();
+    let renderer = Renderer::with_free(|| Some(700 << 20));
+    let refused = chromium.draw(&renderer, "<p>Hi", json!({})).await;
+    assert!(refused.err().unwrap().starts_with("no_memory:"));
+    assert_eq!(chromium.launched().len(), launched);
 }
 
 #[cfg(target_os = "linux")]
