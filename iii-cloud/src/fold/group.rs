@@ -630,7 +630,8 @@ mod tests {
             "\nError: a",
             "x\n    at a (/a.js:1:2)\n",
         ];
-        let mut texts: Vec<(String, Box<dyn Fn(usize) -> String>)> = Vec::new();
+        type Text = Box<dyn Fn(usize) -> String>;
+        let mut texts: Vec<(String, Text)> = Vec::new();
         for unit in units {
             texts.push((
                 format!("{unit:?}"),

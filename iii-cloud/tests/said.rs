@@ -940,6 +940,22 @@ async fn a_secret_where_a_line_is_cut_leaves_no_piece() {
             assert!(!all.contains(piece), "{at}: {piece}");
         }
     }
+    // No more than 256 KB of a message is looked at: half a secret ends there.
+    for told in [1, 7, SECRET.len() - 1] {
+        let head = "Error: no weight\n    at a (/a.js:1:2)\n";
+        let fill = (256 << 10) - head.len() - "\n    at ".len() - told;
+        let long = format!(
+            "{head}{}\n    at {SECRET}{}",
+            "z".repeat(fill),
+            " and so on".repeat(1_000)
+        );
+        let w = world(3600.0, 50, vec![l(1.0, long)]).await;
+        let secrets = [SECRET.to_string()];
+        w.h.ctx.known_secrets.lock().unwrap().extend(secrets);
+        let said = serde_json::to_string(&w.said(3600.0, 0.0).await).unwrap();
+        assert!(said.contains("no weight"));
+        assert!(!said.contains(&format!("at {}", &SECRET[..told])), "{told}");
+    }
     // A number that is a secret leaves its line the sentence it was.
     let pin = r#"{"level":"info","msg":"Order 57 accepted","pin":482913}"#;
     let w = world(3600.0, 50, vec![l(1.0, pin)]).await;

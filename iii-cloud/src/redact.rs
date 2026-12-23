@@ -55,7 +55,7 @@ pub struct Hider {
 
 enum Search {
     Nothing,
-    For(NFA),
+    For(Box<NFA>),
     /// More values than can be looked for: no text is shown.
     TooMany,
 }
@@ -68,7 +68,7 @@ impl Hider {
         let longest = all.iter().map(String::len).max().unwrap_or(0);
         let search = match NFA::new(&all) {
             _ if all.is_empty() => Search::Nothing,
-            Ok(search) => Search::For(search),
+            Ok(search) => Search::For(Box::new(search)),
             Err(_) => Search::TooMany,
         };
         Hider { search, longest }
