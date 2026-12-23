@@ -77,7 +77,7 @@ impl Launch {
 }
 
 /// What a Chat turn wants `claude` to run with.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Want {
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -122,6 +122,9 @@ pub struct Turn {
     pub recovering: bool,
     /// The account whose sign-in the turn runs again on, for its words.
     pub sign_in_label: Option<String>,
+    /// A card opened before the turn typed its message, which waits behind
+    /// it (`behind.rs`): only an agent's sub-agent's turn goes on then.
+    pub behind: bool,
 }
 
 impl Turn {
@@ -142,6 +145,7 @@ impl Turn {
             sign_in_retried: false,
             recovering: false,
             sign_in_label: None,
+            behind: false,
         }
     }
 }
@@ -425,9 +429,15 @@ pub struct Sess {
     pub prompt_owed: Option<u64>,
     /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
     pub ready_wait: bool,
-    /// The turn whose message a dialog's card keeps from being typed: saved,
-    /// so a restart says the message was not delivered.
-    pub held_turn: Option<String>,
+    /// Messages typed once Claude Code's question is answered (`behind.rs`).
+    pub behind: Vec<crate::cli::behind::Behind>,
+    /// The launch under way is for the message a folder's card held back
+    /// (`unsent`), whatever turn runs.
+    pub owes_unsent: bool,
+    /// Looks in a row that found the prompt free for them.
+    pub behind_looks: u8,
+    /// Since when neither the prompt nor a dialog showed.
+    pub behind_blind: Option<u64>,
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
@@ -534,7 +544,10 @@ impl Sess {
             stopped_ms: 0,
             prompt_owed: None,
             ready_wait: false,
-            held_turn: None,
+            behind: Vec::new(),
+            owes_unsent: false,
+            behind_looks: 0,
+            behind_blind: None,
             restart_held_told: false,
             move_held_told: None,
             in_use: Default::default(),
@@ -621,9 +634,9 @@ pub struct SavedSession {
     /// started it there yet (`switch.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_to: Option<crate::cli::accounts::SessAccount>,
-    /// The turn whose message waited for a dialog's card, not typed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_turn: Option<String>,
+    /// Messages that wait for Claude Code's question (`behind.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behind: Vec<crate::cli::behind::Behind>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

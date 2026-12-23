@@ -34,7 +34,7 @@ pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Valu
     !asks.is_empty()
         && asks.iter().all(|(question, card)| {
             let answers = crate::cli::ask::answers_from_message(&card.request, &words);
-            question.starts_with(TERM_CHOICE_PREFIX)
+            is_terminal_card(question)
                 && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
         })
 }
@@ -463,9 +463,9 @@ impl Worker {
         // message, and show the card answered once the conversation's turn
         // moves past the one that asked. So the asking turn ends here (Claude
         // Code waits in the hook) and the answer arrives as a turn of its own.
-        // Not while a launch waits for Claude Code's prompt (a terminal card
-        // for a dialog in the way): the turn still types the Chat's message
-        // once the dialog clears. Nor in an agent's sub-agent: only the
+        // What the turn still had to type (a launch waits for Claude Code's
+        // prompt, a dialog in the way) waits behind the card (`behind.rs`).
+        // It does not end in an agent's sub-agent: only the
         // person answers its cards, on the card itself (a message is refused,
         // `delegated.rs`), so its turn runs until Claude Code ends its work.
         // Ended here, it would tell the agent the sub-agent finished while it
@@ -473,21 +473,35 @@ impl Worker {
         // message, which Claude Code must refuse while the card waits.
         if let Some(turn) = &asking_turn
             && self.with(id, |s| s.turn_id()).flatten().as_deref() == Some(turn.as_str())
-            && self.with(id, |s| s.ready_wait) == Some(false)
-            && self.with(id, |s| s.delegated) == Some(false)
+            && let Some((kept, delegated)) = self.with(id, |s| {
+                // A folder's card holds back its launch, which types the
+                // message itself (`trust_then_start`).
+                let kept = !question.starts_with(TRUST_PREFIX) && crate::cli::behind::keep(s, turn);
+                (kept, s.delegated)
+            })
         {
+            if kept {
+                self.save_state();
+                tracing::info!(session = %id, %turn, %question, "the turn's message waits for the card's answer");
+            }
             self.with(id, |s| {
+                if delegated {
+                    return;
+                }
                 // Only a message typed already is still to show in the
                 // transcript; one never typed is no prompt to wait for.
                 if let Some(t) = &s.turn
                     && !t.prompt_seen
                     && !t.slash
                     && !t.untyped
+                    && !t.behind
                 {
                     s.prompt_owed = Some(now_ms());
                 }
             });
-            self.end_turn(id, "completed", json!({}), true).await;
+            if !delegated {
+                self.end_turn(id, "completed", json!({}), true).await;
+            }
         }
         let watch = async {
             match call {
@@ -1445,16 +1459,17 @@ mod tests {
 
     // Prevents: a card opened while a launch waits for Claude Code's prompt
     // (a terminal card for a dialog in the way) ending the turn whose
-    // message is not typed yet: the message was never sent, and a prompt
-    // typed in the terminal soon after taken for it (PR #2225 review).
+    // message is not typed yet with the message lost, or a prompt typed in
+    // the terminal soon after taken for it (PR #2225 review).
     #[tokio::test]
-    async fn a_card_during_a_launch_keeps_the_turn_that_types_the_message() {
+    async fn a_card_during_a_launch_keeps_the_message_of_its_turn() {
         let root = tempfile::tempdir().unwrap();
         let w = worker(root.path());
         w.with("c1", |s| {
             let mut turn = Turn::new("t1", now_ms());
             turn.untyped = true;
             s.turn = Some(turn);
+            s.unsent = Some(json!({ "role": "user", "content": "go on" }));
             s.ready_wait = true;
             s.term_card = Some(("cc_term_l".into(), "Do you want to proceed?".into()));
         });
@@ -1475,8 +1490,11 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
-        assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
-        assert!(tests_support::turn_reports(&w).is_empty());
+        assert_eq!(w.with("c1", |s| s.turn_id()), Some(None));
+        assert_eq!(
+            w.with("c1", |s| s.behind[0].message["content"].clone()),
+            Some(json!("go on"))
+        );
         assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
         card.abort();
         // A hook card ends the turn, but a message never typed is owed
@@ -1484,6 +1502,10 @@ mod tests {
         w.with("c1", |s| {
             s.ready_wait = false;
             s.asks.clear();
+            s.behind.clear();
+            let mut turn = Turn::new("t2", now_ms());
+            turn.untyped = true;
+            s.turn = Some(turn);
         });
         let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
         let _hook = asked(&w, bash_event(&cwd, "r1")).await;

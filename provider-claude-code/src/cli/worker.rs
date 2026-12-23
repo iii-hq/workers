@@ -73,8 +73,6 @@ pub struct Worker {
     boot_error: std::sync::OnceLock<String>,
     /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
-    /// The worker stops: its panes close, which ends no wait of a message.
-    pub closing: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
     /// `sessions.json` (and its temporary file) at a time.
     saving: Mutex<()>,
@@ -195,7 +193,7 @@ impl Worker {
             s.background.restore(now_ms());
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
-            s.held_turn = saved.held_turn;
+            s.behind = saved.behind;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -391,7 +389,7 @@ impl Worker {
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
-                held_turn: s.held_turn.clone(),
+                behind: s.behind.clone(),
             });
         }
         SavedState { sessions }
@@ -650,7 +648,6 @@ impl Worker {
             resumed,
             boot_error: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
-            closing: AtomicBool::new(false),
             saving: Mutex::new(()),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
@@ -812,7 +809,6 @@ impl Worker {
     /// The worker stops: the background sessions keep running; only the
     /// attach clients go.
     pub fn stop(&self) {
-        self.closing.store(true, Ordering::SeqCst);
         for (_, pane) in self.panes.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             pane.close();
         }

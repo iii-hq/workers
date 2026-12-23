@@ -401,6 +401,15 @@ pub fn points_at_option(screen: &str) -> bool {
         .is_some_and(|l| OPTION.is_match(l))
 }
 
+/// Claude Code's prompt takes a message: no dialog, menu or command's screen
+/// over it, whatever the conversation above it says.
+pub fn free_prompt(screen: &str) -> bool {
+    shows_prompt(screen)
+        && open_dialog(screen).is_none()
+        && !points_at_option(screen)
+        && screen_of(screen).is_none()
+}
+
 /// Claude Code shows a dialog or a menu (a permission question without the
 /// hooks, a picker), or a command's screen: Enter would choose in it, so
 /// nothing is typed while it shows.

@@ -387,8 +387,12 @@ answer given in Claude Code's terminal instead withdraws the card
 after 3 s. When it is a plain list of up to six options (the question about
 resuming an old session, a project's MCP server, a permission with no hook), the card is a question
 (`cc_q_term_`) with those options, and the worker chooses the person's in the
-terminal; a message of the Chat's that waits behind it is typed once it is
-answered. Any other dialog, or one whose option could not be chosen, gets a
+terminal. The turn that asked ends when the card opens, as for any card (the
+apps send the answer as the next message); what it still had to type is saved
+with the conversation and typed after the answer, across a restart of the
+worker too. A message sent beside the card that names none of its options
+waits behind it as well, and the card opens again below that message. Stop
+drops the messages that wait, and the Chat says so. Any other dialog, or one whose option could not be chosen, gets a
 `cc_term_` card ("Done", "Stop the turn"; Stop presses Escape only on that
 same dialog, drawn whole). Both are withdrawn (`answered_in_terminal`) when
 two looks in a row, a second apart, find the dialog closed or another in its
