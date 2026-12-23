@@ -42,9 +42,11 @@ export const Boxes = (props: {
   of: readonly Rect[]
   label?: string
   testTag?: string
+  onPress?: () => void
 }) => (
   <Image
     testTag={props.testTag}
+    onPress={props.onPress}
     a11yLabel={props.label}
     src={shape(COLOR[props.color], props.width, props.height, props.of)}
     fit="contain"

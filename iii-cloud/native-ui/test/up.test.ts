@@ -128,7 +128,7 @@ describe('what is missing there', () => {
     const of = inside()
     await open({ of })
     expect(read(host, 'need-title')).toEqual(['It lacks one secret'])
-    expect(read(host, `lack:${NAME}`)).toContain('Api and gift-cards read it. Production has none, staging has one.')
+    expect(read(host, `lack:${NAME}`)).toContain('Read by api and gift-cards. None in production, one in staging.')
     expect([host.prop('first', 'enabled'), host.prop('first', 'text')]).toEqual([false, 'Give the secret first'])
     await host.press(`make:${NAME}`)
     expect(called(host, 'iii-cloud::secret::generate')).toEqual([])
@@ -182,7 +182,7 @@ describe('what is missing there', () => {
     await open({ of: WITH(inside()) })
     expect(read(host, 'need-title')).toEqual(['It waits there for a yes'])
     expect(read(host, 'replaces:its health check')).toEqual([
-      'timeout 5s → 10s',
+      'health check waits 5 s → 10 s',
       'The file sets its health check, and somebody set it by hand in production. The file wins.',
     ])
   })

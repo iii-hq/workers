@@ -7,7 +7,7 @@
 import type { StepItem } from '@iii-dev/native-ui'
 import { type Commit, type Env, each, type Json, obj, type Project, readAsks, str, strs } from './api'
 import { type Frame, frameOf } from './begin'
-import { bringsOf, hostOf, type Plan, readPlan } from './settings'
+import { bringsOf, hostOf, type Plan, readPlan, timeText } from './settings'
 import { inOrder, type Ready } from './versions'
 import { and, many, Refusal, why } from './words'
 
@@ -72,7 +72,7 @@ export function onlyIn(other: readonly Commit[], here: readonly Commit[], runs: 
 /** A setting its file says one way and somebody set another. */
 export interface Replaced {
   setting: string
-  /** `timeout 30s → 60s`, at most three. */
+  /** `health check waits 30 s → 60 s`, at most three. */
   words: readonly string[]
 }
 export interface Review extends Plan {
@@ -104,12 +104,30 @@ function flat(value: unknown, at = ''): [string, string][] {
 }
 const LONG = 40
 const brief = (text: string): string => (text.length > LONG ? `${text.slice(0, LONG)}…` : text)
-export function wordsOf(set: unknown, file: unknown): string[] {
+/** Whose each of its parts is: alone, `timeout` says nothing. */
+const OF: Record<string, string> = {
+  web: 'its address',
+  build: 'build',
+  runtimes: 'runtime',
+  release: 'what runs first',
+  healthcheck: 'health check',
+}
+const PART: Record<string, string> = {
+  access: 'is open to',
+  timeout: 'waits',
+  path: 'asks',
+  command: 'runs',
+  worker: 'is run by',
+}
+export function wordsOf(set: unknown, file: unknown, setting = ''): string[] {
   const [was, is] = [new Map(flat(set)), new Map(flat(file))]
   return [...new Set([...was.keys(), ...is.keys()])]
     .filter((k) => was.get(k) !== is.get(k))
     .slice(0, 3)
-    .map((k) => `${k} ${brief(was.get(k) ?? 'not set')} → ${brief(is.get(k) ?? 'not set')}`.trim())
+    .map((k) => {
+      const [a, b] = [was, is].map((of) => brief(of.get(k) ?? 'not set')).map(k === 'timeout' ? timeText : (x) => x)
+      return [OF[setting], PART[k] ?? k, `${a} → ${b}`].filter((x) => x).join(' ')
+    })
 }
 
 /** Codes an approval answers: they are told by what they are about, not as something wrong. */
@@ -138,7 +156,7 @@ export function readReview(raw: unknown): Review | null {
     ],
     replaces: each(inside.overrides, (r) => {
       const setting = str(r.setting)
-      return setting ? { setting: SETTING[setting] ?? setting, words: wordsOf(r.console, r.file) } : null
+      return setting ? { setting: SETTING[setting] ?? setting, words: wordsOf(r.console, r.file, setting) } : null
     }),
   }
 }

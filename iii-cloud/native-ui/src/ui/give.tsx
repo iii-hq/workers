@@ -33,6 +33,7 @@ import { missingOf } from '../model/needs'
 import { awayText, does, lateText, type Row as Named, type Plate, type Reads, thenText, tookAt } from '../model/plates'
 import { shortName } from '../model/text'
 import type { Value } from '../model/values'
+import { anyTextWorks } from '../model/values'
 import { and } from '../model/words'
 import { FN, type World } from '../store'
 import { EnvTag, Heading, HoldButton, room } from './parts'
@@ -329,7 +330,7 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
               />
             )}
           </Show>
-          <Show when={secret() && props.world.can(GENERATE)}>
+          <Show when={secret() && props.world.can(GENERATE) && anyTextWorks(w().row.name)}>
             <HoldOr
               testTag="random"
               env={w().env}

@@ -61,7 +61,7 @@ describe('a version that waits', () => {
       'support-production.acme.example',
       '#87 serves until then, and is kept',
     ])
-    expect(read(host, `brick:${NAME}`).join(' ')).toContain('Production has none, staging has one.')
+    expect(read(host, `brick:${NAME}`).join(' ')).toContain('Read by api. None in production, one in staging.')
     expect(read(host, 'brick:makes')[0]).toBe('It makes the bucket voice')
     expect(read(host, 'brick:code')).toEqual(['Add voice notes to the inbox', 'The code, d07b9e4'])
     expect([host.prop('first', 'enabled'), read(host, 'go-says')]).toEqual([false, ['#87 serves until then.']])
@@ -104,7 +104,9 @@ describe('a version that waits', () => {
 
   it('goes on without a yes where it asks for none', async () => {
     await open({ plan: plain })
-    await hold(host, `make:${NAME}`)
+    // Whoever sends the webhook gives its secret: none is made here.
+    expect(tagged(host, `make:${NAME}`)).toEqual([])
+    await hold(host, `copy:${NAME}`)
     await host.tick(500)
     expect([title(), read(host, 'go-says')]).toEqual(['#88 can go on', ['#87 serves until it is ready.']])
     await hold(host, SEND)
@@ -122,7 +124,7 @@ describe('a version that waits', () => {
       },
     })
     expect(read(host, 'brick:replaces')).toEqual([
-      'access team → public',
+      'its address is open to team → public',
       'The file sets who can open it, and somebody set it by hand here. The file wins.',
     ])
     await hold(host, SEND)

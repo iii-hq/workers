@@ -48,7 +48,7 @@ import {
 import { isGoing, type Ready } from '../model/versions'
 import { and, many, why } from '../model/words'
 import { commitsAsk, FN, planAsk, useCanWrite, useRead, useReads, useWorld, type World } from '../store'
-import { Brick, Hatch, ROW, Shell } from '../ui/bricks'
+import { Brick, bricksIn, Hatch, ROW, Shell } from '../ui/bricks'
 import { EnvFrame } from '../ui/envframe'
 import { Lack } from '../ui/lack'
 import { EnvTag, Heading, HoldButton, room, Small } from '../ui/parts'
@@ -174,8 +174,12 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
       ...waiting.slice(0, all() ? undefined : SHOWN).map((commit, i) => ({ commit, i })),
     ]
   })
+  /** What the page has beside the tree, and how much of it is for what they need there. */
+  const main = () => iii.env.width - (room() === 'desk' ? 250 : 0)
+  const needs = () => Math.round(room() === 'desk' ? Math.min(400, Math.max(320, main() * 0.33)) : main() * 0.48)
   const Table = () => (
     <Stems
+      wide={room() === 'phone' ? main() - 32 : main() - needs() - 48}
       way={way()}
       before={before()?.from ?? null}
       lines={lines()}
@@ -295,7 +299,7 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
         >
           <Row weight={1} align="stretch">
             {/* Told in numbers: a weight beside a longer text isn't kept by every host. */}
-            <Column width={Math.round((iii.env.width - (room() === 'desk' ? 250 : 0)) * 0.52)}>
+            <Column width={main() - needs()}>
               <Scroll weight={1}>
                 <Column gap={20} padding={24}>
                   <Head />
@@ -343,6 +347,8 @@ function servesText(e: Env): string {
 const shortName = (e: Env): string => (e.production && /^production$/i.test(e.name) ? 'prod' : e.name)
 
 function Stems(props: {
+  /** The room for all of it: what the names of the commits leave is for the stems. */
+  wide: number
   way: Ready
   before: Env | null
   lines: readonly Line[]
@@ -354,9 +360,12 @@ function Stems(props: {
   onAll: () => void
 }) {
   const h = () => (room() === 'desk' ? ROW.low : ROW.tall)
-  const cell = () => (room() === 'desk' ? 92 : 50)
   const { from, to } = props.way
   const envs = (): Env[] => [...(props.before ? [props.before] : []), props.way.from, props.way.to]
+  const cell = () =>
+    room() === 'phone' ? 50 : Math.floor((props.wide - Math.max(210, Math.min(340, props.wide * 0.42))) / envs().length)
+  const across = () => (room() === 'phone' ? 1 : bricksIn(h(), cell() - 14))
+  const side = () => (across() > 1 ? 'start' : 'center')
   /** The last row stands for all that is older: every stem goes on in it. */
   const last = () => props.lines.length
   const topOf = (e: Env): number => {
@@ -369,18 +378,35 @@ function Stems(props: {
   const headAt = (e: Env): number => (e.id === props.way.to.id ? reach() : topOf(e)) - 1
   const Name = (of: { env: Env }) => {
     const target = () => of.env.id === props.way.to.id
+    const version = () =>
+      target()
+        ? `+${props.crossing.waiting.length - props.chosen}`
+        : of.env.current
+          ? `#${of.env.current.number}`
+          : 'none'
+    const Named = () => (
+      <Text role="small" tone={target() ? 'default' : 'muted'} maxLines={1}>
+        {room() === 'desk' ? of.env.name : shortName(of.env)}
+      </Text>
+    )
     return (
-      <Column width={cell()} height={h()} align="center" justify="end" gap={0} testTag={`stem:${of.env.id}`}>
-        <Text role="small" tone={target() ? 'default' : 'muted'} maxLines={1}>
-          {room() === 'desk' ? of.env.name : shortName(of.env)}
-        </Text>
-        <Text role="codeSmall" maxLines={1} overflow="clip">
-          {target()
-            ? `+${props.crossing.waiting.length - props.chosen}`
-            : of.env.current
-              ? `#${of.env.current.number}`
-              : 'none'}
-        </Text>
+      <Column width={cell()} height={h()} align={side()} justify="end" gap={0} testTag={`stem:${of.env.id}`}>
+        <Show
+          when={across() > 1}
+          fallback={
+            <>
+              <Named />
+              <Text role="codeSmall" maxLines={1} overflow="clip">
+                {version()}
+              </Text>
+            </>
+          }
+        >
+          <Text role="code" size={20} maxLines={1} overflow="clip">
+            {version()}
+          </Text>
+          <Named />
+        </Show>
       </Column>
     )
   }
@@ -388,15 +414,22 @@ function Stems(props: {
     const target = () => of.env.id === props.way.to.id
     const line = () => props.lines[of.row]
     const lacks = () => props.facts.get(line()?.commit.sha ?? '')?.some((f) => f.stops)
+    const press = () => {
+      const sha = line()?.commit.sha
+      if (sha) props.onStop(sha)
+    }
     return (
       <Show when={headAt(of.env) !== of.row} fallback={<Name env={of.env} />}>
-        <Column width={cell()} height={h()} align="center">
+        <Column width={cell()} height={h()} align={side()}>
           <Show when={of.row >= topOf(of.env)}>
-            <Brick h={h()} tone={target() ? 'default' : 'secondary'} label={`${of.env.name} has it`} />
+            <Brick h={h()} n={across()} tone={target() ? 'default' : 'secondary'} label={`${of.env.name} has it`} />
           </Show>
           <Show when={target() && of.row >= reach() && of.row < last()}>
-            <Show when={lacks()} fallback={<Shell h={h()} label={`${of.env.name} would get it`} />}>
-              <Hatch h={h()} label={`${of.env.name} lacks what it needs`} />
+            <Show
+              when={lacks()}
+              fallback={<Shell h={h()} n={across()} label={`${of.env.name} would get it`} onPress={press} />}
+            >
+              <Hatch h={h()} n={across()} label={`${of.env.name} lacks what it needs`} onPress={press} />
             </Show>
           </Show>
         </Column>

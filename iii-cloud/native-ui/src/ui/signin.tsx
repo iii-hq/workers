@@ -8,6 +8,7 @@ import {
   type Accessor,
   Button,
   Column,
+  createMemo,
   createSignal,
   Divider,
   EmptyState,
@@ -21,7 +22,7 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { copy, isBusy, openUrl, signIn } from '../actions'
-import { rowsOf } from '../model/begin'
+import { codeSize, LETTER_GAP, rowsOf } from '../model/begin'
 import type { World } from '../store'
 import { room, Small } from './parts'
 
@@ -34,18 +35,40 @@ function Typed(props: { of: Accessor<Code> }) {
   const [opened, setOpened] = createSignal<string | null>(null)
   const there = () => opened() === c().code
   const phone = () => room() === 'phone'
-  /** Four across a phone, whatever its width; all of them across a wider page. */
-  const wide = () => (phone() ? Math.floor((Math.min(iii.env.width, 480) - 48 - 3 * 14) / 4) : 72)
+  const letters = createMemo(() => rowsOf(c().code, 99).flat())
+  /** The code is the page: it takes all the width there is for it. */
+  const big = createMemo(() => codeSize(letters().length, Math.min(iii.env.width - (phone() ? 48 : 80), 940)))
   const go = async () => {
     await copy(c().code, 'The code is copied')
     setOpened(c().code)
     openUrl(c().url)
   }
+  const start = () => (phone() ? 'start' : 'center')
+  const Go = () => (
+    <Column gap={8} align={phone() ? undefined : 'center'}>
+      <Row>
+        <Button
+          testTag="open-browser"
+          kind={there() ? 'outline' : 'primary'}
+          icon={there() ? undefined : 'copy'}
+          weight={phone() ? 1 : undefined}
+          onPress={() => void go()}
+        >
+          {there() ? 'Open the page again' : 'Copy it and open the page'}
+        </Button>
+      </Row>
+      <Small>{there() ? 'Or type it on any computer, at the same address.' : 'No password comes to this app.'}</Small>
+    </Column>
+  )
   return (
     <Column weight={1} testTag="code">
       <Scroll weight={1}>
-        <Column gap={28} padding={phone() ? [24, 24] : [48, 40]} align={phone() ? 'start' : 'center'}>
-          <Column gap={8} align={phone() ? 'start' : 'center'}>
+        <Column
+          gap={phone() ? 28 : 36}
+          padding={phone() ? [24, 24] : [Math.max(40, Math.round((iii.env.height - 520) / 2)), 40, 40, 40]}
+          align={start()}
+        >
+          <Column gap={8} align={start()}>
             <Text role="display">{there() ? 'Waiting for you there' : 'Type this at iii cloud'}</Text>
             <Text role="large" tone="secondary">
               {there()
@@ -53,14 +76,14 @@ function Typed(props: { of: Accessor<Code> }) {
                 : 'So your iii can show your projects and work on them for you.'}
             </Text>
           </Column>
-          <Column gap={16} testTag="user-code" a11yLabel={`Your code is ${rowsOf(c().code, 99).flat().join(' ')}`}>
-            <For each={rowsOf(c().code, phone() ? 4 : 8)}>
+          <Column gap={16} testTag="user-code" a11yLabel={`Your code is ${letters().join(' ')}`}>
+            <For each={rowsOf(c().code, big().across)}>
               {(row) => (
-                <Row gap={phone() ? 14 : 18}>
+                <Row gap={LETTER_GAP}>
                   <For each={row}>
                     {(letter) => (
-                      <Column width={wide()} gap={4}>
-                        <Text role="code" size={phone() ? 60 : 64} align="center" maxLines={1}>
+                      <Column width={big().cell} gap={4}>
+                        <Text role="code" size={big().size} align="center" maxLines={1} overflow="clip">
                           {letter}
                         </Text>
                         <Divider />
@@ -91,22 +114,17 @@ function Typed(props: { of: Accessor<Code> }) {
               onPress={() => void signIn()}
             />
           </Row>
+          <Show when={!phone()}>
+            <Go />
+          </Show>
         </Column>
       </Scroll>
-      <Divider />
-      <Column gap={8} padding={phone() ? [12, 16] : [14, 40]}>
-        <Row>
-          <Button
-            testTag="open-browser"
-            kind={there() ? 'outline' : 'primary'}
-            weight={phone() ? 1 : undefined}
-            onPress={() => void go()}
-          >
-            {there() ? 'Open the page again' : 'Copy it and open the page'}
-          </Button>
-        </Row>
-        <Small>{there() ? 'Or type it on any computer, at the same address.' : 'No password comes to this app.'}</Small>
-      </Column>
+      <Show when={phone()}>
+        <Divider />
+        <Column padding={[12, 16]}>
+          <Go />
+        </Column>
+      </Show>
     </Column>
   )
 }
