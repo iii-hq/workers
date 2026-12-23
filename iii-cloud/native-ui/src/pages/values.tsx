@@ -405,8 +405,7 @@ function Beside(props: {
         />
       </Show>
       <Text role="small" tone="faint" testTag="no-values-out">
-        A secret goes in and never comes out: here is only whether it is there, who set it and when. To take one away,
-        use the iii cloud page of this computer’s iii.
+        A secret goes in and never comes out: here is only whether it is there, who set it and when.
       </Text>
       <Row gap={20} visible={room() === 'desk'}>
         <For each={['←↑↓→ move', 'Enter change it', 'C copy from beside']}>

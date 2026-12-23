@@ -2,7 +2,9 @@
 import { describe, expect, it } from 'vitest'
 import type { Act, Deployment, Env } from '../src/model/api'
 import {
+  awayText,
   columnsOf,
+  type Plate,
   type Reads,
   readReads,
   runsOf,
@@ -201,5 +203,52 @@ describe('when it is read', () => {
     expect(thenText(of('next_deployment'))).toContain('What serves goes on as it is')
     expect(thenText(of(null))).toContain('doesn’t say')
     expect(readReads({})).toBe(null)
+  })
+})
+
+describe('what follows when it is taken away', () => {
+  const reads = (applies: string) => readReads({ variables: [{ name: 'A', applies, required_by: ['api'] }] })?.get('A')
+  const says = (
+    more: Json,
+    plate: Partial<Plate> = {},
+    by: ReturnType<typeof reads> | null = reads('after_restart:app'),
+    readers: readonly string[] = ['api'],
+    e: Partial<Env> = {},
+    going: Deployment | null = null,
+  ) => {
+    const v = readValues({ environment_id: 'production', items: [item('A', '*', more)] })?.values[0]
+    const p = { kind: 'set', secret: true, text: '', raw: null, at: 5, by: null, late: false, ...plate } as Plate
+    return awayText({ status: 'active', current: serves(10), ...e } as Env, v, p, readers, by ?? undefined, going)
+  }
+  it('is that who needs it can’t start, and when', () => {
+    expect(says({ need: 'required' })).toMatch(
+      /^api reads it and can’t start without it\. What serves goes on as it is until app restarts or the next deploy\. The next deploy waits/,
+    )
+    expect(says({ need: 'required' }, {}, reads('live'))).toContain('That counts at once.')
+    expect(says({ need: 'required' }, {}, reads('next_deployment'))).toContain('as it is until the next deploy.')
+    const coming = (finishedAt: number | null) =>
+      serves(0, { number: 89, stages: [{ name: 'config_secrets', finishedAt }] as unknown as Deployment['stages'] })
+    const on = reads('next_deployment')
+    expect(says({}, {}, on, ['api'], {}, coming(null))).toMatch(/until #89 goes live\..*#88 is the last version/)
+    // It took its values already: it has this one too.
+    expect(says({}, {}, on, ['api'], {}, coming(9))).toMatch(/until the next deploy\..*#89 is the last version/)
+  })
+  it('is what the code takes instead, and never says a secret’s', () => {
+    expect(says({ need: 'has_default', default: '30' }, { secret: false })).toMatch(/^api takes “30” instead\./)
+    expect(says({ need: 'has_default', default: '30' })).toMatch(/^api takes what the code says instead\./)
+    expect(says({ need: 'optional' })).toMatch(/^api works without it\./)
+    expect(says({}, {}, undefined, [])).toMatch(/^Nothing in the code reads it now\. (?!What serves)/)
+  })
+  it('names the last version that has it only when that is known', () => {
+    expect(says({})).toContain('#88 is the last version that has it.')
+    expect(says({}, { late: true })).toContain('#88 doesn’t have this one yet.')
+    expect(says({}, { at: null })).not.toContain('#88')
+    expect(says({}, {}, null)).not.toContain('#88')
+    expect(says({}, {}, undefined, ['api'], { current: null })).not.toMatch(/#|What serves/)
+    expect(says({}, {}, undefined, ['api'], { status: 'stopped' })).not.toMatch(/#|What serves/)
+  })
+  it('says that a secret can’t come back', () => {
+    expect(says({})).toContain('nobody can bring it back')
+    expect(says({}, { secret: false })).toMatch(/This can’t be undone\.$/)
   })
 })

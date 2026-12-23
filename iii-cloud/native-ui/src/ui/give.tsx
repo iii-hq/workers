@@ -27,14 +27,14 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { isBusy, sendAgain, sendKey } from '../actions'
-import { GENERATE, type Give, give, restart, restartKey, SAVE, setKey } from '../actions-inside'
+import { GENERATE, type Give, give, restart, restartKey, SAVE, type Seen, setKey, takeValue } from '../actions-inside'
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
-import { does, lateText, type Row as Named, type Plate, type Reads, thenText, tookAt } from '../model/plates'
+import { awayText, does, lateText, type Row as Named, type Plate, type Reads, thenText, tookAt } from '../model/plates'
 import { shortName } from '../model/text'
 import type { Value } from '../model/values'
 import { and } from '../model/words'
-import type { World } from '../store'
+import { FN, type World } from '../store'
 import { EnvTag, Heading, HoldButton, room } from './parts'
 import { Release } from './release'
 
@@ -208,13 +208,11 @@ export const sourceOf = (w: Worth, envs: readonly Env[]): Env | undefined =>
           e.projectId === w.env.projectId &&
           (w.value ? w.value.copies.includes(e.id) : w.row.plates.get(e.id)?.kind === 'set'),
       )
-export const sendIt = (w: Worth, what: Give): void =>
-  void give(
-    w.env,
-    w.row.name,
-    { set: w.plate.kind === 'set' || w.plate.kind === 'filled', at: w.value?.at ?? null },
-    what,
-  )
+const seen = (w: Worth): Seen => ({
+  set: w.plate.kind === 'set' || w.plate.kind === 'filled',
+  at: w.value?.at ?? null,
+})
+export const sendIt = (w: Worth, what: Give): void => void give(w.env, w.row.name, seen(w), what)
 
 /** The field and the buttons. What changes production is held. */
 export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; field?: (node: NodeRef) => void }) {
@@ -222,7 +220,8 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
   const [typed, setTyped] = createSignal('')
   const [open, setOpen] = createSignal(false)
   onCleanup(() => setTyped(''))
-  const there = () => w().plate.kind === 'set' || w().plate.kind === 'filled'
+  const there = () => seen(w()).set
+  const [leaving, setLeaving] = createSignal(false)
   const secret = () => (there() ? w().plate.secret : w().row.secret && !open())
   /** What a variable is worth, where all of it fits its field: changed from its beginning, the rest would be lost. */
   const plain = () => {
@@ -235,6 +234,7 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
     which()
     setTyped(untrack(plain) ?? '')
     setOpen(false)
+    setLeaving(false)
   })
   const busy = () => isBusy(setKey(w().env, w().row.name))
   const ready = () => !busy() && iii.env.online
@@ -254,13 +254,26 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
   const groups = () => (w().plate.late && w().reads?.when === 'restart' && w().reads?.groups) || []
   return (
     <Show
-      when={able() && w().save === 'ok'}
+      when={able() && w().save === 'ok' && !(leaving() && there())}
       fallback={
-        <Text role="small" tone="muted" testTag="cant-set">
-          {able()
-            ? `Only an owner or an admin changes ${w().env.name}’s values. Ask an owner of the team.`
-            : 'It can’t be set from here: the iii-cloud worker on this computer is too old for it.'}
-        </Text>
+        <Show
+          when={able() && w().save === 'ok'}
+          fallback={
+            <Text role="small" tone="muted" testTag="cant-set">
+              {able()
+                ? `Only an owner or an admin changes ${w().env.name}’s values. Ask an owner of the team.`
+                : 'It can’t be set from here: the iii-cloud worker on this computer is too old for it.'}
+            </Text>
+          }
+        >
+          <Away
+            env={w().env}
+            says={awayText(w().env, w().value, w().plate, w().row.readers, w().reads, going(w().env))}
+            loading={busy()}
+            onAway={() => void takeValue(w().env, w().row.name, seen(w()))}
+            onKeep={() => setLeaving(false)}
+          />
+        </Show>
       }
     >
       <Column gap={10}>
@@ -327,6 +340,9 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
               text={there() ? 'A new random one' : 'A random one'}
             />
           </Show>
+          <Show when={there() && props.world.can(FN.write)}>
+            <AwayButton enabled={ready()} onPress={() => setLeaving(true)} />
+          </Show>
         </Row>
         <Show when={groups().length}>
           <HoldButton
@@ -357,6 +373,34 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
   )
 }
 
+export const AwayButton = (props: { enabled: boolean; onPress: () => void }) => (
+  <Button testTag="away" kind="ghost" enabled={props.enabled} onPress={() => props.onPress()}>
+    Take it away
+  </Button>
+)
+/** What follows from taking it away, and then the yes: held in production. */
+export const Away = (props: { env: Env; says: string; loading: boolean; onAway: () => void; onKeep: () => void }) => (
+  <Column gap={10} testTag="leaving">
+    <Text role="small" testTag="away-says">
+      {props.says}
+    </Text>
+    <Row gap={8} wrap>
+      <HoldOr
+        testTag="away-yes"
+        env={props.env}
+        kind="destructive"
+        loading={props.loading}
+        enabled={!props.loading && iii.env.online}
+        onDone={() => props.onAway()}
+        text={`Take it away from ${props.env.name}`}
+      />
+      <Button testTag="away-no" kind="ghost" onPress={() => props.onKeep()}>
+        Keep it
+      </Button>
+    </Row>
+  </Column>
+)
+
 /** Held where it changes production, a tap elsewhere. */
 export function HoldOr(props: {
   env: Env
@@ -364,11 +408,12 @@ export function HoldOr(props: {
   onDone: () => void
   testTag: string
   primary?: boolean
+  kind?: 'destructive'
   hold?: boolean
   loading?: boolean
   enabled: boolean
 }) {
-  const kind = () => (props.primary ? 'primary' : 'outline')
+  const kind = () => props.kind ?? (props.primary ? 'primary' : 'outline')
   return (
     <Show
       when={props.env.production || props.hold}
@@ -392,7 +437,9 @@ export function HoldOr(props: {
         enabled={props.enabled}
         onHeld={() => props.onDone()}
       >
-        {props.primary ? `Hold to ${props.text.charAt(0).toLowerCase()}${props.text.slice(1)}` : props.text}
+        {props.primary || props.kind
+          ? `Hold to ${props.text.charAt(0).toLowerCase()}${props.text.slice(1)}`
+          : props.text}
       </HoldButton>
     </Show>
   )

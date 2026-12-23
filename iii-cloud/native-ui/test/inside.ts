@@ -233,6 +233,14 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
       return answerStore(of.stored, of.stores[one[1]] ?? [], method, one[2], one[3], (p.body ?? {}) as Json)
     }
+    const gone = /\/environments\/([^/]+)\/variables\/([^/]+)$/.exec(path)
+    if (gone && method === 'DELETE' && !refused) {
+      w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.query })
+      if ((p.query as Json)?.confirm !== gone[2])
+        return { status: 422, body: { code: 'CONFIRM_REQUIRED', message: 'Type the name again.' } }
+      delete of.values[gone[1]][gone[2]]
+      return { status: 204, body: null }
+    }
     const group = /\/environments\/([^/]+)\/machines\/groups\/([^/]+)$/.exec(path)
     if (group && method === 'PATCH' && !refused && of.machines[group[1]]) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })

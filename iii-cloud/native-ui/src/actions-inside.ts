@@ -14,6 +14,7 @@ import {
   DOMAIN,
   type Domain,
   readDomain,
+  readDomains,
   readSettings,
   type Settings,
   type Word,
@@ -90,36 +91,28 @@ export const give = (env: Env, name: string, seen: Seen, what: Give): Promise<bo
     }
   })
 
-export const restartKey = (env: Pick<Env, 'id'>, groups: readonly string[]): string =>
-  `restart ${env.id} ${groups.join()}`
-/** iii itself: no group of anybody's. */
-export const ENGINE = 'iii'
-/** Starts these groups again, when the version that was on the screen still serves. */
-export const restart = (env: Env, groups: readonly string[]): Promise<boolean | null> =>
-  once(restartKey(env, groups), async () => {
+/** Sends what `act` sends once `moved` finds that nothing changed since the screen was drawn; then it is read again. */
+const careful = (
+  env: Env,
+  key: string,
+  moved: () => Promise<string | null | false | undefined>,
+  act: () => Promise<unknown>,
+  said: { done: string; lost: string; failed: string },
+): Promise<boolean | null> =>
+  once(key, async () => {
     let sent = false
-    const who = and(groups)
     try {
-      const serves = str(obj(await cloud(`${envPath(env)}/machines`))?.current_deployment_id)
-      if (serves && serves !== env.current?.id) {
-        toast('Another version went live meanwhile. Nothing was sent.', 'error')
+      const reason = await moved()
+      if (reason) {
+        toast(`${reason}. Nothing was sent.`, 'error')
         return false
       }
       sent = true
-      for (const g of groups)
-        await write(
-          `restart ${env.id} ${g}`,
-          `${envPath(env)}/machines/${g === ENGINE ? 'engine' : `groups/${encodeURIComponent(g)}`}/restart`,
-        )
-      toast(`${who} ${groups.length > 1 ? 'restart' : 'restarts'} on ${called(env)}`, 'success')
+      await act()
+      toast(said.done, 'success')
       return true
     } catch (e) {
-      toast(
-        sent && isLost(e)
-          ? `No answer about ${who}. Look at its machines before you try again.`
-          : `Couldn’t restart ${who}: ${why(e)}`,
-        'error',
-      )
+      toast(sent && isLost(e) ? said.lost : `${said.failed}: ${why(e)}`, 'error')
       return false
     } finally {
       again((k) => k.startsWith('setters'))
@@ -127,38 +120,91 @@ export const restart = (env: Env, groups: readonly string[]): Promise<boolean | 
     }
   })
 
+/** Takes away what is still as it was on the screen; what is left of it is read again, never guessed. */
+const takeOff = (
+  env: Env,
+  key: string,
+  name: string,
+  moved: () => Promise<boolean>,
+  [path, query, mark]: readonly [string, JsonObject?, (number | null)?],
+): Promise<boolean | null> =>
+  careful(
+    env,
+    key,
+    async () => (await moved()) && `Somebody changed ${name} meanwhile`,
+    () => write(`take ${path} ${mark}`, `${envPath(env)}/${path}`, undefined, 'DELETE', null, query),
+    {
+      done: `${called(env)} has no ${name} any more`,
+      lost: `No answer about ${name}. Look at whether it is there before you try again.`,
+      failed: `${called(env)} keeps ${name}`,
+    },
+  )
+export const takeValue = (env: Env, name: string, seen: Seen): Promise<boolean | null> =>
+  takeOff(env, setKey(env, name), name, () => moved(env, name, seen), [
+    `variables/${encodeURIComponent(name)}`,
+    { confirm: name },
+    seen.at,
+  ])
+export const takeDomain = (env: Env, d: Domain): Promise<boolean | null> =>
+  takeOff(
+    env,
+    domainKey(env, d.host),
+    d.host,
+    async () =>
+      !readDomains(await cloud(`${envPath(env)}/domains`))?.some((x) => x.id === d.id && x.status === d.status),
+    [`domains/${d.id}`],
+  )
+
+export const restartKey = (env: Pick<Env, 'id'>, groups: readonly string[]): string =>
+  `restart ${env.id} ${groups.join()}`
+/** iii itself: no group of anybody's. */
+export const ENGINE = 'iii'
+/** Starts these groups again, when the version that was on the screen still serves. */
+export const restart = (env: Env, groups: readonly string[]): Promise<boolean | null> => {
+  const who = and(groups)
+  return careful(
+    env,
+    restartKey(env, groups),
+    async () => {
+      const serves = str(obj(await cloud(`${envPath(env)}/machines`))?.current_deployment_id)
+      return serves && serves !== env.current?.id && 'Another version went live meanwhile'
+    },
+    async () => {
+      for (const g of groups)
+        await write(
+          `restart ${env.id} ${g}`,
+          `${envPath(env)}/machines/${g === ENGINE ? 'engine' : `groups/${encodeURIComponent(g)}`}/restart`,
+        )
+    },
+    {
+      done: `${who} ${groups.length > 1 ? 'restart' : 'restarts'} on ${called(env)}`,
+      lost: `No answer about ${who}. Look at its machines before you try again.`,
+      failed: `Couldn’t restart ${who}`,
+    },
+  )
+}
+
 /** The machines of an environment change one thing at a time. */
 export const machinesKey = (env: Pick<Env, 'id'>): string => `machines ${env.id}`
 /** Changes a group that is still as it was on the screen. */
 const regroup = (env: Env, seen: Machines, group: string, body: JsonObject, done: string): Promise<boolean | null> =>
-  once(machinesKey(env), async () => {
-    let sent = false
-    try {
+  careful(
+    env,
+    machinesKey(env),
+    async () => {
       const now = readMachines(await cloud(`${envPath(env)}/machines`))
-      if (!now || !sameMachines(now, seen)) {
-        toast('Somebody changed its machines meanwhile. Nothing was sent.', 'error')
-        return false
-      }
-      sent = true
-      await write(
+      return (!now || !sameMachines(now, seen)) && 'Somebody changed its machines meanwhile'
+    },
+    () =>
+      write(
         `group ${env.id} ${group} ${JSON.stringify(body)}`,
         `${envPath(env)}/machines/groups/${encodeURIComponent(group)}`,
         body,
         'PATCH',
         seen.version,
-      )
-      toast(done, 'success')
-      return true
-    } catch (e) {
-      toast(
-        sent && isLost(e) ? 'No answer. Look at its size before you try again.' : `Nothing changed: ${why(e)}`,
-        'error',
-      )
-      return false
-    } finally {
-      againEnv(env.id)
-    }
-  })
+      ),
+    { done, lost: 'No answer. Look at its size before you try again.', failed: 'Nothing changed' },
+  )
 /** Another size for a group: what serves takes it at once. */
 export const resize = (env: Env, seen: Machines, m: Machine, size: string): Promise<boolean | null> =>
   regroup(env, seen, m.name, { size }, `${m.title} gets ${sizeText(size)} on ${called(env)}`)
@@ -248,35 +294,29 @@ export function isAdmin(world: World, env: Pick<Env, 'teamId'>): boolean {
 export const passwordKey = (s: Store, l: Login): string => `password ${s.id} ${l.id}`
 /** Another password, when the one that was on the screen is still the one. */
 export const changePassword = (env: Env, name: string, seen: Store, l: Login): Promise<boolean | null> =>
-  once(passwordKey(seen, l), async () => {
-    let sent = false
-    try {
+  careful(
+    env,
+    passwordKey(seen, l),
+    async () => {
       const all = readStores(await cloud(`${envPath(env)}/resources`), env.id)
       const now = all?.find((s) => s.id === seen.id)?.logins.find((x) => x.alias === l.alias)
-      if (!now || now.id !== l.id || now.changed !== l.changed || now.turn) {
-        toast(`Somebody changed ${name}’s password meanwhile. Nothing was sent.`, 'error')
-        return false
-      }
-      sent = true
-      await write(
+      return (
+        (!now || now.id !== l.id || now.changed !== l.changed || now.turn) &&
+        `Somebody changed ${name}’s password meanwhile`
+      )
+    },
+    () =>
+      write(
         `password ${env.id} ${seen.id} ${l.id} ${l.changed}`,
         `${storePath(env, seen)}/rotate-credentials`,
         l.id ? { credential_id: l.id } : undefined,
-      )
-      toast(`${name} gets a new password. The old one works until everybody has it.`, 'success')
-      return true
-    } catch (e) {
-      toast(
-        sent && isLost(e)
-          ? `No answer about ${name}’s password. Look at when it was changed before you try again.`
-          : `${name}’s password stays: ${why(e)}`,
-        'error',
-      )
-      return false
-    } finally {
-      againEnv(env.id)
-    }
-  })
+      ),
+    {
+      done: `${name} gets a new password. The old one works until everybody has it.`,
+      lost: `No answer about ${name}’s password. Look at when it was changed before you try again.`,
+      failed: `${name}’s password stays`,
+    },
+  )
 
 /** One thing at a time about a store's file or copy. */
 export const fileKey = (s: Store): string => `file ${s.id}`
@@ -335,33 +375,6 @@ export const copyNow = (env: Env, s: Store, name: string): Promise<boolean | nul
 
 /** Its settings change one at a time, and it is stopped or sent again while none does. */
 export const settingsKey = (env: Pick<Env, 'id'>): string => `settings ${env.id}`
-/** Sends what `act` sends once `moved` finds that nothing changed since the screen was drawn. */
-const careful = (
-  env: Env,
-  moved: () => Promise<string | null>,
-  act: () => Promise<unknown>,
-  said: { done: string; lost: string; failed: string },
-): Promise<boolean | null> =>
-  once(settingsKey(env), async () => {
-    let sent = false
-    try {
-      const why = await moved()
-      if (why) {
-        toast(`${why}. Nothing was sent.`, 'error')
-        return false
-      }
-      sent = true
-      await act()
-      toast(said.done, 'success')
-      return true
-    } catch (e) {
-      toast(sent && isLost(e) ? said.lost : `${said.failed}: ${why(e)}`, 'error')
-      return false
-    } finally {
-      againEnv(env.id)
-    }
-  })
-
 /** The last thing changed from this screen, and all of it before: iii cloud doesn't keep what it was. */
 const [last, setLast] = createSignal<{ id: string; word: Word; before: Settings } | null>(null)
 export const lastChange = (env: Pick<Env, 'id'>) => (last()?.id === env.id ? last() : null)
@@ -377,6 +390,7 @@ export const saveSetting = async (
   const body = bodyOf(as, word, to, workers)
   const done = await careful(
     env,
+    settingsKey(env),
     async () => {
       const now = readSettings(await cloud(envPath(env)))
       const same =
@@ -397,6 +411,7 @@ export const saveSetting = async (
 export const deployAgain = (env: Env, serves: Deployment): Promise<boolean | null> =>
   careful(
     env,
+    settingsKey(env),
     async () => {
       const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
       return newest?.id === serves.id ? null : `#${newest?.number ?? 0} is newer than #${serves.number}`
@@ -411,6 +426,7 @@ export const deployAgain = (env: Env, serves: Deployment): Promise<boolean | nul
 export const stop = (env: Env): Promise<boolean | null> =>
   careful(
     env,
+    settingsKey(env),
     async () => {
       const now = readSettings(await cloud(envPath(env)))
       return now?.status === 'active' ? null : 'It doesn’t run any more'

@@ -44,9 +44,11 @@ import {
   saveSetting,
   settingsKey,
   stop,
+  takeDomain,
 } from '../actions-inside'
 import { type Env, obj, str } from '../model/api'
 import {
+  awayDomain,
   DOMAIN,
   type Domain,
   inFile,
@@ -71,7 +73,7 @@ import { inTheWay } from '../model/versions'
 import { MINUTE, Refusal, why } from '../model/words'
 import { type Ask, again, cloud, deploymentsAsk, envPath, FN, groupsAsk, useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
-import { HoldOr } from '../ui/give'
+import { Away, AwayButton, HoldOr } from '../ui/give'
 import { Heading, How, room, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 
@@ -474,6 +476,8 @@ export function SettingsPage(props: { params: JsonObject }) {
 function One(props: { of: Of; d: Domain; own: string | null }) {
   const env = () => props.of.env()
   const open = () => props.d.status === 'active'
+  const [leaving, setLeaving] = createSignal(false)
+  const busy = () => isBusy(domainKey(env(), props.d.host))
   const step = (): number => ({ pending_dns: 0, verifying: 1, failed: 1, active: 3 })[props.d.status]
   return (
     <Column gap={10} testTag={`domain:${props.d.host}`}>
@@ -538,7 +542,7 @@ function One(props: { of: Of; d: Domain; own: string | null }) {
               kind="primary"
               small
               enabled={iii.env.online}
-              loading={isBusy(domainKey(env(), props.d.host))}
+              loading={busy()}
               onPress={() => void checkDomain(env(), props.d)}
             >
               Check now
@@ -558,6 +562,24 @@ function One(props: { of: Of; d: Domain; own: string | null }) {
             </Button>
           </Show>
         </Row>
+      </Show>
+      <Show when={mayTouch(props.of)}>
+        <Show
+          when={leaving()}
+          fallback={
+            <Row>
+              <AwayButton enabled={!busy() && iii.env.online} onPress={() => setLeaving(true)} />
+            </Row>
+          }
+        >
+          <Away
+            env={env()}
+            says={awayDomain(props.d, props.own)}
+            loading={busy()}
+            onAway={() => void takeDomain(env(), props.d)}
+            onKeep={() => setLeaving(false)}
+          />
+        </Show>
       </Show>
     </Column>
   )
@@ -654,7 +676,6 @@ function Domains(props: { of: Of }) {
           </Column>
         </Show>
       </Show>
-      <Small visible={all().length > 0}>To remove one, go to iii cloud, among its settings.</Small>
     </Column>
   )
 }
