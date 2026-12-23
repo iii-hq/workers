@@ -4,11 +4,13 @@ import { catalog } from './catalog'
 export const NOTES: Record<string, string> = {
   Column: `
 - A Column that stretches (\`align: 'stretch'\`, the default) fills its blocks across (text, rows, fields, lists); controls with a size of their own (a button, a pill, an icon) keep it unless they say \`alignSelf="stretch"\` or \`width={-1}\`.
+- So in a Row a Column with no \`width\` and no \`weight\` takes all the width there is on a phone, and what comes after it has none left. Give it one, or another \`align\`.
 - \`weight\` shares the height a Column has: give the scrolling part of a page \`weight={1}\`.
 `,
   Row: `
 - A child with \`weight\` takes the width the others leave; several weights share it in proportion.
 - \`wrap\` flows the children onto more lines, \`gap\` apart both ways.
+- With \`align="stretch"\` give it a height: a \`height\`, a \`weight\` in its Column. With none it takes all the height there is on a phone, and what comes after it has none left; on a desktop and in the preview here it is as tall as its tallest child. In a vertical Scroll there is no height to take, and on a phone each child keeps its own.
 `,
   Scroll: `
 - For content of a modest, known size. A long or growing collection belongs in a [List](/list), which is virtualized.

@@ -44,7 +44,7 @@ app.unmount()
 | `calls` | Fake engine functions by id. Return a value or a promise; throw `new HostError(code, message)` to fail. |
 | `observers` | Fake observed functions by id: `(emit, { args, filters }) => cleanup`. |
 | `storage` | The storage's initial content (kept in memory). |
-| `onLog`, `onHost` | The VM's console and the host's notes; the running `WebHost` (a wire log, a restart). |
+| `onLog`, `onHost` | The VM's console and the host's notes (a Row that a phone would give all the height, for one); the running `WebHost` (a wire log, a restart). |
 | `hostOptions` | Anything else of `WebHostOptions` (a custom `vm`, `watchdogMs`, `openUrl`). |
 
 The preview fills its box: give it a height. A change of `bundle`, `ns`, `page`, `params` or `storage` restarts the
