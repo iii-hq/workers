@@ -81,9 +81,8 @@ impl ToolChoice {
         })
     }
 
-    /// Without client tools, `none` still matters if the provider can
-    /// run its own tools. Only a provider that applies the choice may
-    /// accept such a request.
+    /// Without choice support, `none` is a no-op only if both the caller
+    /// and the provider are known to have no tools.
     pub fn unsupported_by(
         &self,
         provider: &ProviderDeclaration,
@@ -92,7 +91,7 @@ impl ToolChoice {
         if *self == Self::AUTO || provider.supports_tool_choice == Some(true) {
             return None;
         }
-        if *self == Self::NONE && !has_tools && !provider.runs_own_tools() {
+        if *self == Self::NONE && !has_tools && provider.runs_own_tools == Some(false) {
             return None;
         }
         let asked = serde_json::to_string(self).unwrap_or_default();
@@ -422,18 +421,10 @@ pub struct ProviderDeclaration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_tool_choice: Option<bool>,
     /// Set to `true` if the provider can use tools without client tools.
-    /// In that case even `none` without client tools requires `supports_tool_choice`.
+    /// Without `supports_tool_choice: true`, only an explicit `false` allows
+    /// `none` with no client tools. Omitted or null means unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_own_tools: Option<bool>,
-}
-
-impl ProviderDeclaration {
-    fn runs_own_tools(&self) -> bool {
-        // Temporary fallback for declarations written before this field.
-        // Remove when pre-field Cursor and xAI registrations have aged out.
-        self.runs_own_tools
-            .unwrap_or(matches!(self.id.as_str(), "cursor" | "xai"))
-    }
 }
 
 /// Upper bound the router accepts for [`ProviderDeclaration::icon_svg`].

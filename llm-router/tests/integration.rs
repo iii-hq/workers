@@ -522,7 +522,7 @@ struct ProviderOptions {
     done_linger_ms: Option<u64>,
     credential_env_var: Option<String>,
     supports_model_listing: bool,
-    runs_own_tools: bool,
+    runs_own_tools: Option<bool>,
     /// Declare `supports_tool_choice: true`.
     supports_tool_choice: bool,
     /// Register `provider::real::stream` with a request schema that lists
@@ -550,9 +550,11 @@ fn live_provider_declaration(opts: &ProviderOptions, token: Option<String>) -> V
         "defaults": { "api_url": "https://api.example.test/v1", "max_tokens": 8192 },
         "supports_model_listing": opts.supports_model_listing,
         "supports_tool_choice": opts.supports_tool_choice.then_some(true),
-        "runs_own_tools": opts.runs_own_tools.then_some(true),
         "models": [{ "id": "live-1", "provider": "real", "context_window": 100000, "max_output_tokens": 8192 }]
     });
+    if let Some(own) = opts.runs_own_tools {
+        payload["runs_own_tools"] = json!(own);
+    }
     if let Some(token) = token {
         payload["token"] = json!(token);
     }
@@ -641,7 +643,7 @@ async fn start_live_provider(url: &str, opts: ProviderOptions) -> LiveProvider {
             Ok(json!({ "ok": true }))
         }
     });
-    if opts.supports_tool_choice {
+    if opts.supports_tool_choice || opts.runs_own_tools.is_some() {
         // A token counter whose schema matches the stream function's: both
         // come from the same build.
         let counter = RegisterFunction::new_async(move |input: Value| async move {
@@ -2664,33 +2666,43 @@ fn no_call_without_tools() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_tools_require_choice_support_for_both_a_turn_and_its_count() {
+async fn none_without_choice_support_requires_an_explicit_no_own_tools_declaration() {
+    for own in [None, Some(true), Some(false)] {
+        check_no_client_tools(own).await;
+    }
+}
+
+async fn check_no_client_tools(runs_own_tools: Option<bool>) {
     let engine = engine_or_skip!();
     let router = register_worker(&engine.url, test_init_options());
     register_router(router.clone()).await.expect("router boots");
     let provider = start_live_provider(
         &engine.url,
         ProviderOptions {
-            runs_own_tools: true,
+            runs_own_tools,
             ..ProviderOptions::default()
         },
     )
     .await;
 
     for id in ["router::complete", "router::count_tokens"] {
-        let error = call(&router, id, no_call_without_tools())
-            .await
-            .expect_err("this provider cannot promise to avoid its own tools");
-        assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
-        assert!(error.to_string().contains("does not apply tool_choice"));
+        let result = call(&router, id, no_call_without_tools()).await;
+        if runs_own_tools == Some(false) {
+            result.expect("the provider only uses client tools");
+        } else {
+            let error = result.expect_err("provider tool use is possible or unknown");
+            assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+            assert!(error.to_string().contains("does not apply tool_choice"));
+        }
     }
-    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), 0);
+    let expected = u64::from(runs_own_tools == Some(false));
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), expected);
     let mut turn = no_call_without_tools();
     turn["tool_choice"] = json!("auto");
     call(&router, "router::complete", turn)
         .await
         .expect("auto still works");
-    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), expected + 1);
     provider.iii.shutdown();
     router.shutdown();
 }

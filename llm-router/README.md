@@ -75,10 +75,10 @@ in the message before calling a provider if:
 - The named function is missing from `tools`, shares its encoded name with
   another tool or would decode to a different id. Providers receive `::` as
   `__`, so a literal `__` or an `_` immediately before `::` cannot round trip.
-- The provider does not declare `supports_tool_choice` and the choice is
-  neither `"auto"` nor `"none"` with no tools. A provider that declares
-  `runs_own_tools: true` can use tools even when the caller supplies none,
-  so it needs `supports_tool_choice: true` to accept `"none"` in that case.
+- The choice requires support that the provider has not declared. Without
+  `supports_tool_choice: true`, the router accepts `"auto"`. It accepts
+  `"none"` only when the caller supplies no tools and the provider explicitly
+  declares `runs_own_tools: false`.
 
 Before each attempt, retries included, the router checks non-`"auto"` choices
 for providers that declare support against the worker serving
@@ -720,10 +720,10 @@ independent of tool choice support. Cursor declares its own tools but cannot
 enforce a per-request tool list, so the router refuses `"none"`. xAI declares
 both flags and refuses the choice on its Agent Tools route.
 
-For older declarations missing `runs_own_tools`, the router temporarily
-assumes `true` for Cursor and xAI and `false` otherwise. An explicit value
-always wins. This fallback can go once registrations from builds predating
-the field have been replaced.
+An absent or null `runs_own_tools` means the provider's own tool use is
+unknown. Without tool choice support, that provider cannot accept `"none"`,
+even with an empty tool list. This applies to older registrations too.
+Omitting `tool_choice` or using `"auto"` keeps the provider's usual behavior.
 
 ### Speech providers
 

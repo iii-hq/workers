@@ -671,7 +671,7 @@
         ]
       },
       "runs_own_tools": {
-        "description": "Set to `true` if the provider can use tools without client tools. In that case even `none` without client tools requires `supports_tool_choice`.",
+        "description": "Set to `true` if the provider can use tools without client tools. Without `supports_tool_choice: true`, only an explicit `false` allows `none` with no client tools. Omitted or null means unknown.",
         "type": [
           "boolean",
           "null"

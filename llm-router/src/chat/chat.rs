@@ -2019,14 +2019,12 @@ mod tests {
         let capable = provider("another-agent", true, true);
         assert!(ToolChoice::NONE.unsupported_by(&capable, false).is_none());
 
-        // An explicit declaration takes precedence over the old-build fallback.
-        let plain = provider("cursor", false, false);
+        let plain = provider("another-agent", false, false);
         assert!(ToolChoice::NONE.unsupported_by(&plain, false).is_none());
         assert!(ToolChoice::NONE.unsupported_by(&plain, true).is_some());
     }
 
-    /// A provider that does not declare `supports_tool_choice` is refused
-    /// anything but `auto`, so it never drops a forced or forbidden call.
+    /// A provider needs support for any choice that can change the turn.
     #[test]
     fn a_tool_choice_reaches_only_a_provider_that_applies_it() {
         // The registry as chat and count_tokens read it: one provider per
@@ -2074,23 +2072,18 @@ mod tests {
             None
         );
         assert_eq!(tool_choice_refusal(None, true, &records(None), "p"), None);
-        // none with no tools changes nothing, so a provider without support takes it
+        // A missing declaration leaves open whether the provider has tools.
         let none = choice(json!("none"));
-        assert_eq!(
-            tool_choice_refusal(Some(&none), false, &records(None), "p"),
-            None
-        );
-        // Cursor and older xAI workers may use tools even without client tools.
-        for id in ["cursor", "xai"] {
-            for support in [None, Some(false)] {
-                let mut provider = records(support);
-                provider[0].declaration.id = id.into();
-                let problem = tool_choice_refusal(Some(&none), false, &provider, id)
-                    .unwrap_or_else(|| panic!("none reached {id} without tool choice support"));
-                assert!(problem.contains("does not apply tool_choice"), "{problem}");
-                assert_eq!(tool_choice_refusal(None, false, &provider, id), None);
-                assert_eq!(tool_choice_refusal(Some(&auto), false, &provider, id), None);
-            }
+        for support in [None, Some(false)] {
+            let provider = records(support);
+            let problem = tool_choice_refusal(Some(&none), false, &provider, "p")
+                .expect("none reached a provider with unknown tool use");
+            assert!(problem.contains("does not apply tool_choice"), "{problem}");
+            assert_eq!(tool_choice_refusal(None, false, &provider, "p"), None);
+            assert_eq!(
+                tool_choice_refusal(Some(&auto), false, &provider, "p"),
+                None
+            );
         }
         // a provider routing did not find is routing's to report
         let required = choice(json!("required"));
