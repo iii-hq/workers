@@ -75,7 +75,7 @@ export function useCanvasRows(
                 key: `head ${group.key}`,
                 kind: 0 as const,
                 title: group.name,
-                line: String(group.canvases.length),
+                line: String(group.count),
                 hue: group.hue,
                 dot: group.hue !== 'none',
               },

@@ -557,7 +557,6 @@ export interface Sent {
   next: boolean
   /** A conversation hears of them. */
   reaches: boolean
-  whyNot: string | null
 }
 
 export function readSent(v: unknown): Sent {
@@ -567,7 +566,6 @@ export function readSent(v: unknown): Sent {
     count: num(o?.count) ?? 0,
     next: o?.next === true,
     reaches: o?.reaches === true,
-    whyNot: str(o?.why_not),
   }
 }
 

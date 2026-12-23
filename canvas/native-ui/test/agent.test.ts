@@ -80,7 +80,9 @@ describe('who draws it', () => {
       broken: { 'canvas::agents': { code: 'offline', message: 'the harness worker isn’t running' } },
     })
     expect(text('now')).toBe('Checkout redesign')
-    expect(host.prop('no-agents', 'detail')).toBe('The harness worker isn’t running')
+    expect(host.prop('no-agents', 'detail')).toBe(
+      'Something this needs isn’t running on the engine. Start it, then try again',
+    )
     expect(host.prop('hand', 'enabled')).toBe(false)
     w.broken = {}
     await host.press('look-again')
@@ -161,7 +163,9 @@ describe('giving it to somebody else', () => {
     await agent('draft', { deaf: 'this harness has no observers' })
     await host.press('hand')
     await host.settle()
-    expect(host.prop('deaf', 'detail')).toBe('this harness has no observers')
+    expect(host.prop('deaf', 'detail')).toBe(
+      'Open the chat and say that there are notes, or hand the canvas to another one.',
+    )
     expect(words(host)).not.toContain('Your notes wake it from now on.')
   })
   it('stays as it was when it couldn’t', async () => {
@@ -170,7 +174,7 @@ describe('giving it to somebody else', () => {
     await host.press('to-s-brand-book')
     await host.press('hand')
     await host.settle()
-    expect(host.toasts[0].text).toBe('Couldn’t hand it over: There is no such conversation any more')
+    expect(host.toasts[0].text).toBe('Brand book isn’t there any more. Choose another one')
     expect(has('handed')).toBe(false)
     expect(host.prop('hand', 'loading')).not.toBe(true)
   })
@@ -222,7 +226,7 @@ describe('many conversations', () => {
     await host.press('others')
     await host.type('look', 'nothing')
     await host.settle()
-    expect(words(host)).toContain('No open conversation has these words.')
+    expect(words(host)).toContain('No open chat has these words.')
   })
 })
 
@@ -283,13 +287,15 @@ describe('the browser that makes the pictures', () => {
     await host.press('install')
     w.browser = { state: 'missing', why: 'the disk is full' }
     await host.tick(2100)
-    expect(notice('detail')).toBe('the disk is full')
+    expect(notice('detail')).toBe(
+      'The browser couldn’t be installed. See that the engine has room and the internet, then try again.',
+    )
     expect(text('install')).toBe('Try again')
   })
   it('isn’t offered where it wouldn’t help', async () => {
     await canvas({ ...missing, browser: { state: 'off', why: 'the browser worker isn’t there' } })
     expect(has('install')).toBe(false)
-    expect(notice('detail')).toBe('the browser worker isn’t there')
+    expect(notice('detail')).toBe('The engine can’t install a browser by itself. Install Chrome on its computer.')
   })
   it('is looked for again when a look fails', async () => {
     const w = await canvas(missing)

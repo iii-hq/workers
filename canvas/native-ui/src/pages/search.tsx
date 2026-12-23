@@ -52,7 +52,7 @@ export function SearchPage() {
   const remember = (words: string) => {
     const all = [words, ...recent().filter((w) => w !== words)].slice(0, MOST_RECENT)
     setRecent(all)
-    keep(RECENT, all)
+    void keep(RECENT, all)
   }
   createEffect(() => {
     const words = finding.asked()

@@ -34,13 +34,14 @@ import {
   canvases,
   canvasLine,
   count,
+  grouped,
   newsLine,
   newsTitle,
   openBlocks,
   openLine,
 } from '../model/words'
 import { clock, hues, listing, load, loadError, now, useListing } from '../store'
-import { Each, isRoomy, isWide, NoCanvas, NoPicturesNotice, pictured, Shot, Waiting } from '../ui'
+import { Each, isRoomy, isWide, NoCanvas, NoPicturesNotice, Notices, pictured, Shot, Waiting } from '../ui'
 import { PairPage } from './pair'
 import { TablePage } from './table'
 
@@ -85,8 +86,37 @@ export function RootPage() {
 
 /** `48 canvases in 6 projects`. */
 export function libraryLine(l: Listing): string {
+  if (l.cursor) return `The last ${grouped(l.canvases.length)} of ${canvases(l.total)}`
   const projects = projectCount(l.canvases)
   return projects ? `${canvases(l.total)} in ${count(projects, 'project')}` : canvases(l.total)
+}
+
+/** More than a library shows: how many are here, and the way to the others. */
+export const NotAll = (props: { listing: Listing }) => (
+  <Show when={props.listing.cursor}>
+    <Row gap={12} padding={[10, 16]} testTag="not-all">
+      <Text role="small" tone="muted" weight={1}>
+        {`${count(props.listing.total - props.listing.canvases.length, 'older canvas', 'older canvases')} not shown here. Look for words on their screens, or open their project.`}
+      </Text>
+      <Button
+        testTag="projects"
+        small
+        visible={props.listing.projects.length > 0}
+        onPress={() => void openProject(props.listing)}
+      >
+        Projects
+      </Button>
+    </Row>
+  </Show>
+)
+
+async function openProject(listing: Listing): Promise<void> {
+  const all = [...listing.projects].sort((a, b) => b.canvases - a.canvases)
+  const choice = await iii.ui.actionMenu(null, {
+    title: 'Open a project',
+    actions: all.map(({ name, canvases: n }) => ({ label: `${name}, ${canvases(n)}` })),
+  })
+  if (all[choice]) void iii.nav.push('shelf', { project: all[choice].name })
 }
 
 /** The ones put away, and the folders nobody can read: at the end of every way to see the library. */
@@ -110,7 +140,7 @@ export function Unreadable(props: { listing: Listing }) {
       variant="warn"
       padding={[10, 16]}
       headline={`${count(props.listing.unreadable.length, 'folder')} can’t be read`}
-      detail={first() ? `${first().folder}: ${first().why}` : ''}
+      detail={first() ? `${first().folder}. Nothing was written over it: ask an agent to repair it.` : ''}
     />
   )
 }
@@ -131,7 +161,8 @@ function ShelvesPage(props: { listing: Listing }) {
   const groups = createMemo(() => {
     const by = only()
     const mine = by === null ? props.listing.canvases : props.listing.canvases.filter((c) => c.tags.includes(by))
-    return groupsOf(mine, 'project', { clock: clock(), now: now(), hues: hues() })
+    const projects = by === null ? props.listing.projects : undefined
+    return groupsOf(mine, 'project', { clock: clock(), now: now(), hues: hues(), projects })
   })
   const news = createMemo(() => props.listing.canvases.filter((c) => c.news))
   const drawing = createMemo(() => props.listing.canvases.filter((c) => c.open))
@@ -151,6 +182,7 @@ function ShelvesPage(props: { listing: Listing }) {
         </>
       }
     >
+      <Notices stale={loadError()} retry={() => void load()} />
       <Scroll testTag="library" weight={1} onRefresh={() => void load()}>
         <NoPicturesNotice why={props.listing.noPictures} />
         <Show when={news()[0]}>{(c: Accessor<Canvas>) => <NewsHero canvas={c()} />}</Show>
@@ -193,7 +225,7 @@ function ShelvesPage(props: { listing: Listing }) {
           {(group) => (
             <ListRow
               title={group().name}
-              subtitle={canvases(group().canvases.length)}
+              subtitle={canvases(group().count)}
               leading={<StatusDot hue={group().hue} />}
               chevron
               onPress={() => openShelf(group(), only())}
@@ -201,6 +233,7 @@ function ShelvesPage(props: { listing: Listing }) {
           )}
         </Each>
         <Column padding={[12, 0, 24, 0]}>
+          <NotAll listing={props.listing} />
           <Show when={props.listing.archived}>
             <Divider />
             <Away count={props.listing.archived} />
@@ -246,7 +279,8 @@ function NewsHero(props: { canvas: Canvas }) {
             </Text>
           </Column>
           <Button testTag="see" kind="primary" alignSelf="stretch" onPress={() => open(props.canvas.id)}>
-            {news().boards === 1 ? 'See it' : 'See them'}
+            {/* Beside the pictures of a narrow phone one word is what goes in. */}
+            {(iii.env.width || 390) < 380 ? 'See' : news().boards === 1 ? 'See it' : 'See them'}
           </Button>
         </Column>
       </Row>
@@ -293,7 +327,7 @@ const widthOnShelf = (c: Canvas, most: number): number =>
   )
 
 function Shelf(props: { group: Group; tag: string | null }) {
-  const many = () => props.group.canvases.length
+  const many = () => props.group.count
   const shown = () => props.group.canvases.slice(0, ON_SHELF)
   /** As wide as they may be for the window to end in the middle of one. */
   const most = createMemo(() => {

@@ -12,6 +12,8 @@ export interface Group {
   name: string
   hue: Hue
   canvases: readonly Canvas[]
+  /** How many there are of it, also the ones that weren't read. */
+  count: number
 }
 
 export const NO_PROJECT = 'No project'
@@ -21,6 +23,8 @@ export interface Given {
   clock: Clock | null
   now: number
   hues: ReadonlyMap<string, Hue>
+  /** How many each project has, when not all of the canvases are here. */
+  projects?: Listing['projects']
 }
 
 /** Every canvas is in one group: under its first tag, when it has several. The groups with the most canvases first; the ones with no name last. */
@@ -28,12 +32,10 @@ export function groupsOf(canvases: readonly Canvas[], by: By, given: Given): Gro
   if (by === 'when') {
     const names = given.clock ? AGES : AGES_AGO
     return names
-      .map((name, age) => ({
-        key: `when ${age}`,
-        name,
-        hue: 'none' as const,
-        canvases: canvases.filter((c) => ageOf(given.clock, c.updatedAt, given.now) === age),
-      }))
+      .map((name, age) => {
+        const mine = canvases.filter((c) => ageOf(given.clock, c.updatedAt, given.now) === age)
+        return { key: `when ${age}`, name, hue: 'none' as const, canvases: mine, count: mine.length }
+      })
       .filter((group) => group.canvases.length)
   }
   const nameOf = (c: Canvas): string => (by === 'project' ? c.project : c.tags[0]) ?? ''
@@ -44,14 +46,16 @@ export function groupsOf(canvases: readonly Canvas[], by: By, given: Given): Gro
     if (group) group.push(c)
     else all.set(name, [c])
   }
+  const counts = new Map(by === 'project' ? given.projects?.map((p) => [p.name, p.canvases]) : [])
   return [...all]
     .map(([name, mine]) => ({
       key: `${by} ${name}`,
       name: name || (by === 'project' ? NO_PROJECT : NO_TAG),
       hue: (by === 'project' && given.hues.get(name)) || ('none' as const),
       canvases: mine,
+      count: Math.max(mine.length, counts.get(name) ?? 0),
     }))
-    .sort((a, b) => Number(a.key === `${by} `) - Number(b.key === `${by} `) || b.canvases.length - a.canvases.length)
+    .sort((a, b) => Number(a.key === `${by} `) - Number(b.key === `${by} `) || b.count - a.count)
 }
 
 /** The tags, the ones on the most canvases first. */

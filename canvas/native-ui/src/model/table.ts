@@ -100,6 +100,8 @@ interface Place {
 interface Way {
   places: readonly Place[]
   heads: readonly { group: Group; x: number; y: number }[]
+  /** Under the piles that begin a line of their own: nothing beside them says what they are. */
+  older: readonly { key: string; x: number; y: number }[]
   w: number
   h: number
 }
@@ -127,6 +129,7 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
   const bottoms = Array.from({ length: columns }, () => 0)
   const places: Place[] = []
   const heads: { group: Group; x: number; y: number }[] = []
+  const older: { key: string; x: number; y: number }[] = []
   let right = 0
   for (const { group, whole } of groups) {
     const column = bottoms.indexOf(Math.min(...bottoms))
@@ -150,14 +153,16 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
         x = 0
         y += TALL + ROW
       }
-      for (let n = 0; n < 3 && i + n < canvases.length; n++)
-        places.push({ canvas: canvases[i + n], scale: 0, x: left + x, y: y + n * SMALL_STEP })
+      const n = Math.min(3, canvases.length - i)
+      for (let one = 0; one < n; one++)
+        places.push({ canvas: canvases[i + one], scale: 0, x: left + x, y: y + one * SMALL_STEP })
+      if (!x) older.push({ key: `${group.key} ${i}`, x: left, y: y + (n - 1) * SMALL_STEP + SMALL })
       right = Math.max(right, left + x + SMALL_WIDTH)
     }
     bottoms[column] = y + TALL + ROW + 60
     if (bottoms[column] - COLUMN > most) return null
   }
-  return { places, heads, w: right, h: Math.max(...bottoms) - COLUMN }
+  return { places, heads, older, w: right, h: Math.max(...bottoms) - COLUMN }
 }
 
 /** The way that shows all of it as large as can be in a window of `box`, in dp. */
@@ -250,13 +255,22 @@ export function tableOf(plan: Plan | null, given: TableGiven): Table {
     x,
     y,
     text: group.name,
-    detail: String(group.canvases.length),
+    detail: String(group.count),
     hue: group.hue,
+  }))
+  const older = plan.older.map(({ key, x, y }) => ({
+    id: `older ${key}`,
+    x,
+    y,
+    text: 'older',
+    role: 'small' as const,
+    place: 'below' as const,
+    minZoom: 0.2,
   }))
   const w = Math.max(plan.w, LEAST_WIDTH)
   return {
     boards,
-    labels: [...heads, ...names].slice(0, MOST_LABELS),
+    labels: [...heads, ...older, ...names].slice(0, MOST_LABELS),
     places,
     whole: { x: (plan.w - w) / 2, y: 0, w, h: plan.h },
   }

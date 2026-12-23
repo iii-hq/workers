@@ -23,9 +23,9 @@ import { copy, open, type Spot, seen, share } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
-import { firstLook } from './model/look'
+import { firstLook, inView, mapCovers, type Region } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
-import { answer, useNotebook } from './pen'
+import { answer, type Unfinished, useNotebook } from './pen'
 import { atHome, keepAtHome, readHome, toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
@@ -36,6 +36,9 @@ export type Desk = ReturnType<typeof useDesk>
 /** A note about a whole screen has its pin at the screen's top end. */
 const CORNER = { x: 0.92, y: 0.04 }
 const WRITING = 'writing'
+/** Pins that are all told at once, and the most a surface takes with those and the one being written. */
+const MANY = 100
+const MOST_PINS = 390
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
 const STEP = 1_100
 const WATCH = 14_000
@@ -45,14 +48,16 @@ export function useDesk(id: string, params: JsonObject) {
   readHome()
   const [selected, select] = createSignal<string | null>(null)
   const [aiming, aim] = createSignal(false)
-  const { writing, setWriting, words, setWords, busy, drafts, cancel, ...book } = useNotebook(id, drawing, reload)
+  const { writing, words, setWords, busy, drafts, cancel, aside, putAside, ...book } = useNotebook(id, drawing, reload)
   const [past, setPast] = createSignal<number | null>(null)
   const [held, hold] = createSignal(false)
   const [view, setView] = createSignal<CanvasView | null>(null, { equals: false })
-  const [region, setRegion] = createSignal<{ w: number; h: number; zoom: number }>({ w: 0, h: 0, zoom: 1 })
+  const [region, setRegion] = createSignal<Region>({ x: 0, y: 0, w: 0, h: 0, zoom: 1 })
   const [playing, setPlaying] = createSignal<string | null>(null)
   const [at, setAt] = createSignal(0)
   const [text, setText] = createSignal('')
+  /** The person is typing the words to find. */
+  const [looking, setLooking] = createSignal(false)
   /** A round's news put aside here, before the worker says so too. */
   const [seenHere, setSeenHere] = createSignal(0)
   const finding = useFind(text, id)
@@ -165,10 +170,17 @@ export function useDesk(id: string, params: JsonObject) {
       })) ?? [],
   )
   const current = (): Note | undefined => (stage() === 'done' ? notes()[at()] : undefined)
+  /** With a few notes all of them are pins; with many, the ones on the screens in view. */
+  const near = createMemo((): ReadonlySet<string> | null => {
+    if (notes().length + drafts().length + aside().length <= MANY || !region().w) return null
+    return new Set(inView(boards(), region()).map((b) => b.id))
+  })
   const pins = createMemo((): CanvasPin[] => {
     if (stage() === 'past' || held() || lit() || turn() !== null) return []
     const now = writing()
-    const all = stage() === 'draft' ? drafts() : [...notes(), ...drafts()]
+    const seen = near()
+    const every = stage() === 'draft' ? drafts() : [...notes(), ...drafts()]
+    const all = seen ? every.filter((note) => note.board !== null && seen.has(note.board)).slice(0, MOST_PINS) : every
     const on = all.flatMap((note): CanvasPin[] =>
       note.board === null || (now && now.note === note.id)
         ? []
@@ -186,6 +198,12 @@ export function useDesk(id: string, params: JsonObject) {
             },
           ],
     )
+    for (const { key, writing, words } of aside().slice(-MANY)) {
+      const { board, x, y } = writing.spot
+      // The note it changes has a pin already.
+      if (board === null || writing.note || (seen && !seen.has(board))) continue
+      on.push({ id: key, board, x: x ?? CORNER.x, y: y ?? CORNER.y, a11y: `Not finished: ${words.slice(0, 200)}` })
+    }
     if (now && now.spot.board !== null) {
       const mine = drafts().find((note) => note.id === now.note)
       on.push({
@@ -210,6 +228,15 @@ export function useDesk(id: string, params: JsonObject) {
   const live = createMemo((): CanvasPlaying | null => {
     const page = board(playing())?.page
     return page && past() === null ? { board: playing() as string, src: page } : null
+  })
+
+  /** The small map, unless it would lie on the screen that is picked, or on the only one in view. */
+  const map = createMemo(() => {
+    const wide = iii.env.windowClass === 'wide'
+    const mine = board(writing()?.spot.board ?? selected() ?? current()?.board ?? null)
+    const on = inView(boards(), region())
+    const kept = mine ? [mine] : on.length === 1 ? on : []
+    return !kept.some((b) => mapCovers(boards(), region(), b, wide))
   })
 
   // ── Where it goes ─────────────────────────────────────────────────────────
@@ -303,8 +330,7 @@ export function useDesk(id: string, params: JsonObject) {
     write({ board: on.id, x: null, y: null })
   }
   const write = (spot: Spot) => {
-    const now = writing()
-    setWriting(now ? { ...now, spot } : { spot, note: null, replyTo: null, asked: null })
+    book.write(spot)
     if (spot.board) select(spot.board)
     const on = board(spot.board)
     if (on && iii.env.windowClass !== 'wide') closeTo(on, spot.y ?? 0.5)
@@ -319,15 +345,28 @@ export function useDesk(id: string, params: JsonObject) {
     answer(id, note)
     if (note.board) select(note.board)
   }
+  /** Goes on with words that wait. */
+  const goOn = (one: Unfinished) => {
+    book.goOn(one)
+    const { board: on, y } = one.writing.spot
+    if (!on || !board(on)) return
+    select(on)
+    if (iii.env.windowClass !== 'wide') closeTo(board(on) as BoardView, y ?? 0.5)
+  }
+  /** For something else to be looked at: what is said in the field waits at its place. */
   const stopNoting = () => {
     aim(false)
-    cancel()
+    putAside()
   }
-  /** Escape: the page that plays, else the pointing. Words that are written stay. */
+  /** The note key and Escape: no more pointing. A field with words in it stays open. */
+  const stopPointing = () => {
+    if (words().trim()) aim(false)
+    else stopNoting()
+  }
+  /** Escape: the page that plays, else the pointing. */
   const onEscape = () => {
     if (playing()) setPlaying(null)
-    else if (words().trim()) aim(false)
-    else stopNoting()
+    else stopPointing()
   }
   const sendAll = async () => {
     if (!(await book.sendAll())) return
@@ -386,7 +425,9 @@ export function useDesk(id: string, params: JsonObject) {
     const i = notes().findIndex((n) => n.id === pin)
     if (stage() === 'done' && i >= 0) return void setAt(i)
     const draft = drafts().find((n) => n.id === pin)
-    if (draft) change(draft)
+    if (draft) return change(draft)
+    const waits = aside().find((one) => one.key === pin)
+    if (waits) goOn(waits)
   }
   const [copying, setCopying] = createSignal<'png' | 'html' | null>(null)
   const copyAs = async (as: 'png' | 'html', of = picked()) => {
@@ -481,6 +522,7 @@ export function useDesk(id: string, params: JsonObject) {
     surface,
     labels,
     pins,
+    map,
     cursor,
     live,
     view,
@@ -493,7 +535,10 @@ export function useDesk(id: string, params: JsonObject) {
     aim,
     startNote,
     stopNoting,
+    stopPointing,
     onEscape,
+    aside,
+    goOn,
     writing,
     write,
     words,
@@ -523,6 +568,8 @@ export function useDesk(id: string, params: JsonObject) {
     menu,
     text,
     setText,
+    looking,
+    setLooking,
     finding,
     findNext,
     openRound,

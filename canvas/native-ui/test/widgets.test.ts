@@ -57,7 +57,7 @@ describe('every widget', () => {
     it(`${id} says why when the worker doesn’t answer, and recovers`, async () => {
       const w = world({ broken: { 'canvas::list': NEVER, 'canvas::get': NEVER } })
       await home(id, sizes[0], w, {}, storage)
-      expect(text('widget-error')).toBe('No answer came in time')
+      expect(text('widget-error')).toBe('No answer came in time. Try again')
       w.broken = {}
       await changed(host, 'checkout')
       expect(has('widget-error')).toBe(false)
@@ -131,7 +131,7 @@ describe('what is going on', () => {
     await home('current', 'M', only(checkout('draft'), { broken: { 'canvas::notes::send': NEVER } }), { show: 'notes' })
     await host.press('current-send')
     expect(text('current-title')).toBe('2 notes, not sent')
-    expect(host.toasts[0]?.text).toMatch(/^Couldn’t send the notes: /)
+    expect(host.toasts[0]?.text).toMatch(/^Couldn’t send the notes. No answer/)
   })
   it('has nobody to send them to: then somebody is chosen first', async () => {
     const w = only({ ...checkout('draft'), agent: undefined })

@@ -6,11 +6,13 @@ import {
   Button,
   Chip,
   Column,
+  createSignal,
   Divider,
   For,
   IconButton,
   iii,
   type JSX,
+  ListRow,
   Pin,
   Row,
   Scroll,
@@ -19,9 +21,9 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { removeNote, tellAgain } from './actions'
+import { openChat, removeNote, tellAgain } from './actions'
 import type { Desk } from './desk'
-import type { Note, OpenRound } from './model/api'
+import type { BoardView, Note, OpenRound } from './model/api'
 import {
   agentName,
   beginnings,
@@ -34,6 +36,8 @@ import {
   openLine,
   pinState,
 } from './model/words'
+import type { Notebook, Unfinished } from './pen'
+import { Each } from './ui'
 
 /** What the agent asks back about a note and, while nobody answered, the way to answer. */
 export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => void }) => (
@@ -112,38 +116,87 @@ export function NoteLine(props: {
   )
 }
 
+/** Notes drawn before one asks for more of them, and in one turn of the script. */
+const SHOWN = 60
+const AT_ONCE = 15
+
 /** Notes one under the other, with a line between two. */
-export const NoteLines = (props: {
-  notes: readonly Note[]
-  children: (note: Note, i: Accessor<number>) => JSX.Element
-}) => (
-  <Column>
-    <For each={props.notes}>
-      {(note, i) => (
-        <>
-          <Show when={i()}>
-            <Divider />
-          </Show>
-          {props.children(note, i)}
-        </>
-      )}
-    </For>
-  </Column>
-)
+export function NoteLines(props: { notes: readonly Note[]; children: (note: Accessor<Note>) => JSX.Element }) {
+  const [most, setMost] = createSignal(SHOWN)
+  const more = () => props.notes.length - most()
+  return (
+    <Column>
+      <Each each={props.notes.slice(0, most())} key={(note) => note.id} atOnce={AT_ONCE}>
+        {(note) => (
+          <>
+            <Show when={note().id !== props.notes[0]?.id}>
+              <Divider />
+            </Show>
+            {props.children(note)}
+          </>
+        )}
+      </Each>
+      <Show when={more() > 0}>
+        <Divider />
+        <ListRow
+          testTag="more-notes"
+          icon="chevron-down"
+          title={`${count(more(), 'more note')}`}
+          onPress={() => setMost((n) => n + SHOWN)}
+        />
+      </Show>
+    </Column>
+  )
+}
 
 /** The notes not sent yet: a tap changes one, the cross takes it off. */
-export const Drafts = (props: { of: { id: string; drafts: () => readonly Note[]; change: (note: Note) => void } }) => (
+export const Drafts = (props: { of: Pick<Notebook, 'id' | 'drafts' | 'change'> }) => (
   <NoteLines notes={props.of.drafts()}>
     {(note) => (
       <NoteLine
-        note={note}
+        note={note()}
         under="where"
-        onPress={() => props.of.change(note)}
-        onRemove={() => void removeNote(props.of.id, note)}
+        onPress={() => props.of.change(note())}
+        onRemove={() => void removeNote(props.of.id, note())}
       />
     )}
   </NoteLines>
 )
+
+/** Words begun and not added: each waits at its place, and a tap goes on with it. */
+export function Waits(props: {
+  of: Pick<Notebook, 'aside' | 'goOn'>
+  boards: readonly BoardView[]
+  /** Only the last one, with how many there are. */
+  brief?: boolean
+}) {
+  const all = () => [...props.of.aside()].reverse()
+  const where = ({ writing: { spot } }: Unfinished) =>
+    spot.board === null ? 'The whole canvas' : (props.boards.find((b) => b.id === spot.board)?.title ?? 'A screen')
+  const others = () => (props.brief ? all().length - 1 : 0)
+  return (
+    <Each each={props.brief ? all().slice(0, 1) : all()} key={(one) => one.key} atOnce={AT_ONCE}>
+      {(one) => (
+        <Row gap={12} padding={[8, 0]} testTag="waits">
+          <Pin state="draft" a11yLabel="Not finished" />
+          <Column weight={1} gap={2}>
+            <Text maxLines={props.brief ? 1 : 3} onPress={() => props.of.goOn(one())}>
+              {one().words}
+            </Text>
+            <Text testTag="waits-where" role="small" tone="muted" maxLines={2}>
+              {[`Not finished, ${where(one())}`, others() > 0 ? count(others(), 'other') : '']
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          </Column>
+          <Button testTag="go-on" small onPress={() => props.of.goOn(one())}>
+            Go on
+          </Button>
+        </Row>
+      )}
+    </Each>
+  )
+}
 
 /** What should change here, in the person's words; a few beginnings for who would rather tap. */
 export function WriteNote(props: { desk: Desk; compact?: boolean }) {
@@ -234,7 +287,7 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
                   void (agent()
                     ? round().status === 'sent'
                       ? tellAgain(desk.id, round().round, agentName(agent()))
-                      : iii.chat.open(agent()?.session as string)
+                      : openChat(agent()?.session as string)
                     : iii.nav.push('agent', { id: desk.id }))
                 }
               >
@@ -246,7 +299,7 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
                 visible={!!agent()}
                 onPress={() => void iii.nav.push('agent', { id: desk.id })}
               >
-                Give it to another
+                Hand it to another chat
               </Button>
             </Row>
           }
@@ -255,10 +308,10 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
       <NoteLines notes={props.open.notes}>
         {(note) => (
           <NoteLine
-            note={note}
+            note={note()}
             under="state"
-            onPress={() => note.board && desk.goTo([note.board], 40)}
-            onReply={() => desk.reply(note)}
+            onPress={() => desk.goTo([note().board ?? []].flat(), 40)}
+            onReply={() => desk.reply(note())}
           />
         )}
       </NoteLines>

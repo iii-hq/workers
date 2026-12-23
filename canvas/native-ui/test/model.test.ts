@@ -81,6 +81,17 @@ describe('the table', () => {
     expect(ids[1]).toEqual(ids[0])
     expect(ids[2]).toEqual(ids[0])
   })
+  it('says older under a line of older ones, and nowhere else', () => {
+    const { labels, places } = tableOf(groups('project'), box, given)
+    const older = labels.filter((l) => l.id.startsWith('older '))
+    expect(older.map((l) => l.text)).toEqual(older.map(() => 'older'))
+    expect(older.length).toBeGreaterThan(0)
+    for (const { x, y } of older) {
+      const beside = [...places.values()].filter((p) => p.y < y && p.y + p.h > y - 400 && p.x < x)
+      const line = beside.filter((p) => x - (p.x + p.w) < 130 && p.y + p.h > y - 103 && p.y < y)
+      expect(line).toEqual([])
+    }
+  })
   it('puts no canvas over another', () => {
     const { places } = tableOf(groups('project'), box, given)
     const all = [...places]
@@ -92,7 +103,7 @@ describe('the table', () => {
   })
   it('names the ones of the last month, and only counts the others', () => {
     const { labels, boards } = tableOf(groups('project'), box, given)
-    const named = labels.filter((l) => !l.id.startsWith('head '))
+    const named = labels.filter((l) => !/^(head|older) /.test(l.id))
     // The twelve of the month, and the first of a project that has only older ones.
     expect(named).toHaveLength(13)
     expect(boards.find((b) => b.id.startsWith('wish-list/'))).not.toHaveProperty('files')
@@ -129,7 +140,7 @@ describe('the table', () => {
       ]) {
         const { whole, labels } = tableOf(groups(by), size, given)
         const zoom = Math.min(size.w / whole.w, size.h / whole.h)
-        for (const { id, x, text } of labels.filter((l) => !l.id.startsWith('head ')))
+        for (const { id, x, text } of labels.filter((l) => !/^(head|older) /.test(l.id)))
           expect((whole.x + whole.w - x) * zoom, `${id}, by ${by}`).toBeGreaterThan(text.length * 7)
       }
   })

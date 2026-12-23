@@ -37,9 +37,9 @@ import { type BoardView, type Canvas, type Listing, type News, readDrawing } fro
 import { BYS, type By, fileFor, groupsOf } from '../model/library'
 import { boardId, canvasOf, planOf, tableOf } from '../model/table'
 import { blocksLabel, canvasLine, newsTitle, openBlocks, openLine, screens } from '../model/words'
-import { canvas, clock, FN, hues, keep, kept, now, read } from '../store'
-import { NoPicturesNotice } from '../ui'
-import { Away, libraryLine, Unreadable } from './library'
+import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read } from '../store'
+import { NoPicturesNotice, Notices } from '../ui'
+import { Away, libraryLine, NotAll, Unreadable } from './library'
 
 const LAID = 'laid'
 
@@ -67,7 +67,14 @@ export function TablePage(props: { listing: Listing }) {
     }),
   )
 
-  const groups = createMemo(() => groupsOf(props.listing.canvases, by(), { clock: clock(), now: now(), hues: hues() }))
+  const groups = createMemo(() =>
+    groupsOf(props.listing.canvases, by(), {
+      clock: clock(),
+      now: now(),
+      hues: hues(),
+      projects: props.listing.projects,
+    }),
+  )
   const lit = createMemo(() => {
     const found = finding.found()
     if (!found) return null
@@ -117,7 +124,7 @@ export function TablePage(props: { listing: Listing }) {
   const change = (to: By) => {
     setPicked(null)
     setBy(to)
-    keep(LAID, to)
+    void keep(LAID, to)
   }
   const said = () => {
     const found = finding.found()
@@ -158,12 +165,13 @@ export function TablePage(props: { listing: Listing }) {
               if (first) goTo(first.id)
             }}
           />
-          <Button testTag="new" kind="primary" icon="plus" onPress={() => void ask()}>
-            New
+          <Button testTag="new" kind="primary" icon="message-circle" onPress={() => void ask()}>
+            Ask an agent
           </Button>
         </Row>
       }
     >
+      <Notices stale={loadError()} retry={() => void load()} />
       <NoPicturesNotice why={props.listing.noPictures} />
       <Box weight={1} contentAlign="bottomEnd">
         <Surface
@@ -182,9 +190,9 @@ export function TablePage(props: { listing: Listing }) {
             else goTo(canvasOf(board))
           }}
           onSelect={(id) => {
-            const of = id.startsWith('head ') ? null : id.includes('/') ? canvasOf(id) : id
+            const of = /^(head|older) /.test(id) ? null : id.includes('/') ? canvasOf(id) : id
             if (of) goTo(of)
-            else goToGroup(id.slice(5))
+            else if (id.startsWith('head ')) goToGroup(id.slice(5))
           }}
           onLongPress={(board) => {
             const c = board && canvas(canvasOf(board))
@@ -268,10 +276,11 @@ function WhatIsNew(props: { listing: Listing }) {
     return [...canvases.filter((c) => c.news), ...canvases.filter((c) => c.open && !c.news)].slice(0, 3)
   })
   return (
-    <Show when={some().length || props.listing.archived || props.listing.unreadable.length}>
+    <Show when={some().length || props.listing.archived || props.listing.unreadable.length || props.listing.cursor}>
       <Column testTag="what-is-new">
         <Divider />
         <Unreadable listing={props.listing} />
+        <NotAll listing={props.listing} />
         <Row gap={4} padding={[6, 8]} align="center">
           <For each={some()}>
             {(c) => (

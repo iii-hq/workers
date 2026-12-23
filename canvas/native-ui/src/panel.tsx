@@ -22,7 +22,7 @@ import type { Desk } from './desk'
 import type { Note, OpenRound, Round } from './model/api'
 import { momentText } from './model/time'
 import { aboutOf, count, roundTitle, roundWithTitle } from './model/words'
-import { Drafts, NoteLine, NoteLines, UnderWay, WriteNote } from './notes'
+import { Drafts, NoteLine, NoteLines, UnderWay, Waits, WriteNote } from './notes'
 import { clock, now, toast } from './store'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
@@ -66,7 +66,6 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
           testTag="watch-here"
           icon="rotate-ccw"
           a11yLabel="Watch it again"
-          weight={props.beside ? 1 : 0}
           alignSelf={side()}
           enabled={!desk.watching()}
           onPress={desk.watch}
@@ -77,7 +76,6 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
     >
       <Button
         testTag="hold"
-        weight={props.beside ? 1 : 0}
         alignSelf={side()}
         a11yLabel={props.beside ? HOLD : undefined}
         enabled={desk.round.value() !== null}
@@ -158,6 +156,9 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
               <AddNote desk={desk} />
             </Match>
           </Choose>
+          <Show when={desk.stage() !== 'past'}>
+            <Waits of={desk} boards={desk.boards()} />
+          </Show>
         </Column>
       </Scroll>
       <Divider />
@@ -273,8 +274,13 @@ function DonePanel(props: { desk: Desk }) {
             <Text tone="danger">{desk.round.error()}</Text>
           </Show>
           <NoteLines notes={desk.notes()}>
-            {(note, i) => (
-              <NoteLine note={note} under="none" onPress={() => desk.showNote(i())} onReply={() => desk.reply(note)} />
+            {(note) => (
+              <NoteLine
+                note={note()}
+                under="none"
+                onPress={() => desk.showNote(desk.notes().findIndex((n) => n.id === note().id))}
+                onReply={() => desk.reply(note())}
+              />
             )}
           </NoteLines>
           <Column gap={8} padding={[8, 0, 0, 0]}>
@@ -423,6 +429,9 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
             <PhoneLook desk={desk} onCopy={props.onCopy} />
           </Match>
         </Choose>
+        <Show when={!desk.playing() && desk.stage() !== 'past'}>
+          <Waits of={desk} boards={desk.boards()} brief />
+        </Show>
       </Column>
     </Column>
   )
@@ -445,7 +454,11 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
           {picked()?.title ?? 'All screens'}
         </Text>
         <Text role="small" tone={picked()?.trouble ? 'danger' : 'muted'} maxLines={2}>
-          {picked()?.trouble ?? (picked() ? `${picked()?.w} × ${picked()?.h}` : '')}
+          {picked()?.trouble
+            ? 'It can’t be shown. Write a note on it, and the agent sees to it'
+            : picked()
+              ? `${picked()?.w} × ${picked()?.h}`
+              : ''}
         </Text>
       </Row>
       <Row justify="spaceBetween" padding={[2, 8]}>

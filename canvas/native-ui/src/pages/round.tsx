@@ -32,7 +32,7 @@ import { fileFor, thumb } from '../model/library'
 import { count, pinState, roundTitle } from '../model/words'
 import { Asks, NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
-import { isRoomy, isWide, Shot, Waiting } from '../ui'
+import { isRoomy, isWide, Notices, Shot, Waiting } from '../ui'
 import { notesOf, replyOn, told } from './rounds'
 
 /** The screens it changed, beside the comparison. */
@@ -74,7 +74,7 @@ export function RoundPage(props: { params: JsonObject }) {
     if (busy()) return
     const back = !undone().has(b.board)
     setBusy(true)
-    const made = await bringBack(id, back ? n - 1 : n, [b.board])
+    const made = await bringBack(id, back ? n - 1 : n, drawing()?.rounds[0]?.round ?? n, [b.board])
     setBusy(false)
     if (!made) return
     setUndone((all) => {
@@ -147,6 +147,7 @@ export function RoundPage(props: { params: JsonObject }) {
             />
           }
         >
+          <Notices stale={view.value() ? view.error() : ''} retry={view.retry} />
           <Show when={view.value()} fallback={waiting()}>
             <Show when={view.value()?.dropped}>
               <StatusPanel
@@ -346,9 +347,9 @@ const Said = (props: { notes: readonly Note[]; numbered?: boolean; onReply: (not
   <NoteLines notes={props.notes}>
     {(note) => (
       <NoteLine
-        note={props.numbered ? { ...note, state: pinState(note) === 'done' ? 'draft' : note.state } : note}
+        note={props.numbered && pinState(note()) === 'done' ? { ...note(), state: 'draft' } : note()}
         under="none"
-        onReply={() => props.onReply(note)}
+        onReply={() => props.onReply(note())}
       />
     )}
   </NoteLines>

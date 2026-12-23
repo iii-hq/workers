@@ -28,7 +28,7 @@ import { aboutOf, roundLine, why } from '../model/words'
 import { Asks } from '../notes'
 import { answer } from '../pen'
 import { clock, FN, now, read } from '../store'
-import { isWide, Shot, Waiting } from '../ui'
+import { isWide, Notices, Shot, Waiting } from '../ui'
 
 /** Earlier rounds read at a time: each brings its pictures. */
 const PAGE = 6
@@ -71,6 +71,7 @@ export function RoundsPage(props: { params: JsonObject }) {
   }
   return (
     <Page title="Rounds" subtitle={under()}>
+      <Notices stale={drawing() ? error() : ''} retry={() => void reload()} />
       <Show when={drawing()} fallback={<Waiting what="the rounds" error={error()} retry={() => void reload()} />}>
         <Show
           when={last()}

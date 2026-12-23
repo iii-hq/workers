@@ -1,4 +1,4 @@
-/** Where an open canvas is looked at first: all of it when it can be read from there, else its beginning, or what something is said about. */
+/** What of an open canvas is looked at: all of it at first when it can be read from there, else its beginning, or what something is said about. */
 
 import type { CanvasView } from '@iii-dev/native-ui'
 import type { Rect } from './api'
@@ -40,4 +40,29 @@ export function firstLook(
     h,
     pad: 0,
   }
+}
+
+/** The part of the world in view, in units, and how many dp one takes. */
+export interface Region extends Rect {
+  zoom: number
+}
+
+const meet = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+export const inView = <T extends Rect>(boards: readonly T[], region: Region): T[] =>
+  boards.filter((b) => meet(b, region))
+
+/** The small map of a surface, as the host draws it: its longer side, the plate around it, and its distance to the edges. */
+const MAP = { side: 132, small: 96, room: 600, plate: 8, edge: 12 }
+
+/** Whether the map lies on `board`. */
+export function mapCovers(boards: readonly Rect[], region: Region, board: Rect, wide: boolean): boolean {
+  if (!region.w || !boards.length) return false
+  const box = { w: region.w * region.zoom, h: region.h * region.zoom }
+  const all = around(boards)
+  const scale = (box.w < MAP.room ? MAP.small : MAP.side) / Math.max(all.w, all.h)
+  const [w, h] = [all.w * scale + MAP.plate * 2, all.h * scale + MAP.plate * 2]
+  const map = { x: wide ? MAP.edge : box.w - MAP.edge - w, y: box.h - MAP.edge - h, w, h }
+  const { x, y, zoom } = region
+  return meet(map, { x: (board.x - x) * zoom, y: (board.y - y) * zoom, w: board.w * zoom, h: board.h * zoom })
 }

@@ -723,7 +723,12 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
   }
   const functions: Record<string, () => unknown> = {
     'canvas::list': () => {
-      const all = w.canvases.filter((c) => !!c.archived === (payload.archived === true))
+      const all = w.canvases.filter(
+        (c) =>
+          !!c.archived === (payload.archived === true) &&
+          (!payload.project || c.project === payload.project) &&
+          (!payload.tag || c.tags.includes(String(payload.tag))),
+      )
       const from = Number(payload.cursor ?? 0)
       const until = from + Number(payload.limit ?? 50)
       return {

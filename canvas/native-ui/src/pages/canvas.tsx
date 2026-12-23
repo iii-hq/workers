@@ -8,6 +8,7 @@ import {
   type Accessor,
   Box,
   Button,
+  Card,
   Column,
   createSignal,
   Divider,
@@ -18,19 +19,22 @@ import {
   ListRow,
   Page,
   Row,
+  Scroll,
   Sheet,
   Show,
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { canvasMenu, share } from '../actions'
+import { canvasMenu, openChat, share } from '../actions'
 import { type Desk, useDesk } from '../desk'
 import type { Drawing } from '../model/api'
 import { agentLine, agentName, bornLine, screens } from '../model/words'
 import { PhonePanel, SidePanel } from '../panel'
+import { unsaid } from '../pen'
+import { toast } from '../store'
 import { RoundStrip } from '../strip'
 import { DeskSurface } from '../surface'
-import { isRoomy, isWide, NoPicturesNotice, Waiting } from '../ui'
+import { Each, isRoomy, isWide, NoPicturesNotice, Notices, Waiting } from '../ui'
 import { AgentRow } from './library'
 import { ZoomControl } from './table'
 
@@ -38,7 +42,7 @@ export function CanvasPage(props: { params: JsonObject }) {
   const id = typeof props.params.id === 'string' ? props.params.id : ''
   const desk = useDesk(id, props.params)
   return (
-    <Show when={!desk.gone()} fallback={<Gone />}>
+    <Show when={!desk.gone()} fallback={<Gone desk={desk} />}>
       <Show
         when={desk.drawing()}
         fallback={
@@ -53,17 +57,48 @@ export function CanvasPage(props: { params: JsonObject }) {
   )
 }
 
-const Gone = () => (
-  <Page title="Canvas">
-    <EmptyState
-      testTag="gone"
-      icon="layout-dashboard"
-      title="This canvas is gone"
-      description="Somebody deleted it."
-      actions={<Button onPress={() => iii.nav.popToRoot()}>All canvases</Button>}
-    />
-  </Page>
-)
+/** Deleted by somebody: what the person wrote for it and never sent is still theirs. */
+function Gone(props: { desk: Desk }) {
+  const { desk } = props
+  const lines = (): readonly string[] => [
+    ...desk.drafts().map((note) => note.words),
+    ...unsaid(desk.id).map((one) => one.words.trim()),
+  ]
+  const copy = () =>
+    iii.clipboard.writeText(lines().join('\n\n')).then(
+      () => toast('Copied your words'),
+      () => toast('Couldn’t copy them. Hold the words to choose and copy them', 'error'),
+    )
+  return (
+    <Page title="Canvas">
+      <Scroll weight={1}>
+        <EmptyState
+          testTag="gone"
+          icon="layout-dashboard"
+          title="This canvas is gone"
+          description={
+            lines().length ? 'Somebody deleted it. What you wrote and didn’t send is below.' : 'Somebody deleted it.'
+          }
+          actions={<Button onPress={() => iii.nav.popToRoot()}>All canvases</Button>}
+        />
+        <Show when={lines().length}>
+          <Column gap={12} padding={[8, 16, 24, 16]} testTag="unsaid">
+            <Each each={lines().map((words, i) => ({ words, i }))} key={(line) => `${line.i}`} atOnce={20}>
+              {(line) => (
+                <Card padding={14}>
+                  <Text selectable>{line().words}</Text>
+                </Card>
+              )}
+            </Each>
+            <Button testTag="copy-words" kind="primary" icon="copy" alignSelf="stretch" onPress={() => void copy()}>
+              {lines().length === 1 ? 'Copy it' : 'Copy them'}
+            </Button>
+          </Column>
+        </Show>
+      </Scroll>
+    </Page>
+  )
+}
 
 const SHORTCUTS = [
   { id: 'note', keys: 'n', label: 'Write notes, or stop' },
@@ -91,12 +126,13 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
       gone: () => iii.nav.popToRoot(),
     })
   const act = (what: string) => {
-    if (what === 'note') void (desk.aiming() ? desk.stopNoting() : desk.startNote())
+    if (what === 'note') void (desk.aiming() ? desk.stopPointing() : desk.startNote())
     else if (what === 'play' && desk.selected()) desk.play(desk.selected() as string)
     else if (what === 'png') void desk.copyAs('png')
     else if (what === 'html') void desk.copyAs('html')
     else if (what === 'all') desk.all()
-    else if (what === 'save') void (desk.writing() ? desk.save() : desk.sendAll())
+    // The key works in every field: the one of the words to find has nothing to send.
+    else if (what === 'save' && !desk.looking()) void (desk.writing() ? desk.save() : desk.sendAll())
   }
   const firstLive = () =>
     desk.picked()?.page ? desk.picked() : desk.boards().find((b) => b.page && b.state === 'ready')
@@ -137,6 +173,7 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
               imeAction="search"
               clearable
               onChange={desk.setText}
+              onFocus={desk.setLooking}
               onSubmit={desk.findNext}
             />
             <Button
@@ -169,11 +206,7 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
       }
     >
       <NoPicturesNotice why={props.drawing.noPictures} />
-      <Show when={desk.error()}>
-        <Text testTag="stale" role="small" tone="warning" padding={[8, 16]}>
-          {`This may be out of date: ${desk.error()}`}
-        </Text>
-      </Show>
+      <Notices stale={desk.error()} retry={() => void desk.reload()} />
       <Show when={isWide()} fallback={<OnPhone desk={desk} />}>
         <Wide desk={desk} drawing={props.drawing} />
       </Show>
@@ -195,7 +228,7 @@ const NoScreens = (props: { desk: Desk }) => (
     actions={
       <Button
         visible={!!props.desk.drawing()?.head.agent}
-        onPress={() => void iii.chat.open(props.desk.drawing()?.head.agent?.session as string)}
+        onPress={() => void openChat(props.desk.drawing()?.head.agent?.session as string)}
       >
         Open the chat
       </Button>

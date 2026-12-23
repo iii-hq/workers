@@ -100,7 +100,8 @@ describe('the surface', () => {
     expect(text('panel-title')).toBe('Payment')
     expect(words(host)).toContain('390 × 844')
     await host.press('surface', 'cart')
-    expect(words(host)).toContain('This page took too long to draw')
+    expect(words(host)).toContain('It can’t be shown. Write a note on it, and the agent sees to it')
+    expect(words(host)).not.toContain('This page took too long to draw')
     expect(board('cart')?.files ?? []).toEqual([])
   })
   it('takes 120 screens', async () => {
@@ -206,7 +207,7 @@ describe('a screen that goes out', () => {
     await canvas(only(checkout('draft'), { broken: { 'canvas::export': { code: 'timeout', message: 'x' } } }), DESKTOP)
     await host.press('surface', 'pay')
     await host.press('bar-png')
-    expect(lastToast()).toMatch(/^Couldn’t copy Payment: /)
+    expect(lastToast()).toMatch(/^Couldn’t copy Payment. No answer/)
     expect(host.clipboardFiles).toEqual([])
   })
 })
@@ -307,12 +308,14 @@ describe('writing a note', () => {
     await host.press('add')
     expect(called(host, 'canvas::notes::add')).toEqual([{ canvas_id: 'checkout', words: 'More air everywhere' }])
   })
-  it('moves to where the person taps next, with its words', async () => {
+  it('goes to where the person taps next while nothing is said in it', async () => {
     await at('draft')
-    await write('Smaller')
+    await write('')
     await host.press('surface', 'addr', 0.1, 0.2)
+    await host.type('words', 'Smaller')
     await host.press('add')
     expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ board: 'addr', x: 0.1, y: 0.2, words: 'Smaller' })
+    expect(has('waits')).toBe(false)
   })
   it('keeps the words when they couldn’t be kept by the worker', async () => {
     const w = await at('draft')
@@ -355,7 +358,7 @@ describe('writing a note', () => {
     await write('Ha')
     await host.unmount((host.deck[host.deck.length - 1] as { inst: number } | undefined)?.inst ?? 1)
     await host.settle()
-    expect(host.storage.get('note checkout')).toMatchObject({ words: 'Ha', board: 'pay' })
+    expect(host.storage.get('note checkout')).toMatchObject({ now: { words: 'Ha', board: 'pay' } })
   })
   it('stays while the canvas changes under it', async () => {
     const w = await at('draft')
@@ -441,7 +444,7 @@ describe('sending them', () => {
     await canvas(only(checkout('draft'), { deaf: 'its conversation was deleted' }))
     await host.press('send')
     await host.settle()
-    expect(lastToast()).toBe('Sent, but nobody hears them yet: its conversation was deleted')
+    expect(lastToast()).toBe('Sent, but no chat hears them. Hand the canvas to another chat')
   })
   it('tells the agent again of a round nobody reads', async () => {
     const w = only(checkout('waiting'))
