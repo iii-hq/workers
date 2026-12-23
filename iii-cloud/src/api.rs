@@ -20,20 +20,80 @@ pub fn valid_path(path: &str) -> bool {
         && !path.contains('\\')
         && !path.split(['/', '?', '#']).any(|seg| seg == "..")
         && !path.contains(['?', '#'])
+        // An address is read without its tabs and line breaks: `.<tab>.` would be `..`.
+        && !path.contains(char::is_control)
         // Percent-encoded dots, slashes and backslashes are how `..` gets past a plain check.
         && !["%2e", "%2f", "%5c", "%00"]
             .iter()
             .any(|e| path.to_lowercase().contains(e))
 }
 
+/// The parts of the route a path reaches, however it is written: read as an address is, then without its escapes (an
+/// escape's own too), its capitals and what is empty.
+fn route(path: &str) -> Vec<String> {
+    let read = reqwest::Url::parse(&format!("https://iii.invalid{path}"));
+    let mut path = read.map_or_else(|_| path.to_string(), |url| url.path().to_string());
+    loop {
+        let plain = crate::redact::unescaped(&path);
+        if plain == path {
+            break;
+        }
+        path = plain;
+    }
+    path.to_lowercase()
+        .split('/')
+        .map(|part| {
+            part.split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        })
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// What only a person opens, and why: what a resource holds is people's data, and the link to a copy of all of it works
+/// for whoever has it. What a resource is made of (its tables and their columns, its topics and how many wait) is open.
+/// A read of the data that iii cloud adds later is closed until it is named here.
+fn persons_data(path: &str) -> Option<&'static str> {
+    let route = route(path);
+    let route: Vec<&str> = route.iter().map(String::as_str).collect();
+    (0..route.len()).find_map(|at| match route[at..] {
+        ["resources", _, "exports", _, "download", ..] => Some(
+            "A person downloads this export on the iii cloud screen: its link opens all of the data to whoever has it.",
+        ),
+        ["resources", _, "data", "session" | "tables" | "table" | "topics" | "topic"] => None,
+        ["resources", _, "data", _, ..] => Some(
+            "What a resource holds is people's data: a person opens it on the iii cloud screen. Its tables (/data/tables, /data/table) and topics (/data/topics, /data/topic) can be read without it.",
+        ),
+        _ => None,
+    })
+}
+
+/// Every text of an answer without the signature of the links in it.
+fn without_signatures(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some(hidden) = crate::redact::redact_signatures(text) {
+                *text = hidden;
+            }
+        }
+        Value::Array(all) => all.iter_mut().for_each(without_signatures),
+        Value::Object(all) => all.values_mut().for_each(without_signatures),
+        _ => {}
+    }
+}
+
 /// A write of a secret variable goes through the page, never through `api`.
 pub fn refuses_secret(method: HttpMethod, path: &str, body: Option<&Value>) -> bool {
     // A resource's temporary credential is a Postgres URL with its password
     // (cloud-v1.yaml:5809-5834): refused for every method.
-    path.trim_end_matches('/')
-        .ends_with("/temporary-credential")
+    let route = route(path);
+    let has = |part: &str| route.iter().any(|p| p == part);
+    has("temporary-credential")
         || (!matches!(method, HttpMethod::Get | HttpMethod::Delete)
-            && path.contains("/variables")
+            && has("variables")
             && body.and_then(|b| b.get("type")).and_then(Value::as_str) == Some("secret"))
 }
 
@@ -47,7 +107,7 @@ fn verb(m: HttpMethod) -> reqwest::Method {
     }
 }
 
-/// `iii-cloud::api`: reads only. A change goes through the page.
+/// `iii-cloud::api`: reads only, and never people's data. A change goes through the page, and so does that.
 pub async fn api(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
     if request.method != HttpMethod::Get {
         return Err(CloudError::new(
@@ -55,7 +115,13 @@ pub async fn api(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
             "iii-cloud::api only reads (GET). Changes to iii cloud (deploys, variables, settings) are the person's: ask them to make it on the iii cloud page.",
         ));
     }
-    write(ctx, request).await
+    if let Some(why) = persons_data(&request.path) {
+        return Err(CloudError::new("PERSONS_DATA", why));
+    }
+    let mut answer = write(ctx, request).await?;
+    // Whatever route it came from: a signed link is enough by itself.
+    without_signatures(&mut answer.body);
+    Ok(answer)
 }
 
 /// `iii-cloud::api::write`: the page's call, any method. Denied to agents.
