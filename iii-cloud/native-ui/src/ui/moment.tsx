@@ -686,7 +686,7 @@ export function getsOf(p: Place): string[] {
 export function Steps(props: { place: Place; small?: boolean }) {
   const p = () => props.place
   const env = () => p().env()
-  const canStart = () => env().status === 'stopped' && !env().ownerOnly
+  const canStart = () => p().world.can(FN.write) && env().status === 'stopped' && !env().ownerOnly
   const line = () =>
     wayBack(p().deployments().value ?? []) && env().status === 'active'
       ? backLine(p().deployments().value)
