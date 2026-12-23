@@ -23,7 +23,7 @@
     "cases.json": "sha256:ad03d9fe764a88175b182f15d19dbe27987e585b88abbc3c8e1bfee7fc37ebb6",
     "iii.worker.yaml": "sha256:c771c671c9afdae978db69b1ed5e1c2d0c7933aabbdff4610fb1d82c4fda78f6",
     "prompts/iii-minimal.md": "sha256:147a3ab74d0e9906a3874fc89ab710bb12c44b6b2e57b206d9d43afde6a6b8c0",
-    "prompts/iii.md": "sha256:5e7bb0d3a89a918f2c3afee953afb5edd57418b0511dc26c82a5aa709e0435b2",
+    "prompts/iii.md": "sha256:4b50b28ab226c0f8ccdbab389b99fe06ecf7691369a885d15054283ed3dfaf1b",
     "src/bundled.rs": "sha256:301bf0bda46a197c8b9d34a94141b7ed62fc85a35ec58253add9ef75fea2ac3f",
     "src/config.rs": "sha256:345108aef6c64ab8308ee2f2268efb0fa4ef32398f09d27a4e55bcc36e47fae6",
     "src/configuration.rs": "sha256:b3c43b21ff7f54684a79812358ea490eee5b53322eb09c39065e2364e7d5d81f",
