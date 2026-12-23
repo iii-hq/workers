@@ -215,6 +215,7 @@ the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
 same face in the composer, the chat, the sidebar and the Directory.
+
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.
 Include it in the dependencies of any memoized labels.
@@ -238,6 +239,14 @@ the preferences argument to read the current snapshot outside React. Pass
 supplied Intl options, defaulting to the browser's `toLocaleString()`.
 Both imports bundle with the page, so older consoles without this setting
 keep the same System behavior. Keep wire timestamps and exports unchanged.
+
+With a date preference, an empty date option or `dateStyle` gives a full
+numeric date. Explicit fields keep short labels short. For example,
+`{ date: { day: 'numeric', month: 'short' }, time: false }` gives `23 Dec`
+in either day-first format. Month-first and year-first give `Dec 23`
+because the month comes before the day in both. A weekday or a month
+alone stays a name, and `{ date: { weekday: 'short' }, time: { timeStyle: 'short' } }`
+can show `Mon 09:00`. The selected order uses English names.
 
 Newer shared components: `Eyebrow` (the mono caps label; `uiClasses.eyebrow`
 is the class form), `SearchField`, `Toolbar`/`StatusBar` (36 px raised and

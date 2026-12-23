@@ -28,6 +28,61 @@ describe('console date and clock', () => {
     expect(formatDateTime(example, { date: false })).toBe('14:46:07')
   })
 
+  it.each([
+    ['dmy-dot', '23 Dec', '23.12'],
+    ['dmy', '23 Dec', '23/12'],
+    ['mdy', 'Dec 23', '12/23'],
+    ['ymd', 'Dec 23', '12-23'],
+  ])('keeps partial dates short with %s', (date, named, numeric) => {
+    publishDateTimeFormat({ date, clock: '24h' })
+    expect(
+      formatDateTime(example, {
+        date: { day: 'numeric', month: 'short' },
+        time: false,
+      }),
+    ).toBe(named)
+    expect(
+      formatDateTime(example, {
+        date: { day: '2-digit', month: '2-digit' },
+        time: false,
+      }),
+    ).toBe(numeric)
+    expect(formatReplyClock(+example, +example + 86400000)).toBe(
+      `${named}, 14:46`,
+    )
+    expect(
+      formatDateTime(example, {
+        date: { weekday: 'short' },
+        time: { timeStyle: 'short' },
+      }),
+    ).toBe('Wed 14:46')
+    expect(
+      formatDateTime(example, {
+        date: { month: 'long' },
+      }),
+    ).toBe('December')
+  })
+
+  it('keeps explicit fields in the requested zone and date styles numeric', () => {
+    publishDateTimeFormat({ date: 'dmy-dot', clock: '24h' })
+    const date = '2026-11-30T23:05:00Z'
+    const timeZone = 'Europe/Zurich'
+    expect(
+      formatDateTime(date, {
+        date: { day: 'numeric', month: 'short', weekday: 'short' },
+        time: false,
+        timeZone,
+      }),
+    ).toBe('Tue 1 Dec')
+    expect(
+      formatDateTime(date, {
+        date: { dateStyle: 'short' },
+        time: false,
+        timeZone,
+      }),
+    ).toBe('01.12.2026')
+  })
+
   it('keeps System and invalid fields on the original formatting path', () => {
     publishDateTimeFormat({ date: 'unrecognized', clock: 24 })
     expect(formatDateTime(example)).toBe(example.toLocaleString())
