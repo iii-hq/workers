@@ -500,10 +500,7 @@ fn from_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool 
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated
-        && written
-        && req.idempotency_key.is_some()
-        && command_of(req).is_none()
+    !automated && written && req.idempotency_key.is_some() && command_of(req).is_none()
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
