@@ -150,8 +150,49 @@ async fn a_resume_that_cannot_write_holds_them_again() {
     assert!(resumed(&stack).await.is_err());
 
     assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
-    assert_eq!(turn(&stack).await.turn_id, "t-s");
+    let last = turn(&stack).await;
+    assert_eq!((&*last.turn_id, last.continues), ("t-s", false));
     assert_eq!(resumed(&stack).await.unwrap(), 2);
+}
+
+// Prevents: a message in the chat that nobody answers, because it was written
+// and only the store's answer was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_written_without_an_answer_from_the_store_gets_its_turn() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let row = rows(&stack).await.remove(0);
+    let lands: Meanwhile = Box::new(move |data| {
+        let entry = json!({"entry_id": row.entry_id, "message": row.message});
+        data.messages.entry("s".into()).or_default().push(entry);
+        data.fail_appends = 1;
+    });
+    stack.data.lock().unwrap().meanwhile = Some(("session::append", lands));
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+    stack.drain("s").await;
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: the same when the harness dies before the turn is there: the
+// next start must find that one is owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_is_promised_before_anything_is_written() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let promised = Arc::new(Mutex::new(None));
+    let seen = promised.clone();
+    let look: Meanwhile = Box::new(move |data| {
+        *seen.lock().unwrap() = Some(data.get(crate::state::TURN_SCOPE, "s"));
+    });
+    stack.data.lock().unwrap().meanwhile = Some(("session::append", look));
+
+    resumed(&stack).await.unwrap();
+
+    let record = promised.lock().unwrap().take().unwrap();
+    let record: crate::types::turn::TurnRecord = serde_json::from_value(record).unwrap();
+    assert_eq!(record.turn_id, "t-s");
+    assert!(record.awaits_step());
 }
 
 // Prevents: messages stranded when the turn ends just as they are released.

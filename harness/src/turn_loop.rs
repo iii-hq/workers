@@ -3654,7 +3654,7 @@ pub(crate) async fn drain_queued(
 /// but before deletion retries with the same idempotent entry id.
 /// `turn_id` is the turn that takes them. When it was stopped and nothing
 /// follows it, `dropped_before` says when: what came before is not answered.
-pub(crate) async fn drain_rows(
+async fn drain_rows(
     deps: &Deps,
     session: &SessionClient,
     session_id: &str,
@@ -3663,8 +3663,32 @@ pub(crate) async fn drain_rows(
     delivered: &mut Vec<crate::state::QueuedMessage>,
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
-    let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    for row in rows.into_iter().filter(|row| !row.held) {
+    let mut rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    rows.retain(|row| !row.held);
+    drain_these(
+        deps,
+        session,
+        session_id,
+        turn_id,
+        dropped_before,
+        rows,
+        delivered,
+    )
+    .await
+}
+
+/// [`drain_rows`] for `rows` alone, as they were read.
+pub(crate) async fn drain_these(
+    deps: &Deps,
+    session: &SessionClient,
+    session_id: &str,
+    turn_id: &str,
+    dropped_before: Option<i64>,
+    rows: Vec<crate::state::QueuedMessage>,
+    delivered: &mut Vec<crate::state::QueuedMessage>,
+) -> Result<(), HarnessError> {
+    let cfg = deps.cfg().await;
+    for row in rows {
         let Some(_guard) =
             crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
         else {

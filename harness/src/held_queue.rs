@@ -122,6 +122,8 @@ pub(crate) async fn release(
             Ok(true) => released.push(next),
             Ok(false) => {}
             Err(error) => {
+                // The write may have landed, and only its answer was lost.
+                released.push(next);
                 hold_again(deps, released).await;
                 return Err(error);
             }
@@ -134,14 +136,17 @@ pub(crate) async fn release(
 /// Hold `released` again when nothing followed the release: left as they are,
 /// they would wait for a turn that never comes. One a turn took is gone.
 pub(crate) async fn hold_again(deps: &Deps, released: Vec<QueuedMessage>) {
-    match hold(deps, released).await {
-        Ok(rows) => announce(deps, &rows).await,
-        Err(error) => tracing::warn!(%error, "could not hold the released messages again"),
+    for row in released {
+        match hold(deps, vec![row]).await {
+            Ok(rows) => announce(deps, &rows).await,
+            Err(error) => tracing::warn!(%error, "could not hold a released message again"),
+        }
     }
 }
 
-/// Take out what iii's loop wrote to the transcript before the last run died,
-/// and only had to delete: the turn that went on has read it.
+/// Take out what is in the transcript already and only had to be deleted when
+/// the last run died: the turn that went on reads it, or the one that was
+/// promised for it ([`answer`]).
 async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let session = deps.session().await;
@@ -153,45 +158,45 @@ async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessErro
     Ok(())
 }
 
-/// Write the held messages of an idle session to the transcript, with what
-/// else waits, for the turn the caller starts next. Ahead of a new message
-/// when the person wrote one: one turn answers them all, and the newest has
-/// the last word.
-pub(crate) async fn deliver(
+/// The person wrote into an idle session: write its held messages to the
+/// transcript, ahead of the new one, so one turn answers them all and the
+/// newest has the last word.
+pub(crate) async fn deliver_first(
     deps: &Deps,
     session_id: &str,
     at: i64,
-) -> Result<Delivered, HarnessError> {
+) -> Result<(), HarnessError> {
     drop_delivered(deps, session_id).await?;
     let released = release(deps, session_id, at).await?;
+    let written = write(deps, session_id, &released).await;
+    if written.is_err() {
+        hold_again(deps, released).await;
+    }
+    written
+}
+
+async fn write(deps: &Deps, session_id: &str, rows: &[QueuedMessage]) -> Result<(), HarnessError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     // Their sends were accepted into the turn before.
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
     let turn_id = turn.ok().flatten().map(|turn| turn.turn_id);
     let turn_id = turn_id.unwrap_or_default();
     let session = deps.session().await;
-    let mut rows = Vec::new();
-    let drained =
-        crate::turn_loop::drain_rows(deps, &session, session_id, &turn_id, None, &mut rows).await;
-    let answered = Delivered {
-        held: released.len(),
-        to_answer: rows
-            .iter()
-            .any(|row| !matches!(row.message, AgentMessage::Custom(_))),
-    };
-    if let Err(error) = drained {
-        // Those in the transcript already are gone from the queue.
-        hold_again(deps, released).await;
-        return Err(error);
-    }
-    Ok(answered)
-}
-
-pub(crate) struct Delivered {
-    /// How many were held.
-    held: usize,
-    /// The transcript has something new for the model.
-    to_answer: bool,
+    let rows = rows.to_vec();
+    let mut delivered = Vec::new();
+    crate::turn_loop::drain_these(
+        deps,
+        &session,
+        session_id,
+        &turn_id,
+        None,
+        rows,
+        &mut delivered,
+    )
+    .await
 }
 
 /// The person wrote into a session another harness runs, which takes one
@@ -240,62 +245,110 @@ pub async fn resume(
 }
 
 async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usize, HarnessError> {
-    let cfg = deps.cfg().await;
-    let timeout = cfg.session_timeout_ms;
-    let read = || async {
-        let turn = crate::state::get_turn(&deps.iii, session_id, timeout).await?;
-        turn.ok_or_else(|| {
-            HarnessError::InvalidRequest(format!("session {session_id} has no turn to go on from"))
-        })
-    };
-    // A finished turn that still promises one seeds it, and that one reads
-    // the queue.
-    let goes_on = |turn: &TurnRecord| !turn.status.is_terminal() || turn.continues;
     drop_delivered(deps, session_id).await?;
-    let mut resumed = 0;
-    let turn = read().await?;
+    let turn = last_turn(deps, session_id).await?;
+    let mut released = Vec::new();
     if goes_on(&turn) {
         // Without the session lock: a step holds it as long as its functions
         // run. As `try_enqueue` does, look again afterwards: a turn that is
         // not over by then reads the queue once more when it ends.
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
-        let released = release(deps, session_id, at).await?;
-        resumed = released.len();
-        match read().await {
-            Ok(turn) if goes_on(&turn) => return Ok(resumed),
-            Ok(_) => {}
-            Err(error) => {
-                hold_again(deps, released).await;
-                return Err(error);
-            }
+        released = release(deps, session_id, at).await?;
+        if matches!(last_turn(deps, session_id).await, Ok(turn) if goes_on(&turn)) {
+            return Ok(released.len());
         }
     }
     let _guard = deps.locks.guard(session_id).await;
-    let turn = read().await?;
-    let at = deps.cancels.later_than(asked_at, turn.stopped_at);
-    if goes_on(&turn) {
-        return Ok(resumed + release(deps, session_id, at).await?.len());
+    let answered = answer(deps, session_id, asked_at, &mut released).await;
+    if answered.is_err() {
+        hold_again(deps, released).await;
     }
-    // As a send does: into the transcript, then the turn. One that cannot
-    // start fails in the chat, where it can be tried again.
-    let delivered = deliver(deps, session_id, at).await?;
-    if delivered.to_answer {
+    answered
+}
+
+async fn last_turn(deps: &Deps, session_id: &str) -> Result<TurnRecord, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    turn.ok_or_else(|| {
+        HarnessError::InvalidRequest(format!("session {session_id} has no turn to go on from"))
+    })
+}
+
+/// A finished turn that still promises one seeds it, and that one reads the
+/// queue.
+fn goes_on(turn: &TurnRecord) -> bool {
+    !turn.status.is_terminal() || turn.continues
+}
+
+/// Get the messages of an idle session an answer: those in `released` and
+/// what is still held, which joins them. The caller holds the session lock.
+async fn answer(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: i64,
+    released: &mut Vec<QueuedMessage>,
+) -> Result<usize, HarnessError> {
+    let cfg = deps.cfg().await;
+    let timeout = cfg.session_timeout_ms;
+    let last = last_turn(deps, session_id).await?;
+    let at = deps.cancels.later_than(asked_at, last.stopped_at);
+    released.extend(release(deps, session_id, at).await?);
+    if released.is_empty() || goes_on(&last) {
+        return Ok(released.len());
+    }
+    // Promised before anything is written, as a turn that ends does: should
+    // the harness die before the new turn is there, the orphan pass seeds it.
+    let mut promise = TurnRecord {
+        continues: true,
+        exchange_finished: false,
+        written_at: Some(at),
+        updated_at: AgentMessage::now_ms(),
+        ..last.clone()
+    };
+    crate::state::put_turn(&deps.iii, &promise, timeout).await?;
+    let written = write(deps, session_id, released).await;
+    if !any_written(deps, session_id, released).await {
+        crate::state::put_turn(&deps.iii, &last, timeout).await?;
+        return written.map(|()| 0);
+    }
+    // One that could not be written still waits: the turn's first step reads
+    // the queue.
+    let seeded = async {
+        crate::state::hydrate(&deps.iii, &mut promise, timeout).await?;
         let opening = Opening {
             written_at: Some(at),
             ..Default::default()
         };
-        let lineage = TurnLineage::continuing(&turn);
-        let options = turn.options.clone();
+        let lineage = TurnLineage::continuing(&promise);
+        let options = promise.options.clone();
         seed_new(
             deps,
             &cfg,
             session_id,
             options,
-            Some(&turn),
+            Some(&promise),
             opening,
             &lineage,
         )
-        .await?;
+        .await
     }
-    Ok(resumed + delivered.held)
+    .await;
+    if let Err(error) = seeded {
+        crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
+        return Err(error);
+    }
+    Ok(released.len())
+}
+
+/// Whether the transcript has any of `rows`. An append can land and only its
+/// answer be lost, so its error says nothing; unreadable counts as yes, since
+/// the turn that follows looks for itself.
+async fn any_written(deps: &Deps, session_id: &str, rows: &[QueuedMessage]) -> bool {
+    let session = deps.session().await;
+    for row in rows {
+        if !matches!(session.entry(session_id, &row.entry_id).await, Ok(None)) {
+            return true;
+        }
+    }
+    false
 }
