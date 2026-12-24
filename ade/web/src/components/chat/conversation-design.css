@@ -929,6 +929,14 @@
   position: relative;
 }
 
+/* What holds for permissions, where iii's mode does not decide, keeps its word
+   longer than the pickers; its icon tells "asks nothing" from the rest. */
+@container (max-width: 30rem) {
+  .composer-fold[data-fold="permission-note"] .composer-fold-label {
+    display: none;
+  }
+}
+
 .composer-shell
   .composer-desktop-toolbar
   [data-iii-ui="voice"]
