@@ -174,8 +174,8 @@ function before sending a request. Neither substitutes `auto`.
 On models that support forced calls, [adaptive thinking works with
 `any` and `tool`](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use#tool-choice).
 The response starts with the tool call and has no thinking block. The
-provider keeps its usual adaptive default when the caller omits
-`thinking_level` on a thinking-capable model. It never sends the manual
+provider keeps its usual adaptive default when the caller names no level
+and the model's row reports adaptive thinking. It never sends the manual
 extended thinking mode (`type: "enabled"`) that conflicts with forced calls.
 
 ## Notes
