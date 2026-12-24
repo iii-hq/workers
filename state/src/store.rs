@@ -17,6 +17,7 @@ use crate::disk_format;
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
 use crate::order::{Order, Ordered, clock};
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
+use crate::update_ops::{apply_update_ops, check_stored};
 use anyhow::Context as _;
 use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
 use serde_json::Value;
@@ -1198,6 +1199,7 @@ impl KvStore {
         if unchanged {
             return Ok(decision);
         }
+        check_stored(&encoded).map_err(|e| format!("barrier `{}`: {e}", cfg.id))?;
         store
             .entry(index.clone())
             .or_insert_with(IndexMap::new)
@@ -1215,18 +1217,22 @@ impl KvStore {
         index: String,
         key: String,
         ops: Vec<UpdateOp>,
-    ) -> Ordered<StreamUpdateResult> {
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
         let mut store = self.store.write().await;
-
-        // Automatically create index_map if it doesn't exist
-        let index_map = store.entry(index.clone()).or_insert_with(IndexMap::new);
 
         // Only one working copy is needed. Keep the original map entry until
         // update completes, then reuse that displaced version in the response
         // when no in-flight persistence/list snapshot still shares it.
-        let current = index_map.get(&key).map(|value| value.as_ref().clone());
-        let (updated_value, errors) = crate::update_ops::apply_update_ops(current, &ops);
-        let previous = index_map.insert(key, Arc::new(updated_value.clone()));
+        let current = store
+            .get(&index)
+            .and_then(|index_map| index_map.get(&key))
+            .map(|value| value.as_ref().clone());
+        let (updated_value, errors) = apply_update_ops(current, &ops);
+        check_stored(&updated_value)?;
+        let previous = store
+            .entry(index.clone())
+            .or_default()
+            .insert(key, Arc::new(updated_value.clone()));
 
         let order = self.order.of_change(clock());
         drop(store);
@@ -1238,14 +1244,14 @@ impl KvStore {
                 .insert(index.clone(), DirtyOp::Upsert);
         }
 
-        Ordered {
+        Ok(Ordered {
             result: StreamUpdateResult {
                 old_value: previous.map(Arc::unwrap_or_clone),
                 new_value: updated_value,
                 errors,
             },
             order: Some(order),
-        }
+        })
     }
 
     /// Capture membership, order and immutable versions under the read lock.
