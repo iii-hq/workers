@@ -19,6 +19,11 @@
   every chat" in the pane menu keeps a panel whichever chat is on screen. Panels already open stay
   in every chat. A worker page joins in with `belongsTo: 'chat'`; every other page stays shared.
   `tabs.follow_chat: false` in the `console` configuration switches it off.
+- **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser or
+  the IDE, called from a chat, opens it as that chat's panel and leaves every other chat and the
+  active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in
+  a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
+  For such a panel the answer has no `tab_id` and no `column`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

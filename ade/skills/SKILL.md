@@ -87,6 +87,14 @@ Snapshots persist in `<data_dir>/context-tracking.json`, with atomic writes.
   A page that asks for a panel of its own passes `relative_to` with its own
   screen id, so the panel lands beside the page, in whichever tab shows it,
   instead of beside the chat.
+- `ext:browser` and `ext:ide` belong to a chat: `workspace::open` called from
+  a chat shows them beside that chat only (`placement: "chat_panel"`), and
+  leaves every tab and every other chat as it is, unless a tab already shares
+  the page: then that one is used. `sizes` may be just two widths here, the
+  chat's and the panel's. A call from a harness turn
+  carries its chat; in a shell pass `conversation_id: $III_SESSION_ID`, or the
+  panel goes to every chat. A sub-agent's or side chat's panels go to the chat it is part of.
+  `belongs_to` (`chat` or `workspace`) overrides whose a page is.
 - An injected page placing a screen for the operator in front of it calls
   `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })`
   (built-in screens like `traces` included): local and optimistic, no bus
@@ -99,9 +107,9 @@ Snapshots persist in `<data_dir>/context-tracking.json`, with atomic writes.
 
 - `ade::status` — runtime knobs: `url`, `http_port`, `engine_url`, `version`; use for liveness and readiness, and open ADE pages on this machine (browser sessions, curl) at `url` (`<url>/#/worker/<scope>/<page-id>`) instead of assuming port 3113. `url` is loopback when the ADE worker listens on every interface: to show the operator a page, use `ade::workspace::open`, not a pasted link.
 - `ade::ui-manifest` — every injected asset currently loadable, with path, kind, content hash, and style-lint warnings; the authoritative check after registering UI.
-- `ade::workspace::list` — the operator's workspace: tabs, columns, screens, column widths, and the active tab.
+- `ade::workspace::list` — the operator's workspace: tabs, columns, screens, column widths, and the active tab; `chat_panels` are your own chat's, beside it only.
 - `ade::workspace::open` — show a screen next to the conversation (`ext:<page>`, `workers`, `traces`, or a pinned `chat` by `session_id`). It lands right of the chat panel; `relative_to` names another mounted screen to sit beside and `direction` (`right`/`left`) picks the side. `sizes` sets the tab's column widths in the same write — read `workspace::list` first for the widths that are up.
-- `ade::workspace::close` — remove a screen wherever it is shown; idempotent.
+- `ade::workspace::close` — remove a screen wherever it is shown, and your own chat's panel of it (other chats keep theirs; a call from no chat closes it in all); idempotent.
 - `ade::working-directory::propose` — ask the operator to move the session (chat and paired shell) to a directory created or cloned elsewhere.
 - `ade::ui-content` — the ADE worker's own content function for its injected catalog pages; internal.
 - `ade::on-config-change`, `ade::working-directory::inject-guidance`, `ade::working-directory::stamp-session` — internal wiring; never call directly.
