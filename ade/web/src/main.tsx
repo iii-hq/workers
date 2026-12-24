@@ -22,6 +22,7 @@ import {
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
+import { keepPageOnFollowedLinks } from '@/lib/follow-link'
 import { getIiiClient } from '@/lib/iii-client'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
@@ -39,6 +40,9 @@ import { Standalone } from './Standalone'
 // (main.test.ts guards both). Runs before the injectable-UI boot below —
 // getIiiClient() is exactly the SDK path that needs it.
 installRandomUUIDPolyfill()
+
+// Ahead of every guard for unsaved work, so it can keep them quiet.
+keepPageOnFollowedLinks()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()

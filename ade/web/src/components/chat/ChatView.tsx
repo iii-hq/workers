@@ -301,6 +301,7 @@ import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { OpenInEditorControl, useOpenInEditorCommand } from './OpenInEditor'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -4415,6 +4416,8 @@ export function ChatView({
     conversation.agentProfile?.name,
   ])
 
+  useOpenInEditorCommand(commands, conversationWorkingDir)
+
   const conversationBodyRef = useRef<HTMLDivElement>(null)
   // The welcome is for a chat that has nothing in it yet: a draft, or a
   // session the person opened that never started. A sub-agent's session
@@ -4621,7 +4624,9 @@ export function ChatView({
           className={cn(headerPad, 'dark:bg-panel dark:border-x dark:border-b')}
           onClose={onRequestClose}
           actions={
-            readOnly ? undefined : (
+            readOnly ? (
+              <OpenInEditorControl folder={conversationWorkingDir} />
+            ) : (
               <div className="flex items-center gap-1.5 font-sans text-sm">
                 {/* Header read-outs share ONE surface. This system draws no
  lines (index.css:44-52 — rule/rule-2 are transparent in both
@@ -4646,6 +4651,7 @@ export function ChatView({
                     />
                   )}
                 </div>
+                <OpenInEditorControl folder={conversationWorkingDir} />
                 {asideEnabled ? (
                   /* The pane button (§1.3.4): panel-right, panel-right-close
                      while the pane is open beside the chat; on a phone it

@@ -7,6 +7,9 @@ import { useEffect, useState } from 'react'
  */
 export const DESKTOP_POINTER_QUERY = '(hover: hover) and (pointer: fine)'
 
+/** A phone or a tablet: a finger is the only pointer. */
+export const TOUCH_ONLY_QUERY = '(hover: none) and (pointer: coarse)'
+
 /** The single-column phone layout: everything below the `sm` breakpoint. */
 export const MOBILE_LAYOUT_QUERY = '(max-width: 639px)'
 
