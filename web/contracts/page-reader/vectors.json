@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "description": "Language-neutral page-reader handoff vectors. Replace the sample URL with a local fixture URL when running the handler test.",
+  "cases": [
+    {
+      "id": "success-with-reader-details",
+      "request": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "timeout_ms": 30000,
+        "max_bytes": 512,
+        "headers": {
+          "Accept-Language": "en"
+        },
+        "fresh": true,
+        "offset": 0
+      },
+      "reader_reply": {
+        "ok": true,
+        "status": 200,
+        "status_text": "OK",
+        "body": "# Example page",
+        "content_type": "text/markdown",
+        "transformed": "markdown",
+        "reader": {
+          "kind": "article",
+          "site": "example.org",
+          "complete": true,
+          "warnings": [
+            "Read through the page reader."
+          ]
+        }
+      },
+      "forwarded": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "method": "GET",
+        "timeout_ms": 24600,
+        "max_bytes": 512,
+        "headers": {
+          "Accept-Language": "en"
+        },
+        "fresh": true,
+        "offset": 0
+      },
+      "forwarded_timeout_ms_range": {
+        "minimum": 1000,
+        "maximum": 24700
+      },
+      "web_response": {
+        "ok": true,
+        "status": 200,
+        "status_text": "OK",
+        "headers": {},
+        "body": "# Example page",
+        "response_format": "text",
+        "bytes_truncated": false,
+        "page_reader": true,
+        "content_type": "text/markdown",
+        "transformed": "markdown",
+        "reader": {
+          "kind": "article",
+          "site": "example.org",
+          "complete": true,
+          "warnings": [
+            "Read through the page reader."
+          ]
+        }
+      },
+      "site_request_count": 0
+    },
+    {
+      "id": "continued-text-window",
+      "request": {
+        "url": "https://example.org/page",
+        "format": "text",
+        "timeout_ms": 30000,
+        "max_bytes": 5,
+        "offset": 8,
+        "fresh": true
+      },
+      "reader_reply": {
+        "ok": true,
+        "status": 200,
+        "body": "café",
+        "next_offset": 13
+      },
+      "forwarded": {
+        "url": "https://example.org/page",
+        "format": "text",
+        "method": "GET",
+        "timeout_ms": 24600,
+        "max_bytes": 5,
+        "offset": 8
+      },
+      "forwarded_timeout_ms_range": {
+        "minimum": 1000,
+        "maximum": 24700
+      },
+      "web_response": {
+        "ok": true,
+        "status": 200,
+        "body": "café",
+        "page_reader": true,
+        "bytes_truncated": true,
+        "next_offset": 13
+      },
+      "site_request_count": 0
+    },
+    {
+      "id": "reader-still-reading",
+      "request": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "timeout_ms": 30000,
+        "max_bytes": 512
+      },
+      "reader_reply": {
+        "ok": false,
+        "error": "timeout",
+        "message": "The reader is still working."
+      },
+      "forwarded": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "method": "GET",
+        "timeout_ms": 24600,
+        "max_bytes": 512
+      },
+      "forwarded_timeout_ms_range": {
+        "minimum": 1000,
+        "maximum": 24700
+      },
+      "web_response": {
+        "ok": false,
+        "error": "timeout",
+        "message": "The reader is still working."
+      },
+      "site_request_count": 0
+    },
+    {
+      "id": "reader-failure-falls-back",
+      "request": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "timeout_ms": 30000,
+        "max_bytes": 512
+      },
+      "reader_reply": {
+        "ok": false,
+        "error": "unsupported_page",
+        "message": "The reader cannot read this format."
+      },
+      "forwarded": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "method": "GET",
+        "timeout_ms": 24600,
+        "max_bytes": 512
+      },
+      "forwarded_timeout_ms_range": {
+        "minimum": 1000,
+        "maximum": 24700
+      },
+      "web_response": {
+        "ok": true,
+        "status": 200,
+        "body": "# Local fixture",
+        "transformed": "markdown",
+        "reader_error": {
+          "error": "unsupported_page",
+          "message": "The reader cannot read this format."
+        }
+      },
+      "site_request_count": 1
+    },
+    {
+      "id": "reader-pass-falls-back",
+      "request": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "timeout_ms": 30000,
+        "max_bytes": 512
+      },
+      "reader_reply": {
+        "pass": true
+      },
+      "forwarded": {
+        "url": "https://example.org/page",
+        "format": "markdown",
+        "method": "GET",
+        "timeout_ms": 24600,
+        "max_bytes": 512
+      },
+      "forwarded_timeout_ms_range": {
+        "minimum": 1000,
+        "maximum": 24700
+      },
+      "web_response": {
+        "ok": true,
+        "status": 200,
+        "body": "# Local fixture",
+        "transformed": "markdown"
+      },
+      "site_request_count": 1,
+      "web_response_absent": [
+        "reader_error"
+      ]
+    }
+  ]
+}
