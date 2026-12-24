@@ -304,8 +304,10 @@ is asked:
 Let the first run and have a person asked about the second, by its exact name:
 its describer, `github::pr::create-any::describe`, has to stay open. A gate that
 reads `approval_describe` in a function's metadata shows that line: the
-repository, the branches and whom it names, whole, then the title and the text
-as far as they fit. When the first three don't fit, the call is refused. When
+repository and the branches whole, whom it names, as many as fit and how many
+more, then the title and the text as far as they fit. When the first two don't
+fit, the call is refused (`too_long`), also with `approval-gate`, which does not
+show this line yet: there the person reads the arguments, a long one cut. When
 the repository has another name by now, it is refused too and says which, so that
 the person reads the right one.
 

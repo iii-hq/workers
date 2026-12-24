@@ -22,6 +22,8 @@
 //! Neither function lets the project's maintainers push to the head branch, as
 //! gh does by default: that is a right of its own, and nobody was asked.
 
+use std::collections::HashSet;
+
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
@@ -297,7 +299,7 @@ fn call_of(r: &CreateRequest) -> Value {
 const LINE: usize = 256;
 /// What is left of it for the title and the text.
 const TEXTS: usize = 60;
-const TOO_LONG: &str = "The repository, the branches and the people it names have to fit into the line a person reads, and here they don't.";
+const TOO_LONG: &str = "The repository and the branches have to fit into the line a person reads, and here they don't.";
 
 /// The line a person reads before they allow a `github::pr::create-any`.
 pub(crate) fn describe(held: &Held) -> String {
@@ -306,8 +308,8 @@ pub(crate) fn describe(held: &Held) -> String {
     })
 }
 
-/// Where it goes and whom it tells, whole or not at all; then the title and
-/// the text as far as they fit. Nothing in it passes for something else: what
+/// Where it goes, whole or not at all; whom it tells, as many as fit and how
+/// many more; then the title and the text as far as they fit. Nothing in it passes for something else: what
 /// a caller wrote is quoted, with everything that doesn't print spelled out.
 fn line(call: &Value) -> Option<String> {
     let given = |field: &str| call[field].as_str();
@@ -329,26 +331,46 @@ fn line(call: &Value) -> Option<String> {
         Some(true) => " as a draft",
         _ => "",
     };
-    let named = named(&[given("title"), given("body")]);
-    let named = match named.len() {
-        0 => String::new(),
-        _ => format!(", naming {}", named.join(", ")),
-    };
     let mut line = format!(
-        "GitHub: open a pull request{draft} in {} into {into} from {}{named}: ",
+        "GitHub: open a pull request{draft} in {} into {into} from {}",
         whole("repo"),
         whole("head"),
     );
-    let left = LINE.checked_sub(line.chars().count())?;
-    if left < TEXTS {
-        return None;
-    }
+    let room = LINE.checked_sub(line.chars().count() + ": ".len() + TEXTS)?;
+    line.push_str(&naming(&named(&[given("title"), given("body")]), room));
+    line.push_str(": ");
+    let left = LINE - line.chars().count();
     // The text gets a part of it too, however long the title is.
     let title = quoted(given("title").unwrap_or("?"), (left - TEXTS / 2).min(100));
     let left = left - title.chars().count() - 2;
     let body = quoted(given("body").unwrap_or("?"), left);
     line.push_str(&format!("{title}, {body}"));
     Some(line)
+}
+
+/// Whom it tells, in at most so many characters: each name that still fits, and
+/// how many more there are. Where none fits their number stands, in the room
+/// that is kept for the texts: names alone refuse nothing.
+fn naming(names: &[String], most: usize) -> String {
+    let said = |shown: &[&str]| match (shown.len(), names.len() - shown.len()) {
+        (0, 0) => String::new(),
+        (0, more) => format!(", naming {more}"),
+        (_, 0) => format!(", naming {}", shown.join(", ")),
+        (_, more) => format!(", naming {} and {more} more", shown.join(", ")),
+    };
+    // All of them first: without the count of the rest they may just fit.
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    if said(&all).len() <= most {
+        return said(&all);
+    }
+    let mut shown: Vec<&str> = Vec::new();
+    for name in names.iter().filter(|name| name.len() < most) {
+        shown.push(name);
+        if said(&shown).len() > most {
+            shown.pop();
+        }
+    }
+    said(&shown)
 }
 
 /// In quotes, in at most so many characters: a longer one ends in `…`.
@@ -369,12 +391,11 @@ fn quoted(text: &str, most: usize) -> String {
     out
 }
 
-/// Everybody a text may tell: `@login` and `@org/team`, each once. No more than
-/// the line could hold.
+/// Everybody a text may tell: `@login` and `@org/team`, each once.
 fn named(texts: &[Option<&str>]) -> Vec<String> {
     let is_name = |c: &char| c.is_ascii_alphanumeric() || "-_/".contains(*c);
     let mut found: Vec<String> = Vec::new();
-    let mut length = 0;
+    let mut known = HashSet::new();
     for text in texts.iter().flatten() {
         for (at, _) in text.match_indices(['@', '&']) {
             // An address has a name before it.
@@ -390,20 +411,13 @@ fn named(texts: &[Option<&str>]) -> Vec<String> {
             while let Some((c, long)) = rendered(rest).filter(|(c, _)| is_name(c)) {
                 read.push(c);
                 rest = &rest[long..];
-                if read.len() > LINE {
-                    break;
-                }
             }
             // Where Markdown is not read, such as in HTML, the first one holds.
             for name in [written, read] {
                 let name = format!("@{}", name.trim_end_matches('/'));
-                if name.len() > 1 && !found.contains(&name) {
-                    length += name.len();
+                if name.len() > 1 && known.insert(name.to_ascii_lowercase()) {
                     found.push(name);
                 }
-            }
-            if length > LINE {
-                return found;
             }
         }
     }
@@ -720,8 +734,49 @@ mod tests {
             assert!(line.contains(", \"bbb") && line.ends_with("\"…"), "{line}");
             assert!(line.chars().count() <= LINE, "{line}");
         }
-        let crowd: Vec<String> = (0..40).map(|n| format!("@person-{n}")).collect();
-        assert!(line(&call("acme/shop", 1, &crowd.join(" "))).is_none());
+        // Of many names some are shown, and the rest are counted.
+        let packages = "@acme-ui/react-dialog @acme-ui/react-popover @acme-ui/react-select \
+             @acme-ui/react-tooltip @acme-ui/react-dropdown-menu";
+        let said = line(&call("acme/shop", 9, packages)).unwrap();
+        let start = "naming @acme-ui/react-dialog, @acme-ui/react-popover, @acme-ui/react-select and 2 more: \"t\", \"@acme-ui";
+        assert!(said.contains(start), "{said}");
+        let crowd = |count: usize| {
+            let names: Vec<String> = (0..count).map(|n| format!("@person-{n}")).collect();
+            names.join(" ")
+        };
+        for count in [1, 2, 11, 40, 3000] {
+            for head in [1, 60, 100, 107] {
+                let said = line(&call("acme/shop", head, &crowd(count))).unwrap();
+                assert!(said.chars().count() <= LINE, "{said}");
+                let shown = said.split(": \"t\"").next().unwrap().matches('@').count();
+                let more = match count - shown {
+                    0 => ": \"t\"".into(),
+                    more if shown == 0 => format!(", naming {more}: "),
+                    more => format!(" and {more} more: "),
+                };
+                assert!(said.contains(&more), "{shown} of {count}: {said}");
+            }
+        }
+        // One that doesn't fit hides none after it, and none refuses the call.
+        for (head, body, names) in [
+            (1, format!("@{} @mira", "x".repeat(300)), "@mira and 1 more"),
+            (
+                69,
+                "Bumps @acme-ui/react-navigation-menu-primitives-with-types. cc @mira".into(),
+                "@mira and 1 more",
+            ),
+            (96, "@mira @ana".into(), "@mira, @ana"),
+            (120, "@mira".into(), "1"),
+            (120, crowd(3000), "3000"),
+            (1, "@Mira @mira @MIRA @ana".into(), "@Mira, @ana"),
+        ] {
+            let said = line(&call("acme/shop", head, &body)).unwrap();
+            assert!(
+                said.contains(&format!(", naming {names}: \"t\", ")),
+                "{said}"
+            );
+            assert!(said.chars().count() <= LINE, "{said}");
+        }
         let said = describe(&Held {
             arguments: call("acme/shop", 250, "b"),
         });
