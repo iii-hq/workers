@@ -9,7 +9,8 @@
 //! mirror iii-sdk's internal `json_schema_for` (`SchemaSettings::draft07()` on
 //! the handler's request/response types) so a catalog snapshot pins exactly
 //! what registration emits. An event function's handler returns the event it
-//! is called with, so its request and response schemas are the same.
+//! is called with, so its request and response schemas are the same;
+//! `session::on-message-streamed` leaves the session's metadata out of the answer.
 //!
 //! Descriptions are intentionally not snapshotted here (they live inline at
 //! each registration site); the goldens pin the request/response schemas — the
@@ -20,8 +21,9 @@ use crate::configuration::{
     ConfigStatusRequest, OnConfigChangeEvent, OnConfigChangeResponse, ReloadStatus,
 };
 use crate::events::{
-    self, EventEnvelope, MessageAddedEvent, MessageUpdatedEvent, MetaUpdatedEvent,
-    SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent, WithSessionMetadata,
+    self, EventEnvelope, MessageAddedEvent, MessageStreamedEvent, MessageUpdatedEvent,
+    MetaUpdatedEvent, SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent,
+    WithSessionMetadata,
 };
 use crate::functions::{
     append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
@@ -79,6 +81,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         event_spec::<StatusChangedEvent>(events::ON_STATUS_CHANGED_FN),
         event_spec::<MetaUpdatedEvent>(events::ON_META_UPDATED_FN),
         event_spec::<SessionDeletedEvent>(events::ON_DELETED_FN),
+        spec::<WithSessionMetadata<MessageStreamedEvent>, MessageStreamedEvent>(
+            events::ON_MESSAGE_STREAMED_FN,
+        ),
         spec::<EventEnvelope, EventEnvelope>(events::STORE_ON_EVENTS_FN),
         // 1. internal store protocol (register_store_protocol order)
         spec::<sp::SessionIdRequest, Option<SessionMeta>>(sp::GET_META),

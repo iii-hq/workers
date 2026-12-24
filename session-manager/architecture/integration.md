@@ -546,7 +546,9 @@ sequenceDiagram
 ```
 
 The consumer renders the growing assistant message from
-`session::on-message-updated` snapshots (highest revision wins) and drives
+`session::on-message-updated` snapshots (highest revision wins), or from the
+new text alone (`session::on-message-streamed`, README § A reply while it
+streams), and drives
 its spinner purely from `session::on-status-changed`.
 
 ### Surviving redelivery (durable writers)

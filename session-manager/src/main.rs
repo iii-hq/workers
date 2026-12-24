@@ -10,7 +10,7 @@
 //!      `config` is **fatal** at parse time (a misconfigured bridge must never
 //!      silently fall back to a local fs store). `configuration` is a required
 //!      boot dependency.
-//!   4. Register the six private event functions (`session::on-created`, ...)
+//!   4. Register the seven private event functions (`session::on-created`, ...)
 //!      and the internal `session::store::on-events` feed.
 //!   5. Build the storage + event runtime from the `adapter` config
 //!      (`build_runtime`) and wrap it in the shared, hot-swappable `AppState`.
@@ -119,7 +119,7 @@ async fn main() -> Result<()> {
     // The shared config snapshot the service reads list limits from per call.
     let config_cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg.clone())));
 
-    // The six event functions + the internal store-events feed. Both are
+    // The seven event functions + the internal store-events feed. Both are
     // registered whatever the adapter (even when booting in bridge mode) so a
     // later bridge->fs hot-reload needs no registration. The engine keeps each
     // function's observers across a worker restart and hands them back when
@@ -149,7 +149,7 @@ async fn main() -> Result<()> {
     configuration::register_config_status(&iii, state.clone());
 
     tracing::info!(
-        "session-manager ready: 21 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
+        "session-manager ready: 21 session::* functions + 7 session::on-* event functions (adapter hot-reloadable)"
     );
 
     tokio::signal::ctrl_c().await?;
