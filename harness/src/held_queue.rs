@@ -25,6 +25,7 @@ use crate::error::HarnessError;
 use crate::functions::ext_turn;
 use crate::functions::send::{Opening, TurnLineage, seed_new};
 use crate::state::{QueuedMessage, list_all_queued, list_queued, swap_queued};
+use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnRecord, TurnStatus};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -117,8 +118,13 @@ pub(crate) async fn release(
             written_at: row.written_at.map(|_| at),
             ..row.clone()
         };
-        if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
-            released.push(next);
+        match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
+            Ok(true) => released.push(next),
+            Ok(false) => {}
+            Err(error) => {
+                hold_again(deps, released).await;
+                return Err(error);
+            }
         }
     }
     announce(deps, &released).await;
@@ -147,33 +153,45 @@ async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessErro
     Ok(())
 }
 
-/// The person wrote into an idle session: write its held messages to the
-/// transcript, ahead of the new one, so one turn answers them all and the
-/// newest has the last word.
-pub(crate) async fn deliver_first(
+/// Write the held messages of an idle session to the transcript, with what
+/// else waits, for the turn the caller starts next. Ahead of a new message
+/// when the person wrote one: one turn answers them all, and the newest has
+/// the last word.
+pub(crate) async fn deliver(
     deps: &Deps,
     session_id: &str,
     at: i64,
-) -> Result<(), HarnessError> {
+) -> Result<Delivered, HarnessError> {
     drop_delivered(deps, session_id).await?;
     let released = release(deps, session_id, at).await?;
-    if released.is_empty() {
-        return Ok(());
-    }
     let timeout = deps.cfg().await.session_timeout_ms;
     // Their sends were accepted into the turn before.
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
     let turn_id = turn.ok().flatten().map(|turn| turn.turn_id);
     let turn_id = turn_id.unwrap_or_default();
     let session = deps.session().await;
-    let mut delivered = Vec::new();
+    let mut rows = Vec::new();
     let drained =
-        crate::turn_loop::drain_rows(deps, &session, session_id, &turn_id, None, &mut delivered)
-            .await;
-    if drained.is_err() {
+        crate::turn_loop::drain_rows(deps, &session, session_id, &turn_id, None, &mut rows).await;
+    let answered = Delivered {
+        held: released.len(),
+        to_answer: rows
+            .iter()
+            .any(|row| !matches!(row.message, AgentMessage::Custom(_))),
+    };
+    if let Err(error) = drained {
+        // Those in the transcript already are gone from the queue.
         hold_again(deps, released).await;
+        return Err(error);
     }
-    drained
+    Ok(answered)
+}
+
+pub(crate) struct Delivered {
+    /// How many were held.
+    held: usize,
+    /// The transcript has something new for the model.
+    to_answer: bool,
 }
 
 /// The person wrote into a session another harness runs, which takes one
@@ -241,9 +259,15 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
         // run. As `try_enqueue` does, look again afterwards: a turn that is
         // not over by then reads the queue once more when it ends.
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
-        resumed = release(deps, session_id, at).await?.len();
-        if goes_on(&read().await?) {
-            return Ok(resumed);
+        let released = release(deps, session_id, at).await?;
+        resumed = released.len();
+        match read().await {
+            Ok(turn) if goes_on(&turn) => return Ok(resumed),
+            Ok(_) => {}
+            Err(error) => {
+                hold_again(deps, released).await;
+                return Err(error);
+            }
         }
     }
     let _guard = deps.locks.guard(session_id).await;
@@ -252,61 +276,26 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
     if goes_on(&turn) {
         return Ok(resumed + release(deps, session_id, at).await?.len());
     }
-    if list_queued(&deps.iii, session_id, timeout)
-        .await?
-        .is_empty()
-    {
-        return Ok(resumed);
-    }
-    // Before the release: a turn that cannot start writes the queue to the
-    // transcript, unanswered. Its first step waits for the session lock, so it
-    // still finds what is released below.
-    let opening = Opening {
-        written_at: Some(at),
-        ..Default::default()
-    };
-    let lineage = TurnLineage::continuing(&turn);
-    let options = turn.options.clone();
-    seed_new(
-        deps,
-        &cfg,
-        session_id,
-        options,
-        Some(&turn),
-        opening,
-        &lineage,
-    )
-    .await?;
-    let released = release_to_seeded(deps, session_id, at).await;
-    if released.is_err() {
-        let rows = list_queued(&deps.iii, session_id, timeout).await;
-        let mut rows = rows.unwrap_or_default();
-        rows.retain(|row| row.written_at.is_some() && row.voice.is_none());
-        hold_again(deps, rows).await;
-    }
-    if !matches!(released, Ok(1..)) {
-        // Nothing for it to answer: the turn before is the last one again,
-        // and the step of the seeded one is dropped as stale.
-        crate::state::put_turn(&deps.iii, &turn, timeout).await?;
-    }
-    Ok(resumed + released?)
-}
-
-/// Release what waits to the turn just seeded for it. Not held by another
-/// restart: that turn is there and has nothing else to answer. Answers how
-/// many messages it finds.
-async fn release_to_seeded(deps: &Deps, session_id: &str, at: i64) -> Result<usize, HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    release(deps, session_id, at).await?;
-    let mut found = 0;
-    for row in list_queued(&deps.iii, session_id, timeout).await? {
-        let next = QueuedMessage {
-            hold_on_restart: false,
-            ..row.clone()
+    // As a send does: into the transcript, then the turn. One that cannot
+    // start fails in the chat, where it can be tried again.
+    let delivered = deliver(deps, session_id, at).await?;
+    if delivered.to_answer {
+        let opening = Opening {
+            written_at: Some(at),
+            ..Default::default()
         };
-        if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
-            found += 1;
-        }
+        let lineage = TurnLineage::continuing(&turn);
+        let options = turn.options.clone();
+        seed_new(
+            deps,
+            &cfg,
+            session_id,
+            options,
+            Some(&turn),
+            opening,
+            &lineage,
+        )
+        .await?;
     }
-    Ok(found)
+    Ok(resumed + delivered.held)
 }

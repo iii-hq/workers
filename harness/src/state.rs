@@ -1125,7 +1125,8 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
-    /// When a person's own message was queued, in ms; absent on any other row.
+    /// When a person's own message was queued, in ms, or released after it was
+    /// held; absent on any other row.
     /// Unlike `queued_at` it stays when the queue is reordered, and it tells a
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

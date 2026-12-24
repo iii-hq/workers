@@ -114,7 +114,6 @@ async fn resume_starts_one_turn_in_an_idle_chat() {
     assert_eq!(started.status, TurnStatus::Running);
     assert_eq!(resumed(&stack).await.unwrap(), 0);
     assert_eq!(turn(&stack).await.turn_id, started.turn_id);
-    assert_eq!(stack.drain("s").await, 2);
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
 }
 
@@ -128,20 +127,48 @@ async fn resume_gives_them_to_the_turn_that_runs() {
     assert_eq!(stack.drain("s").await, 2);
 }
 
-// Prevents: a Resume that failed writing the messages into the chat with no
-// answer, or leaving them released with no turn to read them.
+// Prevents: a Resume whose turn cannot start losing the messages, or leaving
+// them released with no turn to read them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_resume_that_cannot_start_a_turn_leaves_them_held() {
+async fn a_resume_whose_turn_cannot_start_fails_in_the_chat() {
     let stack = restarted(TurnStatus::Completed).await;
-    stack.data.lock().unwrap().down = Some("harness::turn");
+    stack.data.lock().unwrap().fail_enqueues = 100;
+
+    assert!(resumed(&stack).await.is_err());
+
+    assert_eq!(transcript(&stack)[..2], ["e_idem_k1", "e_idem_k2"]);
+    assert_eq!(turn(&stack).await.status, TurnStatus::Failed);
+    assert!(rows(&stack).await.is_empty());
+}
+
+// Prevents: a release that broke off leaving a message neither held nor read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_that_cannot_write_holds_them_again() {
+    let stack = restarted(TurnStatus::Completed).await;
+    stack.data.lock().unwrap().fail_appends = 1;
 
     assert!(resumed(&stack).await.is_err());
 
     assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
-    let written = transcript(&stack);
-    assert!(!written.iter().any(|id| id.starts_with("e_idem_")));
-    stack.data.lock().unwrap().down = None;
+    assert_eq!(turn(&stack).await.turn_id, "t-s");
     assert_eq!(resumed(&stack).await.unwrap(), 2);
+}
+
+// Prevents: messages stranded when the turn ends just as they are released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ends_during_resume_is_followed_by_theirs() {
+    let stack = restarted(TurnStatus::Running).await;
+    let ends: Meanwhile = Box::new(|data| {
+        let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+        data.state.get_mut(&key).unwrap()["status"] = json!("completed");
+    });
+    // The first row released is the first write.
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", ends));
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
 }
 
 // Prevents: the person's correction read before what it corrects, and an
@@ -203,7 +230,6 @@ async fn one_that_was_delivered_before_the_restart_is_not_sent_again() {
 
     assert_eq!(resumed(&stack).await.unwrap(), 1);
 
-    assert_eq!(stack.drain("s").await, 1);
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
 }
 
@@ -247,16 +273,4 @@ async fn resume_does_not_wait_for_the_step_that_runs() {
     let resumed = tokio::time::timeout(std::time::Duration::from_secs(5), resumed(&stack));
 
     assert_eq!(resumed.await.expect("does not wait").unwrap(), 2);
-}
-
-// Prevents: a restart right after Resume holding the messages again while the
-// turn that was started for them runs with nothing to answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_after_resume_leaves_them_to_its_turn() {
-    let stack = restarted(TurnStatus::Completed).await;
-    resumed(&stack).await.unwrap();
-
-    assert!(hold_at_boot(&stack.deps).await.unwrap().is_empty());
-
-    assert_eq!(stack.drain("s").await, 2);
 }

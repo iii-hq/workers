@@ -2219,7 +2219,7 @@ pub(crate) async fn deliver(
                     check_hold(previous, &options)?;
                 }
                 if let Some(at) = held_first {
-                    crate::held_queue::deliver_first(deps, session_id, at).await?;
+                    crate::held_queue::deliver(deps, session_id, at).await?;
                 }
                 let session = deps.session().await;
                 let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
@@ -2241,7 +2241,7 @@ pub(crate) async fn deliver(
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(at) = held_first {
-        crate::held_queue::deliver_first(deps, session_id, at).await?;
+        crate::held_queue::deliver(deps, session_id, at).await?;
     }
     let appended = deps
         .session()
