@@ -41,6 +41,21 @@ impl Through {
     }
 }
 
+/// Where git goes for an address, by the person's own rules (`insteadOf`), if
+/// that is `https`: only there git itself says of a redirect.
+pub struct Goal {
+    pub address: Address,
+    /// It is another than the one that was asked for. A rule can have a login
+    /// in it, or a secret in the path: nothing of it is shown.
+    pub rewritten: bool,
+}
+
+/// What git answers to `rev-parse --git-dir` in the top folder of a
+/// repository. For one around it, it gives a path.
+pub fn is_here(answer: Option<&str>) -> bool {
+    answer.is_some_and(|answer| answer.trim_end() == ".git")
+}
+
 /// Git's settings and environment for one clone.
 pub struct Guard {
     settings: Vec<(String, String)>,
@@ -153,9 +168,7 @@ impl Guard {
         }
         if let Some(through) = through {
             // `http` is open now, so it has to be this one address.
-            let args = ["ls-remote", "--get-url", &address.to_string()];
-            let goes_to = guard.ask(at, &args).await;
-            if goes_to.as_deref().map(str::trim) != Some(through.address.as_str()) {
+            if guard.goes_to(at, address).await.as_ref() != Some(&through.address) {
                 return Err(Failure::new(
                     Reason::AddressRefused,
                     "Git's own settings on this computer lead this address somewhere else.",
@@ -163,6 +176,22 @@ impl Guard {
             }
         }
         Ok(guard)
+    }
+
+    /// As git would tell the server it connects to.
+    async fn goes_to(&self, at: At<'_>, address: &Address) -> Option<String> {
+        let args = ["ls-remote", "--get-url", &address.to_string()];
+        let to = self.ask(at, &args).await?;
+        Some(to.trim().to_string())
+    }
+
+    pub async fn goal(&self, at: At<'_>, address: &Address) -> Option<Goal> {
+        let to = self.goes_to(at, address).await?;
+        let goal = Address::parse(&to).ok().filter(Address::is_https)?;
+        Some(Goal {
+            address: goal,
+            rewritten: to != address.to_string(),
+        })
     }
 
     /// For git in `at.dir`, with `args`.
@@ -174,7 +203,8 @@ impl Guard {
             command.env_remove(name);
         }
         person(&mut command);
-        // Where there is no repository, not the one around it.
+        // Where there is no repository, not the one around it. Git splits this
+        // at every `:`, so [`is_here`] has the last word.
         if let Some(around) = at.dir.parent() {
             command.env("GIT_CEILING_DIRECTORIES", around);
         }
@@ -378,5 +408,61 @@ mod tests {
         let guard = Guard::new(at, &address, None).await.unwrap();
         assert_eq!(guard.ask(at, &["rev-parse", "--git-dir"]).await, None);
         super::super::testing::sh(&place, &["rev-parse", "--git-dir"]);
+    }
+
+    /// Git takes the folder's name for two, and looks further up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_colon_in_a_folders_name_does_not_open_the_one_around_either() {
+        let dir = tempfile::tempdir().unwrap();
+        let around = dir.path().canonicalize().unwrap();
+        super::super::testing::sh(&around, &["init", "-q"]);
+        let place = around.join("a:b/place");
+        std::fs::create_dir_all(&place).unwrap();
+        let cfg = cfg();
+        let at = At {
+            dir: &place,
+            cfg: &cfg,
+        };
+        let address = Address::parse("https://git.test/acme/web").unwrap();
+        let guard = Guard::new(at, &address, None).await.unwrap();
+        let ask = ["rev-parse", "--git-dir"];
+        let other = guard.ask(at, &ask).await;
+        assert!(other.is_some() && !is_here(other.as_deref()), "{other:?}");
+        super::super::testing::sh(&place, &["init", "-q"]);
+        assert!(is_here(guard.ask(at, &ask).await.as_deref()));
+    }
+
+    #[tokio::test]
+    async fn the_goal_is_where_the_persons_rules_lead() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg();
+        let at = At {
+            dir: dir.path(),
+            cfg: &cfg,
+        };
+        let person = dir.path().join("person");
+        let rule = |to: &str, from: &str| format!("[url \"{to}\"]\n\tinsteadOf = {from}\n");
+        let rules = [
+            rule("https://u:hunter2@mirror.test/gh/", "https://github.com/"),
+            rule("ssh://git@inside.test/", "https://inside.test/"),
+            rule("https://git.test/", "git@git.test:"),
+        ];
+        std::fs::write(&person, rules.concat()).unwrap();
+        set_person(person);
+        let goal = async |text: &str| {
+            let address = Address::parse(text).unwrap();
+            let guard = Guard::new(at, &address, None).await.unwrap();
+            let goal = guard.goal(at, &address).await;
+            goal.map(|goal| (goal.address.to_string(), goal.rewritten))
+        };
+        let mirror = ("https://mirror.test/gh/acme/web".to_string(), true);
+        assert_eq!(goal("https://github.com/acme/web").await, Some(mirror));
+        let same = ("https://other.test/acme/web".to_string(), false);
+        assert_eq!(goal("https://other.test/acme/web").await, Some(same));
+        // What counts is how git gets there, not how it was written.
+        assert_eq!(goal("https://inside.test/acme/web").await, None);
+        let https = ("https://git.test/acme/web".to_string(), true);
+        assert_eq!(goal("git@git.test:acme/web").await, Some(https));
     }
 }

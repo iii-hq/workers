@@ -6,21 +6,25 @@ use serde::{Deserialize, Serialize};
 use super::address::Address;
 use super::failure::{Failure, Reason};
 use super::follow::{Follow, Note, Stopped, Tell};
-use super::guard::{Guard, Through};
+use super::guard::{Guard, Through, is_here};
+use super::lines::ADDRESS;
 use super::place::Made;
 use super::progress::{Stage, step};
+use super::text::shown;
 use crate::config::ShellConfig;
 use crate::worktree::git::At;
 
 /// So many submodules are named.
 const NAMED: usize = 100;
-/// So much of a file's name is read.
+/// So much of a file's name is read, and so much of one is shown.
 const NAME: usize = 1024;
+const SHOWN: usize = 250;
 
 /// What came with the repository.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct Found {
-    /// The branch that is checked out.
+    /// The branch that is checked out, for people to read: characters nobody
+    /// sees are replaced in it, as in the names below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// It has no commit yet.
@@ -79,28 +83,32 @@ pub async fn run(
         args.push("--filter=blob:none");
     }
     args.extend(["--", &address, "."]);
-    let https = job.address.is_https().then_some(job.address);
+    let goal = guard.goal(at, job.address).await;
     let clone = guard.command(at, &args)?;
-    let led_to = follow.counters(clone, tell, https).await?;
+    let led_to = follow.counters(clone, tell, goal.as_ref()).await?;
 
     // Anew: the person can have settings for repositories in some folders,
     // which count from now on. And files are written without anything of a
     // relay's around.
     let guard = Guard::new(at, job.address, None).await?;
     let whole = guard.command(at, &["rev-parse", "--git-dir"])?;
-    if follow.answer(whole).await?.is_none() {
+    if !is_here(follow.answer(whole).await?.as_deref()) {
         return Err(Failure::failed("what git made cannot be read"));
     }
     let branch = guard.command(at, &["symbolic-ref", "--short", "HEAD"])?;
     let branch = follow.answer(branch).await?;
     let head = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
     let head = follow.answer(guard.command(at, &head)?).await?;
+    // A mirror's new name says nothing about the address that was asked for.
+    let typed = goal.is_some_and(|goal| !goal.rewritten);
+    let renamed_to = led_to
+        .filter(|new| typed && !new.same_as(job.address))
+        .map(|new| new.to_string())
+        .filter(|new| new.len() <= ADDRESS);
     let mut found = Found {
-        branch: branch.map(|name| name.trim().to_string()),
+        branch: branch.map(|name| shown(name.trim(), SHOWN)),
         empty: head.is_none(),
-        renamed_to: led_to
-            .filter(|new| !new.same_as(job.address))
-            .map(|new| new.to_string()),
+        renamed_to,
         ..Found::default()
     };
     if !found.empty {
@@ -149,7 +157,7 @@ async fn count(
                     let name = entry.iter().position(|b| *b == b'\t');
                     if let Some(tab) = name.filter(|_| found.submodules.len() < NAMED) {
                         let name = String::from_utf8_lossy(&entry[tab + 1..]);
-                        found.submodules.push(name.into_owned());
+                        found.submodules.push(shown(&name, SHOWN));
                     }
                 } else {
                     found.files += 1;

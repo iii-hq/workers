@@ -3,20 +3,36 @@
 
 use super::address::Address;
 use super::failure::{Failure, Reason};
+use super::guard::Goal;
 use super::progress::{Progress, progress_of};
+use super::text::shown;
 
 /// So much of what git prints is kept for the reason it failed.
 const PRINTED: usize = 16 * 1024;
+/// So much of an address a server names.
+pub const ADDRESS: usize = 200;
 
-/// Another host than the one that was named is for the person to name.
-pub fn led_away(to: &str, address: &Address) -> Option<Failure> {
-    let message = match Address::parse(to) {
-        Ok(new) if new.same_host(address) => return None,
-        Ok(new) => format!(
-            "The server leads to another one: {new}. If that is right, clone it from that \
-             address."
+/// Another host than the one git was to go to is for the person to name. A
+/// server can put this line into its own words, so it is what the server says.
+pub fn led_away(to: &str, goal: &Goal) -> Option<Failure> {
+    let https = to.starts_with("https://");
+    let new = Address::parse(to).ok().filter(|_| https);
+    let message = match new {
+        Some(new) if new.same_host(&goal.address) => return None,
+        // The server can repeat what a rule of the person's told it.
+        Some(_) if goal.rewritten => {
+            "The server your git settings lead to says that the repository is on another one now. \
+             That is not followed."
+                .into()
+        }
+        Some(new) => format!(
+            "The server says that the repository is at {} now. If that is right, clone it from \
+             there.",
+            shown(&new.to_string(), ADDRESS)
         ),
-        Err(_) => "The server leads to something that is not a repository's address.".into(),
+        None => "The server says that the repository is somewhere else now, and not at an https \
+                 address."
+            .into(),
     };
     Some(Failure::new(Reason::AddressRefused, message))
 }
@@ -105,23 +121,35 @@ mod tests {
         ssh.feed(said);
         assert_eq!(ssh.led_to, None);
 
-        let address = Address::parse("https://git.test/acme/web").unwrap();
-        assert!(led_away("https://GIT.test/acme/site/", &address).is_none());
-        let away = led_away("https://octocat:hunter2@other.test/x/y", &address).unwrap();
-        assert_eq!(away.reason, Reason::AddressRefused);
-        assert!(
-            away.message.contains("https://other.test/x/y."),
-            "{}",
+        let goal = |rewritten| Goal {
+            address: Address::parse("https://git.test/acme/web").unwrap(),
+            rewritten,
+        };
+        assert!(led_away("https://GIT.test/acme/site/", &goal(false)).is_none());
+        let away = |to: &str, rewritten| {
+            let away = led_away(to, &goal(rewritten)).unwrap();
+            assert_eq!(away.reason, Reason::AddressRefused);
+            assert!(!away.message.contains("hunter2"), "{}", away.message);
             away.message
-        );
-        assert!(!away.message.contains("hunter2"), "{}", away.message);
+        };
+        let told = away("https://octocat:hunter2@other.test/x/y", false);
+        assert!(told.starts_with("The server says"), "{told}");
+        assert!(told.contains("https://other.test/x/y now"), "{told}");
+        let long = away(&format!("https://other.test/{}", "x".repeat(5000)), false);
+        assert!(long.chars().count() < 400, "{long}");
+        away("https://git.test:8443/acme/web", false);
+        // Not at an address of the kind git was to go to.
         for to in [
-            "https://git.test:8443/acme/web",
             "http://git.test/x",
+            "ssh://git@git.test/x",
+            "acme/hunter2",
             "hunter2",
         ] {
-            let away = led_away(to, &address).unwrap();
-            assert!(!away.message.contains("hunter2"), "{}", away.message);
+            let told = away(to, false);
+            assert!(told.contains("not at an https address"), "{told}");
         }
+        // A rule of the person's led there, and what it holds stays theirs.
+        let told = away("https://other.test/hunter2/acme/web", true);
+        assert!(!told.contains("other.test"), "{told}");
     }
 }

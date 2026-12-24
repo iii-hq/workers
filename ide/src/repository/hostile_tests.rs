@@ -92,7 +92,8 @@ async fn filters_for_some_folders_only_do_not_run_either() {
         &w.top.join("filter"),
         &format!("echo ran >> '{}'\ncat\n", ran.display()),
     );
-    let there = format!("[filter \"own\"]\n\tsmudge = sh {top}/filter\n\trequired = true\n");
+    let there =
+        format!("[filter \"own\"]\n\tclean = cat\n\tsmudge = sh {top}/filter\n\trequired = true\n");
     write(&w.top.join("there"), &there);
     w.person(&format!(
         "[includeIf \"gitdir:{projects}/\"]\n\tpath = {top}/there\n"
@@ -202,8 +203,14 @@ async fn a_stop_leaves_neither_git_nor_its_helper() {
         .start_through(w.ask("web"), Arc::new(cfg()), silent());
     let id = started.await.unwrap().clone.id;
     let place = place_of(&w).await;
-    let running = all_in(&place);
-    assert!(running.len() >= 2, "{running:?}");
+    // Git is there first, and starts its helper a moment later.
+    let both = async {
+        while all_in(&place).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(60);
+    tokio::time::timeout(limit, both).await.unwrap();
     let stopped = w.clones.stop(&id).await.unwrap();
     assert_eq!(stopped.state, State::Stopped);
     assert!(all_in(&place).is_empty() && !place.exists());
@@ -306,15 +313,67 @@ async fn the_git_of_a_killed_worker_ends_before_its_folder_goes() {
     made.remove().unwrap();
     assert!(all_in(&made.place).is_empty() && !made.place.exists());
 
-    // Its number belongs to somebody else by now.
-    let (mut made, mut theirs) = left_running(&w, "exec sleep 60");
-    let mut other = serde_json::to_value(made.git).unwrap();
-    other["started"] = 1.into();
-    made.git = serde_json::from_value(other).unwrap();
-    made.remove().unwrap();
-    assert!(theirs.try_wait().unwrap().is_none());
-    theirs.kill().unwrap();
-    theirs.wait().unwrap();
+    // Its number belongs to somebody else by now: with another start, the same
+    // one after the computer was started again, or a note that does not say.
+    let null = serde_json::Value::Null;
+    for (field, value) in [
+        ("started", 1.into()),
+        ("boot", "other".into()),
+        ("boot", null),
+    ] {
+        let (mut made, mut theirs) = left_running(&w, "exec sleep 60");
+        let mut other = serde_json::to_value(&made.git).unwrap();
+        other[field] = value;
+        made.git = serde_json::from_value(other).unwrap();
+        made.remove().unwrap();
+        assert!(theirs.try_wait().unwrap().is_none(), "{field}");
+        theirs.kill().unwrap();
+        theirs.wait().unwrap();
+    }
+}
+
+/// The first call with a key can end between two looks of the second.
+#[tokio::test]
+async fn a_slow_second_call_gets_the_clone_that_took_its_folder() {
+    let w = world();
+    let mut request = w.ask("web");
+    request.key = Some("a click".into());
+    let started = w.clones.start_through(request, Arc::new(cfg()), w.near());
+    let id = started.await.unwrap().clone.id;
+    assert_eq!(w.ended(&id).await.state, State::Done);
+
+    // From where the second one goes on after its first look.
+    let (address, target) = (Address::parse(URL).unwrap(), w.projects.join("web"));
+    let mut second = w.ask("web");
+    second.key = Some("a click".into());
+    let checked = w.clones.checked(&second, &address, &target, &cfg()).await;
+    let clone = checked.unwrap().unwrap();
+    assert_eq!((clone.clone.id, clone.created), (id, false));
+    second.key = Some("another".into());
+    let checked = w.clones.checked(&second, &address, &target, &cfg()).await;
+    assert_eq!(checked.unwrap_err().code, "S226");
+}
+
+/// Escapes for a terminal, line breaks, and a turn of direction.
+#[cfg(unix)]
+#[tokio::test]
+async fn names_a_stranger_chose_are_what_they_look_like() {
+    let w = world();
+    let head = sh(&w.source, &["rev-parse", "HEAD"]);
+    let odd = "a\u{1b}[31m\nb\u{202e}c";
+    let inside = format!("160000,{head},{odd}");
+    sh(
+        &w.source,
+        &["update-index", "--add", "--cacheinfo", &inside],
+    );
+    sh(&w.source, &["commit", "-q", "-m", "odd"]);
+    sh(&w.source, &["switch", "-q", "-c", "x\u{202e}y"]);
+    let id = w.start("web").await;
+    let ended = w.ended(&id).await;
+    assert_eq!((ended.state, &ended.failure), (State::Done, &None));
+    let found = ended.found.unwrap();
+    assert_eq!(found.submodules, ["a\u{fffd}[31m\u{fffd}b\u{fffd}c"]);
+    assert_eq!(found.branch.as_deref(), Some("x\u{fffd}y"));
 }
 
 #[tokio::test]

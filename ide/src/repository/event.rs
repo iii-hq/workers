@@ -34,15 +34,18 @@ pub struct ChangedArgs {
     pub id: Option<String>,
 }
 
+/// Runs with each status that is told, at that very moment.
+#[cfg(test)]
+type OnTold = Box<dyn Fn(&CloneStatus) + Send>;
+
 pub struct Feed {
     /// `None` in unit tests: calls are recorded, not sent.
     iii: Option<IIIClient>,
     told_at: Mutex<HashMap<String, Instant>>,
     #[cfg(test)]
     pub told: Mutex<Vec<CloneStatus>>,
-    /// Runs with each, at that very moment.
     #[cfg(test)]
-    pub on_told: Mutex<Option<Box<dyn Fn(&CloneStatus) + Send>>>,
+    pub on_told: Mutex<Option<OnTold>>,
 }
 
 impl Feed {

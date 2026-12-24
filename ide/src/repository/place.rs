@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::address::Address;
 use super::follow::room;
 use super::process::Process;
+use super::text::is_unseen;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::worktree::create::allowed;
@@ -41,9 +42,14 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
             return Err(refuse("a repository cannot go to a folder of this name"));
         }
     }
-    // Its files would be git's own settings and hooks there.
+    // Its files would be git's own settings and hooks there. Not only below
+    // git's own names: a folder `origin` with a file `main` in it is
+    // `origin/main` to git.
     if folder.ancestors().any(holds_a_repository) {
-        return Err(refuse("this folder belongs to git"));
+        return Err(refuse(
+            "this folder is inside a bare repository, where git would take files of the new one \
+             for its own: choose a folder outside of it",
+        ));
     }
     if target.starts_with(real(own)) {
         return Err(refuse("this folder is the worker's own"));
@@ -54,11 +60,7 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
 /// Whether git, or some disk, takes `name` for `.git`: with other letters,
 /// with characters nobody sees, or as Windows shortens it.
 fn is_git(name: &str) -> bool {
-    let unseen = |c: char| {
-        matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
-    let name: String = name.chars().filter(|c| !unseen(*c)).collect();
+    let name: String = name.chars().filter(|c| !is_unseen(*c)).collect();
     let name = name.to_lowercase();
     // `.git::$INDEX_ALLOCATION`, and dots and spaces that are dropped.
     let name = name.split(':').next().unwrap_or_default();
@@ -189,7 +191,7 @@ impl Made {
     /// Deletes it with all that is in it, and nothing that only has its name.
     pub fn remove(&self) -> io::Result<()> {
         // First what still writes to it, when the worker before was killed.
-        if let Some(git) = self.git {
+        if let Some(git) = &self.git {
             git.end(&self.place)?;
         }
         for _ in 0..5 {

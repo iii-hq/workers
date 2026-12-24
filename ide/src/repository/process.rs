@@ -6,10 +6,13 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 /// Its number is given to others later, but not with the same start.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Process {
     pub pid: i32,
     started: u64,
+    /// See [`boot`]. A note without one is not of ours.
+    #[serde(default)]
+    boot: Option<String>,
 }
 
 impl Process {
@@ -18,13 +21,18 @@ impl Process {
     pub fn of(pid: Option<u32>) -> Option<Self> {
         let pid = i32::try_from(pid?).ok()?;
         let started = started_at(pid)?;
-        Some(Self { pid, started })
+        let boot = Some(boot()?);
+        Some(Self { pid, started, boot })
     }
 
     /// Whether it runs, or something it started that works in `folder`: that
     /// keeps the group's number from being given to others.
     #[cfg(unix)]
     fn runs(&self, folder: &Path) -> bool {
+        // Nothing outlives a restart of the computer.
+        if self.boot.is_none() || self.boot != boot() {
+            return false;
+        }
         if let Some(started) = started_at(self.pid) {
             return started == self.started;
         }
@@ -54,6 +62,25 @@ impl Process {
     pub fn end(&self, _: &Path) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// Linux counts the start of a process from the start of the system, so that
+/// another one can have the same number and the same start after a restart.
+#[cfg(target_os = "linux")]
+fn boot() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_string())
+}
+
+/// The start is a date here, and no other has that.
+#[cfg(target_os = "macos")]
+fn boot() -> Option<String> {
+    Some("dated".into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn boot() -> Option<String> {
+    None
 }
 
 /// Only means something next to another one of the same system. `None` as well

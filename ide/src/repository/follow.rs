@@ -11,6 +11,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::address::Address;
 use super::failure::{Failure, Reason, of_git};
+use super::guard::Goal;
 use super::lines::{Lines, led_away};
 use super::process::Process;
 use super::progress::Progress;
@@ -124,7 +125,9 @@ enum Listen {
 #[derive(Default)]
 pub struct Heard {
     pub over: Option<Failure>,
-    /// It came further. A server can say much without that.
+    /// It came further. That is any counter, the server's own too: an honest
+    /// one can pack for long before it sends. One that makes them up is ended
+    /// by `repositories.max_secs`.
     pub moved: bool,
 }
 
@@ -236,15 +239,15 @@ impl<'a> Follow<'a> {
         Ok(status.is_ok_and(|status| status.success()))
     }
 
-    /// Runs git and tells its counters. With `address`, one of `https`, it
-    /// may be led to another name on the same host, and gives that.
+    /// Runs git and tells its counters. With `goal` it may be led to another
+    /// name on the same host, and gives that.
     pub async fn counters(
         &mut self,
         git: Command,
         tell: &Tell<'_>,
-        address: Option<&Address>,
+        goal: Option<&Goal>,
     ) -> Result<Option<Address>, Failure> {
-        let mut lines = Lines::new(address.is_some());
+        let mut lines = Lines::new(goal.is_some());
         let mut last = None;
         let cfg = self.cfg;
         let mut hear = |bytes: &[u8]| {
@@ -257,16 +260,16 @@ impl<'a> Follow<'a> {
                 tell(*progress);
                 heard.over = progress.received_bytes.and_then(|b| too_large(b, cfg));
             }
-            if let (Some(to), Some(address)) = (&lines.led_to, address) {
-                heard.over = heard.over.or_else(|| led_away(to, address));
+            if let (Some(to), Some(goal)) = (&lines.led_to, goal) {
+                heard.over = heard.over.or_else(|| led_away(to, goal));
             }
             heard
         };
         let done = self.git(git, Listen::Words, &mut hear).await?;
         lines.line_ends();
         // Its last line can be without an end.
-        if let (Some(to), Some(address)) = (&lines.led_to, address)
-            && let Some(away) = led_away(to, address)
+        if let (Some(to), Some(goal)) = (&lines.led_to, goal)
+            && let Some(away) = led_away(to, goal)
         {
             return Err(away);
         }

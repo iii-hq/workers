@@ -21,6 +21,7 @@ mod run;
 mod status;
 #[cfg(test)]
 mod testing;
+mod text;
 mod work;
 
 use iii_sdk::errors::Error;

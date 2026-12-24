@@ -9,6 +9,8 @@ use crate::fs::error::FsError;
 use crate::worktree::list::refuse;
 
 const NONE: &str = "that is not the address of a repository";
+const SHORT: &str = "that could be a name and a password, so it is not used. For a name from your ssh \
+                     settings write git@name:path, or end the path in .git";
 const FOLDER: &str = "that is a folder on this computer: open it instead of cloning it";
 
 /// These have a repository at `<owner>/<name>`, and its pages below that.
@@ -148,11 +150,15 @@ impl Address {
     fn short(text: &str) -> Result<Self, FsError> {
         let (user, rest) = text.split_once('@').unwrap_or(("", text));
         let (host, path) = rest.split_once(':').ok_or_else(|| refuse(NONE))?;
-        // `https:…` with a slash missing, and `user:key` without a host.
-        let scheme = matches!(&*lower(host), "http" | "https" | "ssh" | "git" | "ftp");
-        let place = path.contains('/') || path.ends_with(".git") || host.contains('.');
-        if scheme || !place {
-            return Err(refuse(NONE));
+        // With a user it can only be a host. Without one it can also be
+        // `https:…` with a slash missing, or `user:key` without a host.
+        if user.is_empty() {
+            if matches!(&*lower(host), "http" | "https" | "ssh" | "git" | "ftp") {
+                return Err(refuse(NONE));
+            }
+            if !path.contains('/') && !path.ends_with(".git") && !host.contains('.') {
+                return Err(refuse(SHORT));
+            }
         }
         let login = !matches!(user, "" | "git");
         let path = path.trim_end_matches('/');
@@ -249,6 +255,10 @@ mod tests {
             ),
             ("git@github.com:acme/web.git", "git@github.com:acme/web.git"),
             ("host:web.git", "host:web.git"),
+            // Hosts and ssh names can be called like a scheme.
+            ("git@git:team/repo.git", "git@git:team/repo.git"),
+            ("git@ssh:team/repo", "git@ssh:team/repo"),
+            ("git@work:web", "git@work:web"),
             (
                 "ssh://git@example.com:2222/acme/web",
                 "ssh://git@example.com:2222/acme/web",
@@ -338,6 +348,17 @@ mod tests {
             let err = Address::parse(text).unwrap_err();
             assert!(err.message.contains("folder on this computer"), "{text}");
         }
+    }
+
+    /// It could be a login, and the person can tell which it is.
+    #[test]
+    fn a_short_name_that_is_refused_says_what_to_write() {
+        for text in ["work:web", "octocat:hunter2"] {
+            let err = Address::parse(text).unwrap_err();
+            assert!(err.message.contains("git@name:path"), "{}", err.message);
+            assert!(!err.message.contains("hunter2"), "{}", err.message);
+        }
+        assert!(Address::parse("work:web.git").is_ok() && Address::parse("work:team/web").is_ok());
     }
 
     #[test]

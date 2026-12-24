@@ -103,7 +103,9 @@ impl Clones {
             return Ok(clone);
         }
         let target = place::target(&req.path, &cfg, &self.0.own)?;
-        place::check(&address, &target, &cfg).await?;
+        if let Some(clone) = self.checked(&req, &address, &target, &cfg).await? {
+            return Ok(clone);
+        }
 
         let id = format!("clone-{}", uuid::Uuid::new_v4().simple());
         let now = now_ms();
@@ -160,6 +162,21 @@ impl Clones {
             clone: status,
             created: true,
         })
+    }
+
+    /// That the clone can start, or the one that a call with the same key
+    /// made: that can have filled the folder since this one looked.
+    async fn checked(
+        &self,
+        req: &CloneRequest,
+        address: &Address,
+        target: &Path,
+        cfg: &ShellConfig,
+    ) -> Result<Option<CloneResponse>, FsError> {
+        match place::check(address, target, cfg).await {
+            Ok(()) => Ok(None),
+            Err(refused) => same_key(&self.entries(), req)?.ok_or(refused).map(Some),
+        }
     }
 
     /// `shell::repository::status`.
