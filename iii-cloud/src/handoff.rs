@@ -1080,6 +1080,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
         fix: None,
         next: None,
         aside: None,
+        asides: vec![],
         leave: Leave::default(),
         went_up: None,
     }

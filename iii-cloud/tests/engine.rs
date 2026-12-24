@@ -573,6 +573,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             fix: None,
             next: None,
             aside: None,
+            asides: vec![],
             leave: Leave::default(),
             went_up: None,
         });
@@ -646,6 +647,7 @@ fn previous() -> iii_cloud::types::Handoff {
         fix: None,
         next: None,
         aside: None,
+        asides: vec![],
         leave: Leave::default(),
         went_up: None,
     }

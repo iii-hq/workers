@@ -454,6 +454,9 @@ pub struct FixStatus {
     /// With `ready`: the ones that only their folder has, and that stay behind when it goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaves_out: Vec<CommitLine>,
+    /// The messages of its chat, by id, that only asked for another fix: what the agent answered to them is not of this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asides: Vec<String>,
 }
 
 fn is_zero(number: &u32) -> bool {
@@ -1536,6 +1539,9 @@ pub struct Handoff {
     /// The turn that only carried the person's words for another fix (`heard`): it says nothing of this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<String>,
+    /// The ids of those words, of every such turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asides: Vec<String>,
     /// What the fix does with no OK of the person's.
     #[serde(default)]
     pub leave: Leave,

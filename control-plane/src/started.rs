@@ -49,8 +49,8 @@ pub struct State {
     lines: Mutex<HashMap<String, (i64, Option<String>)>>,
     /// The last sentence of each agent that ended: `(finished_at, sentence)`.
     said: Mutex<HashMap<String, (i64, Option<String>)>>,
-    /// The last sentence of each fix, by conversation and then by the start of its hand-off ([`by_fix`]).
-    of_fixes: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// What was said of each fix, by conversation and then by the start of its hand-off ([`by_fix`]).
+    of_fixes: Mutex<HashMap<String, HashMap<String, Vec<Answer>>>>,
     ended: Notify,
 }
 
@@ -67,11 +67,26 @@ impl State {
         line.clone().filter(|_| finished_at == Some(*at))
     }
 
-    /// The last sentence of a fix, before the next request of its conversation.
-    pub(crate) fn said_of_fix(&self, activity_id: &str, handoff: &str) -> Option<String> {
+    /// The last sentence of a fix, before the next request of its conversation. `asides`: the messages there that
+    /// only asked for another one, which its agent answered too.
+    pub(crate) fn said_of_fix(
+        &self,
+        activity_id: &str,
+        handoff: &str,
+        asides: &[String],
+    ) -> Option<String> {
         let said = self.of_fixes.lock().unwrap_or_else(|e| e.into_inner());
-        said.get(activity_id)?.get(handoff.get(..MARK)?).cloned()
+        let said = said.get(activity_id)?.get(handoff.get(..MARK)?)?;
+        last_of(said, asides)
     }
+}
+
+/// The last sentence of what the agent answered to a message: `(the message's id, the sentence)`.
+type Answer = (String, String);
+
+fn last_of(said: &[Answer], asides: &[String]) -> Option<String> {
+    let mut its = said.iter().rev().filter(|(to, _)| !asides.contains(to));
+    its.next().map(|(_, line)| line.clone())
 }
 
 /// How the iii-cloud worker begins what it asks an agent in a fix, and how much of the hand-off's id
@@ -79,16 +94,20 @@ impl State {
 const MARKED: &str = "iii-cloud hand-off ";
 const MARK: usize = 8;
 
-/// What the agent said last of each fix of a conversation: its words up to the next one's request.
-fn by_fix(messages: &[TranscriptMessage]) -> HashMap<String, String> {
-    let mut said = HashMap::new();
-    let mut now = None;
+/// What the agent said of each fix of a conversation, by the message it answered: its words up to the next
+/// one's request.
+fn by_fix(messages: &[TranscriptMessage]) -> HashMap<String, Vec<Answer>> {
+    let mut said: HashMap<String, Vec<Answer>> = HashMap::new();
+    let (mut now, mut to) = (None, "");
     for message in messages {
         if message.role != "agent" {
             let mark = message.text.strip_prefix(MARKED);
             now = mark.and_then(|mark| mark.get(..MARK)).or(now);
+            to = &message.id;
         } else if let (Some(fix), Some(line)) = (now, last_sentence(&message.text)) {
-            said.insert(fix.to_owned(), line);
+            let its = said.entry(fix.to_owned()).or_default();
+            its.retain(|(of, _)| of != to);
+            its.push((to.to_owned(), line));
         }
     }
     said
@@ -638,8 +657,9 @@ mod tests {
 
     #[test]
     fn each_fix_of_a_conversation_has_its_own_last_sentence() {
+        // Each message has the start of its words as its id.
         let says = |role: &str, text: &str| TranscriptMessage {
-            id: String::new(),
+            id: text.chars().take(6).collect(),
             role: role.into(),
             text: text.into(),
             at: 0,
@@ -657,6 +677,8 @@ mod tests {
             says("agent", "The app runs."),
             says("person", "Thanks! Which file was it?"),
             says("agent", "It was `brindes.py`."),
+            says("person", "Fix #10 too."),
+            says("agent", "The fix of #10 is next in line."),
             says(
                 "person",
                 "iii-cloud hand-off bbbbbbbb\nFix #10 in production.",
@@ -665,11 +687,17 @@ mod tests {
             says("agent", "If #2 is merged first, #3 shows one change."),
         ]);
         assert_eq!(said.len(), 2, "{said:?}");
-        assert_eq!(said["aaaaaaaa"], "It was brindes.py.");
+        let last = |fix: &str, asides: &[&str]| {
+            let asides: Vec<String> = asides.iter().map(|id| id.to_string()).collect();
+            last_of(&said[fix], &asides).unwrap()
+        };
+        assert_eq!(last("aaaaaaaa", &["Fix #1"]), "It was brindes.py.");
         assert_eq!(
-            said["bbbbbbbb"],
+            last("bbbbbbbb", &["Fix #1"]),
             "If #2 is merged first, #3 shows one change."
         );
+        // A worker that does not say which words were for another one.
+        assert_eq!(last("aaaaaaaa", &[]), "The fix of #10 is next in line.");
     }
 
     fn store() -> Store {

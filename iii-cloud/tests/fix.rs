@@ -4444,6 +4444,8 @@ async fn words_written_in_any_chat_begin_the_fix_they_name_and_leave_the_ready_o
         (first.state, first.pull_request),
         (FixState::Ready, Some(41))
     );
+    // What the agent answered to those words is not said of it, by whoever reads the chat (D-179).
+    assert_eq!(first.asides, ["e_idem_u1"]);
 }
 
 /// Said while the agent works on its own fix, they are in the same turn: it goes on with it.

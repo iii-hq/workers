@@ -123,10 +123,16 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     }
     let only = begins && notes.len() == new.len();
     if only {
-        // The turn is not of this fix: what it is, and whether it is ready, stays as it was.
+        // The turn is not of this fix: what it is, whether it is ready and what was said last of it stay as they were.
+        let ids = new.iter().filter_map(|entry| entry["entry_id"].as_str());
+        let ids: Vec<String> = ids.map(str::to_owned).collect();
         ctx.store.update(|s| {
-            if let Some(x) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
+            let mut all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+            if let Some(x) = all.find(|x| x.id == h.id) {
                 x.aside = Some(turn.to_owned());
+                // The hook of a step may be asked twice.
+                x.asides.retain(|id| !ids.contains(id));
+                x.asides.extend(ids);
             }
         });
     }

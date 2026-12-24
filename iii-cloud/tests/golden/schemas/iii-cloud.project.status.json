@@ -311,6 +311,13 @@
             "description": "What it is about: the deployment, the incident, `errors` or `unpublished`.",
             "type": "string"
           },
+          "asides": {
+            "description": "The messages of its chat, by id, that only asked for another fix: what the agent answered to them is not of this one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "carries": {
             "description": "With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have their changes too. Absent: none.",
             "items": {

@@ -322,6 +322,8 @@ pub struct Told {
     /// The person's commits that go live with it, and the ones that stay in their folder.
     pub commits: Vec<cloud::Commit>,
     pub leaves_out: Vec<cloud::Commit>,
+    /// The messages of its conversation that only asked for another fix, by id.
+    pub asides: Vec<String>,
     #[serde(flatten)]
     pub changed: Changed,
 }
@@ -484,6 +486,9 @@ struct Last {
     commits: Option<Commits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     leaves_out: Option<Commits>,
+    /// What the agent answered to these messages is not of this fix.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    asides: Vec<String>,
     deploy: Option<Deploy>,
     /// The project here, while no conversation says it ([`no_conversation`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -678,6 +683,7 @@ pub(super) fn keep(
             carries,
             commits: Commits::of(&fix.commits),
             leaves_out: Commits::of(&fix.leaves_out),
+            asides: fix.asides.clone(),
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
@@ -900,7 +906,7 @@ pub(super) fn shown(
         let over = ["ready", "failed", "stopped"].contains(&last.state.as_str());
         let line = said
             .filter(|_| over)
-            .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id));
+            .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id, &last.asides));
         out[at].1.push(Entry {
             line,
             handoff_id: last.handoff_id,
