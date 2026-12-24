@@ -16,7 +16,12 @@ import type {
   ScreenOpenRequest,
 } from '@/types/injectable-ui'
 
-type OpenListener = (event: PanelContextEvent) => void
+type OpenListener = (event: PanelContextEvent, options: OpenOptions) => void
+
+interface OpenOptions {
+  /** Nobody asked for the page just now: the cursor stays where it is. */
+  quiet?: boolean
+}
 type ScreenOpenListener = (request: ScreenOpenRequest) => void
 
 let nextEventId = 1
@@ -46,7 +51,10 @@ function chatContextKey(pageId: string, conversationId: string): string {
 }
 
 /** Called by an injectable Host. Context is intentionally JSON-only. */
-export function requestPanelOpen(request: PanelOpenRequest): PanelContextEvent {
+export function requestPanelOpen(
+  request: PanelOpenRequest,
+  options: OpenOptions = {},
+): PanelContextEvent {
   const event: PanelContextEvent = {
     id: nextEventId++,
     pageId: request.pageId,
@@ -57,7 +65,7 @@ export function requestPanelOpen(request: PanelOpenRequest): PanelContextEvent {
   if (event.conversationId)
     contexts.set(chatContextKey(event.pageId, event.conversationId), event)
   emitContexts()
-  for (const listener of [...openListeners]) listener(event)
+  for (const listener of [...openListeners]) listener(event, options)
   return event
 }
 

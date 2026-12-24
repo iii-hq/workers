@@ -15,12 +15,15 @@ export interface DiffPrefs {
   diffColorScheme: DiffColorScheme
   /** What a diff starts with. Its own menu can differ until it is closed. */
   diffIgnoreWhitespace: boolean
+  /** Open the changes beside a chat when a turn made enough of them. */
+  openChangesAfterTurn: boolean
 }
 
 export const DEFAULT_DIFF_PREFS: DiffPrefs = {
   diffLayout: 'stacked',
   diffColorScheme: 'red-green',
   diffIgnoreWhitespace: false,
+  openChangesAfterTurn: false,
 }
 
 const store = createPrefStore<DiffPrefs>({
@@ -31,6 +34,7 @@ const store = createPrefStore<DiffPrefs>({
     diffLayout: value.diffLayout === 'split' ? 'split' : 'stacked',
     diffColorScheme: value.diffColorScheme === 'blue-orange' ? 'blue-orange' : 'red-green',
     diffIgnoreWhitespace: value.diffIgnoreWhitespace === true,
+    openChangesAfterTurn: value.openChangesAfterTurn === true,
   }),
 })
 

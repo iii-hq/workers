@@ -29,6 +29,12 @@
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
   this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
   deleted file.
+- **Open changes when a turn finishes** (Settings, Diffs; off by default). Source control opens beside
+  the chat when at least 3 files or 50 lines changed in its folder during the turn, in every
+  harness, new files included. It stays closed when a panel or a side chat is open beside the chat,
+  or a panel was opened or closed there since the turn began; after Stop, a failure or an open
+  question; in a window under 1024 px or in the background; for a chat that isn't on screen; and in
+  a folder with more than 500 changed files before the turn. The cursor stays where it is.
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch

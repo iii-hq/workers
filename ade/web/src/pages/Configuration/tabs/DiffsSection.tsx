@@ -83,6 +83,21 @@ export function DiffsSection() {
             />
           }
         />
+        <SettingsRow
+          id={GENERAL_ANCHOR.openChanges}
+          label="Open changes when a turn finishes"
+          description="After changes to at least 3 files or 50 lines. Only if no panel and no side chat is open beside the chat."
+          layout="inline"
+          control={
+            <Switch
+              aria-label="Open changes when a turn finishes"
+              checked={prefs.openChangesAfterTurn}
+              onCheckedChange={(openChangesAfterTurn) =>
+                setPrefs({ openChangesAfterTurn })
+              }
+            />
+          }
+        />
       </SettingsList>
     </SettingsSection>
   )

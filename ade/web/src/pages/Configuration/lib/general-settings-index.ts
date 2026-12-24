@@ -15,6 +15,7 @@ export const GENERAL_ANCHOR = {
   diffLayout: 'settings-general-diff-layout',
   diffColors: 'settings-general-diff-colors',
   diffWhitespace: 'settings-general-diff-whitespace',
+  openChanges: 'settings-general-open-changes',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -95,6 +96,13 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Diffs'],
     keywords: ['spaces', 'tabs', 'indent', 'line ends', 'diff'],
     anchor: A.diffWhitespace,
+  },
+  {
+    key: 'open-changes',
+    label: 'Open changes when a turn finishes',
+    trail: ['Diffs'],
+    keywords: ['panel', 'auto open', 'source control', 'review', 'ide'],
+    anchor: A.openChanges,
   },
   {
     key: 'notifications',

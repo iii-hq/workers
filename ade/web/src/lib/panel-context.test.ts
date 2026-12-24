@@ -21,7 +21,7 @@ describe('panel context bridge', () => {
       context: { type: 'file', path: '/repo/a.ts' },
     })
 
-    expect(listener).toHaveBeenCalledWith(event)
+    expect(listener).toHaveBeenCalledWith(event, {})
     expect(event.id).toBe(1)
     off()
   })

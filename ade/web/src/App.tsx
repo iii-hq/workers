@@ -72,6 +72,11 @@ import {
   type UseWorkspaceTabsReturn,
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
+import {
+  forgetTurnsExcept,
+  notePanelsBeside,
+  setStandsAlone,
+} from '@/lib/changes-after-turn'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { columnForChat, isSharedScreen } from '@/lib/chat-panels'
 import { requestChatDialog } from '@/lib/chat-requests'
@@ -166,6 +171,21 @@ function opensOffScreen(
     !isSharedScreen(screen) &&
     !chatsShownIn(tab).some((chat) => chat.chatId === chatId)
   )
+}
+
+/** Turns that end while no column shows their chat open nothing later. */
+function TurnsOffScreen() {
+  const { conversations } = useConversationsCtx()
+  useEffect(() => {
+    forgetTurnsExcept(
+      new Set(
+        conversations.flatMap((chat) =>
+          chat.status === 'working' ? [chat.id] : [],
+        ),
+      ),
+    )
+  }, [conversations])
+  return null
 }
 
 /** Focus the pane of the screen the keyboard asked for, if it is open. */
@@ -306,6 +326,41 @@ export function App({
     () => setAskingChat(() => askingChatIn(workspaceRef.current.activeTab)),
     [],
   )
+  useEffect(
+    () =>
+      setStandsAlone((chatId) => {
+        const { activeTab, tabs } = workspaceRef.current
+        return (
+          tabColumns(activeTab) === 1 &&
+          chatsShownIn(activeTab)[0]?.chatId === chatId &&
+          // An IDE every chat shares, in another tab: opening it goes there.
+          !tabs.some((tab) =>
+            tabPaneIds(tab).some(
+              (paneId, i) =>
+                !tab.paneChats?.[paneId] &&
+                (tab.screens[i] === 'ext:ide' ||
+                  tab.paneTabs?.[paneId]?.some(
+                    ({ screen }) => screen === 'ext:ide',
+                  )),
+            ),
+          ) &&
+          // Two halves of less are no use; on a phone it would cover the chat.
+          window.matchMedia('(min-width: 1024px)').matches
+        )
+      }),
+    [],
+  )
+  // What is beside each chat on screen, so that nothing opens by itself after
+  // the person opened or closed something.
+  const besideChats = JSON.stringify([
+    workspace.activeTab.id,
+    tabPaneIds(workspace.activeTab),
+    workspace.activeTab.screens,
+  ])
+  const chatOnScreen = chatsShownIn(workspace.activeTab)[0]?.chatId
+  useEffect(() => {
+    if (chatOnScreen) notePanelsBeside(chatOnScreen, besideChats)
+  }, [chatOnScreen, besideChats])
   // Per-workspace phone panel, derived so a tab switch renders its own panel first.
   const [mobilePanelIndexes, setMobilePanelIndexes] = useState(
     loadMobilePanelIndexes,
@@ -429,11 +484,14 @@ export function App({
   const decisionCaller = useRef<{ tabId: string; paneId: string } | null>(null)
   const panelCommandsRef = useRef<WorkspacePanelCommands | null>(null)
   const openWorkspaceScreen = useCallback(
-    (screen: TabScreen, placement?: ScreenPlacement) => {
+    (screen: TabScreen, placement?: ScreenPlacement, quiet = false) => {
       // The keyboard asked for this screen, so the keyboard lands in it: the
       // panes consume the request once the screen has a pane.
       // A page for a chat that is not on screen takes nothing.
-      if (!opensOffScreen(workspaceRef.current.activeTab, screen, placement))
+      if (
+        !quiet &&
+        !opensOffScreen(workspaceRef.current.activeTab, screen, placement)
+      )
         requestPaneFocus(screen)
       const commands = panelCommandsRef.current
       if (commands) commands.openScreen(screen, placement)
@@ -517,10 +575,12 @@ export function App({
   }, [])
   useEffect(
     () =>
-      subscribePanelOpen((event) => {
-        openWorkspaceScreen(`ext:${event.pageId}`, {
-          forChat: event.conversationId ?? undefined,
-        })
+      subscribePanelOpen((event, { quiet }) => {
+        openWorkspaceScreen(
+          `ext:${event.pageId}`,
+          { forChat: event.conversationId ?? undefined },
+          quiet,
+        )
       }),
     [openWorkspaceScreen],
   )
@@ -744,6 +804,7 @@ export function App({
           initialQuery={paletteQuery}
         />
       </Sheet>
+      <TurnsOffScreen />
     </ConversationsProvider>
   )
 }
