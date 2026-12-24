@@ -16,14 +16,14 @@
             "type": "string"
           },
           "timestamp": {
-            "default": 0,
             "description": "When it was written or finished (epoch ms). A replay of the store keeps it.",
             "format": "int64",
             "type": "integer"
           }
         },
         "required": [
-          "role"
+          "role",
+          "timestamp"
         ],
         "type": "object"
       },

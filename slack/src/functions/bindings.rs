@@ -358,7 +358,7 @@ mod tests {
         let added: MessageAddedEvent = decode(envelope(
             SESSION_MESSAGE_ADDED_FN,
             json!({ "session_id": "s1", "entry_id": "e1",
-                    "message": { "role": "assistant", "content": [] } }),
+                    "message": { "role": "assistant", "content": [], "timestamp": 7 } }),
         ))
         .unwrap();
         assert_eq!(added.session_id, "s1");
@@ -367,7 +367,7 @@ mod tests {
         let updated: MessageUpdatedEvent = decode(envelope(
             SESSION_MESSAGE_UPDATED_FN,
             json!({ "session_id": "s1", "entry_id": "e1", "revision": 4,
-                    "message": { "role": "assistant", "content": [] } }),
+                    "message": { "role": "assistant", "content": [], "timestamp": 7 } }),
         ))
         .unwrap();
         assert_eq!(updated.revision, 4);
@@ -401,6 +401,20 @@ mod tests {
         payload.as_object_mut().unwrap().remove("output");
         let err = decode::<TurnCompletedEvent>(payload).unwrap_err();
         assert!(err.to_string().contains(HARNESS_TURN_COMPLETED_FN), "{err}");
+    }
+
+    /// Without its time nobody can tell a new reply from a replayed one, so it is
+    /// an error and not an old message that goes missing.
+    #[test]
+    fn a_message_without_a_time_is_refused() {
+        let message = json!({ "role": "assistant", "content": [] });
+        let event = json!({ "session_id": "s1", "entry_id": "e1", "revision": 4,
+            "message": message });
+        let added = serde_json::from_value::<MessageAddedEvent>(event.clone()).unwrap_err();
+        let updated = serde_json::from_value::<MessageUpdatedEvent>(event).unwrap_err();
+        for err in [added, updated] {
+            assert!(err.to_string().contains("timestamp"), "{err}");
+        }
     }
 
     #[test]

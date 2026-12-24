@@ -181,7 +181,6 @@ pub struct AgentMessage {
     pub content: Vec<ContentBlock>,
     /// When it was written or finished (epoch ms). A replay of the store keeps
     /// it.
-    #[serde(default)]
     pub timestamp: i64,
 }
 
