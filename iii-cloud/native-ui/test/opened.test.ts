@@ -92,33 +92,31 @@ describe('a widget pressed first of all', () => {
         expect(paths(host).filter((p) => !alone[1].includes(p))).toEqual([])
       })
 
-  it('opens no root where something stands in the way either, but what says so', async () => {
-    const { connection } = status()
-    const out = { ...(connection as Json), status: 'signed_out', user: null, teams: [] }
-    const down = world()
-    down.refused = { '/projects/summary': { status: 503, code: 'X', message: 'x' } }
-    const ways: [Worker, string][] = [
-      [{ ...whole(), status: status({ connection: out }) }, 'Sign in'],
-      [whole(world({ projects: [] })), 'No project yet'],
-      [whole(down), 'Couldn’t read your projects'],
-    ]
-    for (const [w, says] of ways)
-      for (const [id, sizes] of ALL)
-        for (const size of sizes) {
-          const [page, params] = await door(w, id, size)
-          expect([id, size, page]).toEqual([
-            id,
-            size,
-            ['everyone', 'week'].includes(id) ? expect.stringMatching(/^(day|week)$/) : 'needs',
-          ])
-          if (size !== sizes[0] || !['needs', 'everyone', 'week', 'day'].includes(id)) continue
-          await start(w, [
-            [page, params],
-            ['root', {}],
-          ])
-          expect(read(host).join(' '), `${id}: ${says}`).toContain(says)
-          host.dispose()
-        }
+  const { connection } = status()
+  const out = { ...(connection as Json), status: 'signed_out', user: null, teams: [] }
+  const down = { '/projects/summary': { status: 503, code: 'X', message: 'x' } }
+  it.each<[string, () => Worker]>([
+    ['Sign in', () => ({ ...whole(), status: status({ connection: out }) })],
+    ['No project yet', () => whole(world({ projects: [] }))],
+    ['Couldn’t read your projects', () => whole(world({ refused: down }))],
+  ])('opens no root where something stands in the way either, but what says so: %s', async (says, make) => {
+    const w = make()
+    for (const [id, sizes] of ALL)
+      for (const size of sizes) {
+        const [page, params] = await door(w, id, size)
+        expect([id, size, page]).toEqual([
+          id,
+          size,
+          ['everyone', 'week'].includes(id) ? expect.stringMatching(/^(day|week)$/) : 'needs',
+        ])
+        if (size !== sizes[0] || !['needs', 'everyone', 'week', 'day'].includes(id)) continue
+        await start(w, [
+          [page, params],
+          ['root', {}],
+        ])
+        expect(read(host).join(' '), `${id}: ${says}`).toContain(says)
+        host.dispose()
+      }
     host = await app(whole())
   })
 })

@@ -30,10 +30,11 @@ function buttons(): string[] {
 }
 
 describe('the way out', () => {
+  // Each page is a test: together they took nearly all the time that one has.
   for (const [scene, make] of Object.entries(SCENES))
     for (const [room, env] of Object.entries({ phone: {}, fold: FOLD, desk: DESK }))
-      it(`is never to iii cloud’s website: ${scene}, on a ${room}`, async () => {
-        for (const [page, params] of PAGES) {
+      for (const [page, params] of PAGES)
+        it(`is never to iii cloud’s website: ${scene}, on a ${room}, ${page} ${JSON.stringify(params)}`, async () => {
           const menu = { n: 0 }
           const w = make()
           host = await app(w, { env, ui: { actionMenu: () => menu.n } })
@@ -64,10 +65,7 @@ describe('the way out', () => {
           for (const url of host.opened)
             expect(url === SIGN_IN ? 'the sign-in' : url).toMatch(/^the sign-in$|^https:\/\/github\.com\//)
           if (scene === 'everything' && page === 'root') expect(pressed.size).toBeGreaterThan(8)
-          const last = PAGES[PAGES.length - 1][0] === page
-          if (!last) host.dispose()
-        }
-      })
+        })
 
   it('is as well laid out on a phone on its side', async () => {
     for (const [i, [page, params]] of PAGES.entries()) {

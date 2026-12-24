@@ -44,12 +44,12 @@ function buttons(): string[] {
 const DRAFT = /\/config\/draft|\/resources\/[^/]+\/(exports|backup)|\/domains\/[^/]+\/check$/
 
 describe('the inside of an environment', () => {
+  // Each page is a test: together they took all the time that one has.
   for (const [scene, make] of Object.entries(INSIDE))
     for (const [room, env] of Object.entries({ phone: {}, fold: FOLD, desk: DESK }))
-      it(`holds: ${scene}, on a ${room}`, async () => {
-        for (const [i, [page, params]] of pagesIn(scene).entries()) {
-          const where = `${page} ${JSON.stringify(params)}`
-          if (i) host.dispose()
+      for (const [page, params] of pagesIn(scene)) {
+        const where = `${page} ${JSON.stringify(params)}`
+        it(`holds: ${scene}, on a ${room}, ${where}`, async () => {
           host = await app(make(), { env })
           await host.mount(page, params as never)
           await host.tick(400)
@@ -97,8 +97,8 @@ describe('the inside of an environment', () => {
           expect([host.exceptions, host.violations], where).toEqual([[], []])
           const kept = JSON.stringify([host.tree(), host.toasts, host.logs, host.clipboard, [...host.storage.values()]])
           expect(kept, where).not.toContain(SECRET)
-        }
-      })
+        })
+      }
 })
 
 describe('a worker that can’t write', () => {
