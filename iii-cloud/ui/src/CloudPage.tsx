@@ -1,6 +1,6 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
 import { EmptyState, PageBody, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
-import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, useDateTimeFormat, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
@@ -80,6 +80,8 @@ export function CloudPage({
   workingDir,
   visible = true,
 }: PageRenderProps & { host: Host }) {
+  // Its times are written again when the person changes how the console writes them.
+  useDateTimeFormat()
   const paneKey = paneId || tabId
   const [stored, setStored] = usePaneState<Route | null>(
     `iii-cloud:route:${paneKey}`,

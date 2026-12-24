@@ -8,6 +8,7 @@
 
 import { answersOf } from './approval'
 import { askingOf, commitsOf, isTerminalAgent, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
+import { hhmm, monthDay } from './dates'
 import { activityWord, type QueueEntry, queueEntries } from './model'
 import { type MessageRowModel, type PersonRow, perPerson } from './model-messages'
 import { rowKindOf, rowKindWord, rowTitle } from './model-work'
@@ -259,10 +260,8 @@ export function failedStep(run: Pick<ActivitySummary, 'id'> | null, rows: readon
 
 /** Old data keeps its shape and says from when it is: "As of 14:02". */
 export function asOf(at: number, now = Date.now()): string {
-  const d = new Date(at)
-  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  const sameDay = new Date(now).toDateString() === d.toDateString()
-  return sameDay ? `As of ${time}` : `As of ${d.toLocaleDateString('en', { month: 'short', day: 'numeric' })}, ${time}`
+  const sameDay = new Date(now).toDateString() === new Date(at).toDateString()
+  return sameDay ? `As of ${hhmm(at)}` : `As of ${monthDay(at)}, ${hhmm(at)}`
 }
 
 

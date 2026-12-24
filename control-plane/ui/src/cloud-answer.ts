@@ -6,6 +6,7 @@
  */
 
 import { type CloudView, type LineStep, type LineTone, lineOf } from './cloud-line'
+import { hhmm, monthDay } from './dates'
 import type { CloudProject, MessageBrief, MessageChange, MessageContext, MessageLive } from './types'
 
 export interface CloudAnswer {
@@ -31,11 +32,9 @@ export interface CloudAnswer {
 
 /** "09:00" today, "yesterday at 09:00", "Dec 20 at 09:00": the viewer's clock. */
 export function sinceText(at: number, now: number): string {
-  const d = new Date(at)
-  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
   const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000)
-  if (days <= 0) return time
-  return `${days === 1 ? 'yesterday' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} at ${time}`
+  if (days <= 0) return hhmm(at)
+  return `${days === 1 ? 'yesterday' : monthDay(at)} at ${hhmm(at)}`
 }
 
 /** "#41, since 09:00": what production serves now. */

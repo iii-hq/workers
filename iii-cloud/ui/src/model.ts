@@ -1,5 +1,5 @@
 import { formatDuration, formatRelative, unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { clock, SEND_IT } from './asked'
+import { clock, SEND_IT, shortDate } from './asked'
 import type { BarPart } from './StageBar'
 import type {
   AgentRun,
@@ -773,9 +773,6 @@ export function liveOf(list: CloudDeployment[] | null | undefined, nextCursor?: 
     return { label: 'Live', tone: 'ok', sha: null }
   return { label: 'Nothing live yet', tone: 'ghost', sha: null }
 }
-
-/** 3 Dec: a short date in English whatever the browser's language. */
-export const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 
 /** 14:34 today, else 3 Dec. */
 export function when(iso: string): string {

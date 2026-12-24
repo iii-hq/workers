@@ -5,6 +5,7 @@
 import { type Host, Skeleton } from '@iii-dev/console-ui'
 import { useMemo, useState } from 'react'
 import { useCloud } from './api'
+import { hhmm } from './asked'
 import * as cl from './cloud'
 import { useConfigVersions, useEnvHealth, useScaleEvents, useTraffic } from './cloudData'
 import { servingOf, useDeployments } from './EnvOverview'
@@ -22,7 +23,7 @@ export function ticksOf(from: number, to: number, period: TrafficPeriod): { at: 
   return [0, 1, 2, 3, 4].map((i) => {
     const at = from + ((to - from) * i) / 4
     const iso = new Date(at).toISOString()
-    return { at, label: period === '7d' ? dayOf(iso) : timeOf(iso).slice(0, 5) }
+    return { at, label: period === '7d' ? dayOf(iso) : hhmm(iso) }
   })
 }
 

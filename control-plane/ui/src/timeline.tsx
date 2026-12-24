@@ -6,11 +6,11 @@ import { barsAt, density, type Marker, type Timeline, ticks, xOf } from './chart
 import { OriginIcon } from './drawings'
 import { TILE_GLYPH } from './glyphs'
 import { byWord } from './board-data'
+import { hhmm } from './dates'
 import { outcomeOf, stateWord } from './model'
 import type { ActivitySummary } from './types'
 import { useWidth } from './media'
 
-const hhmm = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 const BINS = 48
 
 /** Under this width a lane's label sits above its track, and the workers fold into one line. */

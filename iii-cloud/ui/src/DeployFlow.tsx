@@ -41,7 +41,7 @@ import { HeldReview } from './HeldReview'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { OpenInIde } from './ide'
-import { logsQuery, plain } from './loglines'
+import { logsQuery, plain, timeOf } from './loglines'
 import { Deleted } from './Manage'
 import { NextButton, OnItButton, useNext } from './miniState'
 import {
@@ -590,7 +590,6 @@ function ChangePanel({
 
 /* ── Deploying: the deploy watched as it happens (canvas Next1) ───────── */
 
-const seconds = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour12: false })
 const Tick = () => (
   <span className="iii-cloud-nx-tick" aria-hidden>
     <Check />
@@ -1058,7 +1057,7 @@ function Watching({
               shown.length ? (
                 shown.map((l, i) => (
                   <div key={i}>
-                    <span>{l.time ? seconds(l.time) : ''}</span>
+                    <span>{l.time ? timeOf(l.time) : ''}</span>
                     <span>{l.worker ?? l.source ?? ''}</span>
                     <span>{plain(l.message)}</span>
                   </div>
@@ -1074,7 +1073,7 @@ function Watching({
           ) : (
             lines.map((l, i) => (
               <div key={i}>
-                <span>{l.time ? seconds(l.time) : ''}</span>
+                <span>{l.time ? timeOf(l.time) : ''}</span>
                 <span>{l.worker ?? l.source ?? ''}</span>
                 <span>{plain(l.message)}</span>
               </div>

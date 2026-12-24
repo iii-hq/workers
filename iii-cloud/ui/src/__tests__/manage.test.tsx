@@ -2,11 +2,11 @@
 // The home, the phone home and the env cards are gone: the project opens on its environment.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { clock } from '../asked'
+import { clock, shortDate } from '../asked'
 import { boards } from '../fixtures'
 import { agent, apiPath, base, ENV, failedDeploy, pr, problems, T, TEAM } from '../fixtures/base'
 import { DEV, home, homeCloud, LIVE_SHA, NEW_SHA } from '../fixtures/manage'
-import { drafts, EVENTS_FN, shortDate } from '../model'
+import { drafts, EVENTS_FN } from '../model'
 import type { Check, Deploy, Status } from '../types'
 import {
   board,

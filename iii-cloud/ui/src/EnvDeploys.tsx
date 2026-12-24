@@ -9,6 +9,7 @@ import {
   Eyebrow,
   Skeleton,
 } from '@iii-dev/console-ui'
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import { Bot, Ellipsis, ExternalLink, RotateCw } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useState } from 'react'
 import { useCloud } from './api'
@@ -141,7 +142,7 @@ function sourceOf(o: Origin, type: string, branch: string | undefined, note: str
 /** A day's heading: "Today · Dec 14", "Wed · Dec 2". */
 function dayLabel(iso: string): string {
   const d = new Date(iso)
-  const md = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const md = formatDateTime(d, { date: { month: 'short', day: 'numeric' }, time: false, locale: 'en-US' })
   const wd =
     d.toDateString() === new Date().toDateString() ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' })
   return `${wd} · ${md}`
@@ -196,7 +197,7 @@ function Kpis({
   const days = stats?.days ?? []
   const top = [...days].sort((a, b) => sum(b.counts) - sum(a.counts))[0]
   const busiest = top
-    ? `${new Date(`${top.date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} (${sum(top.counts)})`
+    ? `${formatDateTime(`${top.date}T12:00:00`, { date: { weekday: 'short', month: 'short', day: 'numeric' }, time: false, locale: 'en-US' })} (${sum(top.counts)})`
     : null
   return (
     <cl.KpiStrip label="Deployments in numbers">

@@ -6,6 +6,7 @@
  */
 
 import { askingOf, channelState, channelWord, CLOSED_BY_DISCONNECT, ticketKey } from './company'
+import { monthDay } from './dates'
 import { type DotTone, minutesWord, nameIn, type RowKind, rowKindIn, statusOf } from './model-work'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageChange, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
@@ -286,7 +287,7 @@ function dayWord(at: number, now: number): string {
   if (days <= 0) return 'Today'
   if (days === 1) return 'Yesterday'
   const far = new Date(at).getFullYear() !== new Date(now).getFullYear()
-  return new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(far ? { year: 'numeric' } : {}) })
+  return monthDay(at, far)
 }
 
 /** The day, by the id of the first message of each. A message without a moment is of the day above it. */

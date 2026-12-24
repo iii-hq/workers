@@ -1,7 +1,6 @@
 // The commits an environment's branch has that another place doesn't, from iii cloud's `GET /commits` (newest first).
 
-import { hhmm } from './asked'
-import { shortDate } from './model'
+import { hhmm, shortDate } from './asked'
 import type { Check, CloudCommit, CommitLine, Status } from './types'
 
 export const sameCommit = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))

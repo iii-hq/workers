@@ -6,7 +6,7 @@ import { Button, Eyebrow, Skeleton } from '@iii-dev/console-ui'
 import { Box, ChevronRight, Database, FolderOpen, HardDrive, Layers, ListOrdered, Plus } from '@iii-workers/icons'
 import { useState } from 'react'
 import { useCloud } from './api'
-import { clock } from './asked'
+import { clock, hhmm } from './asked'
 import * as cl from './cloud'
 import { useMachineUsage, useTraffic } from './cloudData'
 import { blockingCount, type CheckStand, checkStand } from './findings'
@@ -128,7 +128,7 @@ const WINDOW: Record<TrafficPeriod, [string, number]> = {
   '7d': ['7 days', 7 * 24 * 60],
 }
 
-const stamp = (b: TrafficBucket, period: TrafficPeriod) => (period === '7d' ? clock(b.start) : clock(b.start).slice(-5))
+const stamp = (b: TrafficBucket, period: TrafficPeriod) => (period === '7d' ? clock(b.start) : hhmm(b.start))
 
 /** Requests per bucket as bars, 5xx buckets red only past 1 %; or the same buckets as a table. */
 function TrafficChart({

@@ -4,11 +4,11 @@ import { StatusPanel, WorkerConfigurationDialog } from '@iii-dev/console-ui'
 import { ArrowUp, FilePen, Settings2 } from '@iii-workers/icons'
 import { useState } from 'react'
 import type { DetailSnapshot } from './api'
+import { hhmm } from './dates'
 import { Button } from './held'
 import { aloneTurns } from './model-detail'
 import { CountTile } from './ui'
 
-export const hhmm = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 const times = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 /** The marks of one turn that are drawn; the number under them is always the whole. */
 const MARKS = 24

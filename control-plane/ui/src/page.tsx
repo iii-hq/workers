@@ -13,7 +13,7 @@ import {
   SegmentedControl,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { usePaneState } from '@iii-dev/console-ui/hooks'
+import { useDateTimeFormat, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchFederation, type WorkSnapshot } from './api'
@@ -87,6 +87,8 @@ function openView(host: Host, view: ViewId) {
 }
 
 export function ActivityPage({ host, configurationId, ...pane }: { host: Host; configurationId: string } & PageRenderProps) {
+  // Its times are written again when the person changes how the console writes them.
+  useDateTimeFormat()
   const paneKey = pane.paneId || pane.tabId || 'main'
   const [view, setView] = usePaneState<ViewId>(`control-plane:view:${paneKey}`, 'work')
   // "4 new browsers" leads to the list of them, at the end of Sharing.
@@ -846,6 +848,7 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
 
 /** The activity pane: one activity, opened from the page or from a node. */
 export function ActivityPane({ host, ...pane }: { host: Host } & PageRenderProps) {
+  useDateTimeFormat()
   const key = `control-plane:activity:${pane.paneId || pane.tabId || 'main'}`
   const [stored, setStored] = usePaneState<string | null>(key, null)
   const fromContext = (pane.panelContext?.context as { activity_id?: unknown } | undefined)?.activity_id

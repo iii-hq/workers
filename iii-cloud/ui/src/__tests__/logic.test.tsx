@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 // The shared cases the worker's Rust rule reads too.
 import wayCases from '../../../tests/fixtures/deploy-way.json'
 import setup from '../../page'
-import { clock } from '../asked'
+import { clock, shortDate } from '../asked'
 import { fixedDeploy } from '../CheckStage'
 import { CloudPage } from '../CloudPage'
 import { cardRecords } from '../fixtures'
@@ -24,7 +24,6 @@ import {
   runWords,
   servingId,
   settingWords,
-  shortDate,
   whatWaits,
   whoLine,
   workerError,
