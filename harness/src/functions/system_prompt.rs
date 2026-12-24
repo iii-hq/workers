@@ -164,7 +164,7 @@ fn preloaded_part(block: &str) -> SystemPromptPart {
 /// `system-prompts/default` entry whose text happens to equal the embedded
 /// prompt is still reported as stored.
 async fn default_identity(deps: &Deps) -> (String, String) {
-    let effective = prompt::effective_default(&deps.iii).await;
+    let effective = prompt::effective_default(deps).await;
     let name = if effective.stored {
         "stored default (system-prompts/default)"
     } else {

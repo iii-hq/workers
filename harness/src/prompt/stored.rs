@@ -10,13 +10,16 @@
 //! resolution runs on every send, so an expected miss must never stamp an
 //! error span into the turn's trace (the integration floor rejects turns
 //! with error spans, and production traces would carry one per send).
-//! Hence the ladder below: fail-open presence probe, OK-shaped existence
-//! check, and only then the direct get.
+//! Hence the ladder below: presence, OK-shaped existence check, and only then
+//! the direct get. Presence comes from the harness's own copy of the registry:
+//! every send waits for this, and on a busy engine the list takes a second.
 
 use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Value, json};
 
+use crate::deps::Deps;
+use crate::discovery::{FunctionsSnapshot, known_absent};
 use crate::trace_tags::run_hidden;
 
 /// The reserved store entry name that overrides the embedded default.
@@ -40,26 +43,31 @@ pub struct EffectiveDefault {
 
 /// The effective default identity: the stored `default` prompt body when
 /// present and non-empty, else the embedded [`super::DEFAULT`].
-pub async fn effective_default(iii: &IIIClient) -> EffectiveDefault {
-    choose_identity(stored_default_body(iii).await)
+pub async fn effective_default(deps: &Deps) -> EffectiveDefault {
+    let registry = deps.functions().await;
+    choose_identity(stored_default_body(&deps.iii, &registry).await)
 }
 
 /// The stored `default` body, resolved through a span-clean ladder:
 ///
-/// 1. Presence — `engine::functions::list` is fail-open and answers OK
-///    (possibly empty) even when the directory worker is absent; a direct
-///    get there would `function_not_found` and error-stamp every send of a
-///    directory-less deployment.
+/// 1. Presence — a direct get of an absent directory worker would
+///    `function_not_found` and error-stamp every send of a directory-less
+///    deployment. The registry snapshot answers; before it is loaded,
+///    `engine::functions::list` does, which is fail-open and answers OK
+///    (possibly empty).
 /// 2. Existence — `directory::system-prompts::list` answers OK whether or
 ///    not a `default` entry exists; the get's miss is a handler ERROR and
 ///    would error-stamp every send of every no-override deployment.
 /// 3. Only then fetch the body.
-async fn stored_default_body(iii: &IIIClient) -> Option<String> {
-    let functions = call(iii, FUNCTIONS_LIST_ID, json!({ "prefix": GET_ID })).await?;
-    let present = functions
-        .get("functions")
-        .and_then(Value::as_array)
-        .is_some_and(|functions| !functions.is_empty());
+async fn stored_default_body(iii: &IIIClient, registry: &FunctionsSnapshot) -> Option<String> {
+    let present = match is_registered(registry) {
+        Some(present) => present,
+        None => call(iii, FUNCTIONS_LIST_ID, json!({ "prefix": GET_ID }))
+            .await?
+            .get("functions")
+            .and_then(Value::as_array)
+            .is_some_and(|functions| !functions.is_empty()),
+    };
     if !present {
         return None;
     }
@@ -80,6 +88,12 @@ async fn stored_default_body(iii: &IIIClient) -> Option<String> {
         .get("body")
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+/// Whether the directory serves stored prompts; `None` while the snapshot is
+/// not loaded.
+fn is_registered(registry: &FunctionsSnapshot) -> Option<bool> {
+    (registry.generation > 0).then(|| !known_absent(registry, GET_ID))
 }
 
 async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Option<Value> {
@@ -113,6 +127,21 @@ pub fn choose_identity(stored_body: Option<String>) -> EffectiveDefault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: every send asking the engine for its function list, only to see
+    // whether the directory is there.
+    #[test]
+    fn a_loaded_registry_says_whether_the_directory_is_there() {
+        let registry = |generation, id: &str| FunctionsSnapshot {
+            functions: Vec::new(),
+            generation,
+            fingerprint: 0,
+            internal_ids: [id.to_string()].into(),
+        };
+        assert_eq!(is_registered(&registry(1, GET_ID)), Some(true));
+        assert_eq!(is_registered(&registry(1, "other::function")), Some(false));
+        assert_eq!(is_registered(&registry(0, GET_ID)), None);
+    }
 
     #[test]
     fn non_blank_stored_body_overrides_the_embedded_default() {
