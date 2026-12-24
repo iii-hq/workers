@@ -1041,7 +1041,7 @@ async fn make(
         } else {
             match (&h.agent.session_id, request.text.as_deref()) {
                 // A second click: its agent has what the first one sent.
-                (Some(_), _) if by_button && has_heard(&h, &check_id) => true,
+                (Some(_), _) if by_button && has_heard(ctx, &h, &check_id) => true,
                 (Some(session), Some(text)) => {
                     let (key, message) = (new_id(), format!("{}\n{text}", h.marker));
                     if by_button {
@@ -4296,9 +4296,11 @@ pub(crate) async fn hand_off_alive(ctx: &Ctx, h: &Handoff) -> bool {
     chat && (h.workspace_path.is_empty() || Path::new(&h.workspace_path).exists())
 }
 
-/// Its agent works, and was told of this check.
-fn has_heard(h: &Handoff, check_id: &Option<String>) -> bool {
-    crate::fix::at_work(h) && check_id.is_some() && h.person_check_sent == *check_id
+/// Its agent was told of this check, and works or is about to: a look at the chat that began before the message
+/// went may have left it at rest.
+fn has_heard(ctx: &Ctx, h: &Handoff, check_id: &Option<String>) -> bool {
+    let works = crate::fix::at_work(h) || on_its_way(ctx, h);
+    works && check_id.is_some() && h.person_check_sent == *check_id
 }
 
 /// A message went to the agent, and the turn it begins was not seen yet.

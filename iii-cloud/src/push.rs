@@ -38,6 +38,11 @@ pub(crate) const CHANGES: &str = "Say what you changed in it too, for the person
 const NAMED: usize = 20;
 
 pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPushed> {
+    // Boxed: whoever awaits it would keep all of it on the stack.
+    Box::pin(send_it(ctx, request)).await
+}
+
+async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPushed> {
     let callers = callers();
     let h = own(ctx, &request.handoff_id, &callers)?;
     let h = crate::project::catches_up(ctx, h).await;

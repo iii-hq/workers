@@ -3143,7 +3143,11 @@ the whole machine: no project, no folder).
 `metadata.activity_context`, and its record carries both. With none in the
 baggage, a root a person's client creates through `harness::send` (same test as
 a person's answer, minus the existing session) gets `chat`, or `terminal` when
-the caller is `harness-tui`. A sub-agent never gets one.
+the caller is `harness-tui`. A caller that is no page of the Console, nor the
+iii app (a bridge or a webhook of yours that sends with a key), is named in
+`iii.started_from.ref`: with none there, the person typed it. A worker that
+brings other people's words says where they come from in the baggage, as `slack`
+does. A sub-agent never gets one.
 
 **Messages and transcripts.** Root sessions that are not stopped carry the
 capability `message`. `harness::activities::message` (control plane only) sends

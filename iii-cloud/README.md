@@ -420,7 +420,7 @@ A question about a ready fix changes nothing, so the fix is `ready` while the ag
 
 **"Fix #9 too"**, written in the chat of the fix of #8, is the fix of #9: it begins in its turn, and its sending asks for
 one OK, as for any fix asked for in words. It is the same wherever the person writes: on this worker's page, in the whole
-chat of the console, in iii cloud or in a channel. Off the page the message goes to the harness and not by this worker,
+chat of the console or in iii cloud. Off the page the message goes to the harness and not by this worker,
 which hears it before each step of the chat (`iii-cloud::on-pre-generate`, an observer of
 `harness::hook::on-pre-generate` for the chats of fixes alone, which waits 3 s at most) and tells the agent that the fix is
 taken and waits in line. Only what the person typed counts: not an option they picked, nor what a worker sent. A turn with nothing else in
@@ -428,14 +428,20 @@ it is not of the fix of the chat: one that was `ready` stays so, and nothing is 
 failed deployment, more than one, or this chat's own are the agent's, and so is a question. An agent that the harness runs
 in another program (Claude Code, for one) has no such step, and gets the words as they are.
 
-**"Fix deploy #9 of the shop"**, in any other conversation of the person's ("Ask this machine", the Console's, iii cloud's, a
-channel), begins the same fix as the button does: with its own agent, in its own copy, in its own line, and on the page and
+**"Fix deploy #9 of the shop"**, in any other conversation of the person's ("Ask this machine", the Console's, iii cloud's),
+begins the same fix as the button does: with its own agent, in its own copy, in its own line, and on the page and
 in iii cloud. The words have to say which one without doubt: the number, and the project by its name, by the card the
 chat is about, or because this machine is linked to one alone. What this machine does not know as failed is read from iii
 cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
 The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
 with a message that begins by asking for a fix, or with the note of what of the person's work it is about: no other
 conversation is read, or waits for this worker. A side chat is not one of them.
+
+**Only in a conversation the person opened**, both of the above: in the Console, the iii app, a terminal or iii cloud. In
+one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be
+anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, and the
+conversation goes on as any other. It goes by where the harness keeps that the conversation came from
+(`iii.started_from`), never by what it says; one with no origin, or that can't be read, begins nothing.
 
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who

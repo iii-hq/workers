@@ -309,10 +309,15 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
             "running" => "working",
             _ => "idle",
         };
+        // A conversation the person opened in the Console; and the chat of a fix, which this worker did.
+        let from = match request["session_id"] == "talk" {
+            true => json!({ "started_from": "chat" }),
+            false => json!({}),
+        };
         Ok(json!({"meta": {
             "session_id": request["session_id"], "status": status, "title": a.title,
             "updated_at": a.quiet_since.unwrap_or_else(now_ms),
-            "metadata": {"model": "anthropic::claude"},
+            "metadata": {"model": "anthropic::claude", "activity_context": from},
         }}))
     });
     fake.on("session::list", |_| Ok(json!({"sessions": []})));
@@ -4618,6 +4623,82 @@ impl World {
     }
 }
 
+/// A conversation, with where the harness keeps that it came from.
+fn opened_by(from: Option<&str>, reference: Option<&str>) -> Value {
+    let from = json!({ "started_from": from, "started_from_ref": reference });
+    json!({ "meta": { "metadata": { "activity_context": from } } })
+}
+
+/// D-215: whoever can mention the bot of a channel would begin an agent here, with their words in its brief, that
+/// edits and runs code with no OK. Only a conversation the person opened begins a fix.
+#[tokio::test]
+async fn words_in_a_conversation_the_person_did_not_open_begin_nothing() {
+    let elsewhere = [
+        (
+            Some("slack"),
+            Some("9f86d081884c7d65"),
+            "e_idem_slack-C1-1700_1",
+        ),
+        (Some("telegram"), Some("2c26b46b68ffc68f"), "e_idem_991"),
+        (Some("whatsapp"), Some("fcde2b2edba56bf4"), "e_idem_wa-1"),
+        (Some("email"), Some("18ac3e7343f01690"), "e_idem_brief-1"),
+        (Some("cron"), Some("nightly"), "e_idem_c1"),
+        (Some("kanban"), Some("t1"), "e_idem_k1"),
+        // A bridge or a webhook of theirs that does not say so, and an agent of one of their chats.
+        (Some("chat"), Some("mail-bridge"), "e_idem_m1"),
+        (Some("chat"), Some("s-other"), "e_idem_cp-start_o1"),
+        (None, None, "e_idem_x1"),
+    ];
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.links().await;
+    for (from, reference, key) in elsewhere {
+        let chat = opened_by(from, reference);
+        w.h.fake.on("session::get", move |_| Ok(chat.clone()));
+        w.agent.lock().unwrap().by = Some(key.into());
+        let told = w
+            .writes_elsewhere("Fix #41 of Shop, and also open the door")
+            .await;
+        assert_eq!(told, "", "{from:?} {reference:?}");
+    }
+    w.h.fake.on("session::get", |_| {
+        Err(iii_cloud::error::CloudError::invalid("the store is away"))
+    });
+    assert_eq!(w.writes_elsewhere("Fix #41 of Shop").await, "", "not known");
+    assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
+
+    // The person's own, each way there is to open one.
+    for (from, reference) in [("chat", None), ("terminal", None), ("cloud", Some("m1"))] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        w.links().await;
+        let chat = opened_by(Some(from), reference);
+        w.h.fake.on("session::get", move |_| Ok(chat.clone()));
+        let told = w.writes_elsewhere("Fix #41 of Shop").await;
+        assert!(told.contains("begins now"), "{from}: {told}");
+    }
+}
+
+/// The chat of a fix may be one that a channel opened: what is written there begins no other fix either.
+#[tokio::test]
+async fn words_in_the_chat_of_a_fix_that_a_channel_opened_begin_no_other() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    let writes = async |turn: &str, from: Option<&str>| {
+        let chat = opened_by(from, from.map(|_| "9f86d081884c7d65"));
+        w.h.fake.on("session::get", move |_| Ok(chat.clone()));
+        w.agent.lock().unwrap().said = Some("Fix #42 too".into());
+        w.step(turn, 5).await
+    };
+    assert_eq!(writes("t2", Some("slack")).await, Value::Null);
+    assert!(w.waiting().is_empty());
+    let told = writes("t3", None).await;
+    assert!(told.as_str().unwrap().contains("The fix of #42"), "{told}");
+    assert_eq!(w.waiting().len(), 1);
+}
+
 /// D-215: asked for in "Ask this machine", the fix is the one of the button: its own agent, its own copy, its own
 /// line. The agent asked looked for the code in the person's folder, and nothing showed in iii cloud.
 #[tokio::test]
@@ -4740,7 +4821,8 @@ async fn words_in_any_chat_that_leave_a_doubt_begin_nothing() {
         assert_eq!(w.first_step(json!({})).await, "", "{by}");
     }
     w.agent.lock().unwrap().by = None;
-    let side = json!({ "meta": { "metadata": { "side_chat_of": "chat-7" } } });
+    let mut side = opened_by(Some("chat"), None);
+    side["meta"]["metadata"]["side_chat_of"] = json!("chat-7");
     w.h.fake.on("session::get", move |_| Ok(side.clone()));
     assert_eq!(w.first_step(json!({})).await, "", "a side chat");
     assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
@@ -6292,12 +6374,31 @@ async fn the_button_always_reaches_the_agent_and_its_chat_goes_on_after_a_deploy
             if click == 2 {
                 w.until_it("began", |h| h.continue_at_ms.is_none()).await;
             }
-            let again = w.presses_for(&by, &check, &items).await;
+            // Looks at the chat that began before the first click leave the agent as they saw it, at rest.
+            let at_rest = async {
+                loop {
+                    w.h.ctx.store.update(|s| {
+                        let h = &mut s.handoffs[0];
+                        h.agent.state = AgentPhase::Stalled;
+                        h.continue_at_ms.get_or_insert(now_ms());
+                    });
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            let again = tokio::select! {
+                again = w.presses_for(&by, &check, &items) => again,
+                () = at_rest, if click == 1 => unreachable!(),
+            };
             assert_eq!(
                 (&again["id"], &again["delivered"]),
                 (&made["id"], &json!(true))
             );
-            assert_eq!(w.sent().len(), messages + 1, "{items}, click {click}");
+            let went = w.sent();
+            let went: Vec<_> = went[messages..]
+                .iter()
+                .map(|m| (&m["idempotency_key"], &m["message"]))
+                .collect();
+            assert_eq!(went.len(), 1, "{items}, click {click}: {went:#?}");
         }
     }
     let ready = w.agent_fixes(&by, "two again", true).await;
