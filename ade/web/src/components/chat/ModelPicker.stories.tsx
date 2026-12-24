@@ -1,7 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { isPinned, type PinnedModel, pinModel } from '@/lib/pinned-models'
+import {
+  arrangeModels,
+  listedIn,
+  type PinnedModel,
+  pinnedModelsFor,
+  toggleStar,
+} from '@/lib/pinned-models'
 import {
   type ProviderAccounts,
   ProviderAccountsProvider,
@@ -422,7 +429,7 @@ function InteractivePinnedMenu({
     unavailableValue ? null : (OPTIONS[0]?.id ?? null),
   )
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
-  const [pinned, setPinned] = useState<PinnedModel[]>(
+  const [stored, setStored] = useState<PinnedModel[]>(
     // The same GPT-5 under an API key and under the Codex subscription.
     [
       'anthropic::claude-opus-4-7',
@@ -438,17 +445,18 @@ function InteractivePinnedMenu({
         value={model}
         options={OPTIONS}
         providers={PROVIDERS}
-        pinned={pinned}
+        pinned={pinnedModelsFor(stored, DEFAULT_HARNESS_ID, OPTIONS)}
+        listed={listedIn(stored, DEFAULT_HARNESS_ID)}
         thinkingLevel={effort}
         efforts={[]}
         onSelect={(id) => setModel(id)}
         onThinkingLevelChange={setEffort}
-        onPinnedChange={setPinned}
+        onPinnedChange={(next) =>
+          setStored((list) => arrangeModels(list, DEFAULT_HARNESS_ID, next))
+        }
         onToggleFavorite={(id) =>
-          setPinned((list) =>
-            isPinned(list, id)
-              ? list.filter((entry) => entry.id !== id)
-              : pinModel(list, { id, effort: 'default' }),
+          setStored((list) =>
+            toggleStar(list, id, DEFAULT_HARNESS_ID, 'default'),
           )
         }
         onAddProvider={() => {}}

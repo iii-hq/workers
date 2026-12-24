@@ -34,7 +34,13 @@ export interface PinnedModel {
   off?: string
 }
 
-const STORAGE_KEY = 'iii-chat-pinned-models'
+const STORAGE_KEY = 'iii-chat-favorite-models'
+/**
+ * Where the list was while it held five at most and no harness. It is read
+ * until the first change and never written: a tab still open on that version
+ * writes it back cut down to what it knows, which must not reach this list.
+ */
+const FORMER_KEY = 'iii-chat-pinned-models'
 const CHANGE_EVENT = 'iii-pinned-models-change'
 
 function isPinnedModel(value: unknown): value is PinnedModel {
@@ -53,7 +59,9 @@ function isPinnedModel(value: unknown): value is PinnedModel {
 export function loadPinnedModels(): PinnedModel[] {
   try {
     const parsed: unknown = JSON.parse(
-      localStorage.getItem(STORAGE_KEY) ?? '[]',
+      localStorage.getItem(STORAGE_KEY) ??
+        localStorage.getItem(FORMER_KEY) ??
+        '[]',
     )
     return Array.isArray(parsed) ? dedupe(parsed.filter(isPinnedModel)) : []
   } catch {
@@ -106,7 +114,11 @@ function readSnapshot(): PinnedModel[] {
 
 function subscribe(onChange: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === STORAGE_KEY) {
+    if (
+      event.key === null ||
+      event.key === STORAGE_KEY ||
+      event.key === FORMER_KEY
+    ) {
       snapshot = undefined
       onChange()
     }
