@@ -34,12 +34,6 @@ cannot read some of its records after an upgrade, it sets them aside in a dated
 if it cannot set the file aside it leaves it as it is and saves nothing over
 it. Nothing changes in iii cloud. The page shows the worker's version in its settings.
 
-### What changes for you
-
-- A schedule can no longer deploy, promote, restart, go back or change values in iii cloud. It answers
-  `PERSON_ONLY`, one of your own too: a schedule can't show who made it, and an agent can have one made
-  with your name. Do it on the screen.
-
 The worker needs these on the machine:
 
 - `git`.
@@ -51,6 +45,12 @@ The worker needs these on the machine:
   here needs the iii version iii cloud's engine runs: the worker reads it from
   iii cloud (`LOCAL_ENGINE_VERSION` says when yours differs), and 0.26 refuses
   the `cloud:` block. `iii --version` shows yours.
+
+### What changes for you
+
+- A schedule can no longer deploy, promote, restart, go back or change values in iii cloud. It answers
+  `PERSON_ONLY`, one of your own too: a schedule can't show who made it, and an agent can have one made
+  with your name. Do it on the screen.
 
 ## Quickstart
 
