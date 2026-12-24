@@ -10,6 +10,7 @@ use iii_cloud::project::use_project;
 use iii_cloud::promote::promote;
 use iii_cloud::types::*;
 use support::repo::*;
+use support::{not_the_person, the_person};
 use wiremock::MockServer;
 
 static PATH_ONCE: Once = Once::new();
@@ -413,6 +414,66 @@ async fn a_pull_request_that_goes_past_the_commit_is_told() {
     std::fs::rename(s.fakegh.join("head-kept"), s.fakegh.join("head")).unwrap();
     let out = promote(&s.h.ctx, up_to(&one)).await.unwrap();
     assert_eq!((out.number, out.created), (43, false));
+}
+
+/// It pushes a branch with the person's git: a queue, a schedule or the code of an agent doesn't. Without a commit it
+/// pushes nothing, and stays open to them.
+#[tokio::test]
+async fn only_the_person_promotes_up_to_a_commit() {
+    let s = setup().await;
+    opens(&s);
+    let one = sha(&s, "Add one");
+    let branches = || {
+        git(
+            &s.repo.origin,
+            &["for-each-ref", "refs/heads/iii-cloud/promote-*"],
+        )
+    };
+    for call in not_the_person() {
+        let who = format!("{:?}", call.caller);
+        let e = iii_sdk::scope(Some(call), promote(&s.h.ctx, up_to(&one)))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "PERSON_ONLY", "{who}");
+        assert_eq!((branches().as_str(), argv(&s).as_str()), ("", ""), "{who}");
+    }
+    for call in not_the_person() {
+        let out = iii_sdk::scope(Some(call), promote(&s.h.ctx, request(DEV, ENV)));
+        assert_eq!(out.await.unwrap().head, BRANCH);
+    }
+    assert_eq!(branches(), "");
+    let s = setup().await;
+    opens(&s);
+    let one = sha(&s, "Add one");
+    for call in the_person() {
+        let out = iii_sdk::scope(call, promote(&s.h.ctx, up_to(&one)));
+        assert_eq!(at_origin(&s, &out.await.unwrap().head), one);
+    }
+}
+
+/// More addresses than are read: the one that isn't seen may be another repository's.
+#[tokio::test]
+async fn a_list_of_addresses_too_long_to_read_is_no_proof() {
+    let s = setup().await;
+    opens(&s);
+    let c = &s.repo.checkout;
+    let one = sha(&s, "Add one");
+    git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
+    let ours = format!(
+        "ssh://{}@github.com/ada/hello-iii.git",
+        "u".repeat(64 << 10)
+    );
+    let mut config = std::fs::read_to_string(c.join(".git/config")).unwrap();
+    config.push_str("[remote \"origin\"]\n");
+    for _ in 0..(8 << 20) / ours.len() + 1 {
+        config.push_str(&format!("\tpushurl = {ours}\n"));
+    }
+    config.push_str("\tpushurl = git@github.com:ada/somewhere-else.git\n");
+    std::fs::write(c.join(".git/config"), config).unwrap();
+    let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
+    assert_eq!(e.code, "REPOSITORY_MISMATCH", "{e}");
+    assert!(e.message.contains("pushes to can't be read"), "{e}");
+    assert_eq!(argv(&s), "");
 }
 
 /// The folder's origin is another repository now: nothing is pushed there for a pull request of the project's.

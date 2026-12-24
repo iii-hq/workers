@@ -916,7 +916,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             "An API key can't write values. Set them on iii cloud's website, or sign in with the browser.",
         ));
     }
-    let chosen = place::chosen(ctx, Some(&request.environment_id)).await?;
+    let chosen = place::chosen_to_write(ctx, Some(&request.environment_id)).await?;
     let sel = chosen.sel.clone();
     if may_save(&conn, &sel) == SaveAllowed::Role {
         return Err(CloudError::new(

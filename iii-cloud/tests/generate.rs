@@ -8,27 +8,10 @@ use iii_cloud::error::CloudError;
 use iii_cloud::generate::*;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
-use support::Harness;
 use support::repo::*;
+use support::{Harness, called_by};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
-
-/// A call as the engine hands it over: from the worker `name`, with the harness's mark when it is for an agent.
-fn called_by(name: &str, agent: bool) -> iii_sdk::InvocationCtx {
-    iii_sdk::InvocationCtx {
-        function_id: "iii-cloud::secret::generate".into(),
-        invocation_id: "i-1".into(),
-        caller: Some(iii_sdk::Caller {
-            worker_name: Some(name.into()),
-            ..Default::default()
-        }),
-        activation: None,
-        observe_depth: 0,
-        metadata: agent.then(|| json!({"__harness_session": "s-1"})),
-        traceparent: None,
-        baggage: None,
-    }
-}
 
 /// What the fake iii cloud has, and how it answers.
 #[derive(Default)]

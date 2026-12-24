@@ -236,7 +236,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         if let Some(why) = name_refusal(&name) {
             return Err(CloudError::new("NAME_NOT_ALLOWED", why));
         }
-        let at = place::chosen(ctx, request.environment_id.as_deref()).await?;
+        let at = place::chosen_to_write(ctx, request.environment_id.as_deref()).await?;
         // Two at once for a name: one request, and the value written last is the one that stays.
         _one = name_lock(&at.sel.env.id, &name).lock_owned().await;
         request.request_id = page_request(ctx, &request, &name, &at).await?.id;
@@ -251,7 +251,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         }
         let elsewhere = |t: &crate::check::Selected| t.workspace.as_os_str().is_empty();
         if request.environment_id.is_some() || current.target.as_ref().is_some_and(elsewhere) {
-            chosen = Some(place::chosen(ctx, Some(env)).await?);
+            chosen = Some(place::chosen_to_write(ctx, Some(env)).await?);
         }
         _one = name_lock(env, &current.name).lock_owned().await;
     }

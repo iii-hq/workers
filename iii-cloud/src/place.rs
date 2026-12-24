@@ -198,6 +198,15 @@ impl Chosen {
     }
 }
 
+/// [`chosen`], to write a value there: in another environment than the one in use only the person does.
+pub async fn chosen_to_write(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
+    let in_use = |id: &str| selected(ctx).is_ok_and(|here| here.env.id == id);
+    if environment_id.is_some_and(|id| !in_use(id)) {
+        crate::generate::only_the_person("sets a value in an environment that isn't in use")?;
+    }
+    chosen(ctx, environment_id).await
+}
+
 /// The environment `environment_id` names, as iii cloud has it now; without one, or when it is the
 /// one in use, what is in use.
 pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {

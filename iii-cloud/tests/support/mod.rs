@@ -18,6 +18,46 @@ use iii_cloud::store::Store;
 use iii_cloud::types::ChangeEvent;
 use tokio::sync::RwLock;
 
+/// A call as the engine hands it over: from the worker `name`, with the harness's mark when it is for an agent.
+pub fn called_by(name: &str, agent: bool) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "iii-cloud::secret::generate".into(),
+        invocation_id: "i-1".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: agent.then(|| serde_json::json!({"__harness_session": "s-1"})),
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+/// Workers that call whatever function somebody else names, and the harness for an agent.
+pub fn not_the_person() -> Vec<iii_sdk::InvocationCtx> {
+    let mut calls = vec![
+        called_by("harness", true),
+        called_by("iii-desktop-0a1b2c3d", true),
+    ];
+    calls.extend(["queue", "cron", "code-runner", "fp"].map(|name| called_by(name, false)));
+    calls
+}
+
+/// The console, the phone, the desktop, a screen that comes through the proxy, and an engine that doesn't say who calls.
+pub fn the_person() -> Vec<Option<iii_sdk::InvocationCtx>> {
+    let screens = [
+        "browser:0a1b2c3d",
+        "ide-android-4f2a9c1e7b30-0a1b2c3d",
+        "iii-desktop-0a1b2c3d",
+        "rbac-proxy:s1:browser:0a1b2c3d",
+    ];
+    let mut calls: Vec<_> = screens.map(|name| Some(called_by(name, false))).into();
+    calls.push(None);
+    calls
+}
+
 pub fn golden_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
 }

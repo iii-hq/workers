@@ -15,7 +15,7 @@ use iii_cloud::types::*;
 use iii_cloud::values::{save, skip, values};
 use serde_json::{Value, json};
 use support::repo::{ENV, TEAM, git};
-use support::{Fake, Harness, harness};
+use support::{Fake, Harness, called_by, harness, not_the_person, the_person};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -285,6 +285,88 @@ async fn a_value_goes_to_the_environment_it_names_and_the_one_in_use_stays() {
             .unwrap()
             .contains(&VALUE.to_string())
     );
+}
+
+/// Each way to set a value in `env`, by who calls: its names are the request's, the save's and the new one's.
+async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) -> Vec<String> {
+    let by = |call: &Option<iii_sdk::InvocationCtx>| call.clone();
+    let told = |told: Result<(), CloudError>| told.map_or_else(|e| e.code, |()| "ok".into());
+    let ask = waiting(w);
+    // As it is kept when nothing here ran its environment.
+    w.h.ctx.store.update(|s| {
+        s.secrets[0].environment_id = env.into();
+        let target = s.secrets[0].target.as_mut().unwrap();
+        target.env.id = env.into();
+        target.workspace = PathBuf::new();
+    });
+    let answer = |environment_id: Option<&str>| ProvideRequest {
+        request_id: ask.clone(),
+        value: Some(VALUE.into()),
+        environment_id: environment_id.map(str::to_owned),
+        ..Default::default()
+    };
+    let items = json!([{"name": "SAVED", "from": "typed", "type": "secret", "value": VALUE}]);
+    let items = serde_json::from_value(json!({"environment_id": env, "items": items})).unwrap();
+    let mut out = vec![];
+    let named = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(Some(env)))).await;
+    out.push(told(named.map(|_| ())));
+    if out[0] == "ok" {
+        w.h.ctx
+            .store
+            .update(|s| s.secrets[0].state = SecretState::Waiting);
+    }
+    let unnamed = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(None))).await;
+    out.push(told(unnamed.map(|_| ())));
+    let new = iii_sdk::scope(by(&call), w.give(env, "ADDED", VALUE)).await;
+    out.push(told(new.map(|_| ())));
+    let saved = iii_sdk::scope(call, save(&w.h.ctx, items)).await;
+    out.push(told(saved.map(|_| ())));
+    out
+}
+
+/// Before there was a choice of environment, a queue or the code of an agent reached the one in use alone.
+#[tokio::test]
+async fn only_the_person_sets_a_value_in_an_environment_that_isnt_in_use() {
+    let w = world().await;
+    for call in not_the_person() {
+        let who = format!("{:?}", call.caller);
+        assert_eq!(
+            each_way(&w, PROD, Some(call)).await,
+            ["PERSON_ONLY"; 4],
+            "{who}"
+        );
+    }
+    assert_eq!((w.writes(), w.requests().len()), (vec![], 1));
+    assert_eq!(w.asked("/variables").await, 0);
+    for call in the_person() {
+        let who = format!("{call:?}");
+        assert_eq!(each_way(&w, PROD, call).await, ["ok"; 4], "{who}");
+    }
+    assert_eq!(w.writes().len(), 4 * the_person().len());
+}
+
+/// What a queue, a schedule and the code of an agent could do in the one in use, they still can.
+#[tokio::test]
+async fn whoever_set_a_value_in_the_environment_in_use_still_does() {
+    let w = world().await;
+    let calls = not_the_person().into_iter().map(Some);
+    for call in calls.chain(the_person()) {
+        let who = format!("{call:?}");
+        assert_eq!(each_way(&w, ENV, call.clone()).await, ["ok"; 4], "{who}");
+        // Naming no environment is naming that one.
+        let request = ProvideRequest {
+            name: Some("PLAIN".into()),
+            value: Some(VALUE.into()),
+            ..Default::default()
+        };
+        iii_sdk::scope(call, provide(&w.h.ctx, request))
+            .await
+            .unwrap();
+    }
+    // With none in use, each one that is named isn't it.
+    w.h.ctx.store.update(|s| s.project = None);
+    let queue = Some(called_by("queue", false));
+    assert_eq!(each_way(&w, ENV, queue).await, ["PERSON_ONLY"; 4]);
 }
 
 /// Production's key must not take the place of the one the person develops with.
