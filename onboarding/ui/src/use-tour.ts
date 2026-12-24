@@ -3,6 +3,7 @@ import { sendInChat } from '@iii-dev/console-ui/chat'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { bindCondition, type Condition, type Fired, reconcileCondition } from './conditions'
+import { sendPrompt } from './send-prompt'
 
 /** The state scope the tour's agent steps report into; its chat is kept there too. */
 const STATE_SCOPE = 'learn-iii'
@@ -86,18 +87,6 @@ export interface TourController {
   framed: readonly string[] | null
   /** Read progress again — the card coming up after a step closed elsewhere. */
   refresh: () => void
-}
-
-/** Whether the chat is still there and not archived; yes when nobody can tell. */
-async function canOpen(host: Host, sessionId: string): Promise<boolean> {
-  try {
-    const found = await host.iii.call<{ meta?: { metadata?: { archived_at?: unknown } } } | null>('session::get', {
-      session_id: sessionId,
-    })
-    return Boolean(found) && !found?.meta?.metadata?.archived_at
-  } catch {
-    return true
-  }
 }
 
 export function useTour(host: Host): TourController {
@@ -204,12 +193,9 @@ export function useTour(host: Host): TourController {
   }, [host, tour, settle])
 
   /**
-   * Send the step's prompt. With an `agent` the console starts a new chat
-   * under that profile and sends it there, the way the setup wizard's
-   * example prompts start one (`host.chat.startChat`); without one the
-   * prompt goes to that chat, or starts one when there is none any more. The
-   * console does the sending either way, so the message is a normal turn —
-   * the same one the step's condition is waiting for.
+   * Send the step's prompt (`sendPrompt`). The console does the sending, so the
+   * message is a normal turn — the same one the step's condition is waiting
+   * for.
    *
    * A step with a condition closes when its observer fires; one without closes
    * here, because sending WAS the step.
@@ -240,41 +226,21 @@ export function useTour(host: Host): TourController {
 
   const ask = useCallback(
     (step: Step) => {
-      if (!step.ask || asking.current === step.id) return
-      const { chat } = host
-      const startChat = chat?.startChat
-      if (!startChat) {
-        setError('This console is too old to send a prompt for you. Type it in the chat instead.')
-        return
-      }
-      const { text, agent } = step.ask
-      const start = async () => {
-        const id = await startChat({
-          text,
-          agent: agent ?? tour?.steps.find((other) => other.ask?.agent)?.ask?.agent,
-        })
-        chatSession.current = id
-        // The pane in front follows the active chat on its own; a pane
-        // that was not leading (the operator last touched another one)
-        // is brought to the new chat here, so the message is seen going.
-        chat.selectConversation?.(id)
-        if (!step.condition) complete(step.id)
-        await host.iii.call('state::set', { scope: STATE_SCOPE, key: CHAT_SESSION_KEY, value: id })
-      }
+      const { ask: prompt } = step
+      if (!prompt || asking.current === step.id) return
       const send = async () => {
-        const sessionId = agent ? null : await tourChat()
-        if (!sessionId) return start()
-        // A chat that is open takes it, also one that is not stored yet.
-        if (chat.compose?.({ sessionId, text, submit: true }) === 'composed') {
-          chat.selectConversation?.(sessionId)
-        } else if (!(await canOpen(host, sessionId))) {
-          // Asked before the chat is shown: its pane would stay empty.
-          return start()
-        } else if (!(await sendInChat(chat, { sessionId, text }))) {
+        const known = await tourChat()
+        const agent = tour?.steps.find((other) => other.ask?.agent)?.ask?.agent
+        const id = await sendPrompt(host, prompt, { chat: known, agent }, sendInChat)
+        if (!id) {
           setNotSent({ stepId: step.id, note: 'The tour chat did not open, so nothing was sent. Try again.' })
           return
         }
+        chatSession.current = id
         if (!step.condition) complete(step.id)
+        if (id !== known) {
+          await host.iii.call('state::set', { scope: STATE_SCOPE, key: CHAT_SESSION_KEY, value: id })
+        }
       }
       setNotSent(null)
       asking.current = step.id
