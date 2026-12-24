@@ -132,6 +132,10 @@ const WIDGETS_SINCE = 4
 /** What only a widget's view uses (the widget surface). */
 const WIDGET_ONLY = new Set(['Widget', 'List.fit'])
 
+/** Whether the app, or for what catalogue 4 or later added one of its widgets, declares catalogue `since`. */
+export const declares = (since: number): boolean =>
+  since <= (since >= WIDGETS_SINCE ? Math.max(appCatalog.version, appCatalog.widgets) : appCatalog.version)
+
 /**
  * Warns once when `name` (a type, `Type.prop`, `Type.slot` or `Type.onEvent`) is newer
  * than the declared catalogue: an iii app of that older catalogue would
@@ -141,9 +145,7 @@ const WIDGET_ONLY = new Set(['Widget', 'List.fit'])
  * page that uses `Stat.chart` gets the older look on an older app).
  */
 export function checkSince(name: string, since: number | undefined = SINCE[name]): void {
-  if (since === undefined) return
-  const declared = since >= WIDGETS_SINCE ? Math.max(appCatalog.version, appCatalog.widgets) : appCatalog.version
-  if (since > declared) {
+  if (since !== undefined && !declares(since)) {
     warnOnce(
       WIDGET_ONLY.has(name)
         ? `${name} is for a widget's view: declare the widget in defineApp({ widgets })`
@@ -292,8 +294,8 @@ function defaultsOf(node: ElementNode): Map<number, unknown> {
   let d = defaultsByType.get(node.typeName)
   if (!d) {
     d = new Map()
-    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3] ?? null)
-    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3] ?? null)
+    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[2] ?? null)
+    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[2] ?? null)
     defaultsByType.set(node.typeName, d)
   }
   return d
@@ -468,7 +470,7 @@ export function encodeProp(spec: PropSpec, value: unknown, label: string): unkno
   }
   if (value === undefined || value === null) return undefined
   if (isBinding(value)) return { $item: value.$item }
-  const [, type, enumName] = spec
+  const [, type, , enumName] = spec
   switch (type) {
     case 'bool':
       return Boolean(value)

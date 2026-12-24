@@ -2,7 +2,8 @@
 /**
  * Compiles every example app (examples/<id>.tsx) with buildNativeUi into public/bundles/<id>.js, the exact
  * bundles the previews run, and writes src/generated/examples.json: each example's source (shown verbatim on
- * its page), the catalogue it declares, and its bundle's size and hash.
+ * its page), the catalogue it declares, and its bundle's size and hash. What the fake docs::shots::file
+ * answers with goes to public/shots: the pages of shots/, and pictures of the SDK's example of catalogue 7.
  *
  * It also runs thumbs/app.tsx (the catalogue's thumbnails) in the SDK's test host and writes
  * src/generated/thumbs.json: each catalogue type's scene as a tree in named form, which the catalogue draws
@@ -12,7 +13,7 @@
  *   node scripts/build-examples.mjs --types-only  only the JSON, without bundles (what the typecheck needs)
  */
 
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +21,9 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const examplesDir = join(root, 'examples')
 const bundlesDir = join(root, 'public', 'bundles')
+const shotsDir = join(root, 'public', 'shots')
+/** Each picture's name here, and in the SDK's examples/catalog7/files. */
+const PICTURES = { cart: 'cart', address: 'addr', pay: 'pay', done: 'done', 'pay-3': 'pay-before', 'pay-4': 'pay' }
 const generated = join(root, 'src', 'generated', 'examples.json')
 const typesOnly = process.argv.includes('--types-only')
 const smoke = process.env.DOCS_EXAMPLES_SMOKE !== '0'
@@ -44,6 +48,12 @@ if (!typesOnly) {
   const { buildNativeUi } = await import('@iii-dev/native-ui/build')
   await rm(bundlesDir, { recursive: true, force: true })
   await mkdir(bundlesDir, { recursive: true })
+  await rm(shotsDir, { recursive: true, force: true })
+  await cp(join(root, 'shots'), shotsDir, { recursive: true })
+  const drawn = join(root, '..', 'native-ui', 'examples', 'catalog7', 'files')
+  for (const [to, from] of Object.entries(PICTURES)) {
+    await copyFile(join(drawn, `${from}.webp`), join(shotsDir, `${to}.webp`))
+  }
   const problems = []
   const started = Date.now()
   // A few at a time: each smoke run starts a QuickJS VM.
