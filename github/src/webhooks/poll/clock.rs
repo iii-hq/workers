@@ -118,6 +118,7 @@ mod tests {
             error: None,
             seen: Default::default(),
             orphaned_at: None,
+            issue: None,
             progress: Default::default(),
             standing: Default::default(),
             stopped_because: None,

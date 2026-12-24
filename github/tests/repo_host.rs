@@ -30,7 +30,11 @@ const LOOT: &str = "U0VDUkVU";
 /// These answer here before they run gh: `watch` is asked without a `number`,
 /// and `recover` finds nothing watched. `webhooks::types` tests what they make
 /// of a repository.
-const NO_GH: [&str; 2] = ["github::pr::watch", "github::pr::recover"];
+const NO_GH: [&str; 3] = [
+    "github::pr::watch",
+    "github::pr::recover",
+    "github::issue::watch",
+];
 
 /// These run no gh at all while webhooks are off, whatever they are asked.
 fn needs_no_gh(id: &str) -> bool {
@@ -41,6 +45,8 @@ fn needs_no_gh(id: &str) -> bool {
                 | "github::pr::unwatch"
                 | "github::pr::watch-status"
                 | "github::pr::event-detail"
+                | "github::issue::unwatch"
+                | "github::issue::watch-status"
         )
         || id.starts_with("github::setup::")
         || id.starts_with("github::webhooks::")

@@ -1,4 +1,4 @@
-//! One look at many pull requests, in the shape of webhook deliveries.
+//! One look at many pull requests and issues, in the shape of webhook deliveries.
 //!
 //! A look asks GitHub once for all of them. What changed since the look before
 //! becomes the deliveries a webhook would have sent, so that
@@ -7,11 +7,13 @@
 
 use serde_json::{Map, Value, json};
 
+use super::Thing;
+use super::issue::{ISSUE, IssueLook};
 use super::remarks::{Remark, remarks, remember};
 use crate::config::Config;
 use crate::reads::gh::{Problem, Rate, graphql};
-use crate::webhooks::types::{Inbox, Watch};
-use crate::webhooks::{Failure, Result};
+use crate::webhooks::types::{Inbox, Snapshot, StopOn, Topic, Watch};
+use crate::webhooks::{Failure, Result, normalize};
 
 /// Pull requests in one request. GitHub gives a query ten seconds.
 pub(super) const AT_ONCE: usize = 20;
@@ -42,8 +44,8 @@ fragment Contexts on StatusCheckRollupContextConnection {
     }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
-}
-fragment By on Actor { __typename login }";
+}";
+const BY: &str = "fragment By on Actor { __typename login }";
 
 /// The replies in a thread are reviews too, so the latest reviews hold every
 /// new comment on the code.
@@ -59,21 +61,39 @@ const REMARKS: &str = "fragment Remarks on PullRequest {
   } }
 }";
 
-/// The request for `count` pull requests; without `remarks`, only their state
-/// and their checks.
-pub(crate) fn query(count: usize, remarks: bool) -> String {
+/// The request for these things; without `remarks`, only the state of the pull
+/// requests and their checks.
+pub(crate) fn query(topics: &[Topic], remarks: bool) -> String {
     let (mut vars, mut fields) = (Vec::new(), String::new());
     let also = if remarks { " ...Remarks" } else { "" };
-    for i in 0..count {
+    for (i, topic) in topics.iter().enumerate() {
         vars.push(format!("$o{i}: String!, $n{i}: String!, $p{i}: Int!"));
+        let thing = match topic {
+            Topic::PullRequest => format!("pullRequest(number: $p{i}) {{ ...Watched{also} }}"),
+            Topic::Issue => format!("issue(number: $p{i}) {{ ...WatchedIssue }}"),
+        };
         fields.push_str(&format!(
-            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ pullRequest(number: $p{i}) {{ ...Watched{also} }} }}\n"
+            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ {thing} }}\n"
         ));
     }
-    let remarks = if remarks { REMARKS } else { "" };
+    // GitHub refuses a fragment that nothing uses.
+    let mut parts = Vec::new();
+    if topics.contains(&Topic::PullRequest) {
+        parts.push(WATCHED);
+        if remarks {
+            parts.push(REMARKS);
+        }
+    }
+    let mut viewer = "";
+    if topics.contains(&Topic::Issue) {
+        parts.push(ISSUE);
+        viewer = " viewer { login }";
+    }
+    parts.push(BY);
     format!(
-        "query({}) {{\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}\n{WATCHED}\n{remarks}",
-        vars.join(", ")
+        "query({}) {{\n  rateLimit {{ limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
+        vars.join(", "),
+        parts.join("\n")
     )
 }
 
@@ -82,7 +102,6 @@ pub(crate) fn more_checks_query() -> String {
     let contexts = WATCHED
         .split_once("fragment Contexts")
         .map_or("", |(_, rest)| rest);
-    let contexts = contexts.split_once("\nfragment By").map_or("", |(c, _)| c);
     format!(
         "query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String!) {{
   repository(owner: $owner, name: $name) {{ object(oid: $oid) {{ ... on Commit {{
@@ -111,31 +130,50 @@ pub(crate) struct Look {
     remarks: Option<Vec<Remark>>,
 }
 
-/// The answer for each pull request asked for, in order.
+pub(crate) enum Found {
+    PullRequest(Look),
+    Issue(IssueLook),
+}
+
+impl Found {
+    /// How the thing of the ended watch `w` is now, when it is done: then the
+    /// watch does not start again. `stop_on`: what the call asks for.
+    pub fn done(&self, w: &mut Watch, stop_on: StopOn) -> Result<Option<Snapshot>> {
+        match self {
+            Self::PullRequest(look) => {
+                let now = normalize::snapshot(&look.pr, &w.snapshot)?;
+                Ok(normalize::done(&now, stop_on).then_some(now))
+            }
+            Self::Issue(look) => Ok(look.done(w, stop_on)),
+        }
+    }
+}
+
+/// The answer for each thing asked for, in order.
 pub(crate) struct Looks {
-    pub found: Vec<std::result::Result<Look, Problem>>,
+    pub found: Vec<std::result::Result<Found, Problem>>,
     pub rate: Option<Rate>,
 }
 
-pub(super) async fn look(cfg: &Config, things: &[(String, u64)], remarks: bool) -> Result<Looks> {
+pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Result<Looks> {
     let mut vars = Map::new();
-    for (i, (repo, number)) in things.iter().enumerate() {
+    for (i, (_, repo, number)) in things.iter().enumerate() {
         let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
         vars.insert(format!("o{i}"), json!(owner));
         vars.insert(format!("n{i}"), json!(name));
         vars.insert(format!("p{i}"), json!(number));
     }
-    let answer = graphql(
-        cfg,
-        None,
-        &query(things.len(), remarks),
-        Value::Object(vars),
-    )
-    .await
-    .map_err(Failure::read)?;
+    let topics: Vec<_> = things.iter().map(|(topic, ..)| *topic).collect();
+    let answer = graphql(cfg, None, &query(&topics, remarks), Value::Object(vars))
+        .await
+        .map_err(Failure::read)?;
     let mut found = Vec::new();
-    for (i, (repo, _)) in things.iter().enumerate() {
-        let node = &answer.data[format!("r{i}")]["pullRequest"];
+    for (i, (topic, repo, _)) in things.iter().enumerate() {
+        let field = match topic {
+            Topic::PullRequest => "pullRequest",
+            Topic::Issue => "issue",
+        };
+        let node = &answer.data[format!("r{i}")][field];
         // One without a place can be about each of them.
         let about = |(at, _): &&(Option<usize>, Problem)| at.is_none_or(|at| at == i);
         let kept = answer.kept_back.iter().filter(about);
@@ -146,13 +184,21 @@ pub(super) async fn look(cfg: &Config, things: &[(String, u64)], remarks: bool) 
             found.push(Err(problem.or_else(|| kept.pop()).unwrap_or_else(|| {
                 Problem {
                     code: "not_found".into(),
-                    message: "GitHub shows no such pull request".into(),
+                    message: "GitHub shows no such pull request or issue".into(),
                 }
             })));
             continue;
         }
-        let rest = later_checks(cfg, repo, node, &mut kept).await?;
-        found.push(Ok(Look::read(node, rest, &kept)));
+        found.push(Ok(match topic {
+            Topic::PullRequest => {
+                let rest = later_checks(cfg, repo, node, &mut kept).await?;
+                Found::PullRequest(Look::read(node, rest, &kept))
+            }
+            Topic::Issue => {
+                let me = &answer.data["viewer"]["login"];
+                Found::Issue(IssueLook::read(node, me, &kept))
+            }
+        }));
     }
     Ok(Looks {
         found,
@@ -190,7 +236,7 @@ async fn later_checks(
 
 /// A part that GitHub kept back is silence otherwise: a token that may read
 /// pull requests but not their checks sees none, and none that failed.
-fn said(kept: &[Problem]) -> Option<String> {
+pub(super) fn said(kept: &[Problem]) -> Option<String> {
     let mut messages: Vec<&str> = kept.iter().map(|p| p.message.as_str()).collect();
     messages.sort_unstable();
     messages.dedup();
@@ -343,7 +389,7 @@ impl Look {
     }
 }
 
-fn delivery(repo: &str, event: &str, source: &str, body: Value) -> Inbox {
+pub(super) fn delivery(repo: &str, event: &str, source: &str, body: Value) -> Inbox {
     Inbox {
         repo: repo.into(),
         event: event.into(),

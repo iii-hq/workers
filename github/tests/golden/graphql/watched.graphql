@@ -24,7 +24,6 @@ fragment Contexts on StatusCheckRollupContextConnection {
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
 }
-fragment By on Actor { __typename login }
 fragment Remarks on PullRequest {
   comments(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
     fullDatabaseId url body createdAt lastEditedAt author { ...By }
@@ -36,3 +35,4 @@ fragment Remarks on PullRequest {
     } }
   } }
 }
+fragment By on Actor { __typename login }

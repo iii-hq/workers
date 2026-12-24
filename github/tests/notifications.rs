@@ -11,6 +11,7 @@ fn policy() -> NotificationPolicy {
 fn subscriber() -> Subscriber {
     Subscriber {
         id: "consumer".into(),
+        topic: Default::default(),
         filter: EventFilter::default(),
     }
 }
@@ -18,6 +19,7 @@ fn event(kind: &str, category: Category) -> PrEvent {
     PrEvent {
         event_id: "original-event".into(),
         watch_id: "watch".into(),
+        topic: Default::default(),
         repo: "owner/repo".into(),
         number: 1,
         category,

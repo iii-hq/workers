@@ -82,6 +82,7 @@ fn subscriber(s: &Service) {
                 "s".into(),
                 Subscriber {
                     id: "s".into(),
+                    topic: Default::default(),
                     filter: EventFilter::default(),
                 },
             );
@@ -445,6 +446,7 @@ fn listen(d: &mut Data, id: &str, watch_id: &str) {
         id.into(),
         Subscriber {
             id: id.into(),
+            topic: Default::default(),
             filter: EventFilter {
                 watch_id: Some(watch_id.into()),
                 ..Default::default()

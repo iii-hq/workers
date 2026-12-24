@@ -26,10 +26,16 @@ pub fn listens(filter: &EventFilter, watch_id: &str, watch: &Watch) -> bool {
         && filter.number.is_none_or(|v| v == watch.spec.number)
 }
 
+/// Whether this observer receives events of this watch: it observes the
+/// function of its kind, and its args match.
+pub fn hears(sub: &Subscriber, watch_id: &str, watch: &Watch) -> bool {
+    sub.topic == watch.spec.topic && listens(&sub.filter, watch_id, watch)
+}
+
 /// Whether an observer names this watch, as that of a chat does. One that
 /// observes every watch, such as an automation, does not.
 fn names(sub: &Subscriber, watch_id: &str, watch: &Watch) -> bool {
-    sub.filter.watch_id.is_some() && listens(&sub.filter, watch_id, watch)
+    sub.filter.watch_id.is_some() && hears(sub, watch_id, watch)
 }
 
 /// Remembers which watches a leaving observer named: nobody who does not name
@@ -44,13 +50,13 @@ pub fn remember_named(data: &mut Data, sub: &Subscriber) {
 }
 
 /// Whether a watch lives for this observer and holds its news for it: for the
-/// ones that name it. A watch that never had one goes by whoever listens.
+/// ones that name it. A watch that never had one goes by whoever hears it.
 pub fn counts(data: &Data, sub: &Subscriber, watch_id: &str, watch: &Watch) -> bool {
     let named = || {
         let mut all = data.subscribers.values();
         watch.named || all.any(|s| names(s, watch_id, watch))
     };
-    listens(&sub.filter, watch_id, watch) && (names(sub, watch_id, watch) || !named())
+    hears(sub, watch_id, watch) && (names(sub, watch_id, watch) || !named())
 }
 
 /// Whether an observer that the watch lives for is there now.
@@ -62,7 +68,7 @@ pub fn observed(data: &Data, watch_id: &str, watch: &Watch) -> bool {
 /// Whether anybody receives the events of this watch now, an automation too.
 pub fn heard(data: &Data, watch_id: &str, watch: &Watch) -> bool {
     let mut all = data.subscribers.values();
-    all.any(|s| listens(&s.filter, watch_id, watch))
+    all.any(|s| hears(s, watch_id, watch))
 }
 
 /// Live watches that a removed observer counted for and for which no remaining

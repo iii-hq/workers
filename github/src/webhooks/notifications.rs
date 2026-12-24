@@ -300,7 +300,10 @@ pub(super) fn compact(event: &PrEvent, policy: &NotificationPolicy) -> CompactEv
     truncate(&mut detail.actor, 100);
     truncate(&mut detail.html_url, 1024);
     truncate(&mut detail.path, 512);
-    if event.category == Category::Pr || event.category == Category::Ci {
+    if matches!(
+        event.category,
+        Category::Pr | Category::Ci | Category::Issue
+    ) {
         detail.body = None;
     }
     CompactEvent {
@@ -398,6 +401,10 @@ pub(super) fn review_notice(event: &PrEvent, policy: &NotificationPolicy, noise:
             | "expired"
             | "unreadable"
             | "no_progress"
+            | "issues:closed"
+            | "issues:reopened"
+            | "issues:assigned"
+            | "linked_pull_request:merged"
     )
 }
 
@@ -409,7 +416,7 @@ pub fn route(
     policy: &NotificationPolicy,
     now: i64,
 ) {
-    if !sub.filter.matches(event) {
+    if sub.topic != event.topic || !sub.filter.matches(event) {
         return;
     }
     // The older profiles keep the stream they had; the snapshot has it.

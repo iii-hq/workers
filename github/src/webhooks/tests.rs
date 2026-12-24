@@ -10,6 +10,7 @@ async fn merged_initial_snapshot_persists_final_notification_before_cleanup() {
                 "s".into(),
                 Subscriber {
                     id: "s".into(),
+                    topic: Default::default(),
                     filter: EventFilter::default(),
                 },
             );
@@ -107,6 +108,7 @@ fn watch(id: &str) -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        issue: None,
         progress: Default::default(),
         standing: Default::default(),
         stopped_because: None,
@@ -227,6 +229,7 @@ fn subscriber_filter_survives_outbox() {
     };
     let sub = Subscriber {
         id: "s".into(),
+        topic: Default::default(),
         filter: filter.clone(),
     };
     d.subscribers.insert("s".into(), sub);

@@ -40,6 +40,9 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
         body_truncated: false,
     };
     let mut supersedes_workflow = false;
+    if event.category == Category::Issue {
+        item.detail = compact(event, policy).detail;
+    }
     let semantic = if event.final_event {
         // A watch that was started again can end the same way again.
         hash(("final", &event.event_id))
@@ -135,6 +138,11 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
         item.detail = compacted.detail;
         item.body_truncated = compacted.body_truncated || cut;
         semantic
+    } else if event.category == Category::Issue {
+        if event.kind == "snapshot" || is_self(event, policy) {
+            return None;
+        }
+        hash((&event.kind, &event.entity))
     } else if event.kind == "pull_request:closed" {
         hash((&event.kind, &event.snapshot.updated_at))
     } else {

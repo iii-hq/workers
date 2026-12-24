@@ -17,6 +17,7 @@ async fn watched(dir: &Path) -> (Service, NotificationPolicy) {
     tests::seed(&s);
     let sub = Subscriber {
         id: "s".into(),
+        topic: Default::default(),
         filter: EventFilter {
             watch_id: Some("w1".into()),
             ..Default::default()
@@ -35,17 +36,34 @@ fn change(s: &Service, f: impl FnOnce(&mut Data)) {
     s.store().unwrap().change(change).unwrap();
 }
 fn persist(s: &Service, policy: &NotificationPolicy, category: Category, kind: &str, n: u64) {
+    persist_by("other[bot]", s, policy, (category, kind), n);
+}
+fn persist_by(
+    actor: &str,
+    s: &Service,
+    policy: &NotificationPolicy,
+    (category, kind): (Category, &str),
+    n: u64,
+) {
     change(s, |d| {
         let entity = n.to_string();
         let w = &d.watches["w1"];
         let mut event = normalize::make_event(w, category, kind, &entity, 0, false);
-        event.detail.actor = Some("other[bot]".into());
+        event.detail.actor = Some(actor.into());
         event.detail.body = Some(format!("answer {n}"));
         normalize::persist_event_with_policy(d, event, &entity, policy);
     });
 }
 /// Delivers the one digest that waits.
 async fn round(s: &Service) -> CompactEvent {
+    deliver(s).await;
+    last_round(s)
+}
+async fn issue_round(s: &Service) -> issues::IssueEvent {
+    deliver(s).await;
+    last_round(s)
+}
+async fn deliver(s: &Service) {
     change(s, |d| {
         for job in d.jobs.values_mut() {
             if let Job::ReviewNotify { due_at, .. } = job {
@@ -56,11 +74,12 @@ async fn round(s: &Service) -> CompactEvent {
     let jobs = s.store().unwrap().read().unwrap().jobs;
     assert_eq!(jobs.len(), 1);
     s.process(jobs.keys().next().unwrap()).await.unwrap();
-    last_round(s)
 }
-fn last_round(s: &Service) -> CompactEvent {
+fn last_round<T: serde::de::DeserializeOwned>(s: &Service) -> T {
     let calls = s.bus.as_ref().unwrap().calls();
-    let last = calls.into_iter().rfind(|c| c.function == ON_EVENT_FN);
+    let functions = [ON_EVENT_FN, issues::ON_ISSUE_EVENT_FN];
+    let mut told = calls.into_iter();
+    let last = told.rfind(|c| functions.contains(&c.function.as_str()));
     serde_json::from_value(last.unwrap().payload).unwrap()
 }
 const COMMENT: (Category, &str) = (Category::Comments, "issue_comment:created");
@@ -91,13 +110,14 @@ async fn ten_rounds_of_comments_end_it_with_the_tenth() {
     // Somebody who asked for every event keeps the watch going.
     let everything = Subscriber {
         id: "all".into(),
+        topic: Default::default(),
         filter: EventFilter {
             notifications: Some(NotificationPolicy::default()),
             ..Default::default()
         },
     };
     let d = s.store().unwrap().read().unwrap();
-    let digest = last_round(&s);
+    let digest: CompactEvent = last_round(&s);
     let another = CompactEvent {
         event_id: "another".into(),
         ..digest
@@ -116,6 +136,42 @@ async fn ten_rounds_of_comments_end_it_with_the_tenth() {
     assert_eq!(status.status, WatchState::Stopped);
     assert_eq!(status.stopped_because, Some(StoppedBecause::NoProgress));
     assert!(s.store().unwrap().read().unwrap().jobs.is_empty(), "once");
+    s.iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn people_who_talk_never_end_the_watch_of_an_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, policy) = watched(dir.path()).await;
+    change(&s, |d| {
+        d.watches.get_mut("w1").unwrap().spec.topic = Topic::Issue;
+        d.subscribers.get_mut("s").unwrap().topic = Topic::Issue;
+    });
+    for n in 1..=12 {
+        persist_by("reviewer", &s, &policy, COMMENT, n);
+        assert!(!issue_round(&s).await.final_event, "{n}");
+    }
+    // Two bots do. A person who joins in starts the count over.
+    for n in 21..=29 {
+        persist(&s, &policy, COMMENT.0, COMMENT.1, n);
+        assert!(!issue_round(&s).await.final_event, "{n}");
+    }
+    persist(&s, &policy, COMMENT.0, COMMENT.1, 30);
+    persist_by("reviewer", &s, &policy, COMMENT, 31);
+    assert!(!issue_round(&s).await.final_event);
+    for n in 41..=49 {
+        persist(&s, &policy, COMMENT.0, COMMENT.1, n);
+        assert!(!issue_round(&s).await.final_event, "{n}");
+    }
+    persist(&s, &policy, COMMENT.0, COMMENT.1, 50);
+    let last = issue_round(&s).await;
+    assert!(last.final_event);
+    assert_eq!(last.stopped_because, Some(StoppedBecause::NoProgress));
+    // That only the watch ended is no change of the issue.
+    let kinds: Vec<_> = last.items.iter().map(|i| i.kind.as_str()).collect();
+    assert_eq!(kinds, [COMMENT.1]);
+    let because = s.issue_status("w1").unwrap().stopped_because;
+    assert_eq!(because, Some(StoppedBecause::NoProgress));
     s.iii.shutdown_async().await;
 }
 

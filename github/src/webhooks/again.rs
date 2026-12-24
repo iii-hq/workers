@@ -1,5 +1,5 @@
 //! `watch` with the id of a watch that has ended. It starts again, whatever
-//! ended it, or its pull request is done and nothing starts. Either way the
+//! ended it, or its thing is done and nothing starts. Either way the
 //! answer names what was found and nobody was told, and no event follows for it.
 
 use std::collections::BTreeSet;
@@ -70,6 +70,7 @@ pub(crate) fn untold(d: &Data, id: &str, default: &NotificationPolicy) -> Untold
     if there.is_empty() {
         there.push(Subscriber {
             id: String::new(),
+            topic: w.spec.topic,
             filter: EventFilter::default(),
         });
     }
@@ -175,7 +176,7 @@ impl Service {
         }
     }
 
-    /// The pull request of the ended watch `w` is done: `now` is how it is.
+    /// What the ended watch `w` was about is done: `now` is how it is.
     pub(super) async fn already_done(&self, mut w: Watch, now: Snapshot) -> Result<Untold> {
         let policy = self.policy(&self.store()?.read()?).await;
         w.snapshot = now;

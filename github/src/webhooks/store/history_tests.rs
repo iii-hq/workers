@@ -29,6 +29,7 @@ fn news_nobody_was_told_outlives_the_history_but_not_its_watch() {
             waiting.watch_id = "another".into();
             let target = Subscriber {
                 id: "sub".into(),
+                topic: Default::default(),
                 filter: EventFilter::default(),
             };
             d.jobs.insert(

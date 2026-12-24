@@ -12,12 +12,23 @@
   ],
   "definitions": {
     "Category": {
-      "type": "string",
-      "enum": [
-        "ci",
-        "comments",
-        "reviews",
-        "pr"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ci",
+            "comments",
+            "reviews",
+            "pr"
+          ]
+        },
+        {
+          "description": "What happened to a watched issue, except its comments.",
+          "type": "string",
+          "enum": [
+            "issue"
+          ]
+        }
       ]
     },
     "CiEntity": {
@@ -395,6 +406,14 @@
             }
           ]
         },
+        "topic": {
+          "description": "`issue` for a watched issue; absent for a pull request.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Topic"
+            }
+          ]
+        },
         "watch_id": {
           "type": "string"
         }
@@ -490,12 +509,20 @@
           ]
         },
         {
-          "description": "Ten notifications in a row had nothing but comments and reviews.",
+          "description": "Ten notifications in a row had nothing but comments and reviews. On an issue only those count in which every comment is by a bot.",
           "type": "string",
           "enum": [
             "no_progress"
           ]
         }
+      ]
+    },
+    "Topic": {
+      "description": "What a watch follows.",
+      "type": "string",
+      "enum": [
+        "pull_request",
+        "issue"
       ]
     }
   }

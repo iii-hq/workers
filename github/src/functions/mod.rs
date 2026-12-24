@@ -926,6 +926,21 @@ pub fn catalog() -> Vec<FunctionSpec> {
             "github::pr::recover",
             "Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.",
         ),
+        spec::<
+            crate::webhooks::issues::IssueWatchRequest,
+            crate::webhooks::issues::IssueWatchResponse,
+        >(
+            crate::webhooks::issues::WATCH_ID,
+            crate::webhooks::issues::WATCH_DESC,
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::issues::IssueWatchResponse>(
+            crate::webhooks::issues::UNWATCH_ID,
+            crate::webhooks::issues::UNWATCH_DESC,
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::issues::IssueWatchResponse>(
+            crate::webhooks::issues::STATUS_ID,
+            crate::webhooks::issues::STATUS_DESC,
+        ),
         spec::<issue::ReopenRequest, TextResponse>(issue::REOPEN_ID, issue::REOPEN_DESC),
         spec::<writes::DismissRequest, TextResponse>(writes::DISMISS_ID, writes::DISMISS_DESC),
         spec::<writes::DisableAutoRequest, TextResponse>(

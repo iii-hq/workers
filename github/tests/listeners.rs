@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use github::webhooks::{
-    Data, EventFilter, Subscriber, Watch, WatchRequest, WatchState,
+    Data, EventFilter, Subscriber, Topic, Watch, WatchRequest, WatchState,
     listeners::{heard, listens, observed, orphaned, remember_named, stale},
 };
 use serde_json::json;
@@ -20,6 +20,7 @@ fn watch(id: &str, number: u64) -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        issue: None,
         progress: Default::default(),
         standing: Default::default(),
         stopped_because: None,
@@ -37,6 +38,7 @@ fn by_watch(id: &str) -> EventFilter {
 fn subscriber(id: &str, filter: EventFilter) -> Subscriber {
     Subscriber {
         id: id.into(),
+        topic: Default::default(),
         filter,
     }
 }
@@ -109,6 +111,19 @@ fn an_unfiltered_binding_listens_to_every_watch() {
     let mut orphans = orphaned(&data, &[subscriber("all", all)]);
     orphans.sort();
     assert_eq!(orphans, ["chat-a", "chat-b"]);
+}
+
+#[test]
+fn an_observer_of_issues_counts_for_no_pull_request() {
+    let mut data = data();
+    let issues = Subscriber {
+        topic: Topic::Issue,
+        ..subscriber("issues", EventFilter::default())
+    };
+    assert!(orphaned(&data, std::slice::from_ref(&issues)).is_empty());
+    data.subscribers.insert("issues".into(), issues);
+    let w = &data.watches["chat-a"];
+    assert!(!heard(&data, "chat-a", w) && !observed(&data, "chat-a", w));
 }
 
 #[test]

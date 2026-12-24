@@ -6,13 +6,24 @@
     "additionalProperties": false,
     "definitions": {
       "Category": {
-        "enum": [
-          "ci",
-          "comments",
-          "reviews",
-          "pr"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "ci",
+              "comments",
+              "reviews",
+              "pr"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "What happened to a watched issue, except its comments.",
+            "enum": [
+              "issue"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "StopOn": {
         "enum": [
@@ -88,13 +99,24 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "Category": {
-        "enum": [
-          "ci",
-          "comments",
-          "reviews",
-          "pr"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "ci",
+              "comments",
+              "reviews",
+              "pr"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "What happened to a watched issue, except its comments.",
+            "enum": [
+              "issue"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "CiEntity": {
         "properties": {
@@ -450,7 +472,7 @@
             "type": "string"
           },
           {
-            "description": "Ten notifications in a row had nothing but comments and reviews.",
+            "description": "Ten notifications in a row had nothing but comments and reviews. On an issue only those count in which every comment is by a bot.",
             "enum": [
               "no_progress"
             ],

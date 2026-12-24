@@ -12,6 +12,7 @@ mod ends_tests;
 mod held;
 #[cfg(test)]
 mod held_tests;
+pub mod issues;
 pub mod items;
 #[cfg(test)]
 mod items_tests;
@@ -40,6 +41,7 @@ use crate::configuration::ConfigCell;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use iii_sdk::{CallRequest, CallRequestWithMetadata, IIIClient, InputStream};
+use notifications::NotificationEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,7 +78,7 @@ pub enum Failure {
     Disabled,
     #[error("watch not found")]
     NotFound,
-    #[error("watch_id already watches another pull request")]
+    #[error("watch_id already watches something else")]
     Conflict,
     #[error("signature rejected")]
     Signature,
@@ -202,16 +204,23 @@ impl Service {
         };
         Ok(self.iii.call(request).await?)
     }
-    /// Deliver `payload` to `subscriber`: one call of `github::pr::on-event`
+    /// Deliver `event` to `subscriber`: one call of the function it observes,
     /// naming it in the metadata, which the function's deliver hook hands to
     /// that observer's target. Resolves to the target's answer.
-    async fn notify(&self, subscriber: &str, payload: Value) -> Result<Value> {
-        let metadata = json!({ "subscriber": subscriber });
+    async fn notify(&self, subscriber: &Subscriber, event: NotificationEvent) -> Result<Value> {
+        let metadata = json!({ "subscriber": subscriber.id });
+        let (function, payload) = match subscriber.topic {
+            Topic::PullRequest => (ON_EVENT_FN, serde_json::to_value(event)?),
+            Topic::Issue => {
+                let event = issues::IssueEvent::from(event);
+                (issues::ON_ISSUE_EVENT_FN, serde_json::to_value(event)?)
+            }
+        };
         #[cfg(test)]
         if let Some(bus) = &self.bus {
-            return bus.invoke(ON_EVENT_FN, payload, None, Some(metadata));
+            return bus.invoke(function, payload, None, Some(metadata));
         }
-        let request = CallRequest::new(ON_EVENT_FN, payload)
+        let request = CallRequest::new(function, payload)
             .metadata(metadata)
             .timeout(std::time::Duration::from_millis(NOTIFY_TIMEOUT_MS));
         Ok(self.iii.call(request).await?)
@@ -255,7 +264,12 @@ impl Service {
     }
     pub fn status(&self, id: &str) -> Result<WatchResponse> {
         let d = self.store()?.read()?;
-        let w = d.watches.get(id).ok_or(Failure::NotFound)?;
+        // `d` is taken apart below, so only its watches are borrowed.
+        let w = d
+            .watches
+            .get(id)
+            .filter(|w| w.spec.topic == Topic::PullRequest);
+        let w = w.ok_or(Failure::NotFound)?;
         let hook = d.repos.get(&w.spec.repo);
         let hook_ready = d.tunnel_status == "ready"
             && hook.is_some_and(|h| {
@@ -348,8 +362,7 @@ impl Service {
                         // Profile `all` subscribers receive the full event.
                         // Crash before local ack can repeat event_id (at-least-once).
                         let full = items::FullEvent::new(event, policy);
-                        self.notify(&target.id, serde_json::to_value(&full)?)
-                            .await?;
+                        self.notify(target, NotificationEvent::Full(full)).await?;
                         self.store()?.change(|d| {
                             d.jobs.remove(id);
                             d.publications.remove(id);
@@ -399,7 +412,7 @@ impl Service {
                         }
                         if any {
                             items::list(&mut digest);
-                            self.notify(&current_target.id, serde_json::to_value(&digest)?)
+                            self.notify(current_target, NotificationEvent::Compact(digest.clone()))
                                 .await?;
                         }
                         self.store()?.change(|data| {
@@ -463,7 +476,7 @@ impl Service {
                     }
                     let mut listed = (**payload).clone();
                     items::list(&mut listed);
-                    self.notify(&current_target.id, serde_json::to_value(&listed)?)
+                    self.notify(current_target, NotificationEvent::Compact(listed))
                         .await?;
                     self.ack_job(id)?;
                 }

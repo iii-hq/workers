@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// A worker without webhooks, a fake GitHub, and one observer of `w1`.
 pub(super) struct Fake {
-    pub(super) s: Service,
+    pub s: Service,
     state: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -72,7 +72,16 @@ impl Fake {
             watch_id: Some(watch.into()),
             ..Default::default()
         };
-        self.change(|d| d.subscribers.insert(id.clone(), Subscriber { id, filter }));
+        self.change(|d| {
+            d.subscribers.insert(
+                id.clone(),
+                Subscriber {
+                    id,
+                    topic: Default::default(),
+                    filter,
+                },
+            )
+        });
     }
     pub(super) fn change(&self, f: impl FnOnce(&mut Data)) {
         let change = |d: &mut Data| {

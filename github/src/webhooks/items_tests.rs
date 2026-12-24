@@ -18,7 +18,9 @@ async fn watched(dir: &Path, bus: MockBus, profile: NotificationProfile) -> Serv
     };
     change(&s, |d| {
         let id = "s".to_string();
-        d.subscribers.insert(id.clone(), Subscriber { id, filter });
+        let topic = Default::default();
+        d.subscribers
+            .insert(id.clone(), Subscriber { id, topic, filter });
     });
     s
 }

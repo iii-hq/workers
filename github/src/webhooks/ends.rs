@@ -7,10 +7,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Failure;
-use super::listeners::listens;
+use super::listeners::hears;
 use super::normalize::{make_event, persist_event_with_policy};
-use super::notifications::{CompactEvent, NotificationPolicy, NotificationProfile, effective};
-use super::types::{Category, Data, Watch, WatchState};
+use super::notifications::{
+    CompactEvent, DigestItem, NotificationPolicy, NotificationProfile, effective,
+};
+use super::types::{Category, Data, Topic, Watch, WatchState};
 
 /// Failed looks in a row.
 const FAILED_READS: u32 = 8;
@@ -36,7 +38,8 @@ pub enum StoppedBecause {
     NoObserver,
     /// It could not be read eight times in a row.
     Unreadable,
-    /// Ten notifications in a row had nothing but comments and reviews.
+    /// Ten notifications in a row had nothing but comments and reviews. On an
+    /// issue only those count in which every comment is by a bot.
     NoProgress,
 }
 
@@ -76,9 +79,18 @@ pub struct Limits {
     round: String,
 }
 
-fn only_comments(digest: &CompactEvent) -> bool {
-    let mut items = digest.items.iter();
-    items.all(|i| matches!(i.category, Category::Comments | Category::Reviews))
+/// Whether `digest` brought nothing but talk. A pull request moves by pushes and
+/// checks. An issue has none, and people may discuss one for weeks: there it is
+/// talk only when a bot is behind each comment.
+fn only_comments(digest: &CompactEvent, topic: Topic) -> bool {
+    let by_a_bot = |i: &DigestItem| {
+        let actor = i.detail.as_ref().and_then(|d| d.actor.as_deref());
+        actor.is_some_and(|a| a.ends_with("[bot]"))
+    };
+    digest.items.iter().all(|i| {
+        matches!(i.category, Category::Comments | Category::Reviews)
+            && (topic.is_pull_request() || by_a_bot(i))
+    })
 }
 
 impl Limits {
@@ -134,7 +146,7 @@ impl Watch {
     fn exhausted_by(&self, digest: &CompactEvent) -> bool {
         let head = self.snapshot.head_sha.as_deref();
         self.live()
-            && only_comments(digest)
+            && only_comments(digest, self.spec.topic)
             && self.limits.round != digest.event_id
             && self.limits.rounds_on(head) + 1 >= COMMENT_ROUNDS
     }
@@ -142,7 +154,7 @@ impl Watch {
     pub(crate) fn told(&mut self, digest: &CompactEvent) {
         let head = self.snapshot.head_sha.clone();
         let rounds = self.limits.rounds_on(head.as_deref());
-        if !only_comments(digest) {
+        if !only_comments(digest, self.spec.topic) {
             self.limits.comment_rounds = 0;
         } else if self.limits.round != digest.event_id {
             self.limits.comment_rounds = rounds + 1;
@@ -163,7 +175,7 @@ pub(crate) fn exhausted(
     let Some(w) = d.watches.get(id).filter(|w| w.exhausted_by(digest)) else {
         return false;
     };
-    let mut listening = d.subscribers.values().filter(|s| listens(&s.filter, id, w));
+    let mut listening = d.subscribers.values().filter(|s| hears(s, id, w));
     listening.all(|s| effective(s, policy).profile == NotificationProfile::AgentActionable)
 }
 
@@ -180,7 +192,7 @@ pub(crate) fn end(d: &mut Data, id: &str, because: StoppedBecause, policy: &Noti
         return;
     };
     w.end(because);
-    let event = make_event(w, Category::Pr, kind, "lifecycle", 0, true);
+    let event = make_event(w, w.spec.topic.category(), kind, "lifecycle", 0, true);
     // One that goes on can end the same way again.
     let source = format!("{kind}:{}", Utc::now().timestamp());
     persist_event_with_policy(d, event, &source, policy);

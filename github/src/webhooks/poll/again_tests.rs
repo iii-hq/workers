@@ -245,7 +245,9 @@ async fn each_observer_that_is_there_has_its_news_named() {
         ..Default::default()
     };
     fake.change(|d| {
-        d.subscribers.insert(id.clone(), Subscriber { id, filter });
+        let topic = Default::default();
+        d.subscribers
+            .insert(id.clone(), Subscriber { id, topic, filter });
     });
     fake.observe("w1");
     let answer = again(&fake, json!({})).await.unwrap();
@@ -305,7 +307,9 @@ async fn what_an_automation_waits_for_is_its_own() {
         ..Default::default()
     };
     fake.change(|d| {
-        d.subscribers.insert(id.clone(), Subscriber { id, filter });
+        let topic = Default::default();
+        d.subscribers
+            .insert(id.clone(), Subscriber { id, topic, filter });
     });
     finds(&fake, 1, "2026-01-01T04:00:00Z", WORDS).await;
     observer_leaves(&fake).await;

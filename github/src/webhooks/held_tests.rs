@@ -12,7 +12,14 @@ fn observe(s: &Service, observer: &str) {
     s.store()
         .unwrap()
         .change(|d| {
-            d.subscribers.insert(id.clone(), Subscriber { id, filter });
+            d.subscribers.insert(
+                id.clone(),
+                Subscriber {
+                    id,
+                    topic: Default::default(),
+                    filter,
+                },
+            );
             Ok(())
         })
         .unwrap();
@@ -209,6 +216,7 @@ async fn an_automation_does_not_stand_in_for_the_observer_of_a_chat() {
     // It observes every watch for good, and asked for the full stream.
     let audit = Subscriber {
         id: "audit".into(),
+        topic: Default::default(),
         filter: EventFilter {
             notifications: Some(NotificationPolicy::default()),
             ..Default::default()

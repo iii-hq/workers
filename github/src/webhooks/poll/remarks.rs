@@ -1,4 +1,4 @@
-//! What people and bots wrote, and which of it is news.
+//! What people and bots wrote, or did, and which of it is news.
 
 use serde_json::{Value, json};
 
@@ -91,7 +91,7 @@ fn remark(
     })
 }
 
-/// A comment on the pull request as a whole.
+/// A comment on a pull request or an issue.
 pub(super) fn written(c: &Value) -> Option<Remark> {
     let first = string(&c["createdAt"]);
     let kind = ("issue_comment", "comment");

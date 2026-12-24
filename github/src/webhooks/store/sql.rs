@@ -310,7 +310,7 @@ pub(super) fn prune(tx: &Transaction<'_>, data: &mut Data, now: i64) -> Result<(
     let live_repos: BTreeSet<_> = data
         .watches
         .values()
-        .filter(|watch| watch.live())
+        .filter(|watch| watch.hooked())
         .map(|watch| watch.spec.repo.as_str())
         .collect();
     for (id, watch) in &data.watches {

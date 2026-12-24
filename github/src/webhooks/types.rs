@@ -66,6 +66,30 @@ pub enum Category {
     Comments,
     Reviews,
     Pr,
+    /// What happened to a watched issue, except its comments.
+    Issue,
+}
+/// What a watch follows.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    #[default]
+    PullRequest,
+    Issue,
+}
+impl Topic {
+    /// The category of what is about the thing as a whole.
+    pub(super) fn category(self) -> Category {
+        match self {
+            Self::PullRequest => Category::Pr,
+            Self::Issue => Category::Issue,
+        }
+    }
+    pub(super) fn is_pull_request(&self) -> bool {
+        *self == Self::PullRequest
+    }
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +123,8 @@ pub struct WatchRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSpec {
     pub watch_id: String,
+    #[serde(default)]
+    pub topic: Topic,
     pub repo: String,
     pub number: u64,
     pub events: BTreeSet<Category>,
@@ -107,60 +133,74 @@ pub struct WatchSpec {
 }
 impl WatchRequest {
     pub fn validate(self) -> super::Result<WatchSpec> {
-        if self.watch_id.is_empty()
-            || self.watch_id.len() > 128
-            || !self
-                .watch_id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
-        {
-            return Err(super::Failure::Invalid("invalid watch_id".into()));
-        }
-        let (repo, number) = match (self.pr_url, self.repo, self.number) {
-            (Some(url), None, None) => {
-                let parts: Vec<_> = url
-                    .strip_prefix("https://github.com/")
-                    .unwrap_or("")
-                    .trim_end_matches('/')
-                    .split('/')
-                    .collect();
-                if parts.len() != 4 || parts[2] != "pull" {
-                    return Err(super::Failure::Invalid("invalid pr_url".into()));
-                }
-                (
-                    format!("{}/{}", parts[0], parts[1]),
-                    parts[3]
-                        .parse()
-                        .map_err(|_| super::Failure::Invalid("invalid PR number".into()))?,
-                )
-            }
-            (None, Some(repo), Some(number)) => (repo, number),
-            _ => {
-                return Err(super::Failure::Invalid(
-                    "use pr_url OR repo + number".into(),
-                ));
-            }
-        };
-        validate_repo(&repo)?;
-        if number == 0 {
-            return Err(super::Failure::Invalid("number must be positive".into()));
+        valid_watch_id(&self.watch_id)?;
+        let (repo, number) = named(self.pr_url, self.repo, self.number, Topic::PullRequest)?;
+        let events = self.events.unwrap_or_else(|| {
+            BTreeSet::from([
+                Category::Ci,
+                Category::Comments,
+                Category::Reviews,
+                Category::Pr,
+            ])
+        });
+        if events.contains(&Category::Issue) {
+            return Err(super::Failure::Invalid(
+                "a pull request has no issue events; see github::issue::watch".into(),
+            ));
         }
         Ok(WatchSpec {
             watch_id: self.watch_id,
-            repo: repo.to_ascii_lowercase(),
+            topic: Topic::PullRequest,
+            repo,
             number,
-            events: self.events.unwrap_or_else(|| {
-                BTreeSet::from([
-                    Category::Ci,
-                    Category::Comments,
-                    Category::Reviews,
-                    Category::Pr,
-                ])
-            }),
+            events,
             stop_on: self.stop_on,
             expires_at: self.expires_at,
         })
     }
+}
+pub(super) fn valid_watch_id(id: &str) -> super::Result<()> {
+    let valid = |c: u8| c.is_ascii_alphanumeric() || b"-_.:".contains(&c);
+    if id.is_empty() || id.len() > 128 || !id.bytes().all(valid) {
+        return Err(super::Failure::Invalid("invalid watch_id".into()));
+    }
+    Ok(())
+}
+/// The repository and number a request names, by its link or by both.
+pub(super) fn named(
+    url: Option<String>,
+    repo: Option<String>,
+    number: Option<u64>,
+    topic: Topic,
+) -> super::Result<(String, u64)> {
+    let (field, path) = match topic {
+        Topic::PullRequest => ("pr_url", "pull"),
+        Topic::Issue => ("issue_url", "issues"),
+    };
+    let invalid = super::Failure::Invalid;
+    let (repo, number) = match (url, repo, number) {
+        (Some(url), None, None) => {
+            let parts: Vec<_> = url
+                .strip_prefix("https://github.com/")
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .split('/')
+                .collect();
+            if parts.len() != 4 || parts[2] != path {
+                return Err(invalid(format!("invalid {field}")));
+            }
+            let number = parts[3].parse::<u64>();
+            let number = number.map_err(|_| invalid(format!("invalid number in {field}")))?;
+            (format!("{}/{}", parts[0], parts[1]), number)
+        }
+        (None, Some(repo), Some(number)) => (repo, number),
+        _ => return Err(invalid(format!("use {field} OR repo + number"))),
+    };
+    validate_repo(&repo)?;
+    if number == 0 {
+        return Err(invalid("number must be positive".into()));
+    }
+    Ok((repo.to_ascii_lowercase(), number))
 }
 /// A hook lives on the host gh itself uses: no other is taken here.
 pub fn validate_repo(repo: &str) -> super::Result<()> {
@@ -317,6 +357,9 @@ impl EventFilter {
 pub struct PrEvent {
     pub event_id: String,
     pub watch_id: String,
+    /// `issue` for a watched issue; absent for a pull request.
+    #[serde(default, skip_serializing_if = "Topic::is_pull_request")]
+    pub topic: Topic,
     pub repo: String,
     pub number: u64,
     pub category: Category,
@@ -354,6 +397,9 @@ pub struct EventDetail {
 pub struct Subscriber {
     /// The observer id.
     pub id: String,
+    /// Which of the two on-event functions it observes.
+    #[serde(default)]
+    pub topic: Topic,
     pub filter: EventFilter,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,6 +407,9 @@ pub struct Watch {
     pub spec: WatchSpec,
     pub status: WatchState,
     pub snapshot: Snapshot,
+    /// The state of a watched issue; of `snapshot` it has only the state.
+    #[serde(default)]
+    pub issue: Option<super::issues::IssueSnapshot>,
     pub lease_id: Option<String>,
     pub error: Option<String>,
     pub seen: BTreeSet<String>,
@@ -397,6 +446,10 @@ pub struct Progress {
 impl Watch {
     pub fn live(&self) -> bool {
         matches!(self.status, WatchState::Preparing | WatchState::Active)
+    }
+    /// Whether it holds the hook of its repository, where webhooks are used.
+    pub fn hooked(&self) -> bool {
+        self.live() && self.spec.topic == Topic::PullRequest
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -457,6 +510,16 @@ pub struct Data {
     pub jobs: super::store::rows::Rows<Job>,
     pub deliveries: super::store::rows::Keys,
     pub tunnel_status: String,
+}
+impl Data {
+    /// A watch asked for as one of a pull request or of an issue: an id of the
+    /// other kind is not there.
+    pub(super) fn watch(&self, id: &str, topic: Topic) -> super::Result<&Watch> {
+        self.watches
+            .get(id)
+            .filter(|w| w.spec.topic == topic)
+            .ok_or(super::Failure::NotFound)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TunnelSnapshot {

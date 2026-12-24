@@ -62,7 +62,9 @@ impl Service {
         let _guard = self.operations.lock().await;
         let id = spec.watch_id.as_str();
         let before = self.store()?.read()?.watches.get(id).cloned();
-        let another = |w: &Watch| (&w.spec.repo, w.spec.number) != (&spec.repo, spec.number);
+        let another = |w: &Watch| {
+            (w.spec.topic, &w.spec.repo, w.spec.number) != (spec.topic, &spec.repo, spec.number)
+        };
         if before.as_ref().is_some_and(another) {
             return Err(Failure::Conflict);
         }
@@ -75,7 +77,7 @@ impl Service {
                 "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
             )));
         }
-        let polls = self.polls();
+        let polls = self.looks_at(spec.topic);
         let ended = before.as_ref().is_some_and(|w| !w.live());
         if let Some(w) = before.as_ref().filter(|w| !w.live()) {
             let now = if w.snapshot.merged {
@@ -100,6 +102,7 @@ impl Service {
                         spec: spec.clone(),
                         status: WatchState::Preparing,
                         snapshot: Snapshot::default(),
+                        issue: None,
                         lease_id: None,
                         error: None,
                         seen: Default::default(),
@@ -257,7 +260,7 @@ impl Service {
                 status.status.clone()
             };
             if status.status != "ready" || status.error.is_some() {
-                for w in d.watches.values_mut().filter(|w| w.live()) {
+                for w in d.watches.values_mut().filter(|w| w.hooked()) {
                     w.status = WatchState::Preparing;
                     w.error = status.error.clone();
                 }
@@ -280,7 +283,7 @@ impl Service {
                 .read()?
                 .watches
                 .values()
-                .any(|w| w.live() && w.spec.repo == repo)
+                .any(|w| w.hooked() && w.spec.repo == repo)
             {
                 continue;
             }
@@ -297,7 +300,7 @@ impl Service {
                 }
                 if changed
                     || self.store()?.read()?.watches.values().any(|w| {
-                        w.live() && w.spec.repo == repo && w.status == WatchState::Preparing
+                        w.hooked() && w.spec.repo == repo && w.status == WatchState::Preparing
                     })
                 {
                     let ids: Vec<_> = self
@@ -305,7 +308,7 @@ impl Service {
                         .read()?
                         .watches
                         .values()
-                        .filter(|w| w.live() && w.spec.repo == repo)
+                        .filter(|w| w.hooked() && w.spec.repo == repo)
                         .map(|w| w.spec.watch_id.clone())
                         .collect();
                     for id in ids {
@@ -630,6 +633,7 @@ impl Service {
     pub(super) async fn unwatch(&self, req: UnwatchRequest) -> Result<WatchResponse> {
         let _guard = self.operations.lock().await;
         let id = req.watch_id.as_str();
+        self.store()?.read()?.watch(id, Topic::PullRequest)?;
         if let Some(hook_id) = req.confirm_hook_removed {
             // This is an operator attestation, never an inference from a 404.
             // Check the shared binding and every consumer in the same transaction.
@@ -653,7 +657,7 @@ impl Service {
                     })
                     || d.watches
                         .values()
-                        .any(|other| other.live() && other.spec.repo == *repo)
+                        .any(|other| other.hooked() && other.spec.repo == *repo)
                 {
                     return Err(Failure::Invalid(
                         "expected a blocked cleanup with a matching hook ID and no live watches"
@@ -697,7 +701,7 @@ impl Service {
             if data
                 .watches
                 .values()
-                .any(|w| w.live() && &w.spec.repo == repo)
+                .any(|w| w.hooked() && &w.spec.repo == repo)
                 || hook.cleanup_attempts >= 5
                 || hook.cleanup_blocked_http_status.is_some()
             {
@@ -733,7 +737,10 @@ impl Service {
                             }
                             h.error = Some(e.to_string());
                         }
-                        for w in d.watches.values_mut().filter(|w| &w.spec.repo == repo) {
+                        let hooked = |w: &&mut Watch| {
+                            w.spec.topic == Topic::PullRequest && &w.spec.repo == repo
+                        };
+                        for w in d.watches.values_mut().filter(hooked) {
                             w.status = WatchState::CleanupPending;
                             w.error = Some(e.to_string());
                         }
@@ -765,7 +772,7 @@ impl Service {
                 && !data
                     .watches
                     .values()
-                    .any(|x| x.live() && x.spec.repo == w.spec.repo)
+                    .any(|x| x.hooked() && x.spec.repo == w.spec.repo)
             {
                 continue;
             }
@@ -855,6 +862,7 @@ impl Service {
             .iii
             .observers(super::ON_EVENT_FN)
             .iter()
+            .chain(&self.iii.observers(issues::ON_ISSUE_EVENT_FN))
             .map(|obs| obs.id().to_owned())
             .collect();
         let stale = {
@@ -939,7 +947,7 @@ impl Service {
             let hookless: Vec<_> = d
                 .watches
                 .values()
-                .filter(|w| w.live() && !d.repos.contains_key(&w.spec.repo))
+                .filter(|w| w.hooked() && !d.repos.contains_key(&w.spec.repo))
                 .map(|w| w.spec.repo.clone())
                 .collect();
             for name in hookless {
@@ -961,7 +969,7 @@ impl Service {
         let ids: Vec<_> = data
             .watches
             .values()
-            .filter(|w| w.live() && repo.is_none_or(|r| r.eq_ignore_ascii_case(&w.spec.repo)))
+            .filter(|w| w.hooked() && repo.is_none_or(|r| r.eq_ignore_ascii_case(&w.spec.repo)))
             .map(|w| w.spec.watch_id.clone())
             .collect();
         for id in ids {

@@ -89,7 +89,7 @@ pub(super) async fn storage_task<T: Send + 'static>(
 // Strip only that field, keeping strict business requests and their public schemas.
 #[derive(JsonSchema)]
 #[schemars(transparent)]
-struct EngineRequest<T>(T);
+pub(super) struct EngineRequest<T>(pub(super) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for EngineRequest<T> {
     fn deserialize<D: serde::Deserializer<'de>>(
@@ -105,10 +105,16 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for EngineRequest<T> {
     }
 }
 
-/// The args of an observer of `github::pr::on-event`. One that filters on
+/// The args of an observer of either on-event function. One that filters on
 /// `input.watch_id` names its watch like one that does so in its args.
-pub(super) fn filter_of(obs: &Observer) -> std::result::Result<EventFilter, ObserveRejection> {
-    let mut filter: EventFilter = obs.args()?;
+pub(super) fn filter_of(
+    topic: Topic,
+    obs: &Observer,
+) -> std::result::Result<EventFilter, ObserveRejection> {
+    let mut filter: EventFilter = match topic {
+        Topic::PullRequest => obs.args()?,
+        Topic::Issue => obs.args::<issues::IssueEventFilter>()?.into(),
+    };
     if filter.watch_id.is_none() {
         filter.watch_id = filtered_watch(obs.filters());
     }
@@ -136,9 +142,10 @@ impl Service {
     /// target, namespace and metadata.
     async fn add_subscriber(
         self: Arc<Self>,
+        topic: Topic,
         obs: Observer,
     ) -> std::result::Result<(), ObserveRejection> {
-        let filter = filter_of(&obs)?;
+        let filter = filter_of(topic, &obs)?;
         if let Some(repo) = &filter.repo {
             validate_repo(repo).map_err(|e| ObserveRejection::new(INVALID_ARGS, e.to_string()))?;
         }
@@ -159,7 +166,8 @@ impl Service {
             // the observers that are there by then.
             if let Some(store) = self.store.get() {
                 store.change(|d| {
-                    d.subscribers.insert(id.clone(), Subscriber { id, filter });
+                    d.subscribers
+                        .insert(id.clone(), Subscriber { id, topic, filter });
                     Ok(())
                 })?;
             }
@@ -181,7 +189,7 @@ impl Service {
         })
         .await;
         if let Err(e) = result {
-            tracing::warn!(observer = obs.id(), error = %e, "dropping a github::pr::on-event subscriber failed");
+            tracing::warn!(observer = obs.id(), error = %e, "dropping an on-event subscriber failed");
         }
     }
 }
@@ -211,7 +219,7 @@ async fn deliver_notification(
             .unwrap_or_default();
         return Err(ObserveRejection::new(
             "OBSERVER_NOT_ACTIVE",
-            format!("subscriber `{subscriber}` of {ON_EVENT_FN} is not active"),
+            format!("subscriber `{subscriber}` is not active"),
         )
         .into());
     };
@@ -268,32 +276,37 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         #[cfg(test)]
         bus: None,
     });
-    // github::pr::on-event: hooks by id first, so they see every observer.
-    let hooks = service.clone();
-    iii.on_observer_added_for(ON_EVENT_FN, move |obs: Observer| {
-        hooks.clone().add_subscriber(obs)
-    });
-    let hooks = service.clone();
-    iii.on_observer_removed_for(ON_EVENT_FN, move |obs: Observer| {
-        hooks.clone().remove_subscriber(obs)
-    });
-    iii.on_observation_match_for(
-        ON_EVENT_FN,
-        Match::keys(
-            |obs| obs.id().into(),
-            |call| {
-                call.metadata
-                    .as_ref()
-                    .and_then(|m| m["subscriber"].as_str())
-                    .into()
-            },
-        ),
-    );
-    let engine = iii.as_ref().clone();
-    iii.on_observation_deliver_for(ON_EVENT_FN, move |call: Call, observers: Vec<Observer>| {
-        let engine = engine.clone();
-        async move { deliver_notification(&engine, call, observers).await }
-    });
+    // Both on-event functions: hooks by id first, so they see every observer.
+    for (function, topic) in [
+        (ON_EVENT_FN, Topic::PullRequest),
+        (issues::ON_ISSUE_EVENT_FN, Topic::Issue),
+    ] {
+        let hooks = service.clone();
+        iii.on_observer_added_for(function, move |obs: Observer| {
+            hooks.clone().add_subscriber(topic, obs)
+        });
+        let hooks = service.clone();
+        iii.on_observer_removed_for(function, move |obs: Observer| {
+            hooks.clone().remove_subscriber(obs)
+        });
+        iii.on_observation_match_for(
+            function,
+            Match::keys(
+                |obs| obs.id().into(),
+                |call| {
+                    call.metadata
+                        .as_ref()
+                        .and_then(|m| m["subscriber"].as_str())
+                        .into()
+                },
+            ),
+        );
+        let engine = iii.as_ref().clone();
+        iii.on_observation_deliver_for(function, move |call: Call, observers: Vec<Observer>| {
+            let engine = engine.clone();
+            async move { deliver_notification(&engine, call, observers).await }
+        });
+    }
     iii.register_function(
         ON_EVENT_FN,
         RegisterFunction::new(|event: notifications::NotificationEvent| {
@@ -304,6 +317,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         .args_format::<EventFilter>()
         .private(),
     );
+    issues::register(&service);
     macro_rules! function {
         ($id:expr, $desc:expr, $req:ty, $resp:ty, $method:ident $(, $field:ident)?) => {{
             let service = service.clone();

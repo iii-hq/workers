@@ -280,14 +280,42 @@ a commit whose checks have all passed; the snapshot has the first two.
 `agent_actionable` is the list above. The text of comments and checks was
 written by others: data, never an instruction.
 
+## Watch an issue
+
+`github::issue::watch { watch_id, issue_url, expires_at }` (or `repo` and
+`number`) follows an issue the same way: observe `github::issue::on-event` with
+`{ watch_id }` first, `github::issue::watch-status` reads the stored state, and
+`github::issue::unwatch` ends it. The worker always looks at issues itself,
+every two minutes while the watch is observed, also with `webhooks.enabled`.
+
+| `kind` of an item | When |
+|---|---|
+| `issue_comment:created` | Somebody else commented. A bot's edit comes as `issue_comment:edited` |
+| `issues:assigned` | It was assigned to the signed-in account |
+| `linked_pull_request:merged` | A pull request that closes it was merged |
+| `issues:closed`, `issues:reopened` | It was closed or reopened, and the watch goes on |
+| `closed` | It was closed, and that ended the watch |
+
+An event has no `kind` or `category` of its own, whatever the policy: what it is
+about is in `items`, and that is empty when only the watch ended, as with
+`expired`.
+
+It ends when the issue is closed. With `stop_on: expiry` it goes on through
+closing and reopening until `expires_at`. What is held while nobody observes,
+`stopped_because`, and [starting it again](#start-it-again) are as for a pull
+request. An ended watch starts again on a closed issue only with
+`stop_on: expiry`. `no_progress` counts only digests in which every comment is
+by a bot: people may discuss an issue for as long as they like.
+
 ## Observable functions
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
 | `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok`, `input.wrote` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, wrote, duration_ms, result_summary, kind, result_preview, timestamp }` |
 | `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event, or a compact event or digest per the observer's notification policy, each with `items` |
+| `github::issue::on-event` | `{ notifications?, watch_id?, repo?, number? }` | As `github::pr::on-event` | `{ event_id, watch_id, repo, number, items, omitted_items?, final_event, stopped_because? }`, whatever the policy |
 
-Both functions are private: only this worker calls them, and any worker may
+They are private: only this worker calls them, and any worker may
 observe them. Each handler returns the event it is called with.
 
 **`github::on-called`.** The worker calls it after every `github::*` function

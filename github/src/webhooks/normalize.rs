@@ -75,7 +75,7 @@ pub fn number(body: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 pub fn relevant(watch: &Watch, inbox: &Inbox) -> bool {
-    if !watch.live() || watch.spec.repo != inbox.repo {
+    if !watch.hooked() || watch.spec.repo != inbox.repo {
         return false;
     }
     match inbox.event.as_str() {
@@ -114,7 +114,7 @@ pub fn state_event(w: &mut Watch) -> PrEvent {
     } else {
         "snapshot"
     };
-    make_event(w, Category::Pr, kind, "snapshot", 0, final_event)
+    make_event(w, w.spec.topic.category(), kind, "snapshot", 0, final_event)
 }
 
 pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEvent> {
@@ -236,8 +236,9 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
     Some(event)
 }
 /// A comment or a review that a look found beside the state. It never ends the
-/// watch, also not one whose pull request was closed already and that is asked
-/// for again with `stop_on: closed`: what the look says of the state does.
+/// watch, also not one whose pull request or issue was closed at the look before
+/// and that is asked for again with `stop_on: closed`: what this look says of the
+/// state does.
 pub fn written(w: &mut Watch, inbox: &Inbox) -> Option<PrEvent> {
     let state = w.snapshot.state.take();
     let current = w.snapshot.clone();
@@ -273,6 +274,7 @@ pub fn make_event(
     PrEvent {
         event_id: hex::encode(Sha256::digest(&key)),
         watch_id: w.spec.watch_id.clone(),
+        topic: w.spec.topic,
         repo: w.spec.repo.clone(),
         number: w.spec.number,
         category,

@@ -14,6 +14,7 @@ pub(super) fn watch(id: &str) -> Watch {
     Watch {
         spec: WatchSpec {
             watch_id: id.into(),
+            topic: Default::default(),
             repo: "owner/repo".into(),
             number: 1208,
             events: Default::default(),
@@ -29,6 +30,7 @@ pub(super) fn watch(id: &str) -> Watch {
         error: None,
         seen: Default::default(),
         orphaned_at: None,
+        issue: None,
         progress: Default::default(),
         standing: Default::default(),
         stopped_because: None,
@@ -132,6 +134,7 @@ fn legacy_migration_preserves_installation_secrets_inbox_outbox_and_subscribers(
     data.repos.insert("owner/repo".into(), hook());
     let sub = Subscriber {
         id: "sub".into(),
+        topic: Default::default(),
         filter: EventFilter {
             repo: Some("owner/repo".into()),
             ..Default::default()
@@ -332,6 +335,7 @@ fn pending_notification_pins_terminal_snapshot_until_acknowledged() {
                 crate::webhooks::normalize::make_event(&w, Category::Pr, "closed", "pr", 1, true);
             let target = Subscriber {
                 id: "sub".into(),
+                topic: Default::default(),
                 filter: EventFilter::default(),
             };
             d.jobs.insert(

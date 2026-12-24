@@ -2,10 +2,10 @@
 """Offline stand-in for `gh api graphql`, as github::pr::watch asks without webhooks.
 
 GH_TOKEN names a private state file, not a token:
-  nodes  {"owner/repo#1": <the PullRequest as GraphQL answers it>}
+  nodes  {"owner/repo#1": <the PullRequest or Issue as GraphQL answers it>}
   pages  {"<cursor>": <a later page of statusCheckRollup.contexts>}
   heavy  one of the nodes, which GitHub gives up on, with all asked for beside it
-  kept   {"owner/repo#1": <why GitHub keeps its first check back>}
+  kept   {"owner/repo#1": <why GitHub keeps a part of it back>}
   fail   what gh prints on stderr instead of answering
   login  who is signed in
   pause  whether gh says that it was asked (<state>.asked) and waits for <state>.answer
@@ -53,7 +53,7 @@ if 'after' in asked:
     contexts = state['pages'][asked['after']]
     print(json.dumps({'data': {'repository': {'object': {'statusCheckRollup': {'contexts': contexts}}}}}))
     sys.exit(0)
-data = {'rateLimit': state.get('rate', {'limit': 5000, 'remaining': 4990, 'resetAt': '2099-01-01T00:00:00Z'})}
+data = {'viewer': {'login': state.get('login', 'me')}, 'rateLimit': state.get('rate', {'limit': 5000, 'remaining': 4990, 'resetAt': '2099-01-01T00:00:00Z'})}
 errors = []
 for i in range(len(asked) // 3):
     node = state['nodes'].get(f"{asked[f'o{i}']}/{asked[f'n{i}']}#{asked[f'p{i}']}")
@@ -62,14 +62,14 @@ for i in range(len(asked) // 3):
         sys.exit(1)
     if node is None:
         errors.append({'type': 'NOT_FOUND', 'path': [f'r{i}', 'pullRequest'], 'message': 'Could not resolve to a PullRequest'})
-    elif not call['whole']:
+    elif not call['whole'] and 'commits' in node:
         node = {key: value for key, value in node.items() if key not in ('comments', 'reviews')}
-    data[f'r{i}'] = {'pullRequest': node}
+    # An issue is told from a pull request by what was asked for.
+    data[f'r{i}'] = {'issue' if f'issue(number: $p{i})' in body['query'] else 'pullRequest': node}
 for i in range(len(asked) // 3):
     why = state.get('kept', {}).get(f"{asked[f'o{i}']}/{asked[f'n{i}']}#{asked[f'p{i}']}")
     if why:
-        checks = ['commits', 'nodes', 0, 'commit', 'statusCheckRollup', 'contexts', 'nodes', 0]
-        errors.append({'type': 'FORBIDDEN', 'path': [f'r{i}', 'pullRequest', *checks], 'message': why})
+        errors.append({'type': 'FORBIDDEN', 'path': [f'r{i}', *data[f'r{i}'], 'nodes', 0], 'message': why})
 answer = {'data': data}
 if errors:
     answer['errors'] = errors

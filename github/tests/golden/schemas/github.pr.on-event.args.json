@@ -53,12 +53,23 @@
   "additionalProperties": false,
   "definitions": {
     "Category": {
-      "type": "string",
-      "enum": [
-        "ci",
-        "comments",
-        "reviews",
-        "pr"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ci",
+            "comments",
+            "reviews",
+            "pr"
+          ]
+        },
+        {
+          "description": "What happened to a watched issue, except its comments.",
+          "type": "string",
+          "enum": [
+            "issue"
+          ]
+        }
       ]
     },
     "NotificationPolicy": {

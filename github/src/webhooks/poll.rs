@@ -16,15 +16,18 @@ use crate::reads::gh::Problem;
 #[cfg(test)]
 mod again_tests;
 mod clock;
+mod issue;
+#[cfg(test)]
+mod issue_tests;
 pub(crate) mod read;
 mod remarks;
 #[cfg(test)]
 mod tests;
 pub(super) use clock::Clock;
-use read::Look;
+use read::{Found, Look};
 
-/// A pull request: its repository and number.
-type Thing = (String, u64);
+/// A pull request or an issue: its repository and number.
+type Thing = (Topic, String, u64);
 
 /// What a look brought: events with the source of each, and what the pull
 /// request as a whole came to.
@@ -91,6 +94,11 @@ impl Service {
         !self.config.enabled
     }
 
+    /// Webhooks bring pull requests only.
+    pub(super) fn looks_at(&self, topic: Topic) -> bool {
+        self.polls() || topic == Topic::Issue
+    }
+
     /// Opens the store with the first watch, and takes in who observes already.
     pub(super) async fn open_for_polling(self: &Arc<Self>) -> Result<()> {
         let _guard = self.operations.lock().await;
@@ -108,14 +116,19 @@ impl Service {
     fn adopt_observers(&self) -> Result<()> {
         let known = self.store()?.read()?.subscribers;
         let mut came = Vec::new();
-        for obs in self.iii.observers(ON_EVENT_FN) {
+        let pulls = self.iii.observers(ON_EVENT_FN).into_iter();
+        let issues = self.iii.observers(issues::ON_ISSUE_EVENT_FN).into_iter();
+        let all = pulls
+            .map(|obs| (Topic::PullRequest, obs))
+            .chain(issues.map(|obs| (Topic::Issue, obs)));
+        for (topic, obs) in all {
             if known.contains_key(obs.id()) {
                 continue;
             }
             // One with args that do not parse was refused when it came.
-            if let Ok(filter) = wiring::filter_of(&obs) {
+            if let Ok(filter) = wiring::filter_of(topic, &obs) {
                 let id = obs.id().to_owned();
-                came.push(Subscriber { id, filter });
+                came.push(Subscriber { id, topic, filter });
             }
         }
         if came.is_empty() {
@@ -151,9 +164,6 @@ impl Service {
 
     /// Looks at what is due; `anyway` looks at everything observed at once.
     pub(super) async fn poll(&self, anyway: bool) -> Result<()> {
-        if !self.polls() {
-            return Ok(());
-        }
         // A look can take longer than the tick that asks for the next one.
         let Ok(mut clock) = self.clock.try_lock() else {
             return Ok(());
@@ -166,7 +176,9 @@ impl Service {
         let observed: Vec<&Watch> = data
             .watches
             .iter()
-            .filter(|(id, w)| w.live() && listeners::heard(&data, id, w))
+            .filter(|(id, w)| {
+                self.looks_at(w.spec.topic) && w.live() && listeners::heard(&data, id, w)
+            })
             .map(|(_, w)| w)
             .collect();
         let now = Instant::now();
@@ -178,7 +190,7 @@ impl Service {
         // Several watches of one pull request share its place in the request.
         let mut things: Vec<Thing> = due
             .iter()
-            .map(|w| (w.spec.repo.clone(), w.spec.number))
+            .map(|w| (w.spec.topic, w.spec.repo.clone(), w.spec.number))
             .collect();
         things.sort();
         things.dedup();
@@ -231,17 +243,17 @@ impl Service {
         }
     }
 
-    /// The look inside `github::pr::watch`. `before`: the watch as it was,
-    /// `None` for a new one. When the look fails nothing has changed: no new
-    /// watch, no ended one that starts again, and no other expiry. Answers what
-    /// an ended one had found and nobody was told.
+    /// The look inside `watch`. `before`: the watch as it was, `None` for a new
+    /// one. When the look fails nothing has changed: no new watch, no ended one
+    /// that starts again, and no other expiry. Answers what an ended one had
+    /// found and nobody was told.
     pub(super) async fn start_polling(
         &self,
         spec: &WatchSpec,
         before: Option<Watch>,
     ) -> Result<Untold> {
         let id = spec.watch_id.as_str();
-        let thing = (spec.repo.clone(), spec.number);
+        let thing = (spec.topic, spec.repo.clone(), spec.number);
         let cfg = self.cell.read().await.clone();
         let look = read::look(&cfg, std::slice::from_ref(&thing), true)
             .await
@@ -267,9 +279,8 @@ impl Service {
             }
         };
         let mut untold = Untold::default();
-        if let Some(before) = before.filter(|w| !w.live()) {
-            let now = normalize::snapshot(&look.pr, &before.snapshot)?;
-            if normalize::done(&now, spec.stop_on) {
+        if let Some(mut before) = before.filter(|w| !w.live()) {
+            if let Some(now) = look.done(&mut before, spec.stop_on)? {
                 return self.already_done(before, now).await;
             }
             let policy = self.policy(&self.store()?.read()?).await;
@@ -304,7 +315,7 @@ impl Service {
     /// `asked`: a watch whose caller waits for the state now.
     async fn absorb(
         &self,
-        looks: &[(Thing, std::result::Result<Look, Problem>)],
+        looks: &[(Thing, std::result::Result<Found, Problem>)],
         whole: bool,
         asked: Option<&str>,
     ) -> Result<Vec<String>> {
@@ -319,7 +330,8 @@ impl Service {
                         continue;
                     };
                     let (events, standing) = match look {
-                        Ok(look) => take_in(w, look)?,
+                        Ok(Found::PullRequest(look)) => take_in(w, look)?,
+                        Ok(Found::Issue(look)) => look.take_in(w),
                         Err(problem) => {
                             unread(d, &id, &problem.clone().into(), whole, &policy);
                             Default::default()
@@ -374,13 +386,14 @@ fn unread(
     }
 }
 
-/// The live watches of one pull request that a look is for: not one that nobody
+/// The live watches of one thing that a look is for: not one that nobody
 /// observes, whose news would reach nobody, unless it is its first look or
 /// somebody `asked` for it.
-fn watches_of(d: &Data, (repo, number): &Thing, asked: Option<&str>) -> Vec<String> {
+fn watches_of(d: &Data, (topic, repo, number): &Thing, asked: Option<&str>) -> Vec<String> {
     d.watches
         .iter()
-        .filter(|(_, w)| w.live() && w.spec.repo == *repo && w.spec.number == *number)
+        .filter(|(_, w)| w.live() && w.spec.topic == *topic)
+        .filter(|(_, w)| w.spec.repo == *repo && w.spec.number == *number)
         .filter(|(id, w)| {
             let first = w.progress.remarks_through.is_none();
             first || asked == Some(id.as_str()) || listeners::heard(d, id, w)
