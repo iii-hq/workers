@@ -25,7 +25,8 @@ const text = (value: unknown): string | undefined => asString(value)?.replace(/\
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-const page = (db: string, table?: string) => ({ page: 'database', context: table ? { db, table } : { db } })
+type Target = NonNullable<FunctionCallRowSummary['link']>['to']
+const page = (db: string, table?: string): Target => ({ page: 'database', context: table ? { db, table } : { db } })
 
 /** The sentence with the database at its end, which is what a click opens. */
 function inDatabase(
