@@ -10,6 +10,7 @@
 //! counts only when no other live process says the same and, for one of the
 //! conversations here, when its folder's daemon started that process for it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -157,30 +158,35 @@ fn claimed_by_another(folders: &[PathBuf], id: uuid::Uuid, pid: u32) -> bool {
         })
 }
 
-/// The process of the background session `bg`, in the list the daemon of the
-/// Claude Code folder `folder` keeps of what it runs, and when it started.
-/// The session's id there is not read: `/clear` in its terminal gives the
-/// process another one, and the list keeps the first.
-fn daemon_row(folder: &Path, bg: &str) -> Option<(u32, Option<String>)> {
+/// What the daemon of the Claude Code folder `folder` runs, by background
+/// session: the list it keeps.
+fn daemon_list(folder: &Path) -> Option<Value> {
     let file = folder.join("daemon/roster.json");
     let meta = std::fs::metadata(&file).ok()?;
     if !meta.is_file() || meta.len() > ROSTER_BYTES {
         return None;
     }
-    let known: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
-    let row = &known["workers"][bg];
+    let mut known: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    known.get_mut("workers").map(Value::take)
+}
+
+/// The process of the background session `bg` in `list` ([`daemon_list`]),
+/// and when it started. The session's id there is not read: `/clear` in its
+/// terminal gives the process another one, and the list keeps the first.
+fn daemon_row(list: &Value, bg: &str) -> Option<(u32, Option<String>)> {
+    let row = &list[bg];
     let pid = row["replPid"]
         .as_u64()
         .and_then(|pid| u32::try_from(pid).ok())?;
     Some((pid, row["replProcStart"].as_str().map(str::to_string)))
 }
 
-/// Whether the process `pid` is the one that daemon runs for `bg`: false when
-/// that is another one, alive. None when the list says neither: it is not
-/// there or in another shape, or the session is not in it (stopped, maybe
-/// gone on in a terminal) or has ended.
-fn daemon_runs(folder: &Path, bg: &str, pid: u32) -> Option<bool> {
-    let (own, at) = daemon_row(folder, bg)?;
+/// Whether the process `pid` is the one the daemon of `list` runs for `bg`:
+/// false when that is another one, alive. None when the list says neither:
+/// it is in another shape, or the session is not in it (stopped, maybe gone
+/// on in a terminal) or has ended.
+fn daemon_runs(list: &Value, bg: &str, pid: u32) -> Option<bool> {
+    let (own, at) = daemon_row(list, bg)?;
     if own != pid {
         return runs(own, at.as_deref()).then_some(false);
     }
@@ -515,11 +521,25 @@ impl Worker {
         .await
         .ok()
         .flatten()?;
+        let mut lists = HashMap::new();
+        let mut runs_here = |conversation: &str, bg: &str| {
+            let folder = self.claude_config(conversation).config_dir;
+            let list = lists
+                .entry(folder)
+                .or_insert_with_key(|folder: &PathBuf| daemon_list(folder));
+            daemon_runs(list.as_ref()?, bg, process)
+        };
         let Some((conversation, bg)) = self.conversation_at(&session.id) else {
+            // `/clear` in its terminal gave the process another session: the
+            // daemon knows it all the same.
+            session.conversation = self
+                .in_background()
+                .into_iter()
+                .find(|(conversation, bg)| runs_here(conversation, bg) == Some(true))
+                .map(|(conversation, _)| conversation);
             return Some(session);
         };
-        let folder = self.claude_config(&conversation).config_dir;
-        match bg.and_then(|bg| daemon_runs(&folder, &bg, process)) {
+        match bg.and_then(|bg| runs_here(&conversation, &bg)) {
             Some(true) => session.conversation = Some(conversation),
             Some(false) => {
                 tracing::warn!(session = %conversation, pid = process, "a process says it is this conversation, and is not the one that runs for it");
@@ -540,6 +560,16 @@ impl Worker {
             .values()
             .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(id))
             .map(|s| (s.session_id.clone(), s.bg.clone()))
+    }
+
+    /// The conversations with a background session, and which.
+    fn in_background(&self) -> Vec<(String, String)> {
+        self.world()
+            .sessions
+            .values()
+            .filter(|s| s.parent.is_none())
+            .filter_map(|s| Some((s.session_id.clone(), s.bg.clone()?)))
+            .collect()
     }
 
     /// Who `session` is, and `claimed` the name it says it has: its iii
@@ -791,35 +821,44 @@ impl Worker {
     /// At the start, before the transcript is skipped to its end: the lines
     /// about messages from other sessions Claude Code wrote while the worker
     /// was away, for [`Self::peers_resumed`].
-    pub(crate) fn peers_while_away(&self, id: &str) {
+    pub(crate) fn peers_while_away(&self, id: &str, end: u64) {
+        use std::io::{BufRead, Read, Seek, SeekFrom};
         let Some((offset, last)) = self.with(id, |s| (s.offset, s.last_ts.clone())) else {
             return;
         };
-        let Some(file) = self.jsonl_path(id) else {
+        let Some(file) = self.jsonl_path(id).filter(|_| end > offset) else {
             return;
         };
-        let Ok(size) = std::fs::metadata(&file).map(|m| m.len()) else {
+        let Ok(mut file) = std::fs::File::open(&file) else {
             return;
         };
-        if size <= offset {
+        if file.seek(SeekFrom::Start(offset)).is_err() {
             return;
         }
-        let from = offset.max(size.saturating_sub(TRANSCRIPT_BYTES));
-        let Ok(bytes) = crate::cli::mirror::read_at(&file, from, size - from) else {
-            return;
-        };
-        let lines: Vec<Value> = String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter(|line| line.contains("peer") || line.contains(" held "))
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|entry| origin(entry).is_some() || held::told(entry).is_some())
+        // Line by line, however much there is: only those are kept.
+        let mut away = Vec::new();
+        for line in std::io::BufReader::new(file.take(end - offset)).split(b'\n') {
+            let Ok(line) = line else {
+                break;
+            };
+            let line = String::from_utf8_lossy(&line);
+            if !line.contains("peer") && !line.contains(" held ") {
+                continue;
+            }
+            let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
             // A rewritten transcript, or a copy: handled before.
-            .filter(|entry| match (entry["timestamp"].as_str(), &last) {
-                (Some(ts), Some(last)) => ts > last.as_str(),
-                _ => true,
-            })
-            .collect();
-        self.with(id, |s| s.away = lines);
+            if let (Some(ts), Some(last)) = (entry["timestamp"].as_str(), &last)
+                && ts <= last.as_str()
+            {
+                continue;
+            }
+            if origin(&entry).is_some() || held::told(&entry).is_some() {
+                away.push(entry);
+            }
+        }
+        self.with(id, |s| s.away = away);
     }
 
     /// Handles what [`Self::peers_while_away`] found, once the harness

@@ -214,12 +214,15 @@ impl Worker {
             // Whatever Claude Code wrote while the worker was away is not
             // replayed; the messages sent into a turn that it ran meanwhile
             // are not on their way any more.
-            self.steers_taken_while_away(&id);
-            self.peers_while_away(&id);
-            for item in self.bg_catch_up(&id) {
-                changed.push((id.clone(), item));
+            // Up to one point for all: what comes after it is read live.
+            if let Some(end) = self.transcript_end(&id) {
+                self.steers_taken_while_away(&id, end);
+                self.peers_while_away(&id, end);
+                for item in self.bg_catch_up(&id, end) {
+                    changed.push((id.clone(), item));
+                }
+                self.skip_to(&id, end);
             }
-            self.skip_to_end(&id).await;
             for child in saved.children {
                 let Some(cid) = self.new_child(&id, &child.agent_id, &child.session_id) else {
                     continue;
@@ -231,7 +234,7 @@ impl Worker {
                     c.seeded = true;
                     c.last_ts = child.last_ts.clone();
                 });
-                self.skip_to_end(&cid).await;
+                self.skip_to_end(&cid);
                 // Its newest line is newer than the one saved: resumed while
                 // the worker was away (`revive_if_resumed`).
                 self.with(&cid, |c| {
@@ -380,7 +383,8 @@ impl Worker {
                 cwd: s.cwd.clone(),
                 bg: s.bg.clone(),
                 claude_session_id: s.claude_session_id.clone(),
-                offset: s.offset,
+                // A line half read is read whole after a restart.
+                offset: s.offset.saturating_sub(s.partial.len() as u64),
                 started: s.started,
                 calls: s
                     .calls

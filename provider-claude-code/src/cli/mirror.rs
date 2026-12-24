@@ -18,6 +18,8 @@ use crate::cli::worker::Worker;
 
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
+/// How much of a transcript's end is looked at, at first.
+const STRETCH: u64 = 256 * 1024;
 
 /// Claude Code's answer to a `/` with no name after it, all of the entry and
 /// with no tag: a person who sends these very words looks the same.
@@ -41,26 +43,43 @@ impl Worker {
         }
     }
 
+    /// Where the last whole line of a transcript ends: one Claude Code still
+    /// writes is read once it is whole.
+    pub fn transcript_end(&self, id: &str) -> Option<u64> {
+        let file = self.jsonl_path(id)?;
+        let size = std::fs::metadata(&file).ok()?.len();
+        let mut span = STRETCH;
+        loop {
+            let from = size.saturating_sub(span);
+            let bytes = read_at(&file, from, size - from).ok()?;
+            match bytes.iter().rposition(|b| *b == b'\n') {
+                Some(at) => return Some(from + at as u64 + 1),
+                None if from == 0 => return Some(0),
+                None => span *= 8,
+            }
+        }
+    }
+
     /// Starts following a transcript at its end, knowing the last entry it holds.
-    pub async fn skip_to_end(&self, id: &str) {
+    pub fn skip_to_end(&self, id: &str) {
+        if let Some(end) = self.transcript_end(id) {
+            self.skip_to(id, end);
+        }
+    }
+
+    /// Starts following a transcript at `end`, a line's, knowing the last
+    /// entry before it.
+    pub fn skip_to(&self, id: &str, end: u64) {
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        let Ok(meta) = std::fs::metadata(&file) else {
-            return;
-        };
-        let size = meta.len();
-        let tail = if size > 0 {
-            read_at(&file, size.saturating_sub(TAIL_CHECK), size.min(TAIL_CHECK)).ok()
-        } else {
-            None
-        };
+        let last = |most: u64| read_at(&file, end.saturating_sub(most), end.min(most));
+        let tail = (end > 0).then(|| last(TAIL_CHECK).ok()).flatten();
         // The newest timestamp in the last stretch of the file: a later reread skips what is older.
-        let stretch = read_at(&file, size.saturating_sub(256 * 1024), size.min(256 * 1024))
-            .unwrap_or_default();
+        let stretch = last(STRETCH).unwrap_or_default();
         let newest = newest_timestamp(&String::from_utf8_lossy(&stretch));
         self.with(id, |s| {
-            s.offset = size;
+            s.offset = end;
             s.partial.clear();
             s.tail_bytes = tail;
             if let Some(ts) = newest

@@ -1,7 +1,7 @@
 use super::*;
 use crate::cli::held::tests::dialog;
 use crate::cli::owner::tests::fake_worker_with;
-use crate::cli::sess::Turn;
+use crate::cli::sess::{Sess, Turn};
 use crate::cli::worker::tests_support::{calls, reply};
 use serde_json::json;
 
@@ -451,7 +451,7 @@ async fn what_came_while_the_worker_was_away_is_told_once() {
         s.offset = first.len() as u64;
         s.last_ts = Some("2026-12-23T21:22:52.355Z".into());
     });
-    w.peers_while_away("c1");
+    w.peers_while_away("c1", w.transcript_end("c1").unwrap());
     assert_eq!(w.with("c1", |s| s.away.len()), Some(1));
     w.peers_resumed("c1").await;
     w.peers_resumed("c1").await;
@@ -466,7 +466,7 @@ async fn what_came_while_the_worker_was_away_is_told_once() {
         s.offset = 0;
         s.last_ts = Some("2026-12-23T21:34:10.959Z".into());
     });
-    w.peers_while_away("c1");
+    w.peers_while_away("c1", w.transcript_end("c1").unwrap());
     assert_eq!(w.with("c1", |s| s.away.len()), Some(0));
 }
 
@@ -594,13 +594,14 @@ fn claude_codes_own_list_names_the_process_of_each_session() {
     for said in SESSIONS.lines() {
         let said: Value = serde_json::from_str(said).unwrap();
         let bg = said["jobId"].as_str().unwrap();
-        let (pid, at) = daemon_row(root.path(), bg).unwrap();
+        let (pid, at) = daemon_row(&list["workers"], bg).unwrap();
         assert_eq!(said["pid"], pid, "{bg}");
         assert_eq!(said["procStart"].as_str(), at.as_deref(), "{bg}");
         same_id.push(list["workers"][bg]["sessionId"] == said["sessionId"]);
     }
     assert_eq!(same_id, [true, true, true, false]);
-    assert_eq!(daemon_row(root.path(), "00000000"), None);
+    assert_eq!(daemon_row(&list["workers"], "00000000"), None);
+    assert_eq!(daemon_list(root.path()).unwrap(), list["workers"]);
 }
 
 // Prevents: an ordinary message of a conversation here with "Sender not
@@ -659,6 +660,108 @@ async fn an_ordinary_message_is_never_from_nobody() {
     unsure("no list").await;
     w.with("c1", |s| s.bg = None);
     unsure("no background session").await;
+}
+
+// Prevents: a conversation that got `/clear` in its terminal, so another
+// session there, named as a stranger; or one that says it is another taken
+// for it because of that.
+#[tokio::test]
+async fn a_conversation_is_known_by_its_process_after_a_clear() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let folder = root.path().join("slot");
+    let pid = std::process::id();
+    let from = format!("uds:/run/{pid}.sock");
+    let conversation = async || {
+        let at = Address {
+            from: Some(&from),
+            pid: Some(pid),
+            started: None,
+        };
+        w.session_at(at).await.map(|session| session.conversation)
+    };
+    // Its file has the new id; the worker knows the one before.
+    session_file(&folder, pid, Value::Null);
+    w.with("c1", |s| s.bg = Some("ab12cd34".into()));
+    roster(&folder, "ab12cd34", pid, started(pid).as_deref());
+    assert_eq!(conversation().await, Some(Some("c1".into())));
+    // A session of the person's own, which no daemon runs for us.
+    roster(&folder, "00000000", pid, started(pid).as_deref());
+    assert_eq!(conversation().await, Some(None));
+    // It says it is another conversation, whose own process runs.
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let mut second = Sess::new("c2", "/w/acme-api");
+    second.claude_session_id = Some(ID.into());
+    second.bg = Some("ef56ab78".into());
+    w.world().sessions.insert("c2".into(), second);
+    let mut list: Value = serde_json::from_str(ROSTER).unwrap();
+    for (bg, runs) in [("ab12cd34", pid), ("ef56ab78", other.id())] {
+        let mut row = list["workers"]["d17827be"].clone();
+        row["replPid"] = json!(runs);
+        row["replProcStart"] = json!(started(runs));
+        list["workers"][bg] = row;
+    }
+    std::fs::write(folder.join("daemon/roster.json"), list.to_string()).unwrap();
+    assert_eq!(conversation().await, None);
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+// Prevents: a message Claude read as the worker started told by neither the
+// recovery nor the next read; or one of long ago left out because much was
+// written since.
+#[tokio::test]
+async fn what_the_recovery_does_not_read_is_read_next() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let project = root.path().join("slot/projects/-home-dev-app");
+    std::fs::create_dir_all(&project).unwrap();
+    let peer = |n: u32| {
+        let mut line = line("attachment");
+        line["uuid"] = json!(format!("aca79f7f-c40f-4685-9fe0-9e50f0347{n:03}"));
+        line["timestamp"] = json!(format!("2026-12-23T21:34:{n:02}.000Z"));
+        format!("{line}\n")
+    };
+    let mut out = std::fs::File::create(project.join("u1.jsonl")).unwrap();
+    out.write_all(peer(1).as_bytes()).unwrap();
+    let filler = format!("{}\n", json!({ "type": "x", "pad": "x".repeat(1 << 20) }));
+    for _ in 0..20 {
+        out.write_all(filler.as_bytes()).unwrap();
+    }
+    // One it is still writing.
+    let second = peer(2);
+    let (half, rest) = second.split_at(40);
+    write!(out, "{half}").unwrap();
+    w.with("c1", |s| {
+        s.offset = 0;
+        s.last_ts = None;
+    });
+    let end = w.transcript_end("c1").unwrap();
+    // What it writes meanwhile is after that point for all.
+    write!(out, "{rest}{}", peer(3)).unwrap();
+    w.peers_while_away("c1", end);
+    w.skip_to("c1", end);
+    w.peers_resumed("c1").await;
+    let told = |w: &Worker| calls_to(w, "session::append").len();
+    assert_eq!(told(&w), 1);
+    w.catch_up("c1").await;
+    assert_eq!(told(&w), 3);
+    // Half a line read as the worker stops is not lost either.
+    let fourth = peer(4);
+    let (half, rest) = fourth.split_at(40);
+    write!(out, "{half}").unwrap();
+    w.catch_up("c1").await;
+    w.save_now().await.unwrap();
+    write!(out, "{rest}").unwrap();
+    let again = worker(root.path());
+    again.world().sessions.clear();
+    again.load_state().await;
+    again.peers_resumed("c1").await;
+    assert_eq!(told(&again), 1);
 }
 
 // Prevents: a message delivered as any other said to come of the setting,

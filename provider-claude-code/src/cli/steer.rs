@@ -301,7 +301,7 @@ impl Worker {
     /// At the start, before the transcript is skipped to its end: the
     /// messages on their way that Claude Code took or ran while the worker
     /// was away are not any more.
-    pub fn steers_taken_while_away(&self, id: &str) {
+    pub fn steers_taken_while_away(&self, id: &str, end: u64) {
         let Some(offset) = self.with(id, |s| (!s.steers.is_empty()).then_some(s.offset)) else {
             return;
         };
@@ -311,13 +311,10 @@ impl Worker {
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        let Ok(size) = std::fs::metadata(&file).map(|m| m.len()) else {
-            return;
-        };
-        if size <= offset {
+        if end <= offset {
             return;
         }
-        let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, size - offset) else {
+        let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
             return;
         };
         let taken = self
