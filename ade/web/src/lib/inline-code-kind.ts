@@ -65,7 +65,8 @@ function isAddress(path: string, position: string): boolean {
   if (!/^:\d+$/.test(position)) return false
   if (/^[^/]+@/.test(path)) return true
   const slash = path.indexOf('/')
-  if (slash > 0)
+  // Nothing before the first slash: an absolute path, never a host.
+  if (slash >= 0)
     return /\w\.(?:io|com|net|org|dev|cloud)$/i.test(path.slice(0, slash))
   const ending = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
   return HOST_ENDINGS.has(ending) && PORTS.has(Number(position.slice(1)))

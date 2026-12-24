@@ -65,6 +65,8 @@ describe('inlineCodeKind', () => {
       'src/data.json:12',
       '.github/ci.yml:8080',
       './run.sh:8080',
+      '/repo/src/main.rs:3000',
+      '/run.sh:8080',
     ]) {
       expect(inlineCodeKind(text).kind).toBe('file')
     }
