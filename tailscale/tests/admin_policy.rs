@@ -30,6 +30,8 @@ struct Tailnet {
     validated: Vec<String>,
     /// Save, then answer 503 (a timeout after the change landed).
     fail_after_save: bool,
+    /// Answer a save with 503 and save nothing.
+    fail_before_save: bool,
     /// Save, then break the answer off: 200 with a JSON type and a body that is not JSON.
     garble_after_save: bool,
     /// Refuse the save itself with this status.
@@ -68,6 +70,9 @@ impl Respond for PolicyApi {
                 if if_match != Some(etag(tailnet.version).as_str()) {
                     return ResponseTemplate::new(412)
                         .set_body_json(json!({"message": "precondition failed"}));
+                }
+                if tailnet.fail_before_save {
+                    return ResponseTemplate::new(503);
                 }
                 if let Some(status) = tailnet.refuse_save {
                     return ResponseTemplate::new(status).set_body_json(json!({"message": "no"}));
@@ -350,6 +355,10 @@ async fn a_save_that_may_have_landed_keeps_its_rollback_point() {
     // error names.
     let id = kept(&w).unwrap()["id"].as_str().unwrap().to_string();
     assert!(error.contains(&id), "{error}");
+    assert!(
+        !error.contains("still kept"),
+        "none was kept before: {error}"
+    );
     policy::rollback(&w.api, input(json!({"rollback_id": id, "force": true})))
         .await
         .unwrap();
@@ -862,4 +871,124 @@ fn an_unknown_field_is_refused_and_the_engines_own_is_not() {
     refuses_beside::<PolicyInput>(json!({"policy": "{}"}), "tests");
     let preview = json!({"policy": "{}", "type": "user", "preview_for": "a@example.com"});
     refuses_beside::<PreviewInput>(preview, "etag");
+}
+
+#[tokio::test]
+async fn a_rollback_that_did_not_land_can_be_tried_again() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    let first = save(&w, CLOSED).await.unwrap();
+    tailnet.lock().unwrap().fail_before_save = true;
+    // Again and again: a second failure must not push the good version out either.
+    for _ in 0..2 {
+        let error = roll_back(&w, &first.rollback_id, false).await.unwrap_err();
+        assert!(error.starts_with("unavailable:"), "{error}");
+        assert!(error.contains("still kept"), "{error}");
+    }
+    assert_eq!(tailnet.lock().unwrap().policy, CLOSED, "it did not land");
+
+    tailnet.lock().unwrap().fail_before_save = false;
+    let back = roll_back(&w, &first.rollback_id, false).await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, TODAY);
+    // It went through, so only the version it replaced is kept.
+    let kept = kept(&w).unwrap();
+    assert_eq!(kept["id"], back.rollback_id.as_str());
+    assert_eq!(kept.get("earlier"), None);
+}
+
+#[tokio::test]
+async fn both_versions_stay_until_a_save_is_known_to_have_landed() {
+    for landed in [true, false] {
+        let (w, tailnet) = tailnet(vec![]).await;
+        let first = save(&w, CLOSED).await.unwrap();
+        {
+            let mut tailnet = tailnet.lock().unwrap();
+            tailnet.fail_after_save = landed;
+            tailnet.fail_before_save = !landed;
+        }
+        save(&w, OPEN).await.unwrap_err();
+        {
+            let mut tailnet = tailnet.lock().unwrap();
+            tailnet.fail_after_save = false;
+            tailnet.fail_before_save = false;
+        }
+        let kept = kept(&w).unwrap();
+        assert_eq!(kept["policy"], CLOSED);
+        assert_eq!(kept["earlier"][0]["policy"], TODAY);
+
+        if landed {
+            // The earlier version is two saves back: only on request.
+            let error = roll_back(&w, &first.rollback_id, false).await.unwrap_err();
+            assert!(error.starts_with("conflict:"), "{error}");
+            let id = kept["id"].as_str().unwrap();
+            roll_back(&w, id, true).await.unwrap();
+            assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
+        } else {
+            roll_back(&w, &first.rollback_id, false).await.unwrap();
+            assert_eq!(tailnet.lock().unwrap().policy, TODAY);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rollback_two_saves_back_keeps_its_version_until_it_lands() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    let first = save(&w, CLOSED).await.unwrap();
+    // Lands, but nobody says so.
+    tailnet.lock().unwrap().fail_after_save = true;
+    save(&w, OPEN).await.unwrap_err();
+    {
+        let mut tailnet = tailnet.lock().unwrap();
+        assert_eq!(tailnet.policy, OPEN);
+        tailnet.fail_after_save = false;
+        tailnet.fail_before_save = true;
+    }
+    for _ in 0..3 {
+        let error = roll_back(&w, &first.rollback_id, true).await.unwrap_err();
+        assert!(error.starts_with("unavailable:"), "{error}");
+        let record = kept(&w).unwrap();
+        assert_eq!(record["earlier"].as_array().unwrap().len(), 2, "no longer");
+    }
+    tailnet.lock().unwrap().fail_before_save = false;
+    roll_back(&w, &first.rollback_id, true).await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, TODAY);
+}
+
+#[tokio::test]
+async fn saving_the_same_text_again_keeps_the_version_before() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    let first = save(&w, CLOSED).await.unwrap();
+    tailnet.lock().unwrap().fail_before_save = true;
+    roll_back(&w, &first.rollback_id, false).await.unwrap_err();
+    tailnet.lock().unwrap().fail_before_save = false;
+    // Undoing the rollback although it did not land saves CLOSED over CLOSED.
+    let id = kept(&w).unwrap()["id"].as_str().unwrap().to_string();
+    roll_back(&w, &id, true).await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
+
+    roll_back(&w, &first.rollback_id, true).await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, TODAY);
+}
+
+#[tokio::test]
+async fn of_one_policy_kept_on_two_tailnets_this_ones_is_restored() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    save(&w, CLOSED).await.unwrap();
+    let here = save(&w, OPEN).await.unwrap();
+    let go_to = |domain: &str, policy: &str, version: u32, fail: bool| {
+        let mut tailnet = tailnet.lock().unwrap();
+        tailnet.domain = domain.into();
+        tailnet.policy = policy.into();
+        tailnet.version = version;
+        tailnet.fail_before_save = fail;
+    };
+    // Another tailnet has the same policy with the same etag, so its version gets the same id.
+    go_to("tail-b.ts.net", CLOSED, 2, true);
+    save(&w, TODAY).await.unwrap_err();
+    let record = kept(&w).unwrap();
+    assert_eq!(record["id"], here.rollback_id.as_str());
+    assert_eq!(record["earlier"][0]["id"], here.rollback_id.as_str());
+
+    go_to("tail-a.ts.net", OPEN, 3, false);
+    roll_back(&w, &here.rollback_id, false).await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
 }

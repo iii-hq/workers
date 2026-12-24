@@ -191,6 +191,10 @@ struct Kept {
     /// the credentials reach; a version kept on another is never restored, even with force.
     #[serde(default)]
     tailnet: String,
+    /// The versions kept before this one, newest first, until a save is known to have gone
+    /// through: while one may not have, any of them can be the one to go back to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Kept>,
 }
 
 pub fn catalog() -> Vec<FunctionSpec> {
@@ -420,26 +424,34 @@ pub async fn set(api: &Api, input: SetInput) -> Result<SaveOutput, String> {
 pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, String> {
     let _one_at_a_time = SAVING.lock().await;
     let api = &api.held().await?;
-    let (kept, _) = read_kept(api)
+    let (mut kept, _) = read_kept(api)
         .await?
         .ok_or("nothing_to_roll_back: this worker has kept no version of the policy")?;
+    let tailnet = tailnet_identity(api).await?;
+    let mut versions = std::mem::take(&mut kept.earlier);
+    versions.insert(0, kept);
+    let ids: Vec<String> = versions.iter().map(|v| format!("`{}`", v.id)).collect();
+    versions.retain(|version| version.id == input.rollback_id.trim());
+    // The same policy on two tailnets has one id: this tailnet's goes first.
+    versions.sort_by_key(|version| version.tailnet != tailnet);
+    let Some(kept) = versions.into_iter().next() else {
+        return Err(format!(
+            "conflict: `{}` is not a version kept for rollback; kept, newest first: {}",
+            input.rollback_id,
+            ids.join(", ")
+        ));
+    };
     if kept.tailnet.is_empty() {
         return Err(
             "conflict: the kept version does not say which tailnet saved it; it is not restored, even with force=true"
                 .to_string(),
         );
     }
-    if kept.tailnet != tailnet_identity(api).await? {
+    if kept.tailnet != tailnet {
         return Err(
             "conflict: the kept version was saved on another tailnet, or with another api.tailnet; it is not restored, even with force=true. With api.tailnet as it was then, it can be"
                 .to_string(),
         );
-    }
-    if kept.id != input.rollback_id.trim() {
-        return Err(format!(
-            "conflict: `{}` is not the version kept for rollback; the last save's rollback_id is `{}`",
-            input.rollback_id, kept.id
-        ));
     }
     let expected = if input.force {
         None
@@ -452,7 +464,7 @@ pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, Str
                 .to_string(),
         );
     }
-    save(api, kept.policy, expected, kept.tailnet).await
+    save(api, kept.policy, expected, tailnet).await
 }
 
 /// Validate, check the version, keep what is replaced, then save. `api` is a held client, so
@@ -485,7 +497,14 @@ async fn save(
         ));
     }
     let id = rollback_id(&current.policy, &current.etag);
-    let previous = read_kept(api).await?.map(|(_, stored)| stored);
+    let (before, previous) = read_kept(api).await?.unzip();
+    let earlier = before.map_or_else(Vec::new, |mut before| {
+        let mut versions = std::mem::take(&mut before.earlier);
+        versions.insert(0, before);
+        // The version kept now is not repeated, so tries again do not make the list longer.
+        versions.retain(|version| version.id != id || version.tailnet != tailnet);
+        versions
+    });
     let kept = Kept {
         id: id.clone(),
         policy: current.policy,
@@ -496,6 +515,7 @@ async fn save(
             .map(|d| d.as_secs())
             .unwrap_or(0),
         tailnet,
+        earlier,
     };
     let staged = serde_json::to_value(&kept).expect("kept policy serializes");
     match write_kept(api, previous.as_ref(), &staged).await {
@@ -523,11 +543,16 @@ async fn save(
     request.if_match = Some(current.etag.clone());
     let response = match api.send(request).await {
         Ok(response) => response,
-        // The save may have landed, so the version it replaced stays kept (rolling back to an
-        // unchanged policy changes nothing).
+        // The save may have landed, or may still land after a timeout, whatever the policy reads
+        // now. So the version it replaced stays kept, and those from before as well.
         Err(error) if may_have_landed(&error) => {
+            let or_else = if kept.earlier.is_empty() {
+                ""
+            } else {
+                ". If it was not, what was kept before is still kept, under the rollback_id it had"
+            };
             return Err(format!(
-                "{error}. The policy may have been saved: read it with policy::get. policy::rollback with rollback_id `{id}` and force=true restores the version before it"
+                "{error}. The policy may have been saved: read it with policy::get. If it was, policy::rollback with rollback_id `{id}` and force=true undoes that{or_else}"
             ));
         }
         // Nothing was saved, so the earlier rollback point is the right one.
@@ -551,6 +576,12 @@ async fn save(
         Some(etag) => {
             let recorded = serde_json::to_value(Kept {
                 replaced_by: Some(etag.clone()),
+                // Saving the text that was there already replaced nothing.
+                earlier: if kept.policy == policy {
+                    kept.earlier
+                } else {
+                    Vec::new()
+                },
                 ..kept
             })
             .expect("kept policy serializes");
