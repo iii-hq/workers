@@ -145,6 +145,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A used-up usage limit.** A turn whose prompt the agent ended with ACP's
   "Quota exceeded" error (`-32003`) fails with `llm.usage_limit` and, when the
   agent gave one, the time the limit resets. codex-acp sends it from 2.14.0.
+  Qwen Code's own field for used-up subscription credits counts the same.
 - **The probe deletes its session.** After it closes the empty session it
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A

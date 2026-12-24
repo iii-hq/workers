@@ -1,8 +1,9 @@
 //! ACP's "Quota exceeded" error: the account an agent runs on has used up a
 //! limit, so the prompt failed and trying again soon won't help
-//! (<https://agentclientprotocol.com/rfds/quotas-and-limits>). The code is the
-//! only sign read here. An agent that only says it in words, or answers a
-//! plain "too many requests", fails its turn like any other error.
+//! (<https://agentclientprotocol.com/rfds/quotas-and-limits>). Qwen Code says
+//! the same in a field of its own. Those two are the only signs read here: an
+//! agent that only says it in words, or answers a plain "too many requests",
+//! fails its turn like any other error.
 
 use serde_json::Value;
 
@@ -21,18 +22,21 @@ pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
 /// optional: a reset time that is missing or unreadable is left out.
 pub fn exceeded(error: &RpcError) -> Option<(Failure, String)> {
     let RpcError::Remote {
-        code: QUOTA_EXCEEDED,
+        code,
         message,
         data,
     } = error
     else {
         return None;
     };
-    let resets_at_ms = data
-        .as_ref()
-        .and_then(|data| data.get("resetsAt"))
-        .and_then(Value::as_str)
-        .and_then(rfc3339_ms);
+    let data = data.as_ref();
+    let resets_at_ms = if *code == QUOTA_EXCEEDED {
+        data.and_then(|data| data.get("resetsAt"))
+            .and_then(Value::as_str)
+            .and_then(rfc3339_ms)
+    } else {
+        qwen_reset(data?)?
+    };
     let failure = Failure {
         code: USAGE_LIMIT_CODE.to_string(),
         retryable: false,
@@ -47,6 +51,23 @@ pub fn exceeded(error: &RpcError) -> Option<(Failure, String)> {
         sentence => sentence,
     };
     Some((failure, words.to_string()))
+}
+
+/// The reset in a Qwen Code error whose `data.subscriptionQuota` says the
+/// subscription's credits are used up, if it names one (`resetAt`, unix
+/// seconds); nothing when the error isn't that. Qwen Code sets the field only
+/// for its subscription's own answer, never for a rate limit.
+fn qwen_reset(data: &Value) -> Option<Option<u64>> {
+    let quota = data.get("subscriptionQuota")?;
+    if quota.get("type").and_then(Value::as_str) != Some("subscription_quota") {
+        return None;
+    }
+    let seconds = quota.get("resetAt").and_then(Value::as_u64);
+    Some(
+        seconds
+            .filter(|at| *at > 0)
+            .and_then(|at| at.checked_mul(1000)),
+    )
 }
 
 /// An RFC 3339 time (`2026-10-06T18:00:00Z`) in milliseconds since the epoch.
@@ -165,12 +186,44 @@ mod tests {
     }
 
     #[test]
+    fn qwen_codes_used_up_credits_are_a_limit() {
+        let words = "You've used up your weekly credits.";
+        let used_up = |quota: Value| {
+            let data = json!({"details": words, "subscriptionQuota": quota});
+            exceeded(&remote(-32603, words, Some(data)))
+        };
+        let quota =
+            json!({"type": "subscription_quota", "memberType": "plus", "resetAt": 1_791_309_600});
+        let (failure, said) = used_up(quota).unwrap();
+        assert_eq!(failure.code, USAGE_LIMIT_CODE);
+        assert_eq!(
+            failure.details.unwrap().resets_at_ms,
+            Some(1_791_309_600_000)
+        );
+        assert_eq!(said, words);
+        for reset in [json!(null), json!(0), json!(-5), json!("soon")] {
+            let quota = json!({"type": "subscription_quota", "resetAt": reset});
+            let (failure, _) = used_up(quota).unwrap();
+            assert_eq!(failure.details.unwrap().resets_at_ms, None, "{reset}");
+        }
+        for quota in [json!(null), json!({}), json!({"type": "other"})] {
+            assert_eq!(used_up(quota.clone()), None, "{quota}");
+        }
+    }
+
+    #[test]
     fn no_other_error_is_a_limit_whatever_it_says() {
         for error in [
             // What codex-acp before 2.14.0 sends on version 2.
             remote(-32603, "You've hit your usage limit.", None),
             // What Gemini CLI sends for a busy moment and a used-up day alike.
             remote(429, "Rate limit exceeded. Try again later.", None),
+            // Goose's empty prepaid balance: a bill, not a limit that resets.
+            remote(
+                -32603,
+                "Please add credits.",
+                Some(json!({"reason": "credits_exhausted"})),
+            ),
             // ACP's "Overloaded", and its sign-in.
             remote(-32004, "Overloaded", None),
             remote(RpcError::AUTH_REQUIRED, "Authentication required", None),
