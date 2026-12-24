@@ -18,6 +18,8 @@
 //! person installs later wins without anyone deleting anything.
 
 pub mod install;
+pub mod provided;
+pub mod provider;
 
 use std::path::{Path, PathBuf};
 
