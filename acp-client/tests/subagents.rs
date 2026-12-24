@@ -1416,6 +1416,41 @@ async fn a_childs_new_title_and_description_reach_its_session_and_its_card() {
     );
 }
 
+/// Prevents: a sub-agent a person renamed taking the agent's next title.
+#[tokio::test]
+async fn a_name_a_person_gave_a_child_stays() {
+    let retitled = |stored: Result<Value, String>| async move {
+        let update = json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                            "title": "Explore auth", "description": "Reads the auth code"});
+        let script = json!({"prompts": [{"updates": [announce("child-1", "Explore"), update]}]});
+        let s = start(script, fast_run()).await;
+        let id = child("child-1");
+        s.host.answer_with("session::get", move |payload| {
+            if payload["session_id"] == id {
+                return stored.clone();
+            }
+            Ok(json!({}))
+        });
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        s.completed("s1", "t1").await;
+        calls_to(&s, "session::patch-meta")
+    };
+    let meta = |metadata: Value| Ok(json!({"meta": {"title": "Mine", "metadata": metadata}}));
+    let display = json!({"subagent_display": {"name": "Explore auth", "icon": "agent"}});
+    let id = child("child-1");
+
+    assert_eq!(
+        retitled(meta(json!({"title_manual": true}))).await,
+        [json!({"session_id": id, "description": "Reads the auth code", "set": display})]
+    );
+    assert_eq!(
+        retitled(meta(json!({"description_manual": true}))).await,
+        [json!({"session_id": id, "title": "Explore auth", "set": display})]
+    );
+    // Not known whether a person named it: nothing is overwritten.
+    assert!(retitled(Err("timeout".into())).await.is_empty());
+}
+
 #[tokio::test]
 async fn a_child_whose_session_could_not_be_made_is_tried_again() {
     let script = json!({"prompts": [{"updates": [
