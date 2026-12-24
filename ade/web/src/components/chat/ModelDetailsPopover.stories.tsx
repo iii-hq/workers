@@ -56,7 +56,8 @@ const SAMPLES: Sample[] = [
     provider: provider('claude-code', 'Claude Code'),
     account: subscription({
       label: 'sam@acme.dev',
-      title: 'Claude Code account sam@acme.dev',
+      personal: 'email',
+      title: 'Claude Code account',
       multiple: false,
       email: 'sam@acme.dev',
       organization: 'Acme',
@@ -73,7 +74,7 @@ const SAMPLES: Sample[] = [
     account: subscription({
       id: 'work',
       label: 'Work',
-      title: 'Claude Code account Work (sam@acme.dev)',
+      title: 'Claude Code account Work',
       color: 'blue',
       multiple: true,
       email: 'sam@acme.dev',
@@ -89,7 +90,8 @@ const SAMPLES: Sample[] = [
     provider: provider('openai-codex', 'Codex'),
     account: subscription({
       label: 'sam@acme.dev',
-      title: 'ChatGPT account sam@acme.dev',
+      personal: 'email',
+      title: 'ChatGPT account',
       multiple: false,
       email: 'sam@acme.dev',
       detail: '4f2b9c1e-7a10-4d3e-9b8c-2e6f0a1d5c77',
@@ -105,7 +107,8 @@ const SAMPLES: Sample[] = [
     provider: provider('github-copilot', 'GitHub Copilot'),
     account: subscription({
       label: 'samacme',
-      title: 'GitHub account samacme',
+      personal: 'username',
+      title: 'GitHub account',
       multiple: false,
       username: 'samacme',
       email: 'sam@acme.dev',
@@ -188,7 +191,8 @@ const SAMPLES: Sample[] = [
     provider: provider('openai-codex', 'Codex', { available: false }),
     account: subscription({
       label: 'sam@acme.dev',
-      title: 'ChatGPT account sam@acme.dev',
+      personal: 'email',
+      title: 'ChatGPT account',
       multiple: false,
       email: 'sam@acme.dev',
       method: 'ChatGPT Plus account',

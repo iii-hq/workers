@@ -20,7 +20,7 @@ export function EngineOverlayCard({
   /** `data-engine-overlay`, for tests and screenshots. */
   overlay: string
   activity: RowActivity
-  title: string
+  title: ReactNode
   detail: ReactNode
   /** An alert (assertive) rather than a status. */
   urgent?: boolean

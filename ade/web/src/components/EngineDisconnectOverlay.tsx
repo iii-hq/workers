@@ -6,10 +6,8 @@ import {
   useEngineUi,
 } from '@/components/engine/engine-ui'
 import { Button } from '@/components/shadcn/button'
-import {
-  engineAddress,
-  engineDisplay,
-} from '@/components/workspace/EngineIndicator'
+import { EngineText, engineDisplay } from '@/components/workspace/EngineAddress'
+import { engineAddress } from '@/components/workspace/EngineIndicator'
 import { getDefaultBackend } from '@/lib/backend'
 import {
   getSwitchState,
@@ -209,13 +207,12 @@ export function EngineDisconnectOverlay({
     return null
   }
 
+  const address = info ? engineAddress(info) : null
+  const display = address ? engineDisplay(address) : null
   const name = info?.saved
     ? info.saved.name
-    : info
-      ? (() => {
-          const display = engineDisplay(engineAddress(info))
-          return `${display.name}${display.port ? ` · ${display.port}` : ''}`
-        })()
+    : display
+      ? `${display.name}${display.port ? ` · ${display.port}` : ''}`
       : 'the engine'
   const back = phase === 'back'
   return (
@@ -226,11 +223,18 @@ export function EngineDisconnectOverlay({
       urgent={!back}
       title={back ? 'Engine is back' : 'Engine disconnected'}
       detail={
-        back
-          ? 'Reloading the ADE.'
-          : offline
-            ? `You are offline, so the ADE can't reach ${name}. It reloads on its own once the engine answers again.`
-            : `The ADE lost ${name}. It reloads on its own once the engine is running again.`
+        back ? (
+          'Reloading the ADE.'
+        ) : (
+          <EngineText
+            text={
+              offline
+                ? `You are offline, so the ADE can't reach ${name}. It reloads on its own once the engine answers again.`
+                : `The ADE lost ${name}. It reloads on its own once the engine is running again.`
+            }
+            address={address}
+          />
+        )
       }
     >
       {back ? null : (

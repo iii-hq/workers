@@ -650,7 +650,7 @@ export function ModelLibraryDialog({
                     data-provider-group={column.id}
                     className="min-w-0"
                   >
-                    <h3 className="mb-3 flex h-6 items-center gap-2 text-sm text-ink-faint">
+                    <h3 className="mb-3 flex min-h-6 items-center gap-2 text-sm text-ink-faint">
                       <ProviderIcon
                         iconSvg={column.provider?.icon_svg}
                         label={column.label}
@@ -665,6 +665,7 @@ export function ModelLibraryDialog({
                         )}
                       />
                       <AccountTag
+                        nested={false}
                         account={accountOf(accounts, column.id)}
                         className="max-w-24"
                       />

@@ -124,7 +124,10 @@ export async function checkEngine(
 ): Promise<EngineCheck> {
   const home = target === HOME_ENGINE_ID
   const url = home ? deps.homeSocketUrl() : engineSocketUrl(target)
-  const label = home ? 'this ADE’s engine' : `the engine at ${where(url)}`
+  // A cloud computer is reached through this ADE: name it, not the ADE.
+  const label = home
+    ? 'this ADE’s engine'
+    : `the engine at ${where(target.url)}`
   if (!home) {
     const insecure = mixedContentError(url)
     if (insecure) return { ok: false, reason: 'insecure', message: insecure }
