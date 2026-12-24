@@ -18,6 +18,25 @@ async function open(w: Worker = worker(world()), options: Parameters<typeof app>
 }
 
 describe('everyone’s day', () => {
+  it('names the day of what began before today, there and on the first page', async () => {
+    const w = worker(world())
+    w.cloud.days['cour-prod'] = w.cloud.days['cour-prod'].map((q) => ({ ...q, requests: 600, errors: 590 }))
+    const times = (tag: string) =>
+      host
+        .findAll({ type: 'Timestamp' } as never, { within: host.find(tag).id })
+        .map((n) => [n.props?.at, n.props?.style])
+    await open(w)
+    const began = at(-1, 15, 15)
+    expect(times('stories')).toEqual([
+      [began, 'dateTime'],
+      [at(0, 10, 45), 'time'],
+    ])
+    host.dispose()
+    host = await app(w)
+    await host.mount('root')
+    await host.tick(200)
+    expect(times('failing:cour-prod')).toContainEqual([began, 'dateTime'])
+  })
   it('begins with what happened, and has a lane for each, the worst first', async () => {
     await open()
     expect(read(host, 'stories')).toEqual(['courier fails since', 'shop had a bad hour at'])

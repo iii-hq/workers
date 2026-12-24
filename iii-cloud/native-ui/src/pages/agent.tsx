@@ -89,7 +89,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { high } from '../ui/field'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { about, Heading, How, low, part, room, Small, TONE, theRest } from '../ui/parts'
+import { about, Heading, How, hourOf, low, part, room, Small, TONE, theRest } from '../ui/parts'
 import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
 
 export function AgentPage(props: { params: JsonObject }) {
@@ -456,7 +456,7 @@ function Trial(props: Shared & { given: Given | null }) {
                     <Timestamp
                       testTag="watched-at"
                       at={watchedTo(w(), now())}
-                      style="time"
+                      style={hourOf(watchedTo(w(), now()))}
                       role="codeSmall"
                       tone="muted"
                     />

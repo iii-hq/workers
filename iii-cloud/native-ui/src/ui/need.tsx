@@ -34,7 +34,7 @@ import { Again } from './agent'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
 import { Held } from './held'
-import { about, Dated, Deed, EnvTag, HoldButton, Small, share } from './parts'
+import { about, Dated, Deed, EnvTag, HoldButton, hourOf, Small, share } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
 import { openBack, openDeploy } from './version'
@@ -320,7 +320,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
             when={n().kind === 'failing' && n().since}
             fallback={<Timestamp at={n().since} style="relative" role="small" tone="muted" />}
           >
-            <Dated words="since" at={n().since} style="time" />
+            <Dated words="since" at={n().since} style={hourOf(n().since)} />
           </Show>
         </Column>
       </Row>

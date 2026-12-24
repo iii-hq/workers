@@ -719,6 +719,26 @@ describe('how far it goes', () => {
     )
     await host.tick(200)
   }
+  it('says the day of what isn’t from today, since "at 2d" is no hour', async () => {
+    const styles = async (day: number) => {
+      const from = at(day, 9)
+      await agent(hand({ given: [{ ...LET[0], at: iso(from) }], started_at: iso(from) }), {}, mended(false))
+      const all = host.findAll({ type: 'Timestamp' } as never).filter((n) => n.props?.at === from)
+      const said = all.map((n) => n.props?.style)
+      host.dispose()
+      return said
+    }
+    expect(await styles(-2)).toEqual(['dateTime', 'dateTime'])
+    expect(await styles(0)).toEqual(['time', 'time'])
+    for (const [day, style] of [
+      [-2, 'dateTime'],
+      [0, 'time'],
+    ] as const) {
+      await agent(watching({ verify: verify('came_back', { came_back_at: iso(at(day, 9)) }) }))
+      expect(host.prop('watched-at', 'style')).toBe(style)
+      if (day) host.dispose()
+    }
+  })
   it.each([
     ['a phone', undefined],
     ['a fold', FOLD],

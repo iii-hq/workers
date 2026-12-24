@@ -85,7 +85,7 @@ import { along } from './along'
 import type { Span } from './clock'
 import { Field, usePressed } from './field'
 import { FIX_THERE, HandButton, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
-import { Dated, Each, Heading, HoldButton, low, room, Small } from './parts'
+import { Dated, Each, Heading, HoldButton, hourOf, low, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
 type Look = readonly [icon: IconName, tone: Tone, short: string]
@@ -158,8 +158,6 @@ const whereOf = (world: World, h: Hand): string | undefined => {
   const env = world.env(h.environmentId)
   return env && called(env)
 }
-/** The hour, and the day of what isn't today's. */
-const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
 export const Hour = (props: { at: number | null }) => (
   <Timestamp at={props.at} style={hourOf(props.at)} role="small" tone="muted" />
 )
@@ -497,7 +495,7 @@ export function Ask(props: {
               ? `It asks you ${ask()?.questions.length} things`
               : 'It asks you one thing'}
           </Text>
-          <Timestamp at={h().since} style="time" role="small" tone="muted" />
+          <Hour at={h().since} />
         </Row>
       </Show>
       <Show

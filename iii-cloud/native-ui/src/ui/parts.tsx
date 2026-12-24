@@ -36,6 +36,7 @@ import { resume, signedIn } from '../change'
 import type { Env, Level, Project } from '../model/api'
 import { beganAt, type State, WORD } from '../model/day'
 import { whenHeard } from '../model/heard'
+import { isFar } from '../model/logs'
 import { markOf, sameList } from '../model/same'
 import { short, why } from '../model/words'
 import { again, now, OnScreen, toast, useNews, usePlace, useWho, type World } from '../store'
@@ -407,6 +408,8 @@ export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boo
   )
 }
 
+/** How a moment reads after "at" or "since": the hour, and its day as well when it isn't of today. */
+export const hourOf = (at: number | null | undefined): TimeStyle => (isFar(at ?? now(), now()) ? 'dateTime' : 'time')
 /**
  * Some words and the moment they are about, as one thing for a screen reader:
  * a moment alone is a stop of its own, read with its whole date. Where both
