@@ -68,7 +68,7 @@ describe.each(Object.entries(CASES).filter(([name]) => name in SAME))('%s', (nam
     await c.ask(host)
     await host.tick(lasts() + 60_000)
     // A restart and a stop show nowhere else: nobody can say then.
-    const none = said().at(-1)?.includes('Still no answer') || name === 'a restart' || name === 'a stop'
+    const none = said().at(-1)?.includes('No answer came') || name === 'a restart' || name === 'a stop'
     if (none) expect(sayings()).not.toMatch(/went through|Somebody/)
     else expect(said().at(-1)).toBe(later(c, `It went through. ${c.done}`))
   })

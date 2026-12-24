@@ -5,7 +5,7 @@
  */
 
 import { Button, Column, createMemo, For, Icon, iii, type JSX, Row, Show, Text } from '@iii-dev/native-ui'
-import { giveKey, given, giveValue, isBusy, isLooking, sendAgain, sendKey } from '../actions'
+import { giveKey, given, giveValue, isBusy, sendAgain, sendKey, versionKey, waitsFor } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { asksMore } from '../model/deploys'
 import { missingOf } from '../model/needs'
@@ -27,10 +27,11 @@ export function Value(props: {
   beside?: JSX.Element
 }) {
   const [typed, setTyped] = useKept(`value ${props.deployment.id} ${props.name}`, '')
-  const sending = () => isBusy(giveKey(props.deployment, props.name))
+  const key = () => giveKey(props.deployment, props.name)
+  const sending = () => isBusy(key())
   const give = () => {
     const value = typed()
-    if (!value || sending()) return
+    if (!value || sending() || waitsFor(key())) return
     // From here on only the call has it.
     setTyped('')
     void giveValue(props.env, props.deployment, props.name, value)
@@ -55,12 +56,12 @@ export function Value(props: {
             testTag={`give:${props.name}`}
             kind="primary"
             small={props.small}
-            enabled={typed().length > 0 && iii.env.online}
+            enabled={typed().length > 0 && iii.env.online && !waitsFor(key())}
             loading={sending()}
-            a11yLabel={`Give ${props.name} its value`}
+            a11yLabel={waitsFor(key()) ?? `Give ${props.name} its value`}
             onPress={give}
           >
-            Give the value
+            {waitsFor(key()) ?? 'Give the value'}
           </Button>
           {props.beside}
         </Row>
@@ -135,8 +136,8 @@ export function Held(props: {
               testTag={`send:${d().id}`}
               production={props.env.production}
               small={props.small}
-              loading={isBusy(sendKey(props.env)) || waits()}
-              looking={isLooking(sendKey(props.env))}
+              loading={isBusy(versionKey(props.env)) || waits()}
+              looking={waitsFor(sendKey(props.env), versionKey(props.env))}
               what={[props.env, d(), plan().value ?? null]}
               send={sendAgain}
             >

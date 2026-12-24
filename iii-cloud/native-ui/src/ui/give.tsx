@@ -26,7 +26,7 @@ import {
   Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
-import { isBusy, isLooking, sendAgain, sendKey } from '../actions'
+import { isBusy, sendAgain, sendKey, versionKey, waitsFor } from '../actions'
 import { GENERATE, type Give, give, restart, restartKey, SAVE, type Seen, setKey, takeValue } from '../actions-inside'
 import type { Deployment, Env } from '../model/api'
 import { asksMore } from '../model/deploys'
@@ -38,7 +38,7 @@ import { anyTextWorks } from '../model/values'
 import { and, lasting, notFromHere } from '../model/words'
 import { FN, now, type World } from '../store'
 import { Field } from './field'
-import { EnvTag, Heading, HoldButton, LOOKING, room, type Sends, sendNow } from './parts'
+import { EnvTag, Heading, HoldButton, room, type Sends, sendNow } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -278,7 +278,8 @@ export function GiveIt(props: {
   const there = () => seen(w()).set
   const secret = () => (there() ? w().plate.secret : w().row.secret && !open())
   const busy = () => isBusy(setKey(w().env, w().row.name))
-  const ready = () => !busy() && iii.env.online
+  const waits = () => waitsFor(setKey(w().env, w().row.name))
+  const ready = () => !busy() && !waits() && iii.env.online
   const able = () => props.world.can(SAVE)
   const send: typeof give = (...of) => {
     // From here on only the call has it.
@@ -353,6 +354,7 @@ export function GiveIt(props: {
             env={w().env}
             primary
             loading={busy()}
+            looking={waits()}
             enabled={changed() && ready()}
             what={asGiven(w(), { how: 'typed', value: typed(), secret: secret() })}
             send={send}
@@ -393,7 +395,7 @@ export function GiveIt(props: {
             kind="outline"
             icon="rotate-cw"
             loading={isBusy(restartKey(w().env, groups()))}
-            looking={isLooking(...groups().map((g) => restartKey(w().env, [g])))}
+            looking={waitsFor(restartKey(w().env, groups()), ...groups().map((g) => restartKey(w().env, [g])))}
             what={[w().env, groups()]}
             send={restart}
           >
@@ -413,8 +415,8 @@ export function GiveIt(props: {
               <HoldButton
                 testTag="send-again"
                 production={w().env.production}
-                loading={isBusy(sendKey(w().env))}
-                looking={isLooking(sendKey(w().env))}
+                loading={isBusy(versionKey(w().env))}
+                looking={waitsFor(sendKey(w().env), versionKey(w().env))}
                 what={[w().env, d()]}
                 send={sendAgain}
                 onSent={(as, env) => as?.id && openDeploy(env, as.id)}
@@ -477,7 +479,7 @@ export function HoldOr<A extends readonly unknown[], R>(
     kind?: 'destructive'
     hold?: boolean
     loading?: boolean
-    looking?: boolean
+    looking?: string | null
     enabled: boolean
     /** Its share of the row it stands in. */
     weight?: number
@@ -496,7 +498,7 @@ export function HoldOr<A extends readonly unknown[], R>(
           enabled={props.enabled && !props.looking}
           onPress={() => void sendNow(props)}
         >
-          {props.looking ? LOOKING : props.text}
+          {props.looking || props.text}
         </Button>
       }
     >

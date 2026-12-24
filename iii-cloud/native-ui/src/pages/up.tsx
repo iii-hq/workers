@@ -26,7 +26,7 @@ import {
   Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
-import { isBusy, isLooking, openUrl, pullRequest, sendUp, takenUp, takeUp, upKey } from '../actions'
+import { isBusy, openUrl, pullRequest, sendUp, takenUp, takeUp, upKey, versionKey, waitsFor } from '../actions'
 import { mayChange } from '../actions-inside'
 import type { Commit, Env, Project } from '../model/api'
 import {
@@ -668,8 +668,8 @@ function Send(props: {
                         testTag="send-up"
                         production={to().production}
                         weight={1}
-                        loading={isBusy(upKey(props.way, props.sha))}
-                        looking={isLooking(upKey(props.way, props.sha))}
+                        loading={isBusy(versionKey(to()))}
+                        looking={waitsFor(upKey(props.way, props.sha), versionKey(to()))}
                         enabled={iii.env.online && !review().blocks.length}
                         what={[props.way, props.sha, review()]}
                         send={sendUp}

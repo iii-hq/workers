@@ -26,7 +26,7 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { copy, isBusy, isLooking } from '../actions'
+import { copy, isBusy, waitsFor } from '../actions'
 import { computersPath, create, createKey, madeKey, turnKey, turnOff, turnOn } from '../actions-computers'
 import type { Came } from '../change'
 import type { Team } from '../model/api'
@@ -55,20 +55,7 @@ import { type Ask, again, cloud, now, sure, toast, useCanWrite, useRead, useWorl
 import { roomOf, Tower } from '../ui/computer'
 import { Field } from '../ui/field'
 import { Gate } from '../ui/gate'
-import {
-  apiece,
-  Choice,
-  Dated,
-  Each,
-  Footed,
-  Heading,
-  HoldButton,
-  LOOKING,
-  low,
-  room,
-  Silence,
-  Small,
-} from '../ui/parts'
+import { apiece, Choice, Dated, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 import { Refused } from '../ui/until'
 
@@ -410,7 +397,7 @@ function Making(props: { team: Team; onDone: () => void }) {
   })
   const gib = () => disk() ?? sizes().value?.disk.first ?? 20
   const making = () => isBusy(createKey(t()))
-  const looking = () => isLooking(madeKey(t(), typed()))
+  const looking = () => waitsFor(createKey(t()), madeKey(t(), typed()))
   const make = async () => {
     const s = size()
     if (!s || s.no || !typed() || problem()) return
@@ -448,7 +435,7 @@ function Making(props: { team: Team; onDone: () => void }) {
             enabled={can() && iii.env.online && !looking() && !!typed() && !problem() && !!size() && !size()?.no}
             onPress={() => void make()}
           >
-            {looking() ? LOOKING : typed() && !problem() ? `Make ${typed()}` : 'Make it'}
+            {looking() ?? (typed() && !problem() ? `Make ${typed()}` : 'Make it')}
           </Button>
         </Row>
         <Small testTag="then" align={phone() ? 'center' : 'start'}>

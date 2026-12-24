@@ -23,7 +23,7 @@ import {
   Spinner,
   Text,
 } from '@iii-dev/native-ui'
-import { isBusy, isLooking } from '../actions'
+import { isBusy, waitsFor } from '../actions'
 import { ENGINE, machinesKey, mayChange, moveWorker, resize, restart, restartKey } from '../actions-inside'
 import { iso, memoryOfSize } from '../model/api'
 import { page } from '../model/logs-feed'
@@ -76,7 +76,7 @@ function Restart(props: { house: House; m: Machine }) {
         text={`Restart ${props.m.own ? ENGINE : whoIn(props.m)}`}
         enabled={iii.env.online}
         loading={isBusy(restartKey(env(), [who()]))}
-        looking={isLooking(restartKey(env(), [who()]))}
+        looking={waitsFor(restartKey(env(), [who()]))}
         what={[env(), [who()]]}
         send={restart}
       />
@@ -101,7 +101,7 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
   const size = () => chosen() ?? m().size
   const other = () => size() !== m().size
   const can = () => mayTouch(h()) && !m().own && !isStopped(h()) && sizes().includes(m().size)
-  const busy = () => isBusy(machinesKey(p().env()))
+  const busy = () => isBusy(machinesKey(p().env())) || !!waitsFor(machinesKey(p().env()))
   const growth = () => {
     const u = used()
     return u && growthOf(u)
@@ -405,6 +405,7 @@ export function WorkerView(props: {
                     primary
                     text={`Move it to ${shortName(g().title)}`}
                     loading={isBusy(machinesKey(p().env()))}
+                    looking={waitsFor(machinesKey(p().env()))}
                     enabled={iii.env.online}
                     what={[p().env(), h().machines().value as Machines, props.worker, g()]}
                     send={moveWorker}

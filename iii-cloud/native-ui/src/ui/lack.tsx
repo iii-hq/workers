@@ -5,7 +5,7 @@
  */
 
 import { Button, Column, createMemo, iii, Row, Show, Text } from '@iii-dev/native-ui'
-import { isBusy } from '../actions'
+import { isBusy, waitsFor } from '../actions'
 import { GENERATE, type Give, give, SAVE, setKey } from '../actions-inside'
 import type { Env } from '../model/api'
 import { anyTextWorks, type Values } from '../model/values'
@@ -45,8 +45,9 @@ export function Lack(props: {
     press()
     setTyping(true)
   }
+  const waits = () => waitsFor(setKey(props.to, props.name))
   const busy = () => isBusy(setKey(props.to, props.name))
-  const ready = () => !busy() && iii.env.online
+  const ready = () => !busy() && !waits() && iii.env.online
   const may = () => props.world.can(SAVE) && there().value?.save === 'ok'
   const send: typeof give = (...of) => {
     // From here on only the call has it.
@@ -87,6 +88,7 @@ export function Lack(props: {
                   env={props.to}
                   enabled={ready()}
                   loading={busy()}
+                  looking={waits()}
                   what={asGiven({ how: 'random' })}
                   send={send}
                   onSent={given}
@@ -118,6 +120,7 @@ export function Lack(props: {
             primary
             enabled={typed().length > 0 && ready()}
             loading={busy()}
+            looking={waits()}
             what={asGiven({ how: 'typed', value: typed(), secret: true })}
             send={send}
             onSent={given}

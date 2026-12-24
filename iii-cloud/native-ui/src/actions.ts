@@ -5,7 +5,7 @@
  */
 
 import { createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
-import { type Came, change, isBusy, isDone, isLooking, named } from './change'
+import { type Came, change, type Find, isBusy, isDone, named, waitsFor } from './change'
 import { thisDevice } from './device'
 import { type Hand, isOpen, type Numbered, type Reach, readFeed, sentSoFar, toldText } from './model/agents'
 import {
@@ -36,12 +36,12 @@ import { type Back, movedOn, type Ready } from './model/versions'
 import { called, cloneWhy, MINUTE, Refusal, why } from './model/words'
 import { again, againEnv, ask, cloud, envPath, FN, isMine, readNow, sure, toast } from './store'
 
-export { isBusy, isLooking }
+export { isBusy, waitsFor }
 
 // ── What a reading shows of a change ────────────────────────────────────────
 
 type Place = Pick<Env, 'id' | 'teamId' | 'projectId'>
-const newestOf = async (env: Env) => readNow(readDeployments, `${envPath(env)}/deployments`)
+const newestOf = async (env: Place) => readNow(readDeployments, `${envPath(env)}/deployments`)
 /** One version by itself; null: iii cloud has it no more. */
 const versionNow = async (env: Env, id: string): Promise<Deployment | null> => {
   try {
@@ -59,19 +59,48 @@ export function madeBy(
   const theirs = all[all.length - 1]
   return all.filter((d) => isMine(d.by, d.byKey !== null)).pop() ?? (theirs ? new Meanwhile(says(theirs)) : false)
 }
-/** The version that came after that one with the same commit: the one that was asked for. Of sent code nobody can say which it is. */
-export const comes = async (
-  env: Env,
-  after: number,
-  sha: string | null,
+/** What a new version is known by: it came after that one, with this commit or as the way back to that version. Of sent code nobody can say which it is. */
+interface Made {
+  after: number
+  sha?: string | null
+  back?: string | null
+}
+const madeOf = async (
+  env: Place,
+  { after, sha, back }: Made,
+  says: (theirs: Deployment) => string,
 ): Promise<Deployment | Meanwhile | false | null> =>
-  sha
+  sha || back
     ? madeBy(
-        (await newestOf(env)).filter((d) => d.number > after && isSame(d.sha, sha)),
-        // A push brings one too, and nobody sent that.
-        (d) => `${called(env)} got that commit meanwhile, as #${d.number}`,
+        (await newestOf(env)).filter(
+          (d) => d.number > after && (back ? d.rollbackOf === back : isSame(d.sha, sha ?? null)),
+        ),
+        says,
       )
     : null
+/** The version that came after that one with the same commit: the one that was asked for. */
+export const comes = (env: Env, after: number, sha: string | null) => ({
+  look: () =>
+    // A push brings one too, and nobody sent that.
+    madeOf(env, { after, sha }, (d) => `${called(env)} got that commit meanwhile, as #${d.number}`),
+  find: () => findIn(env, { after, sha }),
+})
+/** Where, and what tells it: all that this device keeps to look for it by. */
+const findIn = ({ id, teamId, projectId }: Place, by: object): Find =>
+  ({ env: { id, teamId, projectId }, ...by }) as unknown as Find
+/** How what was asked before this script started again is looked for. */
+export const lookFor = (raw: Find, on: string): (() => Promise<unknown>) => {
+  const o = obj(raw)
+  const env = obj(o?.env) as unknown as Place
+  const says = `Somebody else did it${on && ` on ${on}`} meanwhile`
+  const [types, before] = [list(o?.types).flatMap((x) => str(x) ?? []), o?.before]
+  if (types.length) {
+    const ids = Array.isArray(before) ? new Set(before.flatMap((x) => str(x) ?? [])) : null
+    return () => traceOf(env, types, str(o?.named) ?? '', ids).left(says)
+  }
+  const by = { after: num(o?.after) ?? 0, sha: str(o?.sha), back: str(o?.back) }
+  return () => madeOf(env, by, (d) => `${says}, as #${d.number}`)
+}
 
 /**
  * iii cloud writes each change down in the same step as it takes it. Of what
@@ -79,7 +108,7 @@ export const comes = async (
  * two may change at once whose it was: an entry that wasn't there before it was
  * asked for. `types`: each whole, or the word before its dot.
  */
-export function traceOf(env: Place, types: readonly string[], named = '') {
+export function traceOf(env: Place, types: readonly string[], named = '', before: ReadonlySet<string> | null = null) {
   const path = `/teams/${env.teamId}/projects/${env.projectId}/activity`
   // A name is a whole word of it: `MAPS_KEY` is no `MAPS`.
   const isOf = (a: Act) =>
@@ -92,7 +121,6 @@ export function traceOf(env: Place, types: readonly string[], named = '') {
     )
     return (await Promise.all(all)).flat().filter(isOf)
   }
-  let before: ReadonlySet<string> | null = null
   /** Whose: theirs only where none of it is mine; null: nobody can tell. */
   const whose = async (): Promise<'mine' | 'theirs' | 'none' | null> => {
     const was = before
@@ -108,6 +136,8 @@ export function traceOf(env: Place, types: readonly string[], named = '') {
         () => null,
       )
     },
+    /** The same once this script starts again. */
+    find: () => findIn(env, { types, named, before: before && [...before] }),
     /** Of what shows nowhere else. */
     left: async (theirs: string): Promise<true | false | null | Meanwhile> => {
       const who = await whose()
@@ -124,6 +154,8 @@ const yes = async (came: Promise<Came<unknown> | null>): Promise<boolean> => isD
 
 // ── Production ──────────────────────────────────────────────────────────────
 
+/** One name for all that makes a new version of an environment: iii cloud makes every one it is asked for, in turn, and an older wish that comes last would win. */
+export const versionKey = (e: Pick<Env, 'id'>): string => `version ${e.id}`
 export const backKey = (e: Env): string => `back ${e.id}`
 
 /** Goes back to the version that was on the screen, when what served then still serves. */
@@ -133,6 +165,7 @@ export const goBack = (env: Env, seen: Back): Promise<boolean> => {
   return yes(
     change({
       key: backKey(env),
+      alone: versionKey(env),
       on: called(env),
       about: `going back to ${to}`,
       not: `Couldn’t go back to ${to}`,
@@ -148,11 +181,13 @@ export const goBack = (env: Env, seen: Back): Promise<boolean> => {
           `${envPath(env)}/deployments/${seen.target.id}/rollback`,
         ),
       done: () => `${to} is coming back. ${from} serves until it is live.`,
-      look: async () =>
-        madeBy(
-          (await newestOf(env)).filter((d) => d.number > newest && d.rollbackOf === seen.target.id),
+      look: () =>
+        madeOf(
+          env,
+          { after: newest, back: seen.target.id },
           (d) => `Somebody else went back to ${to} on ${called(env)} meanwhile, as #${d.number}`,
         ),
+      find: () => findIn(env, { after: newest, back: seen.target.id }),
       read: () => againEnv(env.id),
     }),
   )
@@ -172,6 +207,7 @@ export const start = (env: Env): Promise<boolean> => {
       send: (write) => write(`start ${env.id}`, `${envPath(env)}/machines/start`),
       done: () => `${called(env)} is starting`,
       look: () => trace.left(`Somebody else started ${called(env)} meanwhile`),
+      find: trace.find,
       read: () => againEnv(env.id),
     }),
   )
@@ -202,7 +238,8 @@ export const giveValue = async (env: Env, d: Deployment, name: string, value: st
     key: giveKey(d, name),
     what: giveKey(d, name),
     on: called(env),
-    about: `${name}’s value`,
+    about: name,
+    blind: true,
     not: `${name} didn’t get its value`,
     hide: value,
     moved: () => trace.before().then(() => null),
@@ -259,7 +296,7 @@ export const sendAgain = async (
         : 'It has what it waited for'
   const came = await change({
     key: sendKey(env),
-    alone: sendKey(env),
+    alone: versionKey(env),
     on: called(env),
     about: `sending #${seen.number} again`,
     not: `Couldn’t send #${seen.number} again`,
@@ -282,7 +319,7 @@ export const sendAgain = async (
       ),
     done: (made) => `${what}. It goes up as ${made ? `#${made.number}` : 'a new version'}`,
     refused: (code) => review && planMoved(code, env),
-    look: () => comes(env, seen.number, seen.sha),
+    ...comes(env, seen.number, seen.sha),
     read: () => againEnv(env.id),
   })
   return came?.is === 'done' ? { id: came.gave?.id ?? null } : null
@@ -313,6 +350,7 @@ export const cancel = (env: Env, seen: Deployment): Promise<boolean> => {
       look: async () =>
         readDeployment(await cloud(path))?.status === 'canceled' &&
         trace.did(`Somebody else canceled #${seen.number} of ${called(env)} meanwhile`),
+      find: trace.find,
       read: () => againEnv(env.id),
     }),
   )
@@ -375,9 +413,9 @@ export const sendUp = async (way: Ready, sha: string, review: Review): Promise<s
   const seen = to.latest ?? to.current
   const came = await change({
     key: upKey(way, sha),
-    alone: upKey(way, sha),
+    alone: versionKey(to),
     on: called(to),
-    about: `sending it to ${called(to)}`,
+    about: `sending ${sha.slice(0, 7)} to ${called(to)}`,
     not: 'Couldn’t send it',
     moved: async () => {
       const [newest] = await newestOf(to)
@@ -395,7 +433,7 @@ export const sendUp = async (way: Ready, sha: string, review: Review): Promise<s
       ),
     done: (made) => (made ? `${called(to)} gets it as #${made.number}` : `${called(to)} gets it`),
     refused: (code) => planMoved(code, to),
-    look: () => comes(to, seen?.number ?? 0, sha),
+    ...comes(to, seen?.number ?? 0, sha),
     read: () => againEnv(to.id),
   })
   return came?.is === 'done' ? (came.gave?.id ?? null) : null

@@ -5,7 +5,7 @@
  */
 
 import { createSignal, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import { comes, EITHER, openUrl, refusalOf, traceOf, VALUES } from './actions'
+import { comes, EITHER, openUrl, refusalOf, traceOf, VALUES, versionKey } from './actions'
 import { type Came, type Change, change, ended, isDone, type Write } from './change'
 import {
   type Deployment,
@@ -35,7 +35,7 @@ import {
   worthOf,
 } from './model/settings'
 import { type Login, linkOf, readCopies, readExport, readStores, type Store } from './model/stores'
-import { and, called, Refusal } from './model/words'
+import { and, called, MINUTE, Refusal } from './model/words'
 import { again, againEnv, ask, cloud, envPath, readNow, sure, toast, type World } from './store'
 
 export const SAVE = 'iii-cloud::values::save'
@@ -79,6 +79,7 @@ export const give = (env: Env, name: string, seen: Seen, what: Give): Promise<bo
       key: setKey(env, name),
       what: setKey(env, name),
       about: `${name} on ${called(env)}`,
+      blind: true,
       not: `${called(env)} didn’t get ${name}`,
       hide: what.how === 'typed' ? what.value : undefined,
       moved: async () => {
@@ -135,6 +136,7 @@ const takeOff = (
         if (is === 'gone') return trace.did(`Somebody else took ${name} away from ${called(env)} meanwhile`)
         return is === 'other' && new Meanwhile(`Somebody changed ${name} on ${called(env)} meanwhile`)
       },
+      find: trace.find,
     }),
   )
 }
@@ -196,6 +198,7 @@ export const restart = async (env: Env, groups: readonly string[]): Promise<bool
         ),
       done: () => does([...had, g]),
       look: () => trace.left(`Somebody else restarted ${g} on ${called(env)} meanwhile`),
+      find: trace.find,
       own: rest.length ? 'done' : undefined,
       among: (text) =>
         groups.length < 2
@@ -226,6 +229,7 @@ const regroup = (
   return yes(
     changes<unknown>(env, {
       key: machinesKey(env),
+      blind: true,
       about: words.about,
       not: words.not,
       moved: async () => {
@@ -310,6 +314,7 @@ const configure = (write: Write, env: Env, path: string, body: JsonObject, metho
 export const setDraft = (env: Env, workers: Record<string, Record<string, JsonValue>>): Promise<boolean> =>
   configured(env, {
     about: 'the draft',
+    blind: true,
     not: 'It isn’t in the draft',
     own: 'done',
     send: (write) => configure(write, env, 'draft', { workers }, 'PATCH'),
@@ -347,6 +352,7 @@ export const applyConfig = (env: Env, seen: Config, back: number | null): Promis
       const theirs = `Somebody else changed what the workers of ${called(env)} are told meanwhile: it is at version ${version} now`
       return version !== seen.version && trace.did(theirs)
     },
+    find: trace.find,
   })
 }
 
@@ -391,6 +397,7 @@ export const changePassword = (env: Env, name: string, seen: Store, l: Login): P
         if (!x || (x.changed === l.changed && !x.turn)) return false
         return trace.did(`Somebody else gave ${name} on ${called(env)} a new password meanwhile`)
       },
+      find: trace.find,
     }),
   )
 }
@@ -462,6 +469,7 @@ export const copyNow = (env: Env, s: Store, name: string): Promise<boolean> => {
     },
     done: () => `${name} is being copied`,
     // A copy is in the list once it is whole, which takes as long as it takes: without it nobody can say no.
+    sure: 5 * MINUTE,
     look: async () => (before !== undefined && (await newest()) !== before ? true : null),
   })
 }
@@ -488,6 +496,7 @@ export const saveSetting = async (
   const trace = traceOf(env, ['environment.update'])
   const came = await changes<unknown>(env, {
     key: settingsKey(env),
+    blind: true,
     about: 'the change',
     not: 'It stays as it was',
     moved: async () => {
@@ -510,13 +519,12 @@ export const saveSetting = async (
   if (came?.is === 'not_known') void came.later.then((x) => isDone(x) && keep())
   return isDone(came)
 }
-export const deployKey = (env: Pick<Env, 'id'>): string => `deploy ${env.id}`
 /** The code that serves once more, with what was set since: the version it makes, as `sendAgain` says it. */
 export const deployAgain = async (env: Env, serves: Deployment): Promise<{ id: string | null } | null> => {
   const newest = () => readNow(readDeployments, `${envPath(env)}/deployments`)
   const came = await changes(env, {
     key: settingsKey(env),
-    alone: deployKey(env),
+    alone: versionKey(env),
     about: `sending #${serves.number}’s commit again`,
     not: `Couldn’t deploy to ${called(env)}`,
     moved: async () => {
@@ -529,7 +537,7 @@ export const deployAgain = async (env: Env, serves: Deployment): Promise<{ id: s
       ),
     done: (made) =>
       `${called(env)} gets #${serves.number}’s commit again, with what was changed. It goes up as ${made ? `#${made.number}` : 'a new version'}`,
-    look: () => comes(env, serves.number, serves.sha),
+    ...comes(env, serves.number, serves.sha),
   })
   return came?.is === 'done' ? { id: came.gave?.id ?? null } : null
 }
@@ -547,6 +555,7 @@ export const stop = (env: Env): Promise<boolean> => {
       send: (write) => write(`stop ${env.id} ${env.current?.id}`, `${envPath(env)}/machines/stop`),
       done: () => `${called(env)} is stopping`,
       look: () => trace.left(`Somebody else stopped ${called(env)} meanwhile`),
+      find: trace.find,
     }),
   )
 }
@@ -565,6 +574,7 @@ export const addDomain = (env: Env, host: string): Promise<boolean> => {
       look: async () =>
         (await domainsNow(env)).some((d) => d.host === host) &&
         trace.did(`Somebody else added ${host} to ${called(env)} meanwhile`),
+      find: trace.find,
     }),
   )
 }

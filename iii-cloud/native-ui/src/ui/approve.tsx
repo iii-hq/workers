@@ -19,7 +19,7 @@ import {
   Spinner,
   Text,
 } from '@iii-dev/native-ui'
-import { given, isBusy, isLooking, nowHas, sendAgain, sendKey } from '../actions'
+import { given, isBusy, nowHas, sendAgain, sendKey, versionKey, waitsFor } from '../actions'
 import { mayChange, SAVE } from '../actions-inside'
 import type { Deployment, Env } from '../model/api'
 import { sum } from '../model/day'
@@ -243,8 +243,8 @@ export function LetGo(props: { of: Waiting; onSent: (as: { id: string | null }) 
               production={env().production}
               weight={1}
               enabled={iii.env.online && !props.of.waits()}
-              loading={isBusy(sendKey(env()))}
-              looking={isLooking(sendKey(env()))}
+              loading={isBusy(versionKey(env()))}
+              looking={waitsFor(sendKey(env()), versionKey(env()))}
               what={[env(), d(), plan().value ?? null]}
               send={sendAgain}
               onSent={(as) => as && props.onSent(as)}

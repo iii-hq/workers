@@ -5,7 +5,7 @@
  */
 
 import { type Accessor, Button, Column, createMemo, For, iii, Row, Show, Spinner, Text } from '@iii-dev/native-ui'
-import { isBusy, isLooking, sendUp, upKey } from '../actions'
+import { isBusy, sendUp, upKey, versionKey, waitsFor } from '../actions'
 import { mayChange } from '../actions-inside'
 import type { Commit, Deployment, Env, Vitals } from '../model/api'
 import { goingWords, toGo, upNow } from '../model/begin'
@@ -242,8 +242,8 @@ export function FirstFoot(props: { of: First; onSent?: (id: string) => void }) {
                 env={env()}
                 primary
                 enabled={ready()}
-                loading={isBusy(upKey(way(), sha()))}
-                looking={isLooking(upKey(way(), sha()))}
+                loading={isBusy(versionKey(way().to))}
+                looking={waitsFor(upKey(way(), sha()), versionKey(way().to))}
                 what={[way(), sha(), f().review() as Review]}
                 send={sendUp}
                 onSent={(id) => id && props.onSent?.(id)}

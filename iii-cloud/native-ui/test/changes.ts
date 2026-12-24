@@ -85,6 +85,7 @@ export const CASES: Record<string, Case> = {
     not: 'Couldn’t go back to #56',
     page: ['env', { id: 'cour-prod' }],
     ask: (host) => hold(host, 'back:cour-prod'),
+    alone: 'back:cour-prod',
   },
   'a yes to a version that waits': {
     about: 'sending #88 again',
@@ -175,7 +176,7 @@ export const CASES: Record<string, Case> = {
     alone: 'make',
   },
   'a commit sent up': {
-    about: 'sending it to shop production',
+    about: 'sending b27e0d4 to shop production',
     done: 'shop production gets it as #215',
     not: 'Couldn’t send it',
     page: ['up', { project: 'shop', from: 'shop-stg', to: 'shop-prod' }],

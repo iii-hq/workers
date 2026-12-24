@@ -18,7 +18,7 @@ import {
   Text,
   usePage,
 } from '@iii-dev/native-ui'
-import { backKey, goBack, isBusy } from '../actions'
+import { backKey, goBack, isBusy, versionKey, waitsFor } from '../actions'
 import type { Changes, Deployment, Env, Preview } from '../model/api'
 import { isBad } from '../model/day'
 import { countOf, fewer, servedFor, type Turn } from '../model/deploys'
@@ -89,7 +89,8 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                       production={props.env().production}
                       icon="undo-2"
                       enabled={!waits()}
-                      loading={isBusy(backKey(props.env()))}
+                      loading={isBusy(versionKey(props.env()))}
+                      looking={waitsFor(backKey(props.env()), versionKey(props.env()))}
                       what={[props.env(), b()]}
                       send={goBack}
                       onSent={(done) => done && iii.nav.pop(me)}

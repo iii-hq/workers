@@ -174,9 +174,12 @@ describe('the key of a change', () => {
       return api(p, h)
     }
     await hold(host, 'restart')
-    await host.tick(6 * 60_000)
+    // As long as its button said, and no longer.
+    await host.tick(170_000)
+    expect(said()).toHaveLength(1)
+    await host.tick(11_000)
     expect(said().at(-1)).toBe(
-      'courier production: Still no answer about restarting live. Look at it before you try again.',
+      'courier production: No answer came about restarting live. Look at it before you try again.',
     )
     await hold(host, 'restart')
     await host.tick(300)

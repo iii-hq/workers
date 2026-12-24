@@ -47,6 +47,8 @@ import {
   setReach,
   stopAgent,
   stopKey,
+  versionKey,
+  waitsFor,
 } from '../actions'
 import { named } from '../change'
 import {
@@ -812,7 +814,8 @@ export function Acts(props: {
                   kind="outline"
                   icon="undo-2"
                   small
-                  loading={isBusy(backKey(props.env))}
+                  loading={isBusy(versionKey(props.env))}
+                  looking={waitsFor(backKey(props.env), versionKey(props.env))}
                   what={[props.env, { target: u().target, serving: u().serving, served: null }]}
                   send={goBack}
                 >

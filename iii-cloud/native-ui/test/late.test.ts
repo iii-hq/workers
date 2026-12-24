@@ -13,7 +13,7 @@ let host: TestHost
 let page: number
 afterEach(() => host?.dispose())
 const said = () => host.toasts.map((t) => t.text)
-const LOOKING = 'No answer yet. Looking.'
+const LOOKING = 'No answer yet. Looking for up to 3 minutes.'
 const start = async (c: Case, w = c.make ? c.make() : plain()()): Promise<Worker> => {
   host = await app(w, {})
   page = await host.mount(...c.page)
@@ -62,7 +62,7 @@ describe.each(Object.entries(CASES))('%s', (_, c) => {
     await start(c, w)
     await c.ask(host)
     // What is on the screen may have it already: then there is no button for it any more, or one that puts it back.
-    if (c.alone) expect(waits(c.alone).filter(([text]) => text !== LOOKING)).toEqual([])
+    if (c.alone) expect(waits(c.alone).filter(([, enabled]) => enabled)).toEqual([])
     else await askAgain(c).catch(() => undefined)
     await host.tick(lasts() + 60_000)
     const same = called(host, WRITE).filter((p) => p.path === did[0].path)
@@ -95,7 +95,7 @@ describe('what makes one more each time', () => {
     await host.unmount(page)
     await host.mount('machine', { id: 'shop-prod', group: 'app' })
     await host.tick(500)
-    expect(waits('restart')).toEqual([[LOOKING, false]])
+    expect(waits('restart')).toEqual([['Waiting for the answer about restarting app', false]])
     await host.tick(lasts())
     expect(said().at(-1)).toBe('shop production: Couldn’t restart app: it didn’t go through')
     expect(did).toEqual([])

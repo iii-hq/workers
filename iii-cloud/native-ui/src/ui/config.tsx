@@ -26,7 +26,7 @@ import {
   Timestamp,
   ValueView,
 } from '@iii-dev/native-ui'
-import { isBusy } from '../actions'
+import { isBusy, waitsFor } from '../actions'
 import { applyConfig, configKey, mayChange, setDraft } from '../actions-inside'
 import { type Act, type Env, readActivity } from '../model/api'
 import {
@@ -185,7 +185,7 @@ export function ConfigView(props: {
     const only = !view() && drafted().length === 1 ? idOf(drafted()[0]) : null
     return (may() && fields().find((f) => f.editable && idOf(f) === (open() ?? only))) || null
   })
-  const busy = () => isBusy(configKey(env()))
+  const busy = () => isBusy(configKey(env())) || !!waitsFor(configKey(env()))
   const change = (f: Field, value: JsonValue) => void setDraft(env(), { [f.worker]: { [f.key]: value } })
   const seen = () => config() as Config
 

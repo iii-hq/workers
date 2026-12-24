@@ -30,12 +30,11 @@ import {
   Steps,
   Text,
 } from '@iii-dev/native-ui'
-import { copy, isBusy, isLooking, start, startKey } from '../actions'
+import { copy, isBusy, start, startKey, versionKey, waitsFor } from '../actions'
 import {
   addDomain,
   checkDomain,
   deployAgain,
-  deployKey,
   domainKey,
   lastChange,
   mayChange,
@@ -154,7 +153,7 @@ function Editor(props: {
   const setTyped = (text: string) => props.onType(text)
   const to = () => written(props.word, typed())
   const wrong = () => wrongWith(props.word, to())
-  const busy = () => isBusy(settingsKey(env())) || isBusy(startKey(env()))
+  const busy = () => isBusy(settingsKey(env())) || isBusy(startKey(env())) || !!waitsFor(settingsKey(env()))
   const save = async () => {
     if (!wrong() && (await saveSetting(env(), props.s, props.word, to(), props.workers))) props.onClose()
   }
@@ -413,7 +412,7 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
                 testTag="put-back"
                 kind="ghost"
                 small
-                enabled={iii.env.online && !isBusy(settingsKey(env()))}
+                enabled={iii.env.online && !isBusy(settingsKey(env())) && !waitsFor(settingsKey(env()))}
                 onPress={() =>
                   void saveSetting(env(), props.s(), c().word, worthOf(c().before, c().word), workers(), c().before)
                 }
@@ -432,8 +431,8 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
                 primary
                 text="Deploy now"
                 enabled={iii.env.online}
-                loading={isBusy(settingsKey(env()))}
-                looking={isLooking(deployKey(env()))}
+                loading={isBusy(settingsKey(env())) || isBusy(versionKey(env()))}
+                looking={waitsFor(settingsKey(env()), versionKey(env()), settingsKey(env()))}
                 what={[env(), d()]}
                 send={deployAgain}
                 onSent={(as, env) => as?.id && openDeploy(env, as.id)}

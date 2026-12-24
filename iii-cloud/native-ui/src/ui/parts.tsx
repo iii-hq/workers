@@ -31,6 +31,8 @@ import {
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
+import { lookFor } from '../actions'
+import { resume } from '../change'
 import type { Env, Level, Project } from '../model/api'
 import { beganAt, type State, WORD } from '../model/day'
 import { whenHeard } from '../model/heard'
@@ -53,6 +55,7 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 )
 function Heard(props: { children: JSX.Element }) {
   useNews()
+  resume(lookFor)
   return <>{props.children}</>
 }
 
@@ -450,9 +453,6 @@ export const sendNow = async <A extends readonly unknown[], R>(of: Sends<A, R>, 
   of.onSent?.(came, ...sent)
 }
 const CHANGED = 'It changed meanwhile. Nothing was sent.'
-/** On a button, for as long as `isLooking`. */
-export const LOOKING = 'No answer yet. Looking.'
-
 /**
  * What changes production: held, not tapped. Letting go before the time, or
  * moving away, does nothing; a tap says how it works.
@@ -471,8 +471,10 @@ export function HoldButton<A extends readonly unknown[], R>(
     icon?: IconName
     small?: boolean
     loading?: boolean
-    /** Nobody knows yet what became of the last one, and one more would be a second one. */
-    looking?: boolean
+    /** Nobody knows yet what became of the last one, and one more would be a second one: what is waited for (`waitsFor`). */
+    looking?: string | null
+    /** It stands beside others and has no room for all of that: a line near it says it. */
+    brief?: boolean
     enabled?: boolean
     weight?: number
     testTag?: string
@@ -501,7 +503,7 @@ export function HoldButton<A extends readonly unknown[], R>(
       weight={props.weight}
       loading={props.loading}
       enabled={enabled()}
-      a11yLabel={props.looking ? LOOKING : `${props.children}. Press and hold.`}
+      a11yLabel={props.looking || `${props.children}. Press and hold.`}
       onPress={() => toast(props.production ? 'Press and hold: this changes production' : 'Press and hold')}
       onHold={(phase) => {
         if (phase !== 'start') return void (phase === 'back' ? undefined : stop())
@@ -517,7 +519,7 @@ export function HoldButton<A extends readonly unknown[], R>(
         }, HOLD_MS)
       }}
     >
-      {props.looking ? LOOKING : holding() ? 'Keep holding…' : props.children}
+      {props.looking ? (props.brief ? 'No answer yet' : props.looking) : holding() ? 'Keep holding…' : props.children}
     </Button>
   )
 }
