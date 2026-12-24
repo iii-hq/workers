@@ -774,7 +774,9 @@ async fn the_persons_next_message_leaves_what_waits_for_a_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_and_a_restart_replace_the_limit() {
     let stack = at_the_limit().await;
-    hold_session(&stack.deps, "s").await.unwrap();
+    hold_session(&stack.deps, "s", stack.deps.cancels.tick(None))
+        .await
+        .unwrap();
     assert_eq!(reasons(&stack).await, [Some(HeldFor::Stop); 2]);
     // The first reason stays otherwise.
     hold_at_boot(&stack.deps).await.unwrap();
