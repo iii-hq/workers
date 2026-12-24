@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -12,6 +13,7 @@ fn model(efforts: &[&str]) -> Listed {
         id: "m".into(),
         name: "Model M".into(),
         efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        ..Default::default()
     }
 }
 
@@ -74,8 +76,8 @@ fn default_ends_the_effort_before_it_and_a_turn_that_does_not_say_keeps_it() {
     assert_eq!(starts(None, None), None);
     // It is wanted, and nothing the model lacks.
     let payload = json!({ "session_id": "s", "model_options": [] });
-    let wanted = (Some(DEFAULT.to_string()), None);
-    assert_eq!(w.turn_effort("s", &payload, None), wanted);
+    let fit = w.fitted("s", &payload, None).unwrap();
+    assert_eq!((fit.effort.as_deref(), fit.told), (Some(DEFAULT), None));
 }
 
 #[test]
@@ -129,7 +131,7 @@ async fn turn(w: &Arc<Worker>, root: &Path, text: &str, name: &str, word: &str) 
         "user_entry_id": format!("e_{text}"),
         "model_options": [{ "id": "effort", "value": word }],
     });
-    assert_eq!(w.effort_refusal(&payload), None);
+    assert_eq!(w.picks_refusal(&payload), None);
     assert_eq!(w.on_turn(payload).await, json!({ "accepted": true }));
     let deadline = Instant::now() + Duration::from_secs(15);
     while !read(root.join("out/typed")).contains(text) {
@@ -183,7 +185,7 @@ async fn the_chosen_effort_is_on_the_command_line() {
     let refused = json!({ "session_id": "s_ana", "turn_id": "t_x", "model": "claude-opus-5-6",
         "model_options": [{ "id": "effort", "value": "hihg" }] });
     assert!(
-        w.effort_refusal(&refused)
+        w.picks_refusal(&refused)
             .unwrap()
             .contains("choose one of: low, medium")
     );

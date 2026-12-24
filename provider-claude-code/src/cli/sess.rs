@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::cli::hooks::futures_lite::BoxFuture;
+use crate::cli::models::started::{Options, Started};
 use crate::cli::util::{BoundedMap, BoundedSet};
 
 /// Bumped when the way `claude` starts changes: a session started otherwise
@@ -63,6 +64,9 @@ pub struct Launch {
     /// shared before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_settings: bool,
+    /// The switches its settings file had (`models/started.rs`).
+    #[serde(default, skip_serializing_if = "Started::is_empty")]
+    pub options: Started,
 }
 
 impl Launch {
@@ -96,6 +100,11 @@ pub struct Want {
     /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
     /// that does not resolve the setting.
     pub skip_permissions: Option<bool>,
+    /// The switches picked for the model. None: the turn says nothing of
+    /// them, and the conversation keeps what it has; else what is not picked,
+    /// the effort included, is at its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Options>,
 }
 
 #[derive(Debug, Clone)]
@@ -561,9 +570,12 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
-    /// What the Chat was last told of an effort the model does not have
-    /// (`models/effort.rs`).
-    pub effort_told: Option<String>,
+    /// The last `model_options` a turn named: a turn without them keeps
+    /// these, also those a restart still waits for.
+    pub picks: Option<Value>,
+    /// What the Chat was last told of picks the model does not have
+    /// (`models/picks.rs`).
+    pub picks_told: Option<String>,
     /// A move to another account waits (D392), and the Chat was told so:
     /// the account in use it was to move to (`in_use.rs`). Told again for
     /// another account.
@@ -678,7 +690,8 @@ impl Sess {
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,
-            effort_told: None,
+            picks: None,
+            picks_told: None,
             move_held_told: None,
             in_use: Default::default(),
             switching: 0,
@@ -774,6 +787,9 @@ pub struct SavedSession {
     pub calls: Vec<(String, String)>,
     #[serde(default)]
     pub launch: Option<Launch>,
+    /// [`Sess::picks`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<Value>,
     #[serde(default)]
     pub last_ts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -961,6 +977,7 @@ mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            options: Default::default(),
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

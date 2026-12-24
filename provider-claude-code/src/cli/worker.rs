@@ -16,9 +16,10 @@
 //!   shows the turn as working and its Stop button reaches the session.
 //! - Claude Code's dialogs come to the Chat: AskUserQuestion and permission
 //!   prompts become question cards (hooks), sub-agents become child
-//!   conversations, the Chat's model and effort pickers restart the session
-//!   with `--model` and `--effort`, attachments are saved and named in the
-//!   prompt, and output that starts without a prompt opens a turn of its own.
+//!   conversations, the Chat's pickers of the model and its options restart
+//!   the session with `--model`, `--effort` and the conversation's settings,
+//!   attachments are saved and named in the prompt, and output that starts
+//!   without a prompt opens a turn of its own.
 //!
 //! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9, H24).
 
@@ -188,6 +189,7 @@ impl Worker {
             s.offset = saved.offset;
             s.started = saved.started;
             s.launch = saved.launch;
+            s.picks = saved.picks;
             s.last_ts = saved.last_ts;
             s.account = saved.account;
             s.config_dir = saved.config_dir;
@@ -400,6 +402,7 @@ impl Worker {
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
                 launch: s.launch.clone(),
+                picks: s.picks.clone(),
                 last_ts: s.last_ts.clone(),
                 account: s.account.clone(),
                 config_dir: s.config_dir.clone(),
@@ -876,7 +879,7 @@ fn register(worker: &Arc<Worker>) {
                 async move {
                     w.wait_resumed().await;
                     // The harness shows an error's words, not a refusal's.
-                    if let Some(why) = w.effort_refusal(&payload) {
+                    if let Some(why) = w.picks_refusal(&payload) {
                         return Err(Error::Handler(why));
                     }
                     Ok::<Value, Error>(w.on_turn(payload).await)
@@ -1823,6 +1826,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
             });
         });
         w.save_state();

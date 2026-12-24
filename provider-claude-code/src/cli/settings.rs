@@ -5,8 +5,9 @@
 //!
 //! They come in the `env` of a settings file the conversation has for itself
 //! (`Config::conversation_settings_file`): what every session starts with
-//! (`hooks::settings`), its ids, and how long its held messages wait
-//! (`inbox.rs`). Checked on Claude Code 2.1.357:
+//! (`hooks::settings`), its ids, how long its held messages wait
+//! (`inbox.rs`), and the switches picked for its model
+//! (`models/started.rs`). Checked on Claude Code 2.1.357:
 //!
 //! - The daemon's environment reaches each session it hosts, whoever started
 //!   the daemon: one started from another conversation's shell (an agent ran
@@ -38,6 +39,7 @@ use serde_json::json;
 use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
+use crate::cli::models::started::InFile;
 use crate::cli::sess::{Deleted, Left, Sess};
 use crate::cli::worker::{Worker, World};
 
@@ -70,20 +72,27 @@ impl World {
 
 impl Worker {
     /// Writes the settings file the conversation `id` starts with; `waits_ms`
-    /// goes in `Launch::waits_ms`. Not for one deleted while its start
+    /// goes in `Launch::waits_ms`, `picked` in its `options` and `effort`. Not for one deleted while its start
     /// waited: nothing would remove the file.
     pub(crate) fn write_conversation_settings(
         &self,
         id: &str,
         waits_ms: Option<u64>,
+        picked: InFile,
     ) -> Result<()> {
         let delegated = self
             .with(id, |s| s.delegated)
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms)
+        self.write_settings_of(id, delegated, waits_ms, picked)
     }
 
-    fn write_settings_of(&self, id: &str, delegated: bool, waits_ms: Option<u64>) -> Result<()> {
+    fn write_settings_of(
+        &self,
+        id: &str,
+        delegated: bool,
+        waits_ms: Option<u64>,
+        mut picked: InFile,
+    ) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
@@ -93,7 +102,9 @@ impl Worker {
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
+            picked.options = picked.options.delegated();
         }
+        picked.write(&mut settings);
         hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
     }
 
@@ -109,7 +120,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>)> = {
+        let own: Vec<(String, bool, Option<u64>, InFile)> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -123,12 +134,15 @@ impl Worker {
             // The deadline its start recorded: the cards say when a message
             // expires by it.
             let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
-            live.map(|s| (s.session_id.clone(), s.delegated, waits(s)))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None)))
+            let picked = |s: &Sess| InFile::of(s.launch.as_ref());
+            live.map(|s| (s.session_id.clone(), s.delegated, waits(s), picked(s)))
+                .chain(
+                    deleted.map(|d| (d.session_id.clone(), d.delegated, None, InFile::default())),
+                )
                 .collect()
         };
-        for (id, delegated, waits_ms) in own {
-            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms) {
+        for (id, delegated, waits_ms, picked) in own {
+            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms, picked) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -730,7 +744,8 @@ esac
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             let launching = s.launching.clone();
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, Default::default())
+                .unwrap();
             let file = w.config.conversation_settings_file(id);
             let start = launching.clone().lock_owned().await;
             w.forget(id).await;
@@ -767,7 +782,8 @@ esac
         let s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
         let launching = s.launching.clone();
         w.world().sessions.insert("s_ana".into(), s);
-        w.write_conversation_settings("s_ana", None).unwrap();
+        w.write_conversation_settings("s_ana", None, Default::default())
+            .unwrap();
         let file = w.config.conversation_settings_file("s_ana");
         {
             // Deleted, and about to remove the file.
@@ -789,7 +805,10 @@ esac
         }
         assert!(!file.exists());
         let _start = launching.lock().await;
-        assert!(w.write_conversation_settings("s_ana", None).is_err());
+        assert!(
+            w.write_conversation_settings("s_ana", None, Default::default())
+                .is_err()
+        );
         assert!(!file.exists());
     }
 
@@ -803,7 +822,8 @@ esac
         for id in ["s_ana", "s_leo"] {
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, Default::default())
+                .unwrap();
         }
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
@@ -838,7 +858,8 @@ esac
             s.delegated = delegated;
             w.world().sessions.insert(id.into(), s);
             if id != "s_mira" {
-                w.write_conversation_settings(id, None).unwrap();
+                w.write_conversation_settings(id, None, Default::default())
+                    .unwrap();
             }
             w.keep_unnamed(id, delegated, &w.config, &error);
         }

@@ -524,6 +524,7 @@ impl Worker {
             model: launch.and_then(|l| l.model.clone()),
             effort: launch.and_then(|l| l.effort.clone()),
             skip_permissions: None,
+            options: None,
         };
         match self.ensure_claude_for(id, &want, Owner::Wake, None).await {
             Ok(_) => Ok(Start::Started),

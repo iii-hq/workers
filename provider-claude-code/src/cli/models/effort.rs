@@ -3,8 +3,6 @@
 //! sees, so one the model does not have never gets there: it is lowered, and
 //! the Chat is told, or the turn is refused.
 
-use std::sync::Arc;
-
 use serde_json::Value;
 
 use super::Listed;
@@ -64,10 +62,10 @@ pub fn runs_at(want: Option<&str>, launched: Option<&str>) -> bool {
 
 /// What a model runs at when `asked` for an effort.
 #[derive(Debug, Default, PartialEq)]
-struct Fit {
-    effort: Option<String>,
+pub(super) struct Fit {
+    pub effort: Option<String>,
     /// What the Chat is told when it is not the one asked for.
-    told: Option<String>,
+    pub told: Option<String>,
 }
 
 /// `level` on `model`; `None` is a model nobody described, which gets any
@@ -132,37 +130,22 @@ impl Worker {
         super::id_for(&self.config, name)
     }
 
-    /// Why the turn of `payload` cannot start for the effort it names. Not
-    /// for one that follows what Claude Code already does (a prompt typed in
-    /// the terminal, output that started by itself): it starts nothing.
-    pub(crate) fn effort_refusal(&self, payload: &Value) -> Option<String> {
-        let id = payload["session_id"].as_str().unwrap_or_default();
+    /// Whether the turn of `payload` follows what Claude Code already does.
+    pub(super) fn follows(&self, id: &str, payload: &Value) -> bool {
         let entry = payload["user_entry_id"].as_str().unwrap_or_default();
-        let follows = self.with(id, |s| {
+        self.with(id, |s| {
             s.external.iter().any(|k| marker_entry_id(k) == entry)
-        });
-        if follows == Some(true) {
-            return None;
-        }
-        let model = self.turn_model(payload);
-        self.fitted(id, payload, model.as_deref()).err()
+        }) == Some(true)
     }
 
     /// The effort the turn of `payload` runs at on `model`, or on the one
-    /// the conversation `id` runs on, and what [`Self::tell_effort`] tells
-    /// the Chat of it. One that was refused never gets here
-    /// ([`Self::effort_refusal`]), but for a turn that starts nothing.
-    pub(crate) fn turn_effort(
+    /// the conversation `id` runs on.
+    pub(super) fn fitted(
         &self,
         id: &str,
         payload: &Value,
         model: Option<&str>,
-    ) -> (Option<String>, Option<String>) {
-        let fit = self.fitted(id, payload, model).unwrap_or_default();
-        (fit.effort, fit.told)
-    }
-
-    fn fitted(&self, id: &str, payload: &Value, model: Option<&str>) -> Result<Fit, String> {
+    ) -> Result<Fit, String> {
         match asked(payload)? {
             Some(level) if level == DEFAULT => Ok(Fit {
                 effort: Some(level),
@@ -200,20 +183,6 @@ impl Worker {
         };
         let model = model.map(str::to_string).or_else(running)?;
         super::described(&self.config, &model)
-    }
-
-    /// Tells the Chat that the turn does not run at the effort it asked for:
-    /// once, not at every turn that asks for the same.
-    pub(crate) fn tell_effort(self: &Arc<Self>, id: &str, told: Option<String>) {
-        let news = self.with(id, |s| {
-            let news = told.is_some() && s.effort_told != told;
-            s.effort_told.clone_from(&told);
-            news
-        });
-        if let Some(line) = told.filter(|_| news == Some(true)) {
-            let (me, id) = (self.clone(), id.to_string());
-            tokio::spawn(async move { me.notice(&id, &line).await });
-        }
     }
 }
 
