@@ -3,7 +3,7 @@
 //! as the package says, and the same package may come again.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iii_sealed_package::{Header, SecretKey, unseal};
 
@@ -494,23 +494,31 @@ fn a_canvas_is_deleted_while_a_package_of_it_arrives() {
 
     for (template, package) in [(&arrived, &trip.second), (&mine, &trip.whole)] {
         let id = id(template);
-        let here = template.copy();
-        let began = std::time::Instant::now();
-        trip.to(&here, package).unwrap();
-        let long = began.elapsed();
-        let mut first = 0;
+        // Later when the package came after it, and sooner when it was in: each
+        // run is near the moment in which one waits for the other, however
+        // busy the machine is.
+        let mut wait = std::time::Duration::from_millis(1);
+        let mut before = 0;
         for run in 0..RUNS {
             let here = template.copy();
-            let answer = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    std::thread::sleep(long * run / RUNS);
+            let is_answered = AtomicBool::new(false);
+            let (answer, came_first) = std::thread::scope(|scope| {
+                let deletes = scope.spawn(|| {
+                    std::thread::sleep(wait);
                     here.store.delete(&id).unwrap();
+                    is_answered.load(Ordering::Relaxed)
                 });
-                trip.to(&here, package)
+                let answer = trip.to(&here, package);
+                is_answered.store(true, Ordering::Relaxed);
+                (answer, deletes.join().unwrap())
             });
+            before += u32::from(came_first);
+            wait = match came_first {
+                true => wait * 3 / 4,
+                false => wait * 5 / 4,
+            };
             let answer = answer.unwrap_or_else(|refused| panic!("{run}: {refused}"));
             let is_in = !matches!(answer, Arrived::Ask(_));
-            first += u32::from(is_in);
             let (left, _) = here.store.each(|canvas| Ok(canvas.id.clone())).unwrap();
             for id in left {
                 here.store.delete(&id).unwrap();
@@ -521,6 +529,9 @@ fn a_canvas_is_deleted_while_a_package_of_it_arrives() {
                 false => assert_eq!(again, answer, "{run}"),
             }
         }
-        assert!(first > 0, "none arrived");
+        assert!(
+            (1..RUNS).contains(&before),
+            "one was always first: {before}"
+        );
     }
 }

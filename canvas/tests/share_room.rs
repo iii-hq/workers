@@ -24,7 +24,7 @@ fn with_picture(a: &Engine, b: &Engine, n: usize) -> (String, Vec<u8>, iii_canva
 
 /// Bytes of the files of a canvas.
 fn size(of: &Engine, id: &str) -> u64 {
-    let folder = of.store.folder_of(id);
+    let folder = of.folder.path().join("canvas").join(id);
     let disk = of.disk().into_iter();
     let files = disk.filter(|(path, _)| path.starts_with(&folder));
     files.map(|(_, bytes)| bytes.len() as u64).sum()
