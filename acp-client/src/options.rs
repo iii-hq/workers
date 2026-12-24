@@ -81,6 +81,15 @@ pub struct ChatRecord {
     pub waiting: BTreeSet<String>,
     /// The permission options a person picked: the chat asks while there is one.
     pub picks: BTreeSet<String>,
+    /// The last `model_options` a turn brought, to tell what is new in the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<BTreeMap<String, OptionValue>>,
+    /// The effort an older client named since, with no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_since: Option<String>,
+    /// Of those, the ones not taken: options its model lacks.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored: BTreeSet<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -170,7 +179,7 @@ fn view(
 }
 
 /// Refuses a value `option` does not offer.
-fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
+pub(crate) fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
     match &option.kind {
         _ if option.offers(value) => Ok(()),
         Kind::Boolean => Err(format!(
@@ -216,6 +225,9 @@ impl Manager {
                 record.waiting.insert(req.id.clone());
                 if option.permission {
                     record.picks.insert(req.id.clone());
+                } else {
+                    // Newer than what a turn's list said about it.
+                    record.ignored.remove(&req.id);
                 }
             })
             .await?;
@@ -231,6 +243,7 @@ impl Manager {
                 let dropped = std::mem::take(&mut record.values);
                 record.waiting.extend(dropped.into_keys());
                 record.picks.clear();
+                record.ignored.clear();
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
@@ -467,7 +480,7 @@ impl Manager {
 
     /// Applies `f` to the chat's record, a new one when it has none or
     /// another agent's, and stores it: state first, then memory.
-    async fn write_options(
+    pub(crate) async fn write_options(
         &self,
         key: &str,
         session_id: &str,
@@ -531,7 +544,7 @@ impl Manager {
     }
 
     /// The view of `record`, also told to `on-changed` for the windows that observe it.
-    fn changed(
+    pub(crate) fn changed(
         &self,
         entry: &AgentEntry,
         cache: Option<&AgentCache>,

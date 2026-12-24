@@ -7,6 +7,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Each model says which options it has.** A row of
+  `acp-<agent>::harness::models` has `option_descriptors`: the effort with
+  every level the agent lists, `max` included, the agent's other options, and
+  its modes. They are the options of that model, as far as a session was in it;
+  Codex's probe looks at each of its models once.
+- **A turn takes `model_options`** (`[{id, value}]`), which win over
+  `thinking_level` and go to the same record as `options::set`: the newer pick
+  wins, a queued message counting when it starts. A value the model does not have fails the turn with the choices, and an
+  option it does not have is ignored with a notice. A mode is not taken this
+  way and fails the turn: `options::set` alone sets it. An older client's exact
+  effort comes as `reasoning_effort`; other turns without `model_options` run as
+  before.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises
