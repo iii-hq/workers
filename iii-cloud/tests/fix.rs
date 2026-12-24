@@ -2662,6 +2662,18 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     );
     theirs("quick", "13:00", true);
     assert_eq!(w.fixes().await[0].state, FixState::Ready);
+
+    // Their no to what it sends leaves it asking. Cancelled, no later check brings it back (D-175).
+    w.h.ctx.store.update(|s| {
+        let fix = s.handoffs[0].fix.as_mut().unwrap();
+        fix.said_no = Some(SaidNo::Call);
+    });
+    assert_eq!(w.fixes().await[0].state, FixState::Asking);
+    w.agent.lock().unwrap().status = "completed".into();
+    w.cancels(&asked.id).await.unwrap();
+    theirs("after", "14:00", true);
+    let told = w.fixes().await;
+    assert_eq!((told.len(), told[0].state), (1, FixState::Stopped));
 }
 
 // --- `iii-cloud::handoff::push` ---------------------------------------------------------------
