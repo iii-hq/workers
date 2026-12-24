@@ -15,6 +15,7 @@ use super::remove::{Fate, Removed, take_away};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
+use crate::pty::PtyManager;
 
 pub const SWEEP_FN_ID: &str = "shell::worktree::sweep";
 
@@ -53,16 +54,23 @@ struct Rule {
     in_use: Vec<PathBuf>,
     unused_days: u32,
     now: SystemTime,
+    terminals: Option<PtyManager>,
     dry_run: bool,
 }
 
-pub async fn sweep(req: SweepRequest, cfg: Arc<ShellConfig>) -> Result<SweepResponse, FsError> {
-    sweep_at(req, cfg, SystemTime::now()).await
+/// With `terminals`, one that is open in a worktree keeps it.
+pub async fn sweep(
+    req: SweepRequest,
+    cfg: Arc<ShellConfig>,
+    terminals: Option<PtyManager>,
+) -> Result<SweepResponse, FsError> {
+    sweep_at(req, cfg, terminals, SystemTime::now()).await
 }
 
 async fn sweep_at(
     req: SweepRequest,
     cfg: Arc<ShellConfig>,
+    terminals: Option<PtyManager>,
     now: SystemTime,
 ) -> Result<SweepResponse, FsError> {
     // One that cannot be understood could be any of the worktrees.
@@ -79,6 +87,7 @@ async fn sweep_at(
             .collect(),
         unused_days: req.unused_days.get(),
         now,
+        terminals,
         dry_run: req.dry_run,
     };
     let request = WorkspaceValidateRequest { path: req.path };
@@ -143,7 +152,8 @@ async fn look_at(
             days => format!("it was used in the last {days} days"),
         })));
     }
-    take_away(repo, &all, wt, &marked, rule.dry_run)
+    let terminals = rule.terminals.as_ref();
+    take_away(repo, &all, wt, &marked, terminals, rule.dry_run)
         .await
         .map(Some)
 }

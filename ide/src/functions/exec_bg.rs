@@ -133,6 +133,11 @@ pub(crate) async fn spawn_host_job(
 ) -> Result<ExecBgResponse, String> {
     let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
+    // Without one of its own it starts in the worker's.
+    let cwd = match cmd.as_std().get_current_dir() {
+        Some(dir) => Some(dir.to_path_buf()),
+        None => std::env::current_dir().ok(),
+    };
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
@@ -157,6 +162,7 @@ pub(crate) async fn spawn_host_job(
             child: Some(child),
             host_pid,
             owner_session_id,
+            cwd,
         })
     })
     .await?;
@@ -366,6 +372,7 @@ pub(crate) async fn spawn_sandbox_job(
             child: None,
             host_pid: None,
             owner_session_id,
+            cwd: None,
         },
         cfg.max_concurrent_jobs,
     )

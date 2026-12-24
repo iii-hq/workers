@@ -390,12 +390,15 @@ It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` 
 `shell::worktree::remove` takes the worktree's own folder as `path` and removes it with its branch. It refuses with `S224` and says in one sentence what would be lost, and there is no `force`:
 
 - uncommitted changes or untracked files, also changes git was told not to show (`assume-unchanged`, `skip-worktree`);
+- ignored files that are nowhere else, such as `.env` or a local database. These go without a question, because nothing is lost with them: a folder `node_modules`, a folder with a valid [`CACHEDIR.TAG`](https://bford.info/cachedir/) in it (Cargo writes one into `target`), a symbolic link (not what it points to), and a file whose content is the same as that of the file at the same path in the main checkout. A file over 4 MiB is not compared, so it keeps the worktree;
 - commits that neither a remote-tracking branch nor the default branch has. A squash-merged branch counts as merged once the default branch, here or as last fetched, has all its changes. Nothing is fetched for this;
+- a stash made on its branch. Stashes belong to the repository and would stay, but the branch they name would be gone. For a worktree on no branch: a stash made on a commit that no branch has;
+- something that still runs in it: a background job this worker started there, or a terminal it opened there. On Linux also any other process of the same user that works in the folder. macOS does not tell this here, so there a program started in another way does not keep the worktree;
 - a lock (`git worktree lock`), or another git at work there;
 - another worktree inside it, or a submodule that is checked out or was;
 - an unfinished rebase, merge, cherry-pick, revert or bisect.
 
-**Ignored files do not count: they are deleted with the folder.** That goes for build output, but also for a `.env` or a clone in an ignored folder.
+Build output in an ignored folder without a `CACHEDIR.TAG`, such as `dist`, keeps the worktree too: nobody can tell it from data. Ignored files and running programs are looked at once more right before the folder is deleted.
 
 The answer is `{ path, branch? }`. `branch` is the one that went too: the branch `create` made, while it is still checked out there and is not the default branch. A branch that was there before the worktree stays, and so does one that got a commit in the meantime. A worktree whose folder was deleted by hand goes as well, unless git still has staged changes of it, or the folder was not beside the main checkout: it may be on a disk that is not connected.
 

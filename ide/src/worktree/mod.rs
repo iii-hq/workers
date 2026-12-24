@@ -10,11 +10,13 @@ mod clone_dir;
 mod create;
 mod fast_checkout;
 mod git;
+mod ignored;
 mod index_stat;
 mod list;
 mod losses;
 mod mark;
 mod remove;
+mod running;
 mod sweep;
 #[cfg(test)]
 mod testing;

@@ -6,15 +6,12 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::Duration;
 
-use super::base::default_branch;
-use super::git::{At, QUICK, git};
+use super::base::{default_branch, exists};
+use super::git::{At, LOOK_LIMIT, QUICK, git};
+use super::ignored::ignored;
 use super::list::{Listed, gone, real};
 use crate::fs::error::FsError;
-
-/// Looking at every file of a large repository.
-const LOOK_LIMIT: Duration = Duration::from_secs(120);
 
 /// What git leaves in the worktree's own folder of it until it is done.
 const UNFINISHED: [(&str, &str); 9] = [
@@ -81,7 +78,7 @@ pub async fn losses(
             dir: &wt.path,
             ..repo
         };
-        lost.extend(in_folder(worktree, admin).await?);
+        lost.extend(in_folder(worktree, repo.dir, admin).await?);
     }
     match only_here(repo, head).await? {
         0 => {}
@@ -90,7 +87,55 @@ pub async fn losses(
             "has {n} commits that are neither on a remote nor on the default branch"
         )),
     }
+    lost.extend(stash(repo, wt.branch.as_deref()).await?);
     Ok(lost)
+}
+
+/// A stash belongs to the repository and stays, but it says which branch it
+/// was made on, and that one goes. Made on no branch, it only says on which
+/// commit: one no branch has can be from here.
+async fn stash(repo: At<'_>, branch: Option<&str>) -> Result<Option<String>, FsError> {
+    if !exists(repo, "refs/stash").await? {
+        return Ok(None);
+    }
+    let args = [
+        "rev-list",
+        "--walk-reflogs",
+        "--no-commit-header",
+        "--format=%P%x09%s",
+        "refs/stash",
+        "--",
+    ];
+    let out = git(repo, &args, QUICK).await?;
+    for line in out.all()?.lines() {
+        let Some((parents, message)) = line.split_once('\t') else {
+            continue;
+        };
+        let from_here = match branch {
+            Some(branch) => {
+                let on = message.strip_prefix("WIP on ");
+                let on = on.or_else(|| message.strip_prefix("On "));
+                on.and_then(|on| on.strip_prefix(branch))
+                    .is_some_and(|rest| rest.starts_with(':'))
+            }
+            None => {
+                let base = parents.split(' ').next().unwrap_or_default();
+                let contains = format!("--contains={base}");
+                let args = [
+                    "for-each-ref",
+                    "--count=1",
+                    &contains,
+                    "refs/heads",
+                    "refs/remotes",
+                ];
+                git(repo, &args, LOOK_LIMIT).await?.all()?.is_empty()
+            }
+        };
+        if from_here {
+            return Ok(Some(format!("has a stash made on it, \"{message}\"")));
+        }
+    }
+    Ok(None)
 }
 
 /// The folder was deleted by hand, but git still has what was staged there.
@@ -118,7 +163,7 @@ async fn without_folder(
     Ok(staged.then(|| "has staged changes, although its folder is gone".into()))
 }
 
-async fn in_folder(worktree: At<'_>, admin: &Path) -> Result<Vec<String>, FsError> {
+async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<String>, FsError> {
     let other = || Ok(vec!["is no longer the folder git made for it".to_string()]);
     // Not through a link: git would empty the folder behind it.
     if !worktree.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -131,24 +176,19 @@ async fn in_folder(worktree: At<'_>, admin: &Path) -> Result<Vec<String>, FsErro
 
     let mut lost = Vec::new();
     let status = git(worktree, &STATUS, LOOK_LIMIT).await?;
-    if !status.ok() {
-        return Err(status.failure());
-    }
-    let mut files = status.stdout.split_terminator('\0');
+    let mut files = status.all()?.split_terminator('\0');
     if files.clone().any(|file| !file.starts_with("?? ")) {
         lost.push("has uncommitted changes".to_string());
     }
     if files.any(|file| file.starts_with("?? ")) {
         lost.push("has untracked files".into());
     }
+    lost.extend(ignored(worktree, main).await?);
 
     let index = git(worktree, &["ls-files", "--stage", "-v", "-z"], LOOK_LIMIT).await?;
-    if !index.ok() {
-        return Err(index.failure());
-    }
     let (mut hidden, mut submodule) = (None, None);
     for (info, name) in index
-        .stdout
+        .all()?
         .split_terminator('\0')
         .filter_map(|entry| entry.split_once('\t'))
     {

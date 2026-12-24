@@ -1,15 +1,19 @@
 //! Real repositories in temp folders, for the tests here.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::create::{CreateRequest, create};
+use super::remove::{RemoveRequest, Removed, remove};
 use crate::config::ShellConfig;
 
 pub fn sh(cwd: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        .args(["-c", "commit.gpgsign=false"])
+        // Git tidies up in the background after a commit, and that would be a
+        // process at work in the folder.
+        .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(cwd)
         .output()
@@ -66,4 +70,52 @@ pub fn ask(path: &Path, branch: Option<&str>) -> CreateRequest {
 pub async fn made(r: &Repos, branch: &str) -> PathBuf {
     let made = create(ask(&r.repo, Some(branch)), cfg(), None);
     PathBuf::from(made.await.unwrap().path)
+}
+
+/// As Cargo writes it into `target`.
+pub const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# Made by cargo.\n";
+
+/// A file with its folders.
+pub fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+pub fn take(folder: &Path, dry_run: bool) -> RemoveRequest {
+    RemoveRequest {
+        path: folder.to_string_lossy().into_owned(),
+        dry_run,
+    }
+}
+
+pub async fn goes(folder: &Path) -> Removed {
+    let removed = remove(take(folder, false), cfg(), None).await.unwrap();
+    assert!(!folder.exists(), "{}", folder.display());
+    removed
+}
+
+/// Refused for what would be lost, with all of it still there. The code tells
+/// it from a refusal by git itself, which is only the second line.
+pub async fn stays(folder: &Path, why: &str) {
+    let err = remove(take(folder, false), cfg(), None).await.unwrap_err();
+    assert_eq!(err.code, "S224", "{}", err.message);
+    assert!(err.message.contains(why), "{why}: {}", err.message);
+    assert!(folder.join(".git").exists(), "{why}");
+}
+
+pub fn branches(repo: &Path) -> String {
+    sh(
+        repo,
+        &["branch", "--sort=refname", "--format=%(refname:short)"],
+    )
+}
+
+/// Ignored in every worktree of the repository.
+pub fn ignore(r: &Repos, what: &str) {
+    fs::create_dir_all(r.repo.join(".git/info")).unwrap();
+    fs::write(r.repo.join(".git/info/exclude"), what).unwrap();
+}
+
+pub fn admin(folder: &Path) -> PathBuf {
+    PathBuf::from(sh(folder, &["rev-parse", "--absolute-git-dir"]))
 }

@@ -22,7 +22,7 @@ fn in_days(days: u64) -> SystemTime {
 }
 
 async fn sweep_in(days: u64, request: SweepRequest) -> SweepResponse {
-    sweep_at(request, cfg(), in_days(days)).await.unwrap()
+    sweep_at(request, cfg(), None, in_days(days)).await.unwrap()
 }
 
 fn paths(removed: &[Removed]) -> Vec<&Path> {
@@ -90,7 +90,9 @@ async fn a_folder_in_use_that_cannot_be_told_stops_it() {
     let folder = made(&r, "a").await;
     for used in ["", "repo.a", "~/repo.a"] {
         let request = unused(&r.repo, &[Path::new(used)], false);
-        let err = sweep_at(request, cfg(), in_days(31)).await.unwrap_err();
+        let err = sweep_at(request, cfg(), None, in_days(31))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "S210", "{}", err.message);
     }
     assert!(folder.exists());
@@ -139,12 +141,16 @@ async fn whatever_a_use_leaves_behind_counts() {
     }
 
     // Looking at it is no use of it.
-    let answer = sweep(unused(&r.repo, &[], true), cfg()).await.unwrap();
+    let answer = sweep(unused(&r.repo, &[], true), cfg(), None)
+        .await
+        .unwrap();
     assert_eq!(paths(&answer.removed), [folder.as_path()]);
     assert_eq!(last_use(&folder, &admin), Some(long_ago));
     let again = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert!(!again.created);
-    let answer = sweep(unused(&r.repo, &[], false), cfg()).await.unwrap();
+    let answer = sweep(unused(&r.repo, &[], false), cfg(), None)
+        .await
+        .unwrap();
     assert_eq!(only_kept(&answer).1, "it was used in the last 30 days");
 }
 

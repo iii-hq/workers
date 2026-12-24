@@ -3,52 +3,22 @@ use std::fs;
 use super::super::testing::*;
 use super::*;
 
-fn take(folder: &Path, dry_run: bool) -> RemoveRequest {
-    RemoveRequest {
-        path: folder.to_string_lossy().into_owned(),
-        dry_run,
-    }
-}
-
-async fn goes(folder: &Path) -> Removed {
-    let removed = remove(take(folder, false), cfg()).await.unwrap();
-    assert!(!folder.exists(), "{}", folder.display());
-    removed
-}
-
-/// Refused for what would be lost, with all of it still there. The code tells
-/// it from a refusal by git itself, which is only the second line.
-async fn stays(folder: &Path, why: &str) {
-    let err = remove(take(folder, false), cfg()).await.unwrap_err();
-    assert_eq!(err.code, "S224", "{}", err.message);
-    assert!(err.message.contains(why), "{why}: {}", err.message);
-    assert!(folder.join(".git").exists(), "{why}");
-}
-
-fn branches(repo: &Path) -> String {
-    sh(
-        repo,
-        &["branch", "--sort=refname", "--format=%(refname:short)"],
-    )
-}
-
-/// Ignored in every worktree of the repository.
-fn ignore(r: &Repos, what: &str) {
-    fs::create_dir_all(r.repo.join(".git/info")).unwrap();
-    fs::write(r.repo.join(".git/info/exclude"), what).unwrap();
-}
-
-fn admin(folder: &Path) -> PathBuf {
-    PathBuf::from(sh(folder, &["rev-parse", "--absolute-git-dir"]))
-}
-
 #[tokio::test]
 async fn a_worktree_nothing_gets_lost_with_goes_with_its_branch_and_mark() {
     let r = repos();
-    ignore(&r, "target/\n");
+    ignore(&r, "target/\nnode_modules/\n.env\nlatest\n");
     let folder = made(&r, "feat/a").await;
-    fs::create_dir(folder.join("target")).unwrap();
-    fs::write(folder.join("target/big"), "ignored files go").unwrap();
+    // Ignored, and nothing that is only here: what Cargo and a package manager
+    // make again, a link, and a copy of what the main checkout has.
+    let outside = r.repo.with_file_name("outside.txt");
+    write(&outside, "behind a link");
+    write(&r.repo.join(".env"), "KEY=1");
+    write(&folder.join(".env"), "KEY=1");
+    write(&folder.join("target/CACHEDIR.TAG"), CACHE_TAG);
+    write(&folder.join("target/debug/big"), "a build");
+    write(&folder.join("old/node_modules/x/index.js"), "x");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, folder.join("latest")).unwrap();
     let admin = admin(&folder);
     let common = r.repo.join(".git");
     let marked = mark::of(&common, &folder).unwrap();
@@ -63,6 +33,7 @@ async fn a_worktree_nothing_gets_lost_with_goes_with_its_branch_and_mark() {
     assert_eq!(removed.branch.as_deref(), Some("feat/a"));
     assert_eq!(branches(&r.repo), "main");
     assert!(!admin.exists());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "behind a link");
     // The name is free again.
     assert_eq!(made(&r, "feat/a").await, folder);
 }
@@ -295,7 +266,7 @@ async fn only_a_marked_worktree_is_removed() {
         (&r.repo, "main checkout"),
         (&web, "not a worktree's own folder"),
     ] {
-        let err = remove(take(path, false), cfg()).await.unwrap_err();
+        let err = remove(take(path, false), cfg(), None).await.unwrap_err();
         assert_eq!(err.code, "S210", "{}", err.message);
         assert!(err.message.contains(why), "{}", err.message);
         assert!(path.exists());
@@ -308,7 +279,7 @@ async fn a_dry_run_gives_the_same_answer_and_changes_nothing() {
     let folder = made(&r, "a").await;
     let list = ["worktree", "list", "--porcelain"];
     let before = (sh(&r.repo, &list), branches(&r.repo));
-    let said = remove(take(&folder, true), cfg()).await.unwrap();
+    let said = remove(take(&folder, true), cfg(), None).await.unwrap();
     assert!(folder.join("base.txt").exists());
     assert_eq!((sh(&r.repo, &list), branches(&r.repo)), before);
     assert_eq!(goes(&folder).await, said);
@@ -319,8 +290,8 @@ async fn two_calls_at_once_remove_it_once() {
     let r = repos();
     let folder = made(&r, "a").await;
     let (a, b) = tokio::join!(
-        remove(take(&folder, false), cfg()),
-        remove(take(&folder, false), cfg())
+        remove(take(&folder, false), cfg(), None),
+        remove(take(&folder, false), cfg(), None)
     );
     let (won, lost) = if a.is_ok() { (a, b) } else { (b, a) };
     assert_eq!(won.unwrap().branch.as_deref(), Some("a"));
@@ -341,7 +312,7 @@ async fn a_worktree_whose_folder_is_gone_goes_too() {
     fs::write(folder.join("staged.txt"), "staged").unwrap();
     sh(&folder, &["add", "staged.txt"]);
     fs::remove_dir_all(&folder).unwrap();
-    let err = remove(take(&folder, false), cfg()).await.unwrap_err();
+    let err = remove(take(&folder, false), cfg(), None).await.unwrap_err();
     assert_eq!(err.code, "S224", "{}", err.message);
     assert!(err.message.contains("staged changes"), "{}", err.message);
     assert_eq!(branches(&r.repo), "b\nmain");
@@ -365,7 +336,7 @@ async fn a_folder_outside_the_host_roots_is_left_alone() {
     let folder = made(&r, "a").await;
     let mut cfg = ShellConfig::default();
     cfg.fs.host_roots = vec![r.repo.clone()];
-    let err = remove(take(&folder, false), Arc::new(cfg))
+    let err = remove(take(&folder, false), Arc::new(cfg), None)
         .await
         .unwrap_err();
     assert_eq!(err.code, "S215", "{}", err.message);

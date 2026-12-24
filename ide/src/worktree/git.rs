@@ -15,6 +15,9 @@ use crate::exec::policy::ExecOverrides;
 use crate::fs::error::FsError;
 
 pub struct Output {
+    /// `false` when something git started still holds stdout open: there may
+    /// be more of it than this.
+    whole: bool,
     /// `None` when the command was stopped: by a signal or by `limit`.
     pub code: Option<i32>,
     pub stdout: String,
@@ -36,6 +39,17 @@ impl Output {
         }
     }
 
+    /// All that a successful run printed.
+    pub fn all(&self) -> Result<&str, FsError> {
+        if !self.ok() {
+            return Err(self.failure());
+        }
+        if !self.whole {
+            return Err(FsError::new("S216", "git's answer did not come to its end"));
+        }
+        Ok(&self.stdout)
+    }
+
     pub fn failure(&self) -> FsError {
         FsError::new("S216", format!("git failed: {}", self.stderr.trim()))
     }
@@ -49,6 +63,9 @@ impl Output {
 
 /// Reading refs and config takes milliseconds; a slow disk gets a while.
 pub const QUICK: Duration = Duration::from_secs(30);
+
+/// Looking at every file of a large repository.
+pub const LOOK_LIMIT: Duration = Duration::from_secs(120);
 
 /// The folder git runs in, under the worker's exec settings.
 #[derive(Clone, Copy)]
@@ -90,17 +107,22 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
             kill_group(pid);
             let _ = child.wait().await;
             Ok(Output {
+                whole: false,
                 code: None,
                 stdout: String::new(),
                 stderr: format!("git took longer than {}s", limit.as_secs()),
             })
         }
         Ok(Err(e)) => Err(FsError::new("S216", format!("git failed: {e}"))),
-        Ok(Ok(status)) => Ok(Output {
-            code: status.code(),
-            stdout: stdout.text().await,
-            stderr: stderr.text().await,
-        }),
+        Ok(Ok(status)) => {
+            let (stdout, whole) = stdout.text().await;
+            Ok(Output {
+                whole,
+                code: status.code(),
+                stdout,
+                stderr: stderr.text().await.0,
+            })
+        }
     }
 }
 
@@ -132,15 +154,17 @@ impl Pipe {
         Self { read, task }
     }
 
-    async fn text(self) -> String {
-        let _ = tokio::time::timeout(LAST_WORDS, self.task).await;
+    /// And whether that is all of it.
+    async fn text(self) -> (String, bool) {
+        let ended = tokio::time::timeout(LAST_WORDS, self.task).await;
+        let whole = matches!(ended, Ok(Ok(())));
         let bytes = self
             .read
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).into_owned()
+        (String::from_utf8_lossy(&bytes).into_owned(), whole)
     }
 }
 

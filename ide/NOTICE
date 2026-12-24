@@ -4,7 +4,7 @@ src/worktree/fast_checkout.rs, src/worktree/index_stat.rs and
 src/worktree/clone_dir.rs are ported from T3 Code
 (https://github.com/pingdotgg/t3code): worktreeCheckoutCache.ts,
 gitIndexStat.ts and CheckoutCloner.ts. The checks in src/worktree/losses.rs
-follow its storageCleanup.ts. T3 Code is under this license:
+and src/worktree/ignored.rs follow its storageCleanup.ts. T3 Code is under this license:
 
 MIT License
 

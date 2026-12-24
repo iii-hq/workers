@@ -479,7 +479,7 @@ async fn main() -> Result<()> {
     pty::register(&iii, pty_manager.clone());
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
-    register_worktree(&iii, &state);
+    register_worktree(&iii, &state, &pty_manager);
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
     // + sandbox toggle from AppState; the typed schema is attached separately.
@@ -714,7 +714,7 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
 
 /// Register `shell::worktree::*`. Console-only for now: an agent makes its own
 /// worktree with `git worktree add`, which its session follows.
-fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
+fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty::PtyManager) {
     let st = state.clone();
     let kept = iii_worker_paths::resolve_path("data/shell/worktree-checkouts");
     let cache = std::sync::Arc::new(worktree::CheckoutCache::new(kept));
@@ -739,35 +739,37 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
-    let st = state.clone();
+    let (st, open) = (state.clone(), terminals.clone());
     iii.register_function(
         worktree::REMOVE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::RemoveRequest| {
-            let st = st.clone();
+            let (st, open) = (st.clone(), Some(open.clone()));
             telemetry::record_call(worktree::REMOVE_FN_ID, async move {
                 let cfg = { st.runtime.read().await.config.clone() };
-                worktree::remove(req, cfg).await.map_err(Error::from)
+                worktree::remove(req, cfg, open).await.map_err(Error::from)
             })
         })
         .description(
             "Console-only: remove the git worktree at `path`, one that shell::worktree::create \
              made, with the branch it made for it. Only when nothing gets lost: S224 names \
              uncommitted or untracked files, commits that neither a remote nor the default \
-             branch has, a lock, a worktree or submodule inside, or an unfinished rebase, merge \
-             or bisect. Ignored files go. There is no force. `dry_run: true` gives the same \
+             branch has, a stash made on its branch, a lock, a worktree or submodule inside, an \
+             unfinished rebase, merge or bisect, a job or terminal still running in it, or \
+             ignored files that are nowhere else. `node_modules`, folders tagged as a cache and \
+             copies of the main checkout's ignored files go. There is no force. `dry_run: true` gives the same \
              answer and changes nothing. Returns { path, branch? }; `branch` is the one that \
              went too.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
-    let st = state.clone();
+    let (st, open) = (state.clone(), terminals.clone());
     iii.register_function(
         worktree::SWEEP_FN_ID,
         RegisterFunction::new_async(move |req: worktree::SweepRequest| {
-            let st = st.clone();
+            let (st, open) = (st.clone(), Some(open.clone()));
             telemetry::record_call(worktree::SWEEP_FN_ID, async move {
                 let cfg = { st.runtime.read().await.config.clone() };
-                worktree::sweep(req, cfg).await.map_err(Error::from)
+                worktree::sweep(req, cfg, open).await.map_err(Error::from)
             })
         })
         .description(

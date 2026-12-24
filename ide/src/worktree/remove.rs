@@ -10,12 +10,15 @@ use serde::{Deserialize, Serialize};
 use super::base::default_branch;
 use super::create::allowed;
 use super::git::{At, git, hold};
+use super::ignored::ignored;
 use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
 use super::losses::losses;
 use super::mark::{self, Marked};
+use super::running::running;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
+use crate::pty::PtyManager;
 
 pub const REMOVE_FN_ID: &str = "shell::worktree::remove";
 
@@ -46,7 +49,12 @@ pub(super) enum Fate {
     Stays(String),
 }
 
-pub async fn remove(req: RemoveRequest, cfg: Arc<ShellConfig>) -> Result<Removed, FsError> {
+/// With `terminals`, one that is open in the worktree keeps it.
+pub async fn remove(
+    req: RemoveRequest,
+    cfg: Arc<ShellConfig>,
+    terminals: Option<PtyManager>,
+) -> Result<Removed, FsError> {
     let folder = real(Path::new(&req.path));
     let _one_at_a_time = hold(&folder).await;
     let request = WorkspaceValidateRequest { path: req.path };
@@ -74,7 +82,7 @@ pub async fn remove(req: RemoveRequest, cfg: Arc<ShellConfig>) -> Result<Removed
             "{shown} was not made by shell::worktree::create; remove it with git worktree remove"
         )));
     };
-    match take_away(repo, &all, wt, &marked, req.dry_run).await? {
+    match take_away(repo, &all, wt, &marked, terminals.as_ref(), req.dry_run).await? {
         Fate::Goes(removed) => Ok(removed),
         Fate::Stays(why) => Err(FsError::new("S224", format!("{shown} stays: {why}"))),
     }
@@ -113,10 +121,13 @@ pub(super) async fn take_away(
     all: &[Listed],
     wt: &Listed,
     marked: &Marked,
+    terminals: Option<&PtyManager>,
     dry_run: bool,
 ) -> Result<Fate, FsError> {
     allowed(&wt.path, repo.cfg)?;
-    let lost = losses(repo, all, wt, &marked.admin).await?;
+    let folder = real(&wt.path);
+    let mut lost = losses(repo, all, wt, &marked.admin).await?;
+    lost.extend(running(&folder, terminals).await);
     if let Some((last, others)) = lost.split_last() {
         let why = match others {
             [] => last.clone(),
@@ -127,7 +138,19 @@ pub(super) async fn take_away(
     let path = wt.path.to_string_lossy().into_owned();
     let mut branch = own_branch(repo, all, wt, marked).await?;
     if !dry_run {
-        // Without --force git looks once more itself, right before it deletes.
+        // Once more, as the checks above can take a while. Without --force git
+        // does the same for all but these two.
+        let worktree = At {
+            dir: &wt.path,
+            ..repo
+        };
+        let mut late = running(&folder, terminals).await;
+        if late.is_none() && !gone(&wt.path) {
+            late = ignored(worktree, repo.dir).await?;
+        }
+        if let Some(why) = late {
+            return Ok(Fate::Stays(format!("it {why}")));
+        }
         let args = [
             "--no-optional-locks",
             "-c",
@@ -177,3 +200,7 @@ async fn own_branch(
 #[cfg(test)]
 #[path = "remove_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "kept_tests.rs"]
+mod kept_tests;
