@@ -112,6 +112,10 @@ pub struct AgentCache {
     /// before this has none.
     #[serde(default)]
     pub model_lists: BTreeMap<String, Vec<Value>>,
+    /// The agent the lists are of, where a probe that found it signed out or
+    /// failed only kept them; else they are of `agent_info`.
+    #[serde(default)]
+    pub lists_of: Option<AgentInfo>,
     /// In a session's cache, the ids of the options it did not list itself:
     /// they are the agent's last list's (`take_option`).
     #[serde(skip)]
@@ -340,6 +344,7 @@ impl AgentCache {
             v2_refused: false,
             modes_were_thinking_levels: false,
             model_lists: BTreeMap::new(),
+            lists_of: None,
             lent: BTreeSet::new(),
         }
     }
