@@ -647,7 +647,7 @@ async fn a_question_without_an_entry_is_only_the_chats_own_and_unsettled() {
         (ask("other", Some("t")), "ask entry not found"),
         (ask("s", Some("elsewhere")), "already answered"),
         (ask("s", Some("t")), "already answered"),
-        (ask("s", None), "ask entry not found"),
+        (ask("s", None), "send the `turn_id` of its card"),
     ] {
         let error = answer(&deps, req).await.unwrap_err().to_string();
         assert!(error.contains(why), "{error}");

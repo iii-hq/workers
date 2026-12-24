@@ -714,7 +714,12 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
 /// it whose model an answer goes on with.
 async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessError> {
     let missing = || invalid("ask entry not found");
-    let turn_id = req.turn_id.as_deref().ok_or_else(missing)?;
+    let turn_id = req.turn_id.as_deref().ok_or_else(|| {
+        invalid(
+            "ask entry not found; for a question asked before entries were stored, send the \
+             `turn_id` of its card too",
+        )
+    })?;
     let settled = crate::ask_settlement::list(deps, &req.session_id).await?;
     if settled.iter().any(|s| s.question_id == req.question_id) {
         return Err(invalid("already answered"));
