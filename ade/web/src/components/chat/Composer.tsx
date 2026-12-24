@@ -144,6 +144,9 @@ import { useFileDrop } from './use-file-drop'
 
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
 
+/** How long after the list of models a chat may still get its own. */
+const NO_MODEL_AFTER_MS = 1_000
+
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {
   const platform = shortcutPlatform()
@@ -896,12 +899,15 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  // The list of models still loads: there is one to send with in a moment.
+  const modelToCome = !model && Boolean(catalogLoading)
   const handleSubmit = useCallback(() => {
-    if (submitDisabled) {
-      // A chat that has just opened is still reading its transcript: the
-      // send is held and goes the moment it can (the pending-send effect
-      // below), its text left in the editor until then.
-      if (holdSubmit && browseId === null && textRef.current.trim()) {
+    const words = browseId === null && textRef.current.trim() !== ''
+    if (submitDisabled || (modelToCome && words)) {
+      // A chat that has just opened is still reading its transcript, or the
+      // console its models: the send is held and goes the moment it can (the
+      // pending-send effect below), its text left in the editor until then.
+      if ((holdSubmit || !submitDisabled) && words) {
         // Not `textRef`: a restored draft can be spelled otherwise.
         pendingSubmitRef.current =
           lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
@@ -953,6 +959,7 @@ export function Composer({
     setClearToken((t) => t + 1)
   }, [
     submitDisabled,
+    modelToCome,
     holdSubmit,
     attachments,
     onSubmit,
@@ -1286,6 +1293,16 @@ export function Composer({
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
+  // The models are here and none is for this chat: an Enter that waited for
+  // one goes the usual way, which says so. Not at once, as the chat takes its
+  // model a moment after the list has loaded.
+  useEffect(() => {
+    if (submitDisabled || model || catalogLoading) return
+    const timer = setTimeout(() => {
+      if (pendingSubmitRef.current !== null) handleSubmit()
+    }, NO_MODEL_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [submitDisabled, model, catalogLoading, handleSubmit])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.

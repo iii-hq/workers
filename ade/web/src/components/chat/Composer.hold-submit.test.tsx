@@ -24,12 +24,18 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false } = {},
+  {
+    submitBlocked = false,
+    holdSubmit = false,
+    model = 'anthropic::claude-sonnet-5-5' as string | null,
+    catalogLoading = false,
+  } = {},
 ) {
   await act(async () =>
     root?.render(
       <Composer
-        model="anthropic::claude-sonnet-5-5"
+        model={model}
+        catalogLoading={catalogLoading}
         modelOptions={[]}
         permissionMode="manual"
         thinkingLevel="default"
@@ -173,5 +179,53 @@ describe('an Enter while the chat cannot send yet', () => {
       text: 'Tree: Pear',
       attachments: [],
     })
+  })
+
+  const noModelsYet = { model: null, catalogLoading: true }
+
+  it('is held while the list of models loads, then sent once', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, noModelsYet)
+    await pressEnter()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(PROMPT)
+    // The list is here, the chat takes its model a moment later.
+    await render(onSubmit, { model: null })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
+  })
+
+  it('is let through when the list has none for this chat, which says so', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      await render(onSubmit, { model: null })
+      await act(async () => vi.advanceTimersByTime(1_000))
+      expect(onSubmit).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('is not sent when the text changed while the models loaded', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, noModelsYet)
+    await pressEnter()
+    await edit(`${PROMPT} Or rather, wh`)
+    await render(onSubmit)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('without a model and nothing loading it goes the usual way at once', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { model: null })
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
   })
 })
