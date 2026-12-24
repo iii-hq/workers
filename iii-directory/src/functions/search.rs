@@ -2696,8 +2696,11 @@ async fn activate_catalog(
     cell: &CatalogCell,
     semantic: &SemanticSearch,
     tools: Vec<ToolSchema>,
+    partial: bool,
 ) -> bool {
     let mut current = cell.write().await;
+    // Under the rows' lock: a search reads both together.
+    cell.partial.store(partial, Ordering::Relaxed);
     let catalog_unchanged = tool_fingerprint(&current) == tool_fingerprint(&tools);
     if catalog_unchanged {
         return false;
@@ -2724,15 +2727,11 @@ async fn settle_catalog(
     cell.failed.store(!whole, Ordering::Relaxed);
     let tools = fetched.map_err(|_| failed())?.tools;
     if whole {
-        let changed = activate_catalog(cell, semantic, tools).await;
-        cell.partial.store(false, Ordering::Relaxed);
-        return Ok(changed);
+        return Ok(activate_catalog(cell, semantic, tools, false).await);
     }
     let rows = cell.read().await.len();
     if rows == 0 || (cell.partial.load(Ordering::Relaxed) && tools.len() > rows) {
-        // Marked before the rows are there, so that no search takes them for all.
-        cell.partial.store(true, Ordering::Relaxed);
-        activate_catalog(cell, semantic, tools).await;
+        activate_catalog(cell, semantic, tools, true).await;
     }
     Err(failed())
 }
