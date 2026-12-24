@@ -601,6 +601,12 @@ export function ConversationSidebar({
     () => new Map(conversations.map((c) => [c.id, c])),
     [conversations],
   )
+  /* Pinned chats show however old they are, so the ones past the end of the
+     list are read by themselves. */
+  useEffect(() => {
+    if (older?.hasMore)
+      older.read([...savedPinned].filter((id) => !byId.has(id)))
+  }, [older, savedPinned, byId])
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
@@ -1294,7 +1300,14 @@ export function ConversationSidebar({
           </div>
         )}
         {older ? (
-          <OlderChats older={older} shown={roots.length} scrollRef={listRef} />
+          <OlderChats
+            older={older}
+            // Less the pinned ones: they come by themselves, to the top.
+            shown={
+              roots.filter((n) => !savedPinned.has(n.conversation.id)).length
+            }
+            scrollRef={listRef}
+          />
         ) : null}
       </div>
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the

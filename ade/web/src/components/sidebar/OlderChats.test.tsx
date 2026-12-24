@@ -13,7 +13,14 @@ function render(shown: number, state: Partial<OlderConversations> = {}) {
   act(() =>
     root.render(
       <OlderChats
-        older={{ hasMore: true, loading: false, failed: false, load, ...state }}
+        older={{
+          hasMore: true,
+          loading: false,
+          failed: false,
+          load,
+          read: vi.fn(),
+          ...state,
+        }}
         shown={shown}
         scrollRef={{ current: host }}
       />,

@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
 - **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
   counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
   and "Show older chats" does where the list is too short to scroll. A project whose chats are all
