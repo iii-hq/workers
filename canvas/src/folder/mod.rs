@@ -287,12 +287,14 @@ impl Store {
     /// For good, with every version of it.
     pub fn delete(&self, id: &str) -> Res<CanvasFile> {
         let file = {
+            // What arrives for it is in before, or finds nothing.
+            let alone = self.alone();
             let gate = self.gate(id)?;
             let _alone = lock(&gate);
             // One that can't be read can be deleted.
             let file = self.open(id).map(|canvas| canvas.file).unwrap_or_default();
             // It was when it arrived, unless something went wrong right then.
-            if let Some(Err(refusal)) = file.came.as_ref().map(|came| self.remember(came)) {
+            if let Some(Err(refusal)) = file.came.as_ref().map(|came| self.remember(&alone, came)) {
                 tracing::warn!(canvas = %id, "the package it came in may be taken in again: {refusal}");
             }
             self.root.remove_folder(id)?;

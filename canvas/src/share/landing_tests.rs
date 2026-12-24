@@ -471,3 +471,55 @@ fn what_is_in_isnt_brought_twice() {
     assert_eq!(here.store.with(id, place).unwrap(), put);
     assert!(!left.exists());
 }
+
+/// Somebody deletes a canvas while a package of it arrives. Whichever is first,
+/// the package has an answer, and what is deleted stays deleted when the same
+/// package comes again.
+#[test]
+fn a_canvas_is_deleted_while_a_package_of_it_arrives() {
+    const RUNS: u32 = 60;
+    let trip = Trip::new();
+    let arrived = trip.arrived();
+    let mine = trip.arrived();
+    let id = |here: &Here| {
+        let (ids, _) = here.store.each(|canvas| Ok(canvas.id.clone())).unwrap();
+        ids[0].clone()
+    };
+    // The whole of it arrives beside one that went its own way, and the disk
+    // refused to remember what that one came in.
+    let draw = |canvas: &mut Canvas| canvas.agree("Pix\n", "Mine");
+    mine.store.with(&id(&mine), draw).unwrap();
+    std::fs::remove_dir_all(mine.store.folder().join("taken_in")).unwrap();
+
+    for (template, package) in [(&arrived, &trip.second), (&mine, &trip.whole)] {
+        let id = id(template);
+        let here = template.copy();
+        let began = std::time::Instant::now();
+        trip.to(&here, package).unwrap();
+        let long = began.elapsed();
+        let mut first = 0;
+        for run in 0..RUNS {
+            let here = template.copy();
+            let answer = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(long * run / RUNS);
+                    here.store.delete(&id).unwrap();
+                });
+                trip.to(&here, package)
+            });
+            let answer = answer.unwrap_or_else(|refused| panic!("{run}: {refused}"));
+            let is_in = !matches!(answer, Arrived::Ask(_));
+            first += u32::from(is_in);
+            let (left, _) = here.store.each(|canvas| Ok(canvas.id.clone())).unwrap();
+            for id in left {
+                here.store.delete(&id).unwrap();
+            }
+            let again = trip.to(&here, package).unwrap();
+            match is_in {
+                true => assert_eq!(again, Arrived::Already { canvas_id: None }, "{run}"),
+                false => assert_eq!(again, answer, "{run}"),
+            }
+        }
+        assert!(first > 0, "none arrived");
+    }
+}

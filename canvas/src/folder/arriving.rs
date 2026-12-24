@@ -44,10 +44,18 @@ impl Drop for Staged<'_> {
     }
 }
 
+/// Nothing arrives, and nothing that arrived is deleted, but by whoever has
+/// this. It is asked for before a canvas is opened, never after.
+pub(crate) struct Alone<'a> {
+    _held: MutexGuard<'a, ()>,
+}
+
 impl Store {
-    /// Holds any other arrival until it is dropped.
-    pub(crate) fn alone(&self) -> MutexGuard<'_, ()> {
-        lock(&self.arriving)
+    /// Holds any other arrival, and any deletion, until it is dropped.
+    pub(crate) fn alone(&self) -> Alone<'_> {
+        Alone {
+            _held: lock(&self.arriving),
+        }
     }
 
     pub(crate) fn stage(&self) -> Res<Staged<'_>> {

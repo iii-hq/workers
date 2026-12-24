@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::arriving::PACKAGES;
+use super::arriving::{Alone, PACKAGES};
 use super::model::Came;
 use super::names::Rel;
 use super::{MAX_JSON, Store, json, objects};
@@ -71,7 +71,9 @@ impl Store {
     }
 
     /// Remembers what `came` says was taken in, with what was before.
-    pub(crate) fn remember(&self, came: &Came) -> Res<()> {
+    /// Whoever writes it is alone: between the reading and the writing another
+    /// package would be forgotten.
+    pub(crate) fn remember(&self, _: &Alone, came: &Came) -> Res<()> {
         let was = self.taken(&came.key, &came.canvas)?;
         let mut now = was.clone().unwrap_or_else(|| Taken {
             key: came.key.clone(),
@@ -91,5 +93,51 @@ impl Store {
             self.root.write(&place, &json(&now))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Barrier;
+
+    use super::super::What;
+    use super::*;
+
+    /// The disk didn't let the first package be remembered when it came, so who
+    /// deletes the canvas does it now, in the moment the next one arrives.
+    #[test]
+    fn a_deleted_canvas_doesnt_forget_a_later_package() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::new(folder.path().join("canvas"), |_| {}).unwrap();
+        let came = |canvas: &str, nth: u32| Came {
+            key: "key".into(),
+            canvas: canvas.into(),
+            nth,
+            packages: vec![nth.to_string()],
+            ..Came::default()
+        };
+        for run in 0..300 {
+            let name = run.to_string();
+            let first = |canvas: &mut super::super::Canvas| {
+                canvas.file.came = Some(came(&name, 1));
+                canvas.changed(What::Canvas);
+                Ok(())
+            };
+            let (id, ()) = store.create("Checkout", first).unwrap();
+            let both = Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    both.wait();
+                    store.delete(&id).unwrap();
+                });
+                both.wait();
+                // Opening the canvas takes a moment.
+                std::thread::sleep(std::time::Duration::from_micros(run % 100 * 5));
+                let alone = store.alone();
+                store.remember(&alone, &came(&name, 2)).unwrap();
+            });
+            let taken = store.taken("key", &name).unwrap().unwrap();
+            assert_eq!(taken.nth, 2, "{run}");
+        }
     }
 }

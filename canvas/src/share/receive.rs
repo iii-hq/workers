@@ -59,7 +59,7 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         return Err(wrong("it isn't what it says it is"));
     }
 
-    let _alone = store.alone();
+    let alone = store.alone();
     let mut here = store.came_from(&key, &parcel.canvas)?;
     if let Some((id, _)) = &here
         && store.is_arriving(id)
@@ -72,7 +72,7 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
     if let Some(done) = settled(&parcel, &package, here.as_ref(), taken.as_ref()) {
         // It says so only once it is remembered.
         if let Some((_, came)) = &here {
-            store.remember(came)?;
+            store.remember(&alone, came)?;
         }
         return Ok(done);
     }
@@ -125,7 +125,7 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         })?;
         match brought {
             Some(rounds) => {
-                store.remember(&came)?;
+                store.remember(&alone, &came)?;
                 let canvas_id = id.clone();
                 return Ok(Arrived::Newer { canvas_id, rounds });
             }
@@ -134,7 +134,7 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         }
     }
     let canvas_id = store.move_in(staged)?;
-    store.remember(&came)?;
+    store.remember(&alone, &came)?;
     Ok(Arrived::New { canvas_id })
 }
 
