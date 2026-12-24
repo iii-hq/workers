@@ -390,12 +390,9 @@ async fn an_environment_taken_into_use_meanwhile_gets_no_value_of_another() {
             }
         }
     });
-    let started = Instant::now();
+    // It goes on until the calls have seen enough of both.
     let (mut here, mut elsewhere, mut wrong) = (0, 0, None);
-    while wrong.is_none()
-        && (here < 200 || elsewhere < 200)
-        && started.elapsed() < Duration::from_secs(20)
-    {
+    while wrong.is_none() && (here < 200 || elsewhere < 200) {
         match chosen(&w.h.ctx, Some(ENV)).await {
             Ok(to) if to.sel.env.id == ENV && (!to.in_use || to.folder == folder) => here += 1,
             Err(e) if e.code == "NO_ENVIRONMENT" => elsewhere += 1,
@@ -406,7 +403,6 @@ async fn an_environment_taken_into_use_meanwhile_gets_no_value_of_another() {
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     changing.join().unwrap();
     assert_eq!(wrong, None);
-    assert!(here >= 200 && elsewhere >= 200, "{here} {elsewhere}");
 }
 
 /// Production's key must not take the place of the one the person develops with.

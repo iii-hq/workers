@@ -20,6 +20,23 @@ use iii_cloud::store::Store;
 use iii_cloud::types::ChangeEvent;
 use tokio::sync::RwLock;
 
+/// Held by a test that measures what something takes, or compares two: they run one at a time.
+pub async fn alone() -> tokio::sync::MutexGuard<'static, ()> {
+    static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    ALONE.lock().await
+}
+
+/// The seconds that this thread has worked. A clock counts the turns of the others too, on a machine that is busy.
+pub fn worked() -> f64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let told = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(told, 0);
+    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+}
+
 /// A call as the engine hands it over: from the worker `name`, with the harness's mark when it is for an agent.
 pub fn called_by(name: &str, agent: bool) -> iii_sdk::InvocationCtx {
     iii_sdk::InvocationCtx {
