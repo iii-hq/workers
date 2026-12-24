@@ -49,6 +49,40 @@ pub(crate) fn is_hook_card(question: &str) -> bool {
     (question.starts_with("cc_p_") || question.starts_with("cc_q_")) && !is_terminal_card(question)
 }
 
+/// The one question among the cards `open` here that `message` answers, as
+/// the apps write it (`Header: answer` lines), while other cards wait in the
+/// conversation or its sub-agents (`tree`). None when another of them may be
+/// the one meant: one with the same headers, or whose questions are not
+/// known. Never a permission: those all read the same.
+fn question_answered(
+    open: &[(String, Value)],
+    tree: &[(String, Value)],
+    message: &Value,
+) -> Option<(String, Value)> {
+    let words = crate::cli::background::text_of(match message {
+        Value::Object(o) => o.get("content").unwrap_or(message),
+        _ => message,
+    });
+    let fits = |questions: &Value| {
+        questions.as_array().is_none_or(Vec::is_empty)
+            || crate::cli::ask::is_card_answer(questions, &words)
+    };
+    let mut named = tree.iter().filter(|(_, questions)| fits(questions));
+    let (question, _) = named.next()?;
+    let (question, request) = open.iter().find(|(q, _)| q == question)?;
+    // A dialog's own options, and none of them named.
+    let no_option = || {
+        let answers = crate::cli::ask::answers_from_message(request, &words);
+        is_terminal_card(question)
+            && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
+    };
+    (named.next().is_none()
+        && question.starts_with("cc_q_")
+        && crate::cli::ask::is_card_answer(&request["questions"], &words)
+        && !no_option())
+    .then(|| (question.clone(), request.clone()))
+}
+
 /// Whether `question` is a card the tick opened for a dialog with no card.
 fn is_terminal_card(question: &str) -> bool {
     question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
@@ -238,13 +272,19 @@ impl Worker {
         }
     }
 
-    /// The open cards of the conversation and its sub-agents: this worker's
-    /// waiters and what `harness::ask::list` shows (a card no hook waits on
-    /// counts too: a message cannot say it is not about it). None when a
-    /// list failed: a card it would have shown may be the one meant.
-    async fn open_cards_in_tree(&self, id: &str) -> Option<Vec<String>> {
-        let mut open: Vec<String> = self
-            .with(id, |s| s.asks.iter().map(|(q, _)| q.clone()).collect())
+    /// The open cards of the conversation and its sub-agents, each with its
+    /// questions: this worker's waiters and what `harness::ask::list` shows
+    /// (a card no hook waits on counts too: a message cannot say it is not
+    /// about it). None when a list failed: a card it would have shown may be
+    /// the one meant.
+    async fn open_cards_in_tree(&self, id: &str) -> Option<Vec<(String, Value)>> {
+        let mut open: Vec<(String, Value)> = self
+            .with(id, |s| {
+                s.asks
+                    .iter()
+                    .map(|(q, p)| (q.clone(), p.request["questions"].clone()))
+                    .collect()
+            })
             .unwrap_or_default();
         let mut ids = vec![id.to_string()];
         ids.extend(
@@ -262,15 +302,15 @@ impl Worker {
                     return None;
                 }
             };
-            for q in list["entries"]
+            for (q, questions) in list["entries"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|e| e["state"] == "open")
-                .filter_map(|e| e["question_id"].as_str())
+                .filter_map(|e| Some((e["question_id"].as_str()?, &e["questions"])))
             {
-                if !open.iter().any(|o| o == q) {
-                    open.push(q.to_string());
+                if !open.iter().any(|(o, _)| o == q) {
+                    open.push((q.to_string(), questions.clone()));
                 }
             }
         }
@@ -701,12 +741,18 @@ impl Worker {
             return;
         }
         let in_tree = self.open_cards_in_tree(id).await;
-        let (question, request) = match (open.as_slice(), &in_tree) {
-            ([one], Some(tree)) if tree.len() <= 1 => one.clone(),
+        let named = in_tree
+            .as_deref()
+            .and_then(|tree| question_answered(&open, tree, message));
+        let (question, request) = match (open.as_slice(), &in_tree, named) {
+            ([one], Some(tree), _) if tree.len() <= 1 => one.clone(),
+            // The apps answer a question of the conversation's own with a
+            // message, also while a permission waits beside it.
+            (_, Some(_), Some(one)) => one,
             // A message does not say which card it answers: "Allow once"
             // meant for one would land on another, also on one the harness
             // could not list. Every card stays open.
-            (_, tree) => {
+            (_, tree, _) => {
                 let notice = match tree {
                     Some(tree) => {
                         tracing::info!(session = %id, open = tree.len().max(open.len()), "a message cannot answer one of several cards; leaving them open");
@@ -720,6 +766,14 @@ impl Worker {
                 return;
             }
         };
+        // No turn runs while a card waits: one that ended as Claude Code
+        // goes on would take the other cards with it, and a sub-agent that
+        // waits on one would be stopped. Before the answer, for that end may
+        // come right after it. Also for a card only the harness shows: its
+        // hook may be about to pick it up (a restart).
+        if in_tree.is_some_and(|tree| tree.len() > 1) {
+            self.end_turn(id, "completed", json!({}), true).await;
+        }
         // Picks read from the person's words; what was attached (or could
         // not be) reaches Claude Code in the free text, and the person in a notice.
         let text = self.message_text(id, message).await;
@@ -1662,6 +1716,113 @@ mod tests {
         assert_eq!(answered.len(), 1, "{answered:?}");
         assert_eq!(answered[0]["question_id"], "cc_p_r1");
         first.abort();
+    }
+
+    // Prevents: the answer to a question of the conversation, which the apps
+    // send as a message, given to no card because a sub-agent's permission
+    // waits beside it (both cards open at once); and one that
+    // may be about another card given to this one.
+    #[tokio::test]
+    async fn a_message_answers_the_question_it_names_beside_a_permission() {
+        let ask = |headers: &[&str]| -> Value {
+            json!({ "questions": headers.iter().map(|h| json!({
+                "header": h, "question": "Which?",
+                "options": [{ "label": "Brazil" }, { "label": "Europe" }],
+            })).collect::<Vec<_>>() })
+        };
+        let card = |q: &str, headers: &[&str]| (q.to_string(), ask(headers));
+        let tree = |open: &[(String, Value)]| -> Vec<(String, Value)> {
+            open.iter()
+                .map(|(q, r)| (q.clone(), r["questions"].clone()))
+                .collect()
+        };
+        let named = |open: &[(String, Value)], more: &[(String, Value)], words: &str| {
+            let tree = [tree(open), more.to_vec()].concat();
+            question_answered(open, &tree, &json!({ "role": "user", "content": words }))
+                .map(|(q, _)| q)
+        };
+        let region = card("cc_q_toolu_1", &["Region"]);
+        let permission = card("cc_p_1", &["Permission"]);
+        let both = [region.clone(), permission.clone()];
+        let its = Some("cc_q_toolu_1".to_string());
+        assert_eq!(named(&both, &[], "Region: Brazil"), its);
+        assert_eq!(named(&both, &[], "Region: somewhere else\nand why"), its);
+        // Not as the apps write it, and a permission's, which reads as any.
+        for words in ["Brazil", "ok\nRegion: Brazil", "Permission: Allow once"] {
+            assert_eq!(named(&both, &[], words), None, "{words}");
+        }
+        // Each question of the card has its line.
+        let two = card("cc_q_toolu_2", &["Region", "Plan"]);
+        let pair = [two.clone(), permission.clone()];
+        assert_eq!(named(&pair, &[], "Region: Brazil"), None);
+        assert_eq!(
+            named(&pair, &[], "Region: Brazil\nPlan: Europe"),
+            Some("cc_q_toolu_2".into())
+        );
+        // Another card it may be about: a sub-agent's of the same header, or
+        // one whose questions the harness did not say.
+        let same = tree(&[card("cc_q_sub", &["Region"])]);
+        assert_eq!(named(&both, &same, "Region: Brazil"), None);
+        let untold = [("cc_q_sub".to_string(), Value::Null)];
+        assert_eq!(named(&both, &untold, "Region: Brazil"), None);
+        // A dialog's own options: one of them, or nothing.
+        let dialog = [card("cc_q_term_1", &["Claude Code"]), permission];
+        assert_eq!(
+            named(&dialog, &[], "Claude Code: Brazil"),
+            Some("cc_q_term_1".into())
+        );
+        assert_eq!(named(&dialog, &[], "Claude Code: later"), None);
+
+        // Through the worker: the question alone is answered.
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        let (tx, _rx) = oneshot::channel();
+        w.await_card("c1", "cc_q_toolu_1", &region.1, tx).unwrap();
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let message = json!({ "role": "user", "content": "Region: Brazil" });
+        w.answer_by_message("c1", &message).await;
+        let answered = calls_to(&w, "harness::ask::answer");
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        assert_eq!(answered[0]["question_id"], "cc_q_toolu_1");
+        assert_eq!(
+            answered[0]["answers"],
+            json!([{ "header": "Region", "choice": "Brazil" }])
+        );
+        assert!(!tests_support::notices(&w).iter().any(|n| n == SEVERAL_OPEN));
+        // Its turn ended before the answer, and Claude Code's own end finds
+        // none: the permission still waits.
+        let calls: Vec<String> = (tests_support::calls(&w).into_iter())
+            .map(|(function, _)| function)
+            .filter(|f| f == "harness::turn::report" || f == "harness::ask::answer")
+            .collect();
+        assert_eq!(
+            calls[calls.len() - 2..],
+            ["harness::turn::report", "harness::ask::answer"]
+        );
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let waits = |s: &mut Sess| s.asks.iter().any(|(q, _)| q == "cc_p_r1");
+        assert_eq!(w.with("c1", waits), Some(true));
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+        hook.abort();
+
+        // The other card known from the harness alone.
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        tests_support::reply(&w, "harness::ask::list", |_| {
+            json!({ "entries": [{
+                "question_id": "cc_p_back", "state": "open",
+                "questions": [{ "header": "Permission", "question": "Run ls" }],
+            }] })
+        });
+        let (tx, _rx) = oneshot::channel();
+        w.await_card("c1", "cc_q_toolu_1", &region.1, tx).unwrap();
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        w.answer_by_message("c1", &message).await;
+        assert_eq!(calls_to(&w, "harness::ask::answer").len(), 1);
+        let ended = tests_support::turn_reports(&w);
+        assert!(ended.iter().any(|(t, s)| t == "t2" && s == "completed"));
     }
 
     // Prevents: a message answering this worker's one card while the

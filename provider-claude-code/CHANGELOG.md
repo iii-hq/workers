@@ -127,6 +127,11 @@
 
 ### Fixed
 
+- **A question's answer reaches it while a permission waits beside it.** The
+  apps answer a question of the conversation's own with a message
+  (`Header: answer`). With another card open the worker gave it to none, and
+  the apps showed the question as answered. It now goes to the one question
+  open with those headers. A permission is never answered so.
 - **Every dialog Claude Code shows gets its card, also while another card
   waits.** Sub-agents ask for several calls at once, and Claude Code shows
   their dialogs one at a time. The first card ends its Chat turn, so the second
