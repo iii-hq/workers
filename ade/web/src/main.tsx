@@ -12,6 +12,7 @@ import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { ConsoleDateTime } from '@/hooks/use-console-date-time'
 import {
   normalizeLegacyControlPlaneHash,
   replaceHash,
@@ -145,6 +146,7 @@ const queryClient = new QueryClient({
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
+      <ConsoleDateTime />
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
         {DevAgentation ? (
