@@ -10,8 +10,9 @@
   hints, replace what was misheard and say how a word is pronounced. Off by
   default: the worker can change dictated text in any app and what a call sends to
   the agent. **Before going back to an older version, clear the field and save,
-  and take `dictionary` out of any seed file.** Older versions refuse the key and
-  do not start while it is there, also when the dictionary worker is gone.
+  and take `dictionary` out of any seed file.** Older versions do not start while
+  the key is in the saved settings, also when the dictionary worker is gone, and
+  ignore the whole of a seed file that has it.
 - **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
   person who takes back their yes to who listens. What they were saying goes to
   nobody and is not in `turns`. Without it the last words are written as before,
