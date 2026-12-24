@@ -15,6 +15,7 @@ vi.mock('@/lib/iii-client', () => ({
 /** The engine of chat-projects D37: the control plane is internal. */
 const DEFAULT_LIST = [
   'harness::projects::list',
+  'harness::set-description',
   'harness::projects::on-changed',
   'harness::chat-settings::on-changed',
 ]
@@ -53,6 +54,7 @@ describe('chat capabilities (spec §0.2)', () => {
       patchMeta: true,
       folders: true,
       projects: true,
+      setDescription: true,
       contextItems: true,
       chatSettings: true,
       sideChats: true,
@@ -87,6 +89,7 @@ describe('chat capabilities (spec §0.2)', () => {
       patchMeta: true,
       folders: false,
       projects: true,
+      setDescription: false,
       contextItems: true,
       chatSettings: false,
       sideChats: true,
@@ -211,6 +214,7 @@ describe('chat capabilities (spec §0.2)', () => {
   it('names the function of every feature', () => {
     expect(CAPABILITY_FUNCTIONS).toMatchObject({
       folders: 'harness::folders::list',
+      setDescription: 'harness::set-description',
       chatSettings: 'harness::chat-settings::get',
     })
   })
