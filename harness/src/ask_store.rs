@@ -205,6 +205,14 @@ impl Entry {
         matches!(self.state, AskState::Open | AskState::Expired)
     }
 
+    /// A closed entry without its options' previews. Entries stay as long as
+    /// their session and are listed all at once, and nobody chooses by them
+    /// any more; the result in the conversation keeps them.
+    fn pared(mut self) -> Self {
+        drop_previews(&mut self.questions);
+        self
+    }
+
     fn already_answered(&self) -> HarnessError {
         if self.state == AskState::Answering && self.outcome.is_none() {
             return invalid("ask_busy: expiry notice in delivery, retry");
@@ -324,6 +332,12 @@ pub struct ListResponse {
     pub entries: Vec<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+}
+
+fn drop_previews(questions: &mut [AskQuestion]) {
+    for option in questions.iter_mut().flat_map(|q| &mut q.options) {
+        option.preview = None;
+    }
 }
 
 fn invalid(message: impl Into<String>) -> HarnessError {
@@ -498,7 +512,8 @@ pub async fn accept_card(
 
 /// Whether `entry` is the card a request for it would store: the same turn,
 /// questions, expiry, v2 object and worker, and the same `about` but for the
-/// ticket the session's metadata may have filled in.
+/// ticket the session's metadata may have filled in. A closed entry has no
+/// previews left to compare.
 pub(crate) fn same_card(
     entry: &Entry,
     turn_id: &str,
@@ -515,8 +530,12 @@ pub(crate) fn same_card(
             } == req.about
         }
     };
+    let mut questions = req.questions.clone();
+    if !entry.is_open() && entry.state != AskState::Answering {
+        drop_previews(&mut questions);
+    }
     entry.turn_id == turn_id
-        && entry.questions == req.questions
+        && entry.questions == questions
         && about_matches
         && entry.expires_in_min == req.expires_in_min
         && entry.on_expiry == req.on_expiry
@@ -937,6 +956,7 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         }
         if !block {
             closed.settled_at = Some(AgentMessage::now_ms());
+            closed = closed.pared();
         }
         if cas(deps, Some(&before), &closed).await? {
             if !block {
@@ -1050,7 +1070,8 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         settled_at: Some(AgentMessage::now_ms()),
         withdraw,
         ..before.clone()
-    };
+    }
+    .pared();
     if !cas(deps, Some(&before), &next).await? {
         return Err(get(deps, &req.session_id, &req.question_id)
             .await?
@@ -1434,7 +1455,8 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
         outcome: Some(Outcome::Dismissed),
         settled_at: Some(AgentMessage::now_ms()),
         ..before.clone()
-    };
+    }
+    .pared();
     if !cas(deps, Some(&before), &next).await? {
         return Err(get(deps, &req.session_id, &req.question_id)
             .await?
@@ -1586,6 +1608,7 @@ fn closed_by_message(entry: &Entry, text: &str) -> Entry {
         settled_at: Some(AgentMessage::now_ms()),
         ..entry.clone()
     }
+    .pared()
 }
 
 /// How many times [`close_quietly`] reads and swaps one card before it
@@ -1738,7 +1761,7 @@ fn closed_by_legacy(current: &Entry, outcome: crate::ask_settlement::AskOutcome)
         // As `harness::ask::dismiss`: no answer text.
         AskOutcome::Dismissed => (AskState::Dismissed, Outcome::Dismissed, None),
     };
-    Some(Entry {
+    let closed = Entry {
         state,
         answers: None,
         answer_text,
@@ -1749,7 +1772,8 @@ fn closed_by_legacy(current: &Entry, outcome: crate::ask_settlement::AskOutcome)
         outcome: Some(outcome),
         settled_at: Some(AgentMessage::now_ms()),
         ..current.clone()
-    })
+    };
+    Some(closed.pared())
 }
 
 /// `harness::ask::settle` for a card that has an entry: the console's
@@ -2254,7 +2278,8 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
                     }),
                     settled_at: Some(AgentMessage::now_ms()),
                     ..current.clone()
-                };
+                }
+                .pared();
                 if current.outcome.is_none() {
                     settled.answers = None;
                     settled.answer_text = None;

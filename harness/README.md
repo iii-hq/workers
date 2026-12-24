@@ -1032,6 +1032,12 @@ from a model turn, not directly`.
   per question).
 - Limits count characters, not bytes. A value that is only whitespace counts
   as empty, and labels are compared after trimming.
+- `preview` is optional markdown that a client may show under the option, such
+  as a code snippet or a text mockup: 1–4,000 characters, line breaks allowed,
+  64,000 on one card. A longer one is refused, not cut. Not every client shows
+  it, so label and description must be enough to choose by. A closed entry
+  drops it; the result in the conversation keeps it. `harness::ask::open` takes
+  it too.
 - `multi_select` and `recommended` default to `false`; `description` is
   optional. At most one option in each question may be recommended.
 - The UI adds a free-text "Other" choice, so the model must not include one.

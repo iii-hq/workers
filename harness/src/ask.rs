@@ -27,6 +27,10 @@ pub const MAX_OPTIONS: usize = 4;
 pub const MAX_CARD_OPTIONS: usize = 12;
 /// Longest option `label`, in characters (not bytes).
 pub const MAX_LABEL_CHARS: usize = 80;
+/// Longest option `preview`, in characters (not bytes).
+pub const MAX_PREVIEW_CHARS: usize = 4_000;
+/// Longest all previews of one card may be together, in characters.
+pub const MAX_CARD_PREVIEW_CHARS: usize = 64_000;
 /// Milliseconds in one `expires_in_min` minute.
 pub const MILLIS_PER_MINUTE: u64 = 60_000;
 /// Largest `permission`, `trust`, `terminal` or `held_message` object a
@@ -264,6 +268,13 @@ pub struct AskOption {
     /// Optional one-line explanation shown under the label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional markdown, up to 4000 characters, that a client may show under
+    /// the option: what choosing it looks like, such as a code snippet or a
+    /// text mockup. Not every client shows it: label and description must be
+    /// enough to choose by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 4000))]
+    pub preview: Option<String>,
     /// Marks the agent's preferred choice. At most one option per question.
     #[serde(default, skip_serializing_if = "is_false")]
     pub recommended: bool,
@@ -327,6 +338,16 @@ fn validate_as(req: &AskRequest, asker: Asker) -> Result<(), String> {
     }
     for (qi, q) in req.questions.iter().enumerate() {
         validate_question(qi, q, asker)?;
+    }
+    let previews = req.questions.iter().flat_map(|q| &q.options);
+    let chars: usize = previews
+        .filter_map(|option| option.preview.as_ref())
+        .map(|preview| preview.chars().count())
+        .sum();
+    if chars > MAX_CARD_PREVIEW_CHARS {
+        return Err(format!(
+            "the previews of one card must be at most {MAX_CARD_PREVIEW_CHARS} characters together (got {chars})"
+        ));
     }
     if let Some(ticket) = &req.about.ticket {
         check_text("about.ticket", ticket, None)?;
@@ -411,6 +432,13 @@ fn validate_question(qi: usize, q: &AskQuestion, asker: Asker) -> Result<(), Str
         let field = format!("{at}.options[{oi}].label");
         check_text(&field, &opt.label, Some(MAX_LABEL_CHARS))?;
         check_single_line(&field, &opt.label)?;
+        if let Some(preview) = &opt.preview {
+            check_text(
+                &format!("{at}.options[{oi}].preview"),
+                preview,
+                Some(MAX_PREVIEW_CHARS),
+            )?;
+        }
         let label = opt.label.trim();
         if let Some(first) = q.options[..oi]
             .iter()
@@ -544,6 +572,7 @@ mod tests {
         AskOption {
             label: label.into(),
             description: None,
+            preview: None,
             recommended: false,
         }
     }
@@ -592,6 +621,69 @@ mod tests {
             Some("Resposta vira a próxima mensagem")
         );
         assert_eq!(validate(&req), Ok(()));
+    }
+
+    #[test]
+    fn a_preview_is_bounded_markdown_of_its_option() {
+        let with_preview = |preview: &str| {
+            let mut req = request(vec![valid_question()]);
+            req.questions[0].options[1].preview = Some(preview.into());
+            req
+        };
+        let markdown = "```rust\nfn main() {}\n```\n\n- one\n- two";
+        let req = with_preview(markdown);
+        assert_eq!(validate(&req), Ok(()));
+        assert_eq!(validate_as(&req, Asker::Worker), Ok(()));
+        assert_eq!(
+            awaiting_result("s", "t", "q", &req).details["questions"][0]["options"],
+            json!([{ "label": "Pause" }, { "label": "End", "preview": markdown }])
+        );
+
+        // Characters, not bytes.
+        assert_eq!(
+            validate(&with_preview(&"ç".repeat(MAX_PREVIEW_CHARS))),
+            Ok(())
+        );
+        assert_eq!(
+            validate(&with_preview(&"x".repeat(MAX_PREVIEW_CHARS + 1))),
+            Err(
+                "questions[0].options[1].preview must be at most 4000 characters (got 4001)".into()
+            )
+        );
+        // A worker's card may have 12 options a question, so the sum counts too.
+        let mut full = with_preview(&"x".repeat(MAX_PREVIEW_CHARS));
+        let option = full.questions[0].options[1].clone();
+        full.questions[0].options = (0..MAX_CARD_OPTIONS)
+            .map(|n| AskOption {
+                label: format!("option {n}"),
+                ..option.clone()
+            })
+            .collect();
+        assert_eq!(validate_as(&full, Asker::Worker), Ok(()));
+        full.questions.push(full.questions[0].clone());
+        assert_eq!(
+            validate_as(&full, Asker::Worker),
+            Err(
+                "the previews of one card must be at most 64000 characters together (got 96000)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            validate(&with_preview(" \n ")),
+            Err("questions[0].options[1].preview must not be empty".into())
+        );
+    }
+
+    // Prevents: a worker newer than this harness losing its card over an
+    // option field this harness does not know.
+    #[test]
+    fn an_option_field_from_a_newer_worker_is_ignored() {
+        let card: CardRequest = serde_json::from_value(json!({ "questions": [{
+            "header": "H", "question": "Q?",
+            "options": [{ "label": "a", "from_the_future": "x" }, { "label": "b" }]
+        }] }))
+        .unwrap();
+        assert_eq!(card.validate(), Ok(()));
     }
 
     #[test]

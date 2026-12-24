@@ -4,6 +4,10 @@
 
 ### Added
 
+- **An option of a question can carry a preview.** `harness::ask` and
+  `harness::ask::open` take `preview` on an option: markdown of up to 4,000
+  characters that a client may show under it. The entry carries it while the
+  question is open, the result details for good.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
