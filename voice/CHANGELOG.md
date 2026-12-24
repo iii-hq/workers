@@ -98,6 +98,12 @@
 
 ### Fixed
 
+- **What went wrong names only a service that there is.** llm-router hands on what
+  a provider says as it is. One that wrote the router's own refusal around other
+  words, such as what the person had said, got them into the `problem` and the log
+  as the name of the service. Now that name has to be a provider that llm-router,
+  the engine, its project or Voice knows. Otherwise the one in the settings is
+  named, or none.
 - **A call that takes the place of another doesn't have its last sentence written
   by a service that the new one has no yes to.** With `agreed` in the new `start`,
   that sentence is dropped.

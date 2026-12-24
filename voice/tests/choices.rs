@@ -2240,6 +2240,57 @@ async fn the_service_that_failed_is_the_one_that_is_named() {
     }
 }
 
+/// llm-router hands on what a provider says as it is, and a provider may write
+/// the router's own sentence around what the person said.
+#[tokio::test]
+async fn a_name_that_no_provider_has_is_not_repeated() {
+    let said = "router/no_speech_provider: provider \"what I said\" has no such surface";
+    let another = "router/no_speech_provider: provider \"acme\" has no such surface";
+    let acme = json!({ "providers": [{ "id": "acme", "display_name": "Acme" }] });
+    let named = json!({ "model": "elevenlabs::one" });
+    for (router, service) in [
+        (json!({}), None),
+        // Who was asked is in the settings.
+        (named, Some(Service::of("elevenlabs"))),
+    ] {
+        let world = World::new(json!({
+            "stt": { "backend": "router", "router": router },
+            "tts": { "backend": "router", "router": router },
+        }))
+        .await;
+        world.bus.answer("router::provider::list", acme.clone());
+        world
+            .bus
+            .answer("engine::functions::list", json!({ "functions": [] }));
+        let fails = async |why: &str| {
+            world.bus.fail("router::speak", why);
+            world.bus.fail("router::transcribe", why);
+            let [speak, transcribe, _] = with_yes(&world, None).await;
+            [speak.unwrap(), transcribe.unwrap()]
+        };
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+            assert_eq!(problem.service, service);
+        }
+        // One that only the router knows is named as before.
+        for problem in fails(another).await {
+            assert_eq!(problem.service.unwrap().name, "Acme");
+        }
+        // Nor when the list of the providers cannot be read.
+        world.bus.fail("router::provider::list", "router/busy: no");
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+        }
+        // Then the engine knows it too.
+        let functions = json!({ "functions": [{ "function_id": "provider::acme::voices" },
+            { "function_id": "provider::acme::speak" }] });
+        world.bus.answer("engine::functions::list", functions);
+        for problem in fails(another).await {
+            assert_eq!(problem.service, Some(Service::of("acme")));
+        }
+    }
+}
+
 /// A sentence that is tidied has a limit, and the end of its dictation waits
 /// for it.
 #[tokio::test]

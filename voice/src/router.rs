@@ -28,7 +28,7 @@ use crate::compose::{Added, Project, Standing};
 use crate::config::WorkerConfig;
 use crate::engine::{Segment, Transcript};
 use crate::live;
-use crate::problem::{Fault, Problem, Service, Side};
+use crate::problem::{Fault, Problem, Service, Side, known};
 
 const PROVIDERS: &str = "router::provider::list";
 const TRANSCRIBE_TIMEOUT_MS: u64 = 300_000;
@@ -316,14 +316,16 @@ impl<'a> Asked<'a> {
         }
     }
 
-    /// The one that the router took by itself, in its own sentence.
-    fn taken(self, error: &'a str) -> Self {
+    /// The one that the router took by itself, in its own sentence. It hands on
+    /// what a provider says as it is, so the sentence may be a provider's, with
+    /// words of the person in it: only a name that `is_one` counts.
+    fn taken(self, error: &'a str, is_one: impl Fn(&str) -> bool) -> Self {
         let id = error
             .split_once("provider \"")
-            .and_then(|(_, it)| it.split_once('"'));
-        match (id, self) {
-            (Some((id, _)), _) if !id.is_empty() => Self::Provider(id),
-            (_, Self::Provider(id)) => Self::Provider(id),
+            .and_then(|(_, it)| it.split_once('"'))
+            .map(|(id, _)| id);
+        match (id.filter(|id| is_one(id)), self) {
+            (Some(id), _) | (None, Self::Provider(id)) => Self::Provider(id),
             _ => Self::Unknown,
         }
     }
@@ -342,14 +344,16 @@ async fn untaken(
 ) -> Problem {
     let problem = problem_of(side, model, function_id, error);
     let (text, asked) = (text_of(error), Asked::by(model, only));
-    let asked = match code_in(&text) {
-        Some("router/no_speech_provider") => asked.taken(&text),
-        Some("router/no_provider_for_model" | "router/unknown_provider") => asked,
-        _ if problem.code == "worker_missing" => asked,
+    let took = match code_in(&text) {
+        Some("router/no_speech_provider") => Some(text.as_str()),
+        Some("router/no_provider_for_model" | "router/unknown_provider") => None,
+        _ if problem.code == "worker_missing" => None,
         _ => return problem,
     };
-    let why = tokio::time::timeout_at(deadline, nobody(iii, side, asked)).await;
-    why.unwrap_or_else(|_| match asked {
+    let why = tokio::time::timeout_at(deadline, nobody_took(iii, side, asked, took)).await;
+    // Without the engine only the providers that Voice knows by itself count.
+    let by_itself = || took.map_or(asked, |it| asked.taken(it, |id| known(id).is_some()));
+    why.unwrap_or_else(|_| match by_itself() {
         _ if is_not_found(error) => Problem::not_here(side, None, None),
         Asked::Provider(id) => Problem::not_here(side, Some(Service::of(id)), None),
         Asked::Anybody | Asked::Unknown => Problem::nobody(side),
@@ -358,16 +362,29 @@ async fn untaken(
 
 /// Why the router has nobody for `side`.
 pub async fn nobody(iii: &IIIClient, side: Side, asked: Asked<'_>) -> Problem {
+    nobody_took(iii, side, asked, None).await
+}
+
+/// [`nobody`], with what the router says when it `took` somebody by itself.
+async fn nobody_took(iii: &IIIClient, side: Side, asked: Asked<'_>, took: Option<&str>) -> Problem {
     let project = Project::default();
     let (listed, serves, added) = tokio::join!(
         invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS),
         speech_functions(iii),
         project.look(iii),
     );
+    let listed = listed.map(|reply| {
+        serde_json::from_value(reply).map_or_else(|_| vec![], |it: WireProviders| it.providers)
+    });
+    let is_one = |id: &str| {
+        known(id).is_some()
+            || serves.iter().any(|(it, _)| it == id)
+            || added.has(&format!("provider-{id}"))
+            || listed.iter().flatten().any(|it| it.id == id)
+    };
+    let asked = took.map_or(asked, |it| asked.taken(it, is_one));
     let listed = match listed {
-        Ok(reply) => {
-            serde_json::from_value(reply).map_or_else(|_| vec![], |it: WireProviders| it.providers)
-        }
+        Ok(listed) => listed,
         Err(e) if is_not_found(&e) => {
             return Problem::not_here(side, None, added.standing("llm-router"));
         }
@@ -1098,8 +1115,10 @@ mod tests {
             ),
         ] {
             assert_eq!(Asked::by(model, only), asked, "{model}");
-            assert_eq!(asked.taken(named), taken, "{model}");
-            assert_eq!(asked.taken(nameless), untold, "{model}");
+            assert_eq!(asked.taken(named, |id| id == "sarvam"), taken, "{model}");
+            assert_eq!(asked.taken(nameless, |_| true), untold, "{model}");
+            // No provider has that name.
+            assert_eq!(asked.taken(named, |_| false), untold, "{model}");
         }
     }
 
