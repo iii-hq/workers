@@ -1292,6 +1292,23 @@ async fn crashes_of_a_longer_time_than_was_told_are_all_found() {
     }
 }
 
+/// The lines of a sentence that iii cloud marks as an error are all among the marked ones: no crash is looked for.
+#[tokio::test]
+async fn the_lines_of_a_marked_sentence_cost_no_search() {
+    let error = |ago| by(ago, "courier", "error", "No van for the order");
+    let w = steady(3_600.0, 1_200, vec![error(1_000.0), error(100.0)]).await;
+    let said = errors(&w, 300.0, 0.0).await;
+    assert_eq!(said.groups[0].count, 1);
+    w.search.searches();
+    let ask = SaidLinesRequest {
+        level: Some(LogLevel::Error),
+        ..ask_lines(&w, &said.groups[0].id, 1_100.0, None)
+    };
+    let (lines, _, capped) = walk(&w, ask).await;
+    assert_eq!((lines.len(), capped), (2, None));
+    assert_eq!(w.search.searches().len(), 0);
+}
+
 /// A worker's own word for an error, in a line that iii cloud doesn't mark: more marked ones than a call reads don't
 /// make the calls pass it. A sentence of the marked ones is found among them, however far back.
 #[tokio::test]

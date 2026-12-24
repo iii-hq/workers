@@ -1765,6 +1765,25 @@ mod tests {
     /// `environment:` as names the environment must have, given to its `secrets` worker with the containers
     /// that name them as readers; a resource worker's are its local connection, which iii cloud replaces.
     #[test]
+    fn the_env_file_of_each_container_is_found_on_its_own_line() {
+        let m = manifest(concat!(
+            "x-env_file: none\n",
+            "containers:\n",
+            "  api:\n",
+            "    # env_file: ./old.env\n",
+            "    env_file: ./api.env\n",
+            "  \"web\":\n",
+            "    worker: path://./web\n",
+            "    env_file: ./web.env\n",
+            "  jobs:\n",
+            "    worker: path://./jobs\n",
+        ));
+        let lines = m.env_file_lines();
+        let found = ["api", "web", "jobs", "none"].map(|name| lines.get(name).copied());
+        assert_eq!(found, [Some(5), Some(8), None, None]);
+    }
+
+    #[test]
     fn names_read_through_the_secrets_worker_are_read_as_iii_cloud_reads_them() {
         let m = manifest(concat!(
             "containers:\n",
