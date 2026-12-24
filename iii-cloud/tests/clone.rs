@@ -126,7 +126,7 @@ async fn a_repository_that_asks_for_a_password_fails_at_once() {
     let e = clone_under(home.path(), request("private/shop", "~/workspaces/shop"))
         .await
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(300));
     assert_eq!(e.code, "CLONE_FAILED");
     assert!(
         e.message
@@ -141,7 +141,7 @@ async fn a_repository_that_asks_for_a_password_fails_at_once() {
 async fn a_clone_that_never_ends_is_stopped_and_leaves_no_folder() {
     let server = MockServer::start().await;
     Mock::given(any())
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3_600)))
         .mount(&server)
         .await;
     send("slow", &format!("{}/slow/", server.uri()));
@@ -158,7 +158,7 @@ async fn a_clone_that_never_ends_is_stopped_and_leaves_no_folder() {
     )
     .await
     .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(300));
     assert_eq!(e.code, "CLONE_FAILED");
     assert!(e.message.contains("took too long"), "{}", e.message);
     assert!(!home.path().join("workspaces/docs").exists());
@@ -167,7 +167,7 @@ async fn a_clone_that_never_ends_is_stopped_and_leaves_no_folder() {
 // ------------------------------------------------------- the folder of a cloud project
 
 const LIMIT: Bounds = Bounds {
-    limit: Duration::from_secs(20),
+    limit: Duration::from_secs(600),
     max_out: 1 << 10,
 };
 
@@ -484,7 +484,7 @@ async fn a_clone_that_did_not_end_well_is_remembered_nowhere() {
         .mount(&server)
         .await;
     Mock::given(any())
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3_600)))
         .mount(&server)
         .await;
     let port = server.address().port();

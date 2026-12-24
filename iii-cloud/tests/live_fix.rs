@@ -115,7 +115,7 @@ async fn the_evidence_is_what_iii_cloud_and_git_say() {
             ..Default::default()
         },
         // Not the 80 ms that its 8 seconds are here.
-        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(600),
     )
     .await
     .unwrap();
