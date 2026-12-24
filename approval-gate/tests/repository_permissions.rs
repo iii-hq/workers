@@ -169,6 +169,11 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::problem::skip",
             "iii-cloud::config::import",
             "iii-cloud::override::choose",
+            "iii-cloud::promote",
+            "iii-cloud::secret::generate",
+            "iii-cloud::clone",
+            // It lists the folders of the person's home.
+            "iii-cloud::folders",
             // What a fix may do with no approval is for the gate to ask, and for the person to renew.
             "iii-cloud::handoff::allows",
             "iii-cloud::handoff::check_again",
@@ -196,10 +201,11 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::check::get",
             "iii-cloud::check::read",
             "iii-cloud::connect",
-            "iii-cloud::folders",
             "iii-cloud::handoff::brief",
             "iii-cloud::handoff::progress",
             "iii-cloud::handoff::worktree",
+            "iii-cloud::logs::lines",
+            "iii-cloud::logs::said",
             "iii-cloud::machine::status",
             "iii-cloud::project::resolve",
             "iii-cloud::project::status",
@@ -208,6 +214,8 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::secret",
             "iii-cloud::site::preview",
             "iii-cloud::values",
+            "iii-cloud::version::changes",
+            "iii-cloud::version::file",
             "iii-cloud::watch",
             "iii-cloud::status",
             // The agent's two powers check the hand-off themselves; `deploy` and `values::save` stay denied.

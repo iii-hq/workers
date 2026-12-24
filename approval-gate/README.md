@@ -125,9 +125,11 @@ In any conversation:
   and `coder::info`;
 - where iii cloud stands: `iii-cloud::status` (`refresh: true` reads GitHub
   and iii cloud again and changes nothing in either),
-  `iii-cloud::machine::status`, `iii-cloud::alerts`, `iii-cloud::check::get`
-  and `iii-cloud::check::read`, unless `left` names a file that is closed by
-  the list below;
+  `iii-cloud::machine::status`, `iii-cloud::alerts`, `iii-cloud::check::get`,
+  what a log said (`iii-cloud::logs::said` and `lines`), what is different
+  between two versions (`iii-cloud::version::changes` and `file`) and
+  `iii-cloud::check::read`, unless `left`, or the `path` of `version::file`,
+  names a file that is closed by the list below;
 - `fp`'s transforms (`fp::get`, `fp::pick`, `fp::when`, …), which only work
   out a value.
 

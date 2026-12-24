@@ -1,4 +1,4 @@
-//! What an agent may call, in both policy files: first match wins, and `iii-cloud::*` allows.
+//! What an agent may call, in both policy files: first match wins, and each function that it may is named.
 
 use iii_cloud::functions::catalog;
 use serde_json::Value;
