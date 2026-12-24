@@ -724,9 +724,11 @@ speech:
   can read, `voice::doctor` resolves an empty or bare `tts.router.model`
   using the router's rules. An empty model selects the first registered
   TTS provider by ID and leaves the model up to that provider. A bare ID
-  must have exactly one TTS provider in the catalog.
-  The chat row shows that provider before playback. Each chunk echoes
-  `chat_router_provider` as `if_router_provider`. Voice checks it against
+  must have exactly one TTS provider in the catalog. For a qualified
+  `provider::model`, Voice reports the named provider even if the catalog
+  omits the model. A default that no chat text can reach is left out.
+  The chat row shows the router default provider before playback. Each
+  chunk echoes `chat_router_provider` as `if_router_provider`. Voice checks it against
   the last reported choice for that route and sends the provider explicitly
   without looking it up again. A report that changes or loses the choice
   advances `tts_revision` and stops the old queue even if the provider
@@ -799,8 +801,9 @@ speech:
   function. For a broken speech record with the Voice name and wrapper,
   startup restores its schema without replacing the value. Repair the named
   entry with `configuration::set` and restart Voice. If the name or wrapper
-  is damaged, restore the entry from a known good backup. Starting with defaults could route audio or text to
-  a different provider. On first use, Voice imports a preview build's
+  is damaged, restore the entry from a known good backup. Starting with
+  defaults could route audio or text to a different provider. If the
+  hashed entry is absent, Voice imports a preview build's
   `<deployment id>-speech` entry named `Voice speech settings` if present,
   then checks for inline `speech`, then uses a YAML seed or defaults.
   Only the first available record is imported. A broken import stops
@@ -825,21 +828,37 @@ speech:
   people who ran preview builds of speech settings before their first
   release. A deployment upgrading from a version without speech settings
   has no presets to migrate.
-  Stop preview workers before upgrading.
   The separate record wins over obsolete inline settings at boot and on
   reload. The engine still expands environment references across the
-  deployment, so remove any unresolved ones. The old preview entry stays
-  in place and receives no further updates. Back it up and reconcile any
-  changes before rolling back. A deployment cannot reuse an id still
-  occupied by a preview speech record. If a preview deployment and a
-  speech record already shared an id, verify ownership and restore the
-  intended settings before upgrading. Back up the raw deployment, verify
-  the separate record and remove inline `speech` before starting a binary
-  that predates presets.
+  deployment, so remove any unresolved ones.
+
+  1. Pause speech traffic and stop the old worker before each switch.
+     Back up the raw deployment and its actual speech entries before
+     upgrading or rolling back. Verify ownership first if a preview
+     deployment shared an ID with a speech entry. A deployment cannot
+     reuse an ID occupied by a speech record.
+  2. Check which entry the preview used. For deployment IDs up to 57
+     ASCII characters, the preview wrote `<deployment id>-speech`. This
+     version copies it only when the hashed entry is absent. For longer
+     IDs, both builds write the same hashed entry. There is no separate
+     rollback copy.
+  3. Before starting a preview again, restore or reconcile the settings
+     in the entry it reads and check compatibility with that build.
+     Before starting a version that predates presets, verify the separate
+     backup and remove inline `speech` from the deployment.
+  4. On the next upgrade, reconcile any edits made during rollback with
+     the hashed record. An existing record takes precedence even if the
+     preview or inline settings changed. Start only the intended worker
+     and check the active providers, presets and language assignments
+     with `voice::settings::get` and `voice::doctor` before resuming traffic.
+
+The example assumes the YAML above seeded both presets and language
+mappings, with real voice IDs. The first command replaces only `english`.
+The second uses the existing `de` mapping to select `deutsch`.
 
 ```bash
 iii call voice::presets::set id=english 'preset={"chain":[{"model":"elevenlabs::eleven_v3","voice":"<voice id>"}]}'
-iii call voice::speak text="Guten Morgen, alles ist bereit."   # detected as German, read by its preset
+iii call voice::speak language=de text="Guten Morgen, alles ist bereit."
 ```
 
 ## Dictation over the bus
