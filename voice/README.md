@@ -855,11 +855,14 @@ speech:
      upgrading or rolling back. Verify ownership first if a preview
      deployment shared an ID with a speech entry. A deployment cannot
      reuse an ID occupied by a speech record.
-  2. Check which entry the preview used. For deployment IDs up to 57
-     ASCII characters, the preview wrote `<deployment id>-speech`. This
-     version copies it only when the hashed entry is absent. For longer
-     IDs, both builds write the same hashed entry. There is no separate
-     rollback copy.
+  2. Check the preview build as well as the deployment ID. The earliest
+     previews kept `speech` in the deployment. The first builds with a
+     separate record used `<deployment id>-speech` for IDs up to 57 ASCII
+     characters and the hashed entry for longer IDs. Later previews use
+     the hashed entry for every ID. If the preview used the hashed entry,
+     both builds write the same record and there is no separate rollback
+     copy. This version imports a suffix or inline record only when the
+     hashed entry is absent.
   3. Before starting a preview again, restore or reconcile the settings
      in the entry it reads and check compatibility with that build.
      Before starting a version that predates presets, verify the separate

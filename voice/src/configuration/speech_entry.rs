@@ -39,7 +39,8 @@ fn is_reserved(id: &str) -> bool {
     })
 }
 
-/// Preview builds used `<deployment>-speech`, or `entry_id` when too long.
+/// The first previews with separate storage used this suffix when it fit.
+/// Longer IDs and all later previews already use `entry_id`.
 fn preview_id(deployment: &str) -> Option<String> {
     let id = format!("{deployment}-speech");
     (id.len() <= 64).then_some(id)
@@ -465,7 +466,7 @@ mod tests {
             let store = Store::with(&[(&preview, ENTRY_NAME, speech(1.25))]);
             store.register(&deployment, None).await.unwrap();
             assert_eq!(store.speed(&deployment), 1.25);
-            // A rollback edits the preview entry. Only long IDs share that entry.
+            // Simulate an edit by the early preview that used the suffix when it fit.
             store.entries.borrow_mut().get_mut(&preview).unwrap().1 = speech(1.5);
             store.register(&deployment, None).await.unwrap();
             let expected = if length == 57 { 1.25 } else { 1.5 };
