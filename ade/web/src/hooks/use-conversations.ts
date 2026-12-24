@@ -1816,10 +1816,8 @@ export function appendMessageToConversation(
   if (startsTurn) {
     next.status = 'working'
     next.statusReason = undefined
-    next.awaitedTurn = {
-      messageId: message.id,
-      status: c.awaitedTurn?.status ?? c.status,
-    }
+    const { status, statusReason } = c.awaitedTurn ?? c
+    next.awaitedTurn = { messageId: message.id, status, statusReason }
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)
@@ -1840,7 +1838,13 @@ export function withoutUnsentMessage(
     messages: keepRow
       ? c.messages
       : c.messages.filter((m) => m.id !== messageId),
-    ...(awaited ? { status: awaited.status, awaitedTurn: undefined } : {}),
+    ...(awaited
+      ? {
+          status: awaited.status,
+          statusReason: awaited.statusReason,
+          awaitedTurn: undefined,
+        }
+      : {}),
   }
 }
 

@@ -422,3 +422,30 @@ it('the caret stays in the composer when a message comes back', async () => {
   expect(editor()).not.toBe(before)
   expect(document.activeElement).toBe(editor())
 })
+
+it('a message that comes back does not take the caret from somebody writing elsewhere', async () => {
+  // A desktop, where opening a chat puts the caret in its composer.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: /hover|pointer/.test(query),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  let refuse: (error: Error) => void = () => {}
+  draft.text = 'And the plums'
+  await open(working, {
+    queueMessage: () =>
+      new Promise<void>((_resolve, reject) => {
+        refuse = reject
+      }),
+  })
+  await settle()
+  expect(document.activeElement).toBe(editor())
+  await send()
+  const elsewhere = document.body.appendChild(document.createElement('input'))
+  elsewhere.focus()
+  await act(async () => refuse(new Error('down')))
+  await settle()
+  expect(editor().textContent).toContain('And the plums')
+  expect(document.activeElement).toBe(elsewhere)
+  elsewhere.remove()
+})

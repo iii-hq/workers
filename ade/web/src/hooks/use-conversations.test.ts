@@ -1662,6 +1662,23 @@ describe('withoutUnsentMessage', () => {
     expect(next.status).toBe('idle')
   })
 
+  it('gives back what the chat said before, with its reason', () => {
+    const asking = {
+      ...idle,
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    } as Conversation
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(asking, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next).toMatchObject({
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    })
+  })
+
   it('keeps a row that may have arrived, and stops waiting all the same', () => {
     const next = withoutUnsentMessage(
       appendMessageToConversation(idle, ask('a')),

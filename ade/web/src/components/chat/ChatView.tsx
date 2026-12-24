@@ -501,6 +501,12 @@ const stops = new Map<string, number>()
 const composerCleared = () => Promise.resolve()
 
 /**
+ * Messages that came back to the composer, by entry id, so none does twice:
+ * a Stop and a failed send can both bring one back, from two views of a chat.
+ */
+const backInComposer = new Set<string>()
+
+/**
  * Remount the composers of each chat's open views, also for a draft that a
  * view that is gone put back.
  */
@@ -1216,12 +1222,18 @@ export function ChatView({
   // only checked after that: a send it turns away goes back into the draft, and the Composer
   // remounts to pick the text and chips up again.
   const [composerGeneration, setComposerGeneration] = useState(0)
-  // Somebody was writing in the one it replaces: the caret stays.
-  const [composerHadCaret, setComposerHadCaret] = useState(false)
+  const composerGenerationRef = useRef(composerGeneration)
+  composerGenerationRef.current = composerGeneration
+  // The composer a returned message came back in takes the caret only from
+  // the one it replaces: whoever writes elsewhere goes on writing there.
+  const [refilled, setRefilled] = useState({ generation: 0, hadCaret: false })
   useEffect(() => {
     const refill = () => {
       const caret = document.activeElement?.closest('.composer-editor')
-      setComposerHadCaret(Boolean(caret && viewRef.current?.contains(caret)))
+      setRefilled({
+        generation: composerGenerationRef.current + 1,
+        hadCaret: Boolean(caret && viewRef.current?.contains(caret)),
+      })
       setComposerGeneration((generation) => generation + 1)
     }
     const refills = composerRefills.get(conversation.id) ?? new Set()
@@ -1602,8 +1614,6 @@ export function ChatView({
   // What a Stop takes back out of the queue (`stop-queued`): the person's
   // rows in the strip, this tab's drafts with what they carry. Read through a
   // ref so the Stop handler sees the strip as it is at the click.
-  // Messages that came back to the composer, so none does twice.
-  const backInComposerRef = useRef(new Set<string>())
   const stopPullBackRef = useRef<
     (QueuedRow & { draft?: UserMessage; attachments?: Attachment[] })[]
   >([])
@@ -2608,6 +2618,9 @@ export function ChatView({
   const restoreDraft = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
+      // A send the composer still has to make clears the draft: that comes
+      // first, or it would clear this one.
+      flushSync(() => {})
       const prefix = sendingQuoteRef.current?.prefix
       const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
       // Added to what is there: the composer may hold newer text, and a
@@ -2826,8 +2839,8 @@ export function ChatView({
       const notSent = async (notice: string) => {
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
         if (arrived) return false
-        if (backInComposerRef.current.has(userMsg.id)) return true
-        backInComposerRef.current.add(userMsg.id)
+        if (backInComposer.has(userMsg.id)) return true
+        backInComposer.add(userMsg.id)
         const unsure = Boolean(backend.hasMessage) && arrived === undefined
         conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
           keepRow: unsure,
@@ -3709,7 +3722,7 @@ export function ChatView({
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
     void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
       .then((outcome) => {
-        const isBack = (row: QueuedRow) => backInComposerRef.current.has(row.id)
+        const isBack = (row: QueuedRow) => backInComposer.has(row.id)
         const kept = outcome.kept.filter((row) => !isBack(row))
         const restored = outcome.restored.filter((row) => !isBack(row))
         // These already went to the agent: shown as sent, as the flush would.
@@ -3717,7 +3730,7 @@ export function ChatView({
           if (row.draft) onAppendMessage(conversationId, row.draft)
         }
         if (restored.length === 0) return
-        for (const row of restored) backInComposerRef.current.add(row.id)
+        for (const row of restored) backInComposer.add(row.id)
         putBack(conversationId, restored)
         setComposerGeneration((generation) => generation + 1)
         onAppendMessage(
@@ -5337,9 +5350,12 @@ export function ChatView({
                 holdSubmit={sessionHydrating}
                 claimDraftSend={claimComposerSend}
                 autoFocus={
-                  (composerHadCaret ||
-                    (side ? side.autoFocus === true : focusComposerOnOpen)) &&
-                  !harnessBlocked
+                  (composerGeneration > 0 &&
+                  refilled.generation === composerGeneration
+                    ? refilled.hadCaret
+                    : side
+                      ? side.autoFocus === true
+                      : focusComposerOnOpen) && !harnessBlocked
                 }
                 externalInput={!side}
                 composerId={composerId}
