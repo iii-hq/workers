@@ -399,6 +399,7 @@ export function openChatFor(host: Host, sessionId: string): boolean {
     else if (chat?.openConversation) chat.openConversation(sessionId)
     else if (chat?.selectConversation) chat.selectConversation(sessionId)
     else return false
+    markChatBeside()
     return true
   } catch {
     return false

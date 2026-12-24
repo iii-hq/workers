@@ -69,7 +69,7 @@ export function useFolderNote(checkId: string | undefined): boolean {
 
 let chatsBeside = 0
 
-/** A hand-off placed its chat beside the page: the mini chat steps aside, as it does for "Open full chat". */
+/** A chat was opened beside the page: the mini chat folds to its pill, so one conversation is not read twice. */
 export function markChatBeside() {
   chatsBeside++
   for (const l of [...listeners]) l()

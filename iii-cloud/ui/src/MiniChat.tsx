@@ -111,8 +111,6 @@ type Shared = {
   focus: number
   /** A phone: opening the window never focuses the composer (the keyboard would scroll the header away). */
   narrow: boolean
-  /** The full chat was opened beside the page: the mini chat hides until the person is back on the page. */
-  onAway: () => void
   /** The agent is done and its work is still open (not merged, not closed): the window shows it. */
   done: boolean
   /** The person closes a done window. */
@@ -152,13 +150,33 @@ export function WithMiniChat({
   // ponytail: one entry per hand-off ever seen, a few bytes each; prune if it ever matters.
   const id = a?.handoff_id ?? ''
   const [opens, setOpens] = usePaneState<Record<string, boolean>>('iii-cloud:mini:open', {})
-  const setOpen = useCallback((v: boolean) => setOpens((m) => ({ ...m, [id]: v })), [id, setOpens])
+  // The full chat was opened beside the page: the window is its pill, also for the hand-off that press begins, until
+  // the person opens it. The console does not say when that chat is closed.
+  const [folded, setFolded] = useState(false)
+  const setOpen = useCallback(
+    (v: boolean) => {
+      if (v) setFolded(false)
+      setOpens((m) => ({ ...m, [id]: v }))
+    },
+    [id, setOpens],
+  )
+  const beside = useChatBeside()
+  const besides = useRef(beside)
+  useEffect(() => {
+    if (beside === besides.current) return
+    besides.current = beside
+    // On a phone the console may place the chat out of sight: the sheet stays, so the person is never left with nothing.
+    if (!narrow) setFolded(true)
+  }, [beside, narrow])
+  useEffect(() => {
+    if (folded) setOpens((m) => (m[id] === false ? m : { ...m, [id]: false }))
+  }, [folded, id, setOpens])
   const slot = useRef<HTMLDivElement>(null)
   const maxDock = useFit(slot, available)
   const dock = !narrow && route?.at === 'deploy' && !route.deploy && maxDock >= DOCK.min
   // By itself it opens only where it is a column of its own (the Check, on a wide pane): over the page it would cover
   // what the person is using, so there it is the pill, which says the same, until they press it.
-  const open = opens[id] ?? (dock && agentOn(status))
+  const open = !folded && (opens[id] ?? (dock && agentOn(status)))
   const want = useRef<'composer' | 'pill' | null>(null)
   const [focus, setFocus] = useState(0)
   // The window the person wrote in stays when what they asked becomes a hand-off, except on a phone, where it covers
@@ -224,41 +242,12 @@ export function WithMiniChat({
   )
 }
 
-/**
- * The console has no signal that a screen it placed is still open, so the mini chat hides when "Open full chat"
- * opens that chat beside the page, and comes back at the person's next press or focus on the page.
- */
-function MiniChat({
-  slot,
-  maxDock,
-  ...p
-}: Omit<Shared, 'onAway'> & { slot: RefObject<HTMLDivElement | null>; maxDock: number }) {
-  const [away, setAway] = useState(false)
-  // A hand-off that places its chat beside the page hides the window the same way.
-  const beside = useChatBeside()
-  const seen = useRef(beside)
-  useEffect(() => {
-    if (beside === seen.current) return
-    seen.current = beside
-    setAway(true)
-  }, [beside])
-  useEffect(() => {
-    if (!away) return
-    const page: EventTarget = slot.current?.closest('.iii-cloud-shell') ?? document
-    const back = () => setAway(false)
-    page.addEventListener('pointerdown', back)
-    page.addEventListener('focusin', back)
-    return () => {
-      page.removeEventListener('pointerdown', back)
-      page.removeEventListener('focusin', back)
-    }
-  }, [away])
+function MiniChat({ slot, maxDock, ...p }: Shared & { slot: RefObject<HTMLDivElement | null>; maxDock: number }) {
   const a = p.status.agent
-  const shared = { ...p, onAway: () => setAway(true) }
   // Docked, the page gives the window a column of the person's width (`--iii-cloud-dock`).
   const [preferred, setWidth] = usePaneState<number>('iii-cloud:mini:dock', DOCK.start)
   const width = Math.min(preferred, maxDock)
-  const docked = p.dock && p.open && !away
+  const docked = p.dock && p.open
   useLayoutEffect(() => {
     const shell = slot.current?.closest<HTMLElement>('.iii-cloud-shell')
     if (!shell || !docked) return
@@ -272,7 +261,7 @@ function MiniChat({
   return (
     <div className="iii-cloud-mini-slot" ref={slot}>
       {docked ? <DockEdge width={width} max={maxDock} onWidth={setWidth} /> : null}
-      {away ? null : !a || a.state === 'stopped' ? <Idle {...shared} /> : <Active {...shared} agent={a} />}
+      {!a || a.state === 'stopped' ? <Idle {...p} /> : <Active {...p} agent={a} />}
     </div>
   )
 }
@@ -656,6 +645,8 @@ function Idle({ host, status: s, open, setOpen, want, focus, narrow, scope }: Sh
         setText('')
         setUsing(null)
       }
+      // The words that were not sent stay before the person, with why, also when that opened the agent's chat.
+      else setOpen(true)
     } finally {
       setBusy(false)
     }
@@ -1012,15 +1003,10 @@ function OkCard({
   )
 }
 
-/** The one button that brings the agent's chat forward; the window hides only if a chat really opened beside it. */
-function OpenChat({ host, session, onAway }: { host: Host; session: string; onAway: () => void }) {
+/** The one button that brings the agent's chat forward. */
+function OpenChat({ host, session }: { host: Host; session: string }) {
   return (
-    <Button
-      variant="secondary"
-      onClick={() => {
-        if (openChatFor(host, session)) onAway()
-      }}
-    >
+    <Button variant="secondary" onClick={() => openChatFor(host, session)}>
       Open full chat
     </Button>
   )
@@ -1036,7 +1022,6 @@ function Active({
   want,
   focus,
   narrow,
-  onAway,
   done: shown,
   close,
   next,
@@ -1044,10 +1029,6 @@ function Active({
   agent: a,
 }: Shared & { agent: AgentRun }) {
   const now = useNow(1000)
-  // On a phone the console may place the chat out of sight: the sheet stays, so the person is never left with nothing.
-  const away = () => {
-    if (!narrow) onAway()
-  }
   const c = s.check
   const envId = c?.environment_id ?? s.project?.environment?.id ?? ''
   const running = useChecking(host, envId) || c?.run?.status === 'running'
@@ -1168,7 +1149,6 @@ function Active({
         want={want}
         focus={focus}
         narrow={narrow}
-        onAway={onAway}
         done={false}
         close={close}
         next={next}
@@ -1356,7 +1336,7 @@ function Active({
       onFull={
         onChat && !stale
           ? () => {
-              if (openChatFor(host, session)) away()
+              openChatFor(host, session)
             }
           : undefined
       }
@@ -1374,7 +1354,7 @@ function Active({
           <p className="iii-cloud-mini-note" role="status">
             Can't reach your agent's chat · last heard {heardAt}. Open its chat to see if it still runs, or stop it.
           </p>
-          {onChat ? <OpenChat host={host} session={session} onAway={away} /> : null}
+          {onChat ? <OpenChat host={host} session={session} /> : null}
         </div>
       ) : mode === 'working' ? (
         <div className="iii-cloud-mini-body">
@@ -1428,7 +1408,7 @@ function Active({
           <p className="iii-cloud-mini-note" role="status">
             Can't read your agent's chat right now.
           </p>
-          {onChat ? <OpenChat host={host} session={session} onAway={away} /> : null}
+          {onChat ? <OpenChat host={host} session={session} /> : null}
         </div>
       ) : (
         <Lines
@@ -1445,7 +1425,7 @@ function Active({
           onChat={
             canOpenChat(host)
               ? () => {
-                  if (openChatFor(host, held.session_id)) away()
+                  openChatFor(host, held.session_id)
                 }
               : undefined
           }
@@ -1472,7 +1452,7 @@ function Active({
             onChat={
               onChat
                 ? () => {
-                    if (openChatFor(host, session)) away()
+                    openChatFor(host, session)
                   }
                 : undefined
             }
@@ -1533,7 +1513,7 @@ function Active({
             className="iii-cloud-mini-link"
             variant="ghost"
             onClick={() => {
-              if (openChatFor(host, session)) away()
+              openChatFor(host, session)
             }}
           >
             Open full chat

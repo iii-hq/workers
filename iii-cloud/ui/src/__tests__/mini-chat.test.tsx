@@ -1,6 +1,6 @@
 // The mini chat: one small window on every project place. No agent: a pill and a composer that starts one; at
 // work: its steps, its last lines and the composer; asking: the question with its choices; done: what it made and
-// the next action. It hides while the full chat is open beside the page.
+// the next action. It is only its pill while the full chat is open beside the page.
 
 import type { FunctionCallMessage } from '@iii-dev/console-ui'
 import { act } from 'react'
@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { createCloudRenderer } from '../cards'
 import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, signedOut, T } from '../fixtures/base'
+import { openChatFor } from '../handoff'
 import { hubOf } from '../hub'
 import { drafts, PUSH_ID } from '../model'
 import type { AgentFeed, AgentRun, HeldCall, Sends, Status } from '../types'
@@ -539,7 +540,7 @@ describe('the status dot', () => {
 })
 
 describe('the full chat', () => {
-  it('opens beside the page, and the mini chat hides until the person is back on the page', async () => {
+  it('opens beside the page, and the mini chat is its pill until the person opens it (M19)', async () => {
     const openScreen = vi.fn()
     const h = fakeHost(withAgent('working'), answers(feedOf()))
     ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
@@ -548,11 +549,29 @@ describe('the full chat', () => {
     await click(btn('Open full chat'))
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1', relativeTo: 'ext:iii-cloud', reuseBeside: true })
     expect(region()).toBeNull()
-    expect(pill()).toBeNull()
+    // A press on the page is no wish to read the same conversation twice.
     await act(
       async () => void el.querySelector('.iii-cloud-shell')?.dispatchEvent(new Event('pointerdown', { bubbles: true })),
     )
+    expect(region()).toBeNull()
+    await click(pill())
     expect(region()).toBeTruthy()
+  })
+
+  it('a fix that opens its chat beside the page leaves the window folded, for the hand-off it begins too (M19)', async () => {
+    let status: Status = withAgent('done')
+    const h = fakeHost(() => status, answers(feedOf()))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = vi.fn()
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    expect(region()).toBeTruthy()
+    await act(async () => void openChatFor(h.host, 'sess-2'))
+    expect(region()).toBeNull()
+    status = { ...status, agent: { ...agent('working'), handoff_id: 'ho-2', session_id: 'sess-2' } }
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await settle()
+    expect(region()).toBeNull()
+    expect(pill()).toBeTruthy()
   })
 })
 
@@ -648,9 +667,11 @@ describe('a start with no model to run it on', () => {
     await write('Fix it, and keep the timeout.')
     await click(btn('Start the agent'))
     await settle()
+    expect(openScreen).toHaveBeenCalledTimes(asks ? 1 : 0)
+    // The chat with the question is beside the page: the window is its pill.
+    if (asks) await click(pill())
     expect(box().value).toBe('')
     expect(el.querySelector('.iii-cloud-mini-error')).toBeNull()
-    expect(openScreen).toHaveBeenCalledTimes(asks ? 1 : 0)
   })
 
   it('an agent with a question open gets nothing new: the words stay, and its chat opens to answer it', async () => {

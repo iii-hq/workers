@@ -542,6 +542,8 @@ describe('Your agent', () => {
     expect(btn('Fix with your agent')).toBeNull()
     await click(btn('Open chat'))
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1', relativeTo: 'ext:iii-cloud', reuseBeside: true })
+    // The chat is beside the page: its window is the pill, one press away.
+    await click(el.querySelector('.iii-cloud-mini-pill'))
     await click(btn('Stop'))
     expect(el.querySelector('[role=alertdialog]')?.textContent).toContain(
       'Its commits so far stay on iii-cloud/ready-dev.',
