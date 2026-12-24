@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 export interface QueuedStripRow {
   id: string
   text: string
-  /** Paused: the harness holds it since a restart. */
+  /** Paused: the harness holds it since a restart or a Stop. */
   held?: boolean
 }
 

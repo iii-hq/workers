@@ -597,7 +597,7 @@ async function realListQueued(
   }))
 }
 
-/** `harness::resume_queued` — send what the harness holds since a restart. */
+/** `harness::resume_queued` — send what the harness holds. */
 async function realResumeQueued(sessionId: string): Promise<number> {
   const client = await getIiiClient()
   const res = await client.call<{ resumed?: number } | null>(
@@ -1097,10 +1097,11 @@ async function realStopAndHold(
   onTheirWay: string[],
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.call('harness::stop_and_hold', {
-    session_id: sessionId,
-    on_their_way: onTheirWay,
-  })
+  await client.call(
+    'harness::stop_and_hold',
+    { session_id: sessionId, on_their_way: onTheirWay },
+    { timeoutMs: 30_000 },
+  )
 }
 
 /** Ask the actual assembly pipeline without permitting inference or mutation.

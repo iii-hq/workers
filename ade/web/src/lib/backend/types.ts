@@ -310,7 +310,7 @@ export interface QueuedMessagePreview {
   channel?: QueuedMessageChannel
   /** The row's origin as queued; `{notification: true}` marks a notification. */
   origin?: unknown
-  /** Held since the harness started again: sent on `resumeQueued`, or with
+  /** Held since the harness started again or a Stop: sent on `resumeQueued`, or with
    *  the person's next message, never by itself. */
   held?: boolean
 }
@@ -391,7 +391,7 @@ export interface ChatBackend {
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
   /**
-   * Send what the harness holds since a restart (`harness::resume_queued`);
+   * Send what the harness holds (`harness::resume_queued`);
    * resolves to how many messages that were.
    */
   resumeQueued?(sessionId: string): Promise<number>

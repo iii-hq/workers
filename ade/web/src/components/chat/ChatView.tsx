@@ -1385,11 +1385,13 @@ export function ChatView({
     [conversationsCtx, putBack, onAppendMessage],
   )
   const stopAndHold = chatCaps.stopAndHold ? backend.stopAndHold : undefined
+  // Which way the last Stop went: the harness can come and go since.
+  const [stopHolds, setStopHolds] = useState(false)
   const heldQueue = useHeldQueue({
     conversationId: conversation.id,
     running: streamingIndicator,
-    stopping: stopRequested && !stopAndHold && (isStreaming || serverWorking),
-    holding: stopGoingOut && !!stopAndHold,
+    stopping: stopRequested && !stopHolds && (isStreaming || serverWorking),
+    holding: stopGoingOut && stopHolds,
     pending: pendingQueueIds,
     readable: !!backend.listQueued && !conversation.draft && !readOnly,
     resumeQueued: backend.resumeQueued,
@@ -1455,7 +1457,7 @@ export function ChatView({
   // settles, and it is not shown as sent. A draft whose `queueMessage` has
   // not answered yet waits too: a rejected enqueue removes it, an accepted
   // one flushes here once the answer lands. So does one being removed, and
-  // one the harness holds since a restart stays (`useHeldQueue`).
+  // one the harness holds stays (`useHeldQueue`).
   useEffect(() => {
     if (!heldQueue.settled) return
     const leaving = queuedDrafts.filter(
@@ -1486,7 +1488,7 @@ export function ChatView({
   // just this tab's drafts. One catch-up fetch on stream start covers rows
   // queued before the observer was active, and one after a reconnect
   // (`onQueuedMessage`) those of the outage; a fetch that fails is made
-  // again. An idle chat reads it for what a restart held, and keeps only that
+  // again. An idle chat reads it for what is held, and keeps only that
   // (the transcript owns everything else by then).
   // Whether `serverQueued` is what the last fetch found: not while one is
   // out, nor after one that failed. A Stop then asks for itself.
@@ -3874,6 +3876,7 @@ export function ChatView({
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
     setStopping(true)
     setStopRequested(true)
+    setStopHolds(!!stopAndHold)
     abortRef.current?.abort()
     // A queued message the composer is releasing unchanged must not start
     // a turn after this Stop; it goes to the draft instead.

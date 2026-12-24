@@ -1,6 +1,6 @@
 /**
- * The chats with a Stop still going out: it takes the queued messages back
- * first (`stop-queued`), and while the connection is down it waits for that.
+ * The chats with a Stop still going out: until the harness has held the queue,
+ * or, with an older one, until the queued messages are back (`stop-queued`).
  *
  * Kept per chat, not per view: a chat open twice, or closed and opened again,
  * must not send in between either. What is sent before the stop is out is

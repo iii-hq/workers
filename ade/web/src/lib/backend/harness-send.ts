@@ -208,7 +208,7 @@ export interface HarnessQueuedMessage {
    *  as one); `notification` an observer or system notice; `invoked-agent` a
    *  sub-agent's opening task. Absent on rows parked by an older harness. */
   channel?: HarnessDeliveryChannel
-  /** Held since a restart: goes on with `harness::resume_queued` or the
+  /** Held since a restart or a Stop: goes on with `harness::resume_queued` or the
    *  person's next message. Absent from older harnesses. */
   held?: boolean
   queued_at: number
