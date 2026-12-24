@@ -1,0 +1,146 @@
+//! The start of a connection: who is on the other end, and whether this
+//! worker can work with it.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::peer::{Peer, PeerError};
+
+/// How `codex` is started. An unsubscribed thread closes at once, which is
+/// the only way to give a loaded one another configuration, and frees it for
+/// another Codex.
+pub const ARGS: [&str; 3] = ["app-server", "-c", "thread_unload_delay_secs=0"];
+
+/// The oldest Codex whose app server this worker was written for; an older
+/// one runs through the ACP adapter.
+pub const OLDEST: Version = Version(0, 156, 0);
+
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+impl Version {
+    /// `0.179.0`; `None` for a prerelease or a build of one's own, which say
+    /// nothing certain.
+    pub fn parse(text: &str) -> Option<Version> {
+        let mut parts = text.split('.').map(|part| part.parse().ok());
+        let version = Version(parts.next()??, parts.next()??, parts.next()??);
+        parts.next().is_none().then_some(version)
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+/// The Codex on a connection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Server {
+    /// `None` for a build whose version says nothing certain.
+    pub version: Option<Version>,
+    /// The `CODEX_HOME` it works in.
+    pub home: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OpenError {
+    TooOld(Version),
+    Peer(PeerError),
+}
+
+/// Shakes hands. Codex takes no second `initialize` on a connection, so this
+/// is called once for each.
+pub async fn open(peer: &Peer) -> Result<Server, OpenError> {
+    let hello = json!({
+        "clientInfo": {"name": "iii", "title": "iii", "version": env!("CARGO_PKG_VERSION")},
+        // Without it Codex refuses background terminals, a thread's settings
+        // and context beside a message.
+        "capabilities": {"experimentalApi": true},
+    });
+    let server = peer
+        .request("initialize", hello, HANDSHAKE_LIMIT)
+        .await
+        .map_err(OpenError::Peer)?;
+    let server = Server {
+        version: version_of(&server),
+        home: server["codexHome"].as_str().map(PathBuf::from),
+    };
+    if let Some(version) = server.version.filter(|version| *version < OLDEST) {
+        return Err(OpenError::TooOld(version));
+    }
+    peer.notify("initialized").map_err(OpenError::Peer)?;
+    Ok(server)
+}
+
+/// `iii/0.179.0 (Linux; x86_64) …`: the client's name, then Codex's version.
+fn version_of(server: &Value) -> Option<Version> {
+    let agent = server["userAgent"].as_str()?;
+    let (_, rest) = agent.split_once('/')?;
+    Version::parse(rest.split_whitespace().next()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::models::tests::recorded;
+    use super::super::peer::MAX_LINE_BYTES;
+    use super::super::peer::tests::connect;
+    use super::*;
+
+    async fn opened(answer: Value) -> (Result<Server, OpenError>, Option<Value>) {
+        let (peer, _events, mut codex) = connect(MAX_LINE_BYTES);
+        let (server, hello) = tokio::join!(open(&peer), async {
+            let hello = codex.next().await;
+            codex
+                .send(json!({"id": hello["id"], "result": answer}))
+                .await;
+            hello
+        });
+        assert_eq!(hello["method"], "initialize");
+        assert_eq!(hello["params"]["capabilities"]["experimentalApi"], true);
+        let then = match server.is_ok() {
+            true => Some(codex.next().await),
+            false => None,
+        };
+        (server, then)
+    }
+
+    #[tokio::test]
+    async fn a_recorded_codex_is_known_by_its_version_and_home() {
+        let (server, then) = opened(recorded()["initialize"].clone()).await;
+        let expected = Server {
+            version: Some(Version(0, 179, 0)),
+            home: Some("/home/person/.codex".into()),
+        };
+        assert_eq!(server, Ok(expected));
+        assert_eq!(then, Some(json!({"method": "initialized"})));
+    }
+
+    #[tokio::test]
+    async fn one_that_is_too_old_is_refused_and_an_unknown_one_is_not() {
+        let agent = |version: &str| json!({"userAgent": format!("iii/{version} (Linux)")});
+        let (old, _) = opened(agent("0.155.9")).await;
+        assert_eq!(old, Err(OpenError::TooOld(Version(0, 155, 9))));
+        for (version, known) in [
+            ("0.156.0", Some(Version(0, 156, 0))),
+            ("1.0.0", Some(Version(1, 0, 0))),
+            ("0.180.0-alpha.3", None),
+            ("dev", None),
+        ] {
+            let (server, _) = opened(agent(version)).await;
+            assert_eq!(server.unwrap().version, known, "{version}");
+        }
+        let (silent, _) = opened(json!({})).await;
+        assert_eq!(
+            silent.unwrap(),
+            Server {
+                version: None,
+                home: None
+            }
+        );
+    }
+}
