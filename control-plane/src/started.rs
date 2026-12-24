@@ -13,7 +13,7 @@ use iii_sdk::{CallRequest, Error};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
@@ -22,7 +22,7 @@ use crate::commands::{self, Info};
 use crate::ctx::Ctx;
 use crate::functions::{db, remote};
 use crate::ingest::{CHANGED, Emit};
-use crate::messages::{cut, cut_words};
+use crate::messages::{brief, cut, cut_words};
 use crate::store::Store;
 use crate::types::ActivityEvent;
 
@@ -521,12 +521,41 @@ fn short(text: &str) -> String {
     format!("{}…", cut_words(text, LINE_MAX - 1))
 }
 
+/// `text` without the JSON in it: an answer made for a program is no sentence of anybody. The summary of a
+/// message has one, what who wrote it wants.
+fn in_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.trim_start().starts_with(['{', '[']) {
+            let mut read = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            match read.next() {
+                Some(Ok(value)) => {
+                    if let Some(sentence) = brief::sentence(&value) {
+                        out.push_str(sentence);
+                        out.push('\n');
+                    }
+                    rest = &rest[read.byte_offset()..];
+                    continue;
+                }
+                // It was cut.
+                Some(Err(error)) if error.is_eof() => break,
+                _ => {}
+            }
+        }
+        let (line, after) = rest.split_at(rest.find('\n').map_or(rest.len(), |at| at + 1));
+        out.push_str(line);
+        rest = after;
+    }
+    out
+}
+
 fn first_line(text: &str) -> Option<String> {
-    plain_lines(text).next().map(|line| short(&line))
+    plain_lines(&in_words(text)).next().map(|line| short(&line))
 }
 
 fn last_sentence(text: &str) -> Option<String> {
-    let line = plain_lines(text).next_back()?;
+    let line = plain_lines(&in_words(text)).next_back()?;
     let last = line
         .char_indices()
         .zip(line.chars().skip(1))
@@ -615,6 +644,38 @@ mod tests {
         // Started again (the same session): back on the list.
         record(&store, "other");
         assert_eq!(listed(None), ["other", "root"]);
+    }
+
+    #[test]
+    fn an_answer_in_json_is_never_a_sentence() {
+        let brief = json!({
+            "facts": [], "lang": "pt", "matters": null, "project_id": null,
+            "reply": "Vou ver. Te falo quando fechar.", "risk": null,
+            "wants": "Ser avisado quando o frete estiver certo.", "whether_live": null,
+        });
+        let wants = Some("Ser avisado quando o frete estiver certo.");
+        let whole = brief.to_string();
+        let pretty = serde_json::to_string_pretty(&brief).unwrap();
+        for text in [&whole, &format!("```json\n{pretty}\n```")] {
+            assert_eq!(last_sentence(text).as_deref(), wants, "{text}");
+            assert_eq!(first_line(text).as_deref(), wants, "{text}");
+        }
+        // Cut, or made for something else, it has no sentence.
+        for text in [
+            &whole[..whole.len() - 4],
+            r#"{"text":"On it. Done soon."}"#,
+            "[1, 2]",
+        ] {
+            assert_eq!(last_sentence(text), None, "{text}");
+            assert_eq!(first_line(text), None, "{text}");
+        }
+        // What is said around it is.
+        let around = "Read them all. Here it is:\n{\n  \"ok\": \"a. b\"\n}\n";
+        assert_eq!(last_sentence(around).as_deref(), Some("Here it is:"));
+        assert_eq!(
+            last_sentence("Built it.\n[The log](https://x.test) says so.").as_deref(),
+            Some("The log says so.")
+        );
     }
 
     #[test]

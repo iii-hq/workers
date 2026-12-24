@@ -109,6 +109,12 @@ fn brief_schema(cloud: bool) -> Value {
     schema
 }
 
+/// The one sentence of a brief as the agent wrote it; `None` of any other object.
+pub(crate) fn sentence(answer: &Value) -> Option<&str> {
+    answer.get("facts")?;
+    answer["wants"].as_str()
+}
+
 fn draft_schema() -> Value {
     json!({
         "type": "object",
