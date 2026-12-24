@@ -767,8 +767,13 @@ mod tests {
             for child in children {
                 libc::waitpid(child, std::ptr::null_mut(), 0);
             }
-            assert!((256..512).contains(&held), "{held} MiB");
-            assert!(in_each >= 768, "{in_each} MiB");
+            // The children also hold what this process did when it forked, which is as much as the tests beside this one
+            // had: so not how much it is, but how much less than in each of the three.
+            assert!(held >= 256, "{held} MiB");
+            assert!(
+                in_each >= held + 2 * 256,
+                "{in_each} MiB in each, {held} MiB"
+            );
         }
     }
 }

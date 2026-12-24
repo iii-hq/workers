@@ -1332,9 +1332,12 @@ impl Exec {
     fn prep(&mut self) -> Result<(), Fail> {
         let manifest =
             Manifest::load(&self.workspace, self.manifest_rel.as_deref()).ok_or_else(|| {
+                let rel = self.manifest_rel.as_deref();
+                let why = Manifest::left_out(&self.workspace, rel.unwrap_or("worker-compose.yaml"));
+                let why = why.as_deref();
                 fail(
                     "INSTALL_FAILED",
-                    "The compose file is missing or is not YAML.",
+                    why.unwrap_or("The compose file is missing or is not YAML."),
                 )
             })?;
         let root = self.workspace.join(
@@ -1903,10 +1906,10 @@ impl Exec {
             )
         };
         // The person's lock, or none: a run lock a crash left behind is never reused.
-        if lock_from.exists() {
-            let _ = std::fs::copy(&lock_from, copy.with_extension("lock"));
-        } else {
-            let _ = std::fs::remove_file(copy.with_extension("lock"));
+        let lock = copy.with_extension("lock");
+        let _ = std::fs::remove_file(&lock);
+        if let Ok(bytes) = crate::bounded::plain(&lock_from, crate::bounded::LONG) {
+            let _ = std::fs::write(&lock, bytes);
         }
         self.run.workers.total = names.len() as u32;
         self.config_before = Some((dir.join("config"), file_names(&dir.join("config"))));
@@ -2868,7 +2871,7 @@ pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
         }
         _ => return None,
     };
-    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let text = crate::bounded::text(&dir.join("package.json"), crate::bounded::WRITTEN).ok()?;
     let pkg: Value = serde_json::from_str(&text).ok()?;
     let has = pkg
         .get("scripts")

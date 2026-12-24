@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::bounded::{self, Bounds};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
@@ -61,6 +62,8 @@ pub fn parse_remote(url: &str) -> Option<String> {
     let host = host.to_ascii_lowercase();
     let github = host == "github.com"
         || host == "www.github.com"
+        // GitHub's own, on the port that a network lets through.
+        || ssh && host == "ssh.github.com"
         || (ssh && (host.starts_with("github.com-") || host.starts_with("github-")));
     if !github {
         return None;
@@ -171,6 +174,89 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
         path: dir.to_string_lossy().into_owned(),
         folders,
     })
+}
+
+/// `iii-cloud::clone`: `git clone https://github.com/<repository> <path>`, the command the page
+/// shows under "Not cloned yet?", into a new folder under the home folder.
+pub async fn clone(_ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
+    crate::generate::only_the_person("clones a project")?;
+    let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
+    clone_under(Path::new(&home), request).await
+}
+
+/// A big repository on a slow line; the caller waits for it.
+const CLONE: Bounds = Bounds {
+    limit: std::time::Duration::from_secs(10 * 60),
+    max_out: 64 << 10,
+};
+
+/// `clone`, with `home` as the home folder.
+pub async fn clone_under(home: &Path, request: CloneRequest) -> Res<Cloned> {
+    clone_within(home, request, CLONE).await
+}
+
+/// `clone_under`, given up past `limit`.
+pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> Res<Cloned> {
+    let repository = parse_remote(&format!("https://github.com/{}", request.repository.trim()))
+        .ok_or_else(|| CloudError::invalid("repository must be owner/name"))?;
+    let home = home
+        .canonicalize()
+        .map_err(|_| CloudError::invalid("no home folder"))?;
+    let asked = under_home(&home, request.path.trim().trim_end_matches('/'));
+    // The folder is new, so only its parent can be resolved: that one must be under home.
+    let name = asked
+        .file_name()
+        .filter(|n| *n != "." && *n != "..")
+        .ok_or_else(|| CloudError::invalid("path must name a new folder"))?;
+    let dest = asked
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .filter(|p| p.starts_with(&home) && p.is_dir())
+        .ok_or_else(|| {
+            CloudError::invalid("path must be a new folder inside a folder under your home folder")
+        })?
+        .join(name);
+    // git writes through a link, to wherever it points.
+    if dest.is_symlink() {
+        return Err(CloudError::invalid(
+            "path is a link to another folder. Pick the name of a new folder.",
+        ));
+    }
+    let url = format!("https://github.com/{repository}");
+    let dest_arg = dest.to_string_lossy().into_owned();
+    // Given up past the limit, git takes the half-made folder back.
+    let out = crate::bounded::git_remote(None, &["clone", "--", &url, &dest_arg], limit)
+        .await
+        .map_err(|e| {
+            if e.code == "TOOL_TIMEOUT" {
+                CloudError::new(
+                    "CLONE_FAILED",
+                    format!("Cloning {repository} took too long and was stopped. Run the command in a terminal."),
+                )
+            } else {
+                e
+            }
+        })?;
+    if !out.ok() {
+        let why = out.why().to_string();
+        tracing::warn!(error = %why, "git clone failed");
+        let message = if why.contains("already exists") {
+            format!("There is already a folder at {dest_arg}. Use it, or pick another path.")
+        } else if why.contains("could not read Username")
+            || why.contains("Authentication failed")
+            || why.contains("not found")
+        {
+            format!(
+                "git could not read {repository} from GitHub. Sign git in to GitHub (for example `gh auth setup-git`), or run the command in a terminal."
+            )
+        } else {
+            format!("Couldn't clone {repository}. Run the command in a terminal to see why.")
+        };
+        return Err(
+            CloudError::new("CLONE_FAILED", message).with_fix(Some(crate::error::cut(&why, 300)))
+        );
+    }
+    Ok(Cloned { path: dest_arg })
 }
 
 /// `~` and `~/x` as typed on the page, under `home`; any other path as it is.
@@ -1087,6 +1173,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
                 missing: false,
             });
         }
+        s.note_compose_file(&env.id, env.manifest.as_deref());
         s.project = Some(project.clone());
         s.candidate = None;
         s.project_deleted = false;
@@ -1322,13 +1409,14 @@ pub async fn handoff_worktree(
     source: Option<String>,
     after: After<'_>,
 ) -> Res<HandoffWorktree> {
-    let (branches, default) = ctx.store.read(|s| match &s.project {
+    let in_use = ctx.store.read(|s| s.project.clone());
+    let (branches, default) = match in_use {
         Some(p) if same_path(Path::new(&p.path), top) => (
-            p.environments.iter().map(|e| e.branch.clone()).collect(),
-            p.default_branch.clone(),
+            p.environments.into_iter().map(|e| e.branch).collect(),
+            p.default_branch,
         ),
         _ => (vec![env.branch.clone()], None),
-    });
+    };
     worktree_for(ctx, top, env, (branches, default), from, source, after).await
 }
 
@@ -2451,7 +2539,11 @@ fn nul_list(out: &str) -> impl Iterator<Item = String> + '_ {
 async fn exclude_run_files(top: &Path) -> Res<()> {
     let rel = git(top, &["rev-parse", "--git-path", "info/exclude"]).await?;
     let file = top.join(rel.trim());
-    let current = std::fs::read_to_string(&file).unwrap_or_default();
+    let current = match bounded::plain(&file, bounded::WRITTEN) {
+        Ok(bytes) => String::from_utf8(bytes).unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(CloudError::new("GIT_FAILED", e.to_string())),
+    };
     let mut add = String::new();
     for pattern in [
         ".iii/",
@@ -2489,6 +2581,14 @@ const RUN_EXCLUDES: [&str; 3] = [
     "iii-cloud-run-*.yaml",
 ];
 
+/// The folders in the records that `which` holds for. It is asked with the records let go: it reads the disk, and
+/// everything here waits for them.
+fn known_folders(ctx: &Ctx, which: impl Fn(&Path) -> bool) -> std::collections::HashSet<String> {
+    let mut all = ctx.store.read(crate::store::State::folders);
+    all.retain(|p| which(Path::new(p)));
+    all
+}
+
 /// `iii-cloud::project::forget`: take a project off this machine; only what is in iii cloud stays. Its row on Home
 /// goes, with the worker's records of its environments (choices, checks, hand-offs, runs, plans), the worktrees this
 /// worker made of the folder, its `iii-cloud/` branches and the run patterns in `info/exclude`. The person's
@@ -2497,8 +2597,9 @@ const RUN_EXCLUDES: [&str; 3] = [
 pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgotten> {
     let top = PathBuf::from(&request.path);
     let cp = request.cloud_project_id.as_str();
+    let known = known_folders(ctx, |p| same_path(p, &top));
     let (row, shared, recorded) = ctx.store.read(|s| {
-        let here = |p: &str| same_path(Path::new(p), &top);
+        let here = |p: &str| known.contains(p);
         (
             s.recent_projects
                 .iter()
@@ -2682,7 +2783,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
     }
     if folder && let Ok(rel) = git(&top, &["rev-parse", "--git-path", "info/exclude"]).await {
         let file = top.join(rel.trim());
-        if let Ok(text) = std::fs::read_to_string(&file) {
+        if let Ok(text) = bounded::text(&file, bounded::WRITTEN) {
             let left: String = text
                 .lines()
                 .filter(|l| !RUN_EXCLUDES.contains(l))
@@ -2695,16 +2796,17 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
     }
 
     // The records: by environment, by check, and by folder (only when the folder is this project's alone).
-    let ours = |p: &str| {
-        let p = Path::new(p);
+    let here = known_folders(ctx, |p| same_path(p, &top));
+    let ours = known_folders(ctx, |p| {
         !shared
             && (same_path(p, &top)
                 || named(p)
                 || made.iter().any(|w| same_path(Path::new(&w.path), p)))
-    };
+    });
+    let ours = |p: &str| ours.contains(p);
     let (runs, checks, in_use) = ctx.store.update(|s| {
         s.recent_projects
-            .retain(|r| !(same_path(Path::new(&r.path), &top) && r.cloud_project_id == cp));
+            .retain(|r| !(here.contains(&r.path) && r.cloud_project_id == cp));
         let (gone, kept): (Vec<Check>, Vec<Check>) = std::mem::take(&mut s.checks)
             .into_iter()
             .partition(|c| envs.contains(&c.environment_id));
@@ -2733,9 +2835,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         let origins: Vec<String> = s
             .deploy_origins
             .iter()
-            .filter(|(_, o)| {
-                o.cloud_project_id.as_deref() == Some(cp) && same_path(Path::new(&o.path), &top)
-            })
+            .filter(|(_, o)| o.cloud_project_id.as_deref() == Some(cp) && here.contains(&o.path))
             .map(|(id, _)| id.clone())
             .collect();
         s.deploy_origins.retain(|id, _| !origins.contains(id));
@@ -2751,8 +2851,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         // The project in use, as it is now (a `use` may have landed meanwhile): nothing is selected any more, and
         // what the page showed for it goes with it.
         let in_use = s.project.as_ref().is_some_and(|p| {
-            same_path(Path::new(&p.path), &top)
-                && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
+            here.contains(&p.path) && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
         });
         if in_use {
             s.project = None;

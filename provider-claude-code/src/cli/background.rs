@@ -1940,23 +1940,20 @@ impl Worker {
 
     /// At the start, before the transcript is skipped to its end: what
     /// Claude Code wrote about background tasks while the worker was away.
-    pub fn bg_catch_up(&self, id: &str) -> Vec<String> {
+    pub fn bg_catch_up(&self, id: &str, end: u64) -> Vec<String> {
         let Some(offset) = self.with(id, |s| s.offset) else {
             return Vec::new();
         };
         let Some(file) = self.jsonl_path(id) else {
             return Vec::new();
         };
-        let Ok(size) = std::fs::metadata(&file).map(|m| m.len()) else {
-            return Vec::new();
-        };
-        if size <= offset {
+        if end <= offset {
             return Vec::new();
         }
         // At most the last 8 MiB: older lines than that only end items,
         // which their files end too.
-        let from = offset.max(size.saturating_sub(8 * 1024 * 1024));
-        let Ok(bytes) = crate::cli::mirror::read_at(&file, from, size - from) else {
+        let from = offset.max(end.saturating_sub(8 * 1024 * 1024));
+        let Ok(bytes) = crate::cli::mirror::read_at(&file, from, end - from) else {
             return Vec::new();
         };
         let now = now_ms();

@@ -903,6 +903,46 @@ async fn only_a_name_with_no_source_here_is_local_variable_unset() {
     }
 }
 
+/// What isn't read here is said as that: a compose file over the limits is no file without problems, and a name isn't told
+/// as missing from a `.env` that can't be read.
+#[tokio::test]
+async fn a_file_that_is_not_read_here_is_told() {
+    let server = MockServer::start().await;
+    let (h, _repo, ws) = ready(&server, 200).await;
+    let file = ws.join("worker-compose.yaml");
+    let many: String = (0..301).map(|n| format!("  c{n}: {{}}\n")).collect();
+    std::fs::write(&file, format!("containers:\n{many}")).unwrap();
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let unread = c
+        .problems
+        .iter()
+        .find(|p| p.code == "COMPOSE_FILE_NOT_READ");
+    let unread = unread.unwrap_or_else(|| panic!("{:?}", codes(&c)));
+    // iii cloud reads it by itself: it keeps no deploy back.
+    assert_eq!(unread.severity, Severity::Warn);
+    let detail = unread.detail.as_deref().unwrap();
+    assert!(detail.contains("too many containers"), "{detail}");
+    assert!(unread.fix.is_some());
+
+    std::fs::write(
+        &file,
+        "containers:\n  api:\n    worker: package://http\n    environment:\n      TOKEN: ${TOKEN}\n",
+    )
+    .unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(ws.join(".env"))
+        .status();
+    assert!(made.unwrap().success());
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(!codes(&c).contains(&"COMPOSE_FILE_NOT_READ"));
+    let unset = c.problems.iter().find(|p| p.code == "LOCAL_VARIABLE_UNSET");
+    let unset = unset.unwrap();
+    assert_eq!(unset.title, "TOKEN can't be read here");
+    assert_eq!(unset.variable.as_deref(), Some("TOKEN"));
+    let detail = unset.detail.as_deref().unwrap();
+    assert!(detail.contains("it is not a plain file"), "{detail}");
+}
+
 /// "Skip for now": the run here gives the name `""`, so it is no
 /// `LOCAL_VARIABLE_UNSET` and the check can be ready; undo brings it back.
 #[tokio::test]
@@ -987,7 +1027,7 @@ async fn a_skipped_name_is_no_local_problem_and_the_check_can_be_ready_until_und
         ..skip(&["GH_TOKEN"], true)
     };
     let err = iii_cloud::values::skip(&h.ctx, other).await.unwrap_err();
-    assert_eq!(err.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(err.code, "NO_ENVIRONMENT");
     let err = iii_cloud::values::skip(&h.ctx, skip(&["lower"], true))
         .await
         .unwrap_err();
@@ -1590,8 +1630,9 @@ async fn a_slow_plan_read_takes_its_time_from_the_calls_deadline() {
     // Pushed, so the cloud's plan is read (and takes its 2.2 s).
     git(&ws, &["push", "-q", "origin", "HEAD:main"]);
     let c = check(&h.ctx, run_req()).await.unwrap();
-    // The run says who it waits on 0.6 s after it starts, and a call with time left waits
-    // for that. This one had none: it ended first. No clock here, a slow machine is late too.
+    // The run says who it waits on 0.6 s after it starts, after the deadline (2.4 s): the call
+    // ends at the deadline with the run still going, so it says nothing of that yet. A wait of its
+    // own after the read would hear it. No clock here: a slow machine is late too.
     let run = running(c.run.as_ref());
     assert_eq!(run.status, RunStatus::Running);
     assert!(run.waiting_on.is_none(), "{:?}", run.waiting_on);

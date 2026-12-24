@@ -85,7 +85,9 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             .filter(|p| connection.teams.iter().any(|t| t.id == p.team_id))
             .collect(),
     };
-    Ok(ctx.store.read(|s| {
+    let mut gone = ctx.store.read(crate::store::State::folders);
+    gone.retain(|p| !Path::new(p).exists());
+    let mut status = ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
         let handoff = env
             .as_deref()
@@ -107,6 +109,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
         done.truncate(20);
         open.extend(done);
         Status {
+            can: crate::functions::can(),
             auto_fix: cfg.auto_fix,
             worker: WorkerInfo {
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -118,10 +121,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             },
             connection,
             project: s.project.clone(),
-            project_missing: s
-                .project
-                .as_ref()
-                .is_some_and(|p| !Path::new(&p.path).exists()),
+            project_missing: s.project.as_ref().is_some_and(|p| gone.contains(&p.path)),
             candidate: s.candidate.clone(),
             skipped_values: env
                 .as_deref()
@@ -149,7 +149,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .cloned()
                 // A folder that is gone stays, said so: the page tells the person and offers Remove.
                 .map(|mut r| {
-                    r.missing = !Path::new(&r.path).exists();
+                    r.missing = gone.contains(&r.path);
                     r
                 })
                 .collect(),
@@ -280,7 +280,10 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             compose_files,
             candidate_compose_files,
         }
-    }))
+    });
+    let brief = status.handoff_brief.take();
+    status.handoff_brief = brief.map(crate::handoff::with_worktree);
+    Ok(status)
 }
 
 /// A done hand-off whose last word is under 24 h old (its pull request's state is not known).
@@ -486,6 +489,7 @@ async fn read_environment(
                 e.manifest = fresh.manifest.clone();
             }
         }
+        s.note_compose_file(&fresh.id, fresh.manifest.as_deref());
         // Only the selected environment's record: a secret request's may be another.
         if let Some(p) = s
             .project

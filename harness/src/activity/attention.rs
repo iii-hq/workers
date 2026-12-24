@@ -190,7 +190,9 @@ pub fn record(
             ("question", AttentionSeverity::Info, actions)
         }
         // The person opens the session: nothing here answers these.
-        ItemKind::Permission | ItemKind::Trust => ("action_required", risky(item.risk), Vec::new()),
+        ItemKind::Permission | ItemKind::Trust | ItemKind::Message => {
+            ("action_required", risky(item.risk), Vec::new())
+        }
         ItemKind::Terminal | ItemKind::RelayFailed => {
             ("failure", AttentionSeverity::Warning, Vec::new())
         }

@@ -211,6 +211,9 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
                 format!("{why} Filled before it: {}.", done.join(", ")),
             )
         };
+        let _one = crate::secret::name_lock(&sel.env.id, &item.name)
+            .lock_owned()
+            .await;
         // Read again right before the write: the person may have stopped or paused the hand-off,
         // made the environment production, or set the name, since the checks above.
         // ponytail: a change landing between these reads and the PUT still loses; iii cloud has no

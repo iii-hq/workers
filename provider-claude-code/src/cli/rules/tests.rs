@@ -243,6 +243,7 @@ fn rule(n: u64, tool: &str) -> Rule {
         undo_sent: false,
         tool: tool.into(),
         dirs: Vec::new(),
+        kind: None,
     }
 }
 
@@ -830,6 +831,7 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         skip_permissions: skip,
         skip_seen: None,
         mode_reset: false,
+        waits_ms: None,
         own_settings: true,
     };
     w.record_rule(
@@ -1752,6 +1754,7 @@ fn launched() -> crate::cli::sess::Launch {
         skip_permissions: Some(false),
         skip_seen: None,
         mode_reset: false,
+        waits_ms: None,
         own_settings: true,
     }
 }

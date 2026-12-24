@@ -211,7 +211,7 @@ pub const ACCEPTS: u32 = 2;
 
 /// The managed settings files Claude Code reads on this system: the
 /// organization's policy, which no other file overrides.
-pub(crate) fn managed_files() -> Vec<PathBuf> {
+pub fn managed_files() -> Vec<PathBuf> {
     let base = Path::new(if cfg!(target_os = "macos") {
         "/Library/Application Support/ClaudeCode"
     } else {
@@ -362,108 +362,13 @@ pub fn refusal_error(
 /// they accept it in a terminal: `skipDangerousModePermissionPrompt: true`
 /// in its `settings.json`, written through a link to its target (tmux
 /// shares that file with `~/.claude`; a dotfiles repository may hold it).
-/// Only that key changes, every other byte as it was ([`with_accepted`]). A
-/// file someone else changed while the worker wrote it is read again.
+/// Only that key changes, every other byte as it was (`edit.rs`). A file
+/// someone else changed while the worker wrote it is read again.
 /// Answers whether it wrote.
 pub fn accept_warning(config_dir: &Path) -> Result<bool, String> {
-    use crate::cli::rules::{SETTINGS_TRIES, holds, replace_file, settings_target};
-    let path = &settings_target(&config_dir.join("settings.json"));
-    for _ in 0..SETTINGS_TRIES {
-        let before = match std::fs::read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("{} could not be read ({e})", path.display())),
-        };
-        let Some(after) =
-            with_accepted(before.as_deref()).map_err(|e| format!("{} {e}", path.display()))?
-        else {
-            return Ok(false);
-        };
-        match replace_file(path, &after, || holds(path, before.as_deref())) {
-            Ok(true) => return Ok(true),
-            Ok(false) => continue,
-            Err(e) => return Err(format!("{} could not be written ({e})", path.display())),
-        }
-    }
-    Err(format!(
-        "{} kept changing while it was written",
-        path.display()
-    ))
-}
-
-/// A settings file's bytes (`None`: no file) with [`ACCEPTED_KEY`] true;
-/// `Ok(None)` when it holds that already. Every other byte stays as it was:
-/// a new key goes in as the first line of the object, and a key with
-/// another value gets `true` in place of that value. A file where that
-/// cannot be done and checked (the result parsed back is the same object
-/// with the key true) is left alone, with why.
-fn with_accepted(settings: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
-    let fresh = || format!("{{\n  \"{ACCEPTED_KEY}\": true\n}}\n").into_bytes();
-    let Some(bytes) = settings else {
-        return Ok(Some(fresh()));
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| "is not UTF-8".to_string())?;
-    if text.trim().is_empty() {
-        return Ok(Some(fresh()));
-    }
-    let parsed: Value = serde_json::from_str(text).map_err(|e| format!("is not JSON ({e})"))?;
-    let Some(object) = parsed.as_object() else {
-        return Err("is not a JSON object".into());
-    };
-    let mut expected = parsed.clone();
-    expected[ACCEPTED_KEY] = json!(true);
-    // The same object with the key true, or nothing written.
-    let checked = |out: String| match serde_json::from_str::<Value>(&out) {
-        Ok(check) if check == expected => Ok(Some(out.into_bytes())),
-        _ => Err(format!(
-            "could not take {ACCEPTED_KEY} without other changes; set it to true by hand"
-        )),
-    };
-    match object.get(ACCEPTED_KEY) {
-        Some(Value::Bool(true)) => return Ok(None),
-        Some(_) => return checked(value_set_true(text, &expected).unwrap_or_default()),
-        None if object.is_empty() => return Ok(Some(fresh())),
-        None => {}
-    }
-    let Some(brace) = text.find('{') else {
-        return checked(String::new());
-    };
-    let rest = &text[brace + 1..];
-    let gap = &rest[..rest.len() - rest.trim_start().len()];
-    // Indented as the file's first key when it starts on a line of its own.
-    let line = if gap.contains('\n') {
-        format!("{gap}\"{ACCEPTED_KEY}\": true,")
-    } else {
-        format!("\"{ACCEPTED_KEY}\": true,")
-    };
-    checked(format!("{}{line}{rest}", &text[..=brace]))
-}
-
-/// `text` (a settings file whose object holds [`ACCEPTED_KEY`]) with `true`
-/// in place of the value of the object's own key, every other byte as it
-/// was: the first spelling of the key followed by a value whose change
-/// gives `expected`. `None` when none does.
-fn value_set_true(text: &str, expected: &Value) -> Option<String> {
-    let key = format!("\"{ACCEPTED_KEY}\"");
-    let mut from = 0;
-    while let Some(at) = text[from..].find(&key) {
-        let after = from + at + key.len();
-        from = after;
-        let Some(colon) = text[after..].trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let start = text.len() - colon.trim_start().len();
-        let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
-        if !matches!(values.next(), Some(Ok(_))) {
-            continue;
-        }
-        let end = start + values.byte_offset();
-        let out = format!("{}true{}", &text[..start], &text[end..]);
-        if serde_json::from_str::<Value>(&out).is_ok_and(|v| v == *expected) {
-            return Some(out);
-        }
-    }
-    None
+    crate::cli::edit::rewrite(&config_dir.join("settings.json"), |before| {
+        crate::cli::edit::with_key(before, ACCEPTED_KEY, &json!(true))
+    })
 }
 
 /// Claude Code's one-time Bypass Permissions warning, when it shows at the
@@ -473,6 +378,9 @@ fn value_set_true(text: &str, expected: &Value) -> Option<String> {
 /// accepted once (2.1.347 refuses `--bg` instead, which [`accept_warning`]
 /// prevents).
 pub fn bypass_warning(screen: &str) -> Option<String> {
+    if crate::cli::held::shows(screen) {
+        return None;
+    }
     let dialog = crate::cli::pane::open_dialog(screen)?;
     (dialog.contains("Bypass Permissions mode") && dialog.contains("Yes, I accept"))
         .then_some(dialog)
@@ -497,6 +405,7 @@ mod tests {
             skip_permissions: skip,
             skip_seen: None,
             mode_reset: false,
+            waits_ms: None,
             own_settings: true,
         }
     }

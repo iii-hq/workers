@@ -15,10 +15,11 @@ use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res, WorkerError};
 use crate::local::{Manifest, confined, manifest_path, parse_env};
+use crate::place::{self, Chosen};
 use crate::types::*;
 
 /// An env file larger than this is not read.
-const MAX_ENV_FILE: u64 = 1 << 20;
+pub(crate) const MAX_ENV_FILE: u64 = 1 << 20;
 /// A value larger than this is refused.
 const MAX_VALUE: usize = 64 << 10;
 /// Why a name `secret::valid_name` refuses can't be saved.
@@ -30,6 +31,10 @@ pub(crate) struct Stored {
     pub(crate) set: bool,
     value: Option<String>,
     updated_at: Option<String>,
+    /// The containers iii cloud says read it.
+    required_by: Vec<String>,
+    /// It is unset, and its default is empty.
+    empty_default: bool,
 }
 
 pub(crate) async fn stored(
@@ -55,6 +60,14 @@ pub(crate) async fn stored(
                 // A secret's value never leaves iii cloud; a variable's may be shown.
                 value: (kind == "variable").then(|| s("value")).flatten(),
                 updated_at: s("updated_at"),
+                required_by: v
+                    .get("required_by")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.as_str().map(str::to_owned))
+                    .collect(),
+                empty_default: s("status").as_deref() == Some("empty_default"),
                 kind,
             },
         );
@@ -272,10 +285,7 @@ pub(crate) fn inside(root: &Path, rel: &Path) -> Option<PathBuf> {
 /// An env file's lines, when it is in `root`, small and UTF-8; else nothing.
 fn read_env(root: &Path, rel: &str) -> Option<Vec<(String, String)>> {
     let path = inside(root, Path::new(rel))?;
-    if std::fs::metadata(&path).ok()?.len() > MAX_ENV_FILE {
-        return None;
-    }
-    let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
+    let text = crate::bounded::text(&path, MAX_ENV_FILE).ok()?;
     Some(parse_env(&text))
 }
 
@@ -299,31 +309,76 @@ fn address_name(name: &str) -> bool {
     })
 }
 
-fn project_of(ctx: &Ctx) -> Res<Project> {
-    ctx.store
-        .read(|s| s.project.clone())
-        .ok_or_else(CloudError::no_project)
+/// A name iii cloud says the environment reads, when the compose file isn't here to say it.
+fn cloud_item(name: &str, stored: &Stored) -> ValueItem {
+    let need = match (stored.empty_default, stored.set, &stored.updated_at) {
+        (true, _, _) => Need::Optional,
+        // Set by nobody: the file's own default.
+        (_, true, None) => Need::HasDefault,
+        _ => Need::Required,
+    };
+    ValueItem {
+        name: name.to_string(),
+        need,
+        default: stored.empty_default.then(String::new),
+        kind: ValueKind::Secret,
+        database: false,
+        containers: stored.required_by.clone(),
+        line: None,
+        in_cloud: InCloud::Unknown,
+        value: None,
+        updated_at: None,
+        asked: None,
+        suggestions: vec![],
+        invalid_name: None,
+        here: Here::NotNeeded,
+        here_file: None,
+        skipped: false,
+        filled_by_agent: None,
+        vault: None,
+    }
 }
 
 /// `iii-cloud::values`.
 pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
-    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
-    let project = sel.project.clone().ok_or_else(CloudError::no_project)?;
-    let manifest = manifest_of(ctx, &sel, request.manifest.as_deref())?;
-    let from = request.from.unwrap_or_default();
-    let checkout = PathBuf::from(&project.path);
+    let chosen = match (&request.environment_id, &request.handoff_id) {
+        (Some(id), None) => place::chosen(ctx, Some(id)).await?,
+        (named, handoff) => {
+            let sel = crate::check::selected_for(ctx, handoff.as_deref()).await?;
+            if named.as_ref().is_some_and(|id| *id != sel.env.id) {
+                return Err(CloudError::invalid(
+                    "handoff_id is of another environment than environment_id",
+                ));
+            }
+            Chosen::in_use(sel)?
+        }
+    };
+    let sel = &chosen.sel;
+    let manifest = manifest_of(ctx, sel, request.manifest.as_deref())?;
+    // Where nothing runs it, the person's folder is what there is to read.
+    let runs = !sel.workspace.as_os_str().is_empty();
+    let from = match request.from.unwrap_or_default() {
+        ValuesFrom::Workspace if runs => ValuesFrom::Workspace,
+        _ => ValuesFrom::Checkout,
+    };
+    let checkout = chosen.folder.clone();
     let root = match from {
-        ValuesFrom::Workspace => sel.workspace.clone(),
+        ValuesFrom::Workspace => Some(sel.workspace.clone()),
         ValuesFrom::Checkout => checkout.clone(),
     };
-    let m = Manifest::load(&root, Some(&manifest)).ok_or_else(|| {
-        CloudError::new(
-            "MANIFEST_NOT_FOUND",
-            format!("{manifest} isn't in {}, or isn't YAML.", root.display()),
-        )
-    })?;
+    let m = root
+        .as_deref()
+        .and_then(|root| Manifest::load(root, Some(&manifest)));
+    // For the one in use a file that isn't there is a mistake to tell; for another, iii cloud has the names.
+    if let (None, true, Some(root)) = (&m, chosen.in_use, &root) {
+        let why = Manifest::left_out(root, &manifest)
+            .unwrap_or_else(|| format!("{manifest} isn't in {}, or isn't YAML.", root.display()));
+        return Err(CloudError::new("MANIFEST_NOT_FOUND", why));
+    }
+    let m = m.as_ref();
+    let binds = |name: &str| m.is_some_and(|m| m.binds(name));
     let skip =
-        |name: &str| name.starts_with("IIICLOUD_") || name.starts_with("III_") || m.binds(name);
+        |name: &str| name.starts_with("IIICLOUD_") || name.starts_with("III_") || binds(name);
     // A database is iii cloud's only when the compose file binds the name to a managed one and
     // the person did not choose their own: an unbound `*DATABASE_URL` is an ordinary secret.
     let external: Vec<String> = ctx.store.read(|s| {
@@ -334,11 +389,11 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             .collect()
     });
     let managed_db = |name: &str| {
-        crate::local::database_shaped(name) && m.binds(name) && !external.iter().any(|n| n == name)
+        crate::local::database_shaped(name) && binds(name) && !external.iter().any(|n| n == name)
     };
     // The names, in the file's order; a name read with no default anywhere is required.
     let mut items: Vec<ValueItem> = vec![];
-    let reads = m.reads();
+    let reads = m.map(Manifest::reads).unwrap_or_default();
     for u in reads.iter().cloned() {
         if skip(&u.name) {
             continue;
@@ -420,27 +475,49 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         }
     }
     let here = stored(ctx, &sel.team_id, &sel.env.id).await;
+    // The person's folder may be on another branch than one that isn't in use, or not be here: what
+    // iii cloud says it reads counts too.
+    if !chosen.in_use {
+        let mut more: Vec<ValueItem> = here
+            .iter()
+            .flatten()
+            .filter(|(name, s)| {
+                s.kind != "builtin"
+                    && !s.required_by.is_empty()
+                    && !skip(name)
+                    && !items.iter().any(|i| i.name == **name)
+            })
+            .map(|(name, s)| cloud_item(name, s))
+            .collect();
+        more.sort_by(|a, b| a.name.cmp(&b.name));
+        items.extend(more);
+    }
     // Other environments of the project, for copies: one read each, unreadable ones left out.
     let mut others: Vec<(EnvironmentBrief, HashMap<String, Stored>)> = vec![];
-    for e in project.environments.iter().filter(|e| e.id != sel.env.id) {
-        if let Some(list) = stored(ctx, &sel.team_id, &e.id).await {
-            others.push((e.clone(), list));
+    for e in chosen.environments(ctx).await.unwrap_or_default() {
+        if e.id != sel.env.id
+            && let Some(list) = stored(ctx, &sel.team_id, &e.id).await
+        {
+            others.push((e, list));
         }
     }
     // Env files are the person's folder's: a worktree never carries untracked `.env*`.
-    let files: Vec<(String, bool, HashMap<String, bool>)> =
-        env_files(&checkout, &manifest, &sel.env)
-            .into_iter()
-            .filter_map(|(file, preselect)| {
-                let lines = read_env(&checkout, &file)?;
-                // Only whether each name points at this machine: the values go no further.
-                let local = lines
-                    .into_iter()
-                    .map(|(name, value)| (name, local_looking(&value)))
-                    .collect();
-                Some((file, preselect, local))
-            })
-            .collect();
+    let files: Vec<(String, bool, HashMap<String, bool>)> = checkout
+        .iter()
+        .flat_map(|checkout| {
+            env_files(checkout, &manifest, &sel.env)
+                .into_iter()
+                .filter_map(|(file, preselect)| {
+                    let lines = read_env(checkout, &file)?;
+                    // Only whether each name points at this machine: the values go no further.
+                    let local = lines
+                        .into_iter()
+                        .map(|(name, value)| (name, local_looking(&value)))
+                        .collect();
+                    Some((file, preselect, local))
+                })
+        })
+        .collect();
     let url = sel.env.url.clone();
     let vault_only = crate::local::vault_only(&reads);
     // What the agent filled, by environment: a placeholder or a generated value is never offered as a copy.
@@ -504,7 +581,9 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     }
     // Whether the run here has each name: its own `.env`, else the folder's
     // env files (only the file name is kept).
-    let have: Vec<String> = Manifest::load(&sel.workspace, Some(&manifest))
+    let have: Vec<String> = runs
+        .then(|| Manifest::load(&sel.workspace, Some(&manifest)))
+        .flatten()
         .map(|w| {
             crate::local::worktree_env(&sel.workspace, &w)
                 .into_iter()
@@ -528,11 +607,16 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .filter(|i| needed(i))
         .map(|i| i.name.clone())
         .collect();
-    let wanted = run_needs(&m, &have, &in_cloud)
+    let wanted = m
+        .map(|m| run_needs(m, &have, &in_cloud))
+        .unwrap_or_default()
         .into_iter()
         .filter(|n| wanted.contains(n))
         .collect::<Vec<_>>();
-    let from_files: Vec<(String, String)> = fill_here(&checkout, &manifest, &sel.env, &wanted)
+    let from_files: Vec<(String, String)> = checkout
+        .as_deref()
+        .map(|checkout| fill_here(checkout, &manifest, &sel.env, &wanted))
+        .unwrap_or_default()
         .into_iter()
         .map(|(name, _, file)| (name, file))
         .collect();
@@ -540,7 +624,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     // through the `secrets` worker reaches the run from that worker's vault, and a name only an env
     // file's example lists reaches its container from that file: neither is needed from the run's
     // `.env` (the row's `need` still counts them), so its cloud value can be replaced from here.
-    let interpolated = m.variable_uses().0;
+    let interpolated = m.map(|m| m.variable_uses().0).unwrap_or_default();
     let run_reads: Vec<&crate::local::VarUse> = interpolated.iter().collect();
     let required_here = |n: &str| run_reads.iter().any(|u| u.name == n && u.default.is_none());
     let optional_here = |n: &str| {
@@ -573,8 +657,9 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             .copied()
             .filter(|_| item.in_cloud != InCloud::Unset);
     }
-    let save = may_save(&ctx.conn().await, &sel);
+    let save = may_save(&ctx.conn().await, sel);
     Ok(Values {
+        names_from_cloud: m.is_none(),
         environment_id: sel.env.id.clone(),
         environment: sel.env.name.clone(),
         manifest,
@@ -623,15 +708,9 @@ pub fn skipped_of(ctx: &Ctx, env_id: &str) -> std::collections::BTreeSet<String>
 }
 
 /// `iii-cloud::values::skip`: the page's own. Records (or with `skip: false`
-/// undoes) "skip for now" for names of the selected environment. Names only.
+/// undoes) "skip for now" for names of the environment it names. Names only.
 pub async fn skip(ctx: &Arc<Ctx>, request: ValuesSkip) -> Res<ValuesSkipped> {
-    let sel = selected(ctx)?;
-    if request.environment_id != sel.env.id {
-        return Err(CloudError::new(
-            "ENVIRONMENT_CHANGED",
-            "Another environment is selected now: read the values again.",
-        ));
-    }
+    let sel = place::chosen(ctx, Some(&request.environment_id)).await?.sel;
     if let Some(i) = request
         .names
         .iter()
@@ -745,7 +824,11 @@ fn stops(e: &CloudError) -> bool {
     matches!(e.status, Some(401 | 403))
         || matches!(
             e.code.as_str(),
-            "NEEDS_BROWSER_SIGN_IN" | "SIGN_IN_REQUIRED" | "KEY_REJECTED" | "NOT_CONNECTED"
+            "NEEDS_BROWSER_SIGN_IN"
+                | "SIGN_IN_REQUIRED"
+                | "KEY_REJECTED"
+                | "NOT_CONNECTED"
+                | place::ASK_AN_OWNER
         )
 }
 
@@ -795,6 +878,9 @@ pub fn refusal_text(ctx: &Ctx, e: &CloudError) -> String {
 
 /// The cloud's refusal of one item: its own sentence, with its status.
 fn refused(ctx: &Ctx, e: &CloudError) -> WorkerError {
+    if e.code == place::ASK_AN_OWNER {
+        return e.to_worker_error();
+    }
     failed("NOT_SAVED", refusal_text(ctx, e), e.status)
 }
 
@@ -826,20 +912,22 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             "An API key can't write values. Set them on iii cloud's website, or sign in with the browser.",
         ));
     }
-    let sel = selected(ctx)?;
-    if request.environment_id != sel.env.id {
-        return Err(CloudError::new(
-            "ENVIRONMENT_CHANGED",
-            "Another environment is selected now: read the values again.",
-        ));
-    }
+    let chosen = place::chosen_to_write(ctx, Some(&request.environment_id)).await?;
+    let sel = chosen.sel.clone();
     if may_save(&conn, &sel) == SaveAllowed::Role {
         return Err(CloudError::new(
             "ROLE_REQUIRED",
             "Changing production's values takes Owner or Admin.",
         ));
     }
-    let project = project_of(ctx)?;
+    let copies = request
+        .items
+        .iter()
+        .any(|i| matches!(i, SaveItem::Copy { .. }));
+    let environments = match copies {
+        true => chosen.environments(ctx).await?,
+        false => Vec::new(),
+    };
     let manifest = manifest_of(ctx, &sel, request.manifest.as_deref())?;
     let allowed = allowed_files(&manifest, &sel.env);
     // The whole call is refused before anything is written. Never the value.
@@ -876,7 +964,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             }
             SaveItem::Copy { environment_id, .. }
                 if *environment_id == sel.env.id
-                    || !project.environments.iter().any(|e| e.id == *environment_id) =>
+                    || !environments.iter().any(|e| e.id == *environment_id) =>
             {
                 return Err(CloudError::invalid(format!(
                     "item {} ({name}): copy only from another environment of this project",
@@ -886,12 +974,20 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             _ => {}
         }
     }
+    // Until the requests for them are answered. In one order, so that two calls never wait for each other.
+    names.sort_unstable();
+    let mut _one = Vec::with_capacity(names.len());
+    for name in names {
+        let lock = crate::secret::name_lock(&sel.env.id, name);
+        _one.push(lock.lock_owned().await);
+    }
     let mut stopped: Option<String> = None;
     let not_tried = |code: &str| {
         let why = match code {
             "NEEDS_BROWSER_SIGN_IN" | "SIGN_IN_REQUIRED" | "KEY_REJECTED" | "NOT_CONNECTED" => {
                 "your sign-in to iii cloud was refused"
             }
+            place::ASK_AN_OWNER => "iii cloud refused an earlier value, so the rest waited",
             _ => "iii cloud refused an earlier value for your role, so the rest waited",
         };
         failed("NOT_TRIED", format!("Not sent: {why}."), None)
@@ -934,7 +1030,8 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
                 ),
                 json!({ "from_environment_id": source, "names": wanted }),
             ))
-            .await;
+            .await
+            .map_err(place::owner);
         let listed = |body: &Value, k: &str, n: &str| {
             body.get(k)
                 .and_then(Value::as_array)
@@ -1000,7 +1097,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
         let mut tasks = Tasks(vec![]);
         for &i in chunk {
             let (ctx, sel, manifest) = (ctx.clone(), sel.clone(), manifest.clone());
-            let project_path = project.path.clone();
+            let folder = chosen.folder.clone();
             let item = request.items[i].clone();
             tasks.0.push((
                 i,
@@ -1012,8 +1109,18 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
                         SaveItem::Typed { kind, value, .. } => Ok((*kind, value.clone())),
                         SaveItem::EnvFile { kind, file, .. } => {
                             // Read again now: the file may have changed since the page listed it.
-                            match read_env(Path::new(&project_path), file)
-                                .and_then(|lines| lines.into_iter().find(|(n, _)| n == name))
+                            let Some(folder) = folder.as_deref() else {
+                                return (
+                                    i,
+                                    Err(failed(
+                                        "NO_FOLDER",
+                                        format!("The project's code isn't on this machine, so {name} can't be read from {file}."),
+                                        None,
+                                    )),
+                                );
+                            };
+                            let lines = read_env(folder, file);
+                            match lines.and_then(|lines| lines.into_iter().find(|(n, _)| n == name))
                             {
                                 None => Err(failed(
                                     "FILE_CHANGED",
@@ -1086,13 +1193,15 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
         .await;
         for (i, outcome) in done {
             let item = &request.items[i];
-            let (_, written) = match outcome {
+            let (value, written) = match outcome {
                 Ok(v) => v,
                 Err(e) => {
                     results[i] = Some(result(item, Err(e)));
                     continue;
                 }
             };
+            let mut written = chosen.told(written);
+            written.cloud_error = written.cloud_error.map(place::owner);
             let outcome = match &written.cloud_error {
                 None => {
                     set_names.push((item.name().to_string(), written.local, written.skipped));
@@ -1111,6 +1220,13 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             {
                 // Saved in iii cloud; only the run here's `.env` could not be written.
                 r.error = Some(failed("LOCAL_NOT_SAVED", local.message, None));
+            } else if r.ok
+                && written.skipped == Some(LocalSkip::NoRunHere)
+                && stays_as_it_is(&chosen, &manifest, item.name(), &value)
+            {
+                let why =
+                    "The folder here is on another environment now, so its .env keeps what it has.";
+                r.error = Some(failed("LOCAL_NOT_SAVED", why, None));
             }
             results[i] = Some(r);
         }
@@ -1146,10 +1262,21 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             }
         }
     });
-    crate::status::refresh_variables(ctx, &sel).await;
+    if chosen.in_use {
+        crate::status::refresh_variables(ctx, &sel).await;
+    }
     Ok(ValuesSaved {
         environment_id: sel.env.id.clone(),
         results: results.into_iter().flatten().collect(),
+    })
+}
+
+/// The project has a `.env` here that a run takes the value from, and it wasn't written.
+fn stays_as_it_is(chosen: &Chosen, manifest: &str, name: &str, value: &str) -> bool {
+    chosen.compose_dir().is_some_and(|dir| {
+        place::env_file(dir, Some(manifest)).exists()
+            && Manifest::load(dir, Some(manifest))
+                .is_some_and(|m| crate::secret::run_takes(&m, name, value))
     })
 }
 

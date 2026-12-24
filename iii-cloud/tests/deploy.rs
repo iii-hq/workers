@@ -5930,6 +5930,59 @@ async fn a_name_the_person_sets_while_the_fill_runs_stops_it_and_only_written_na
     assert_eq!(marks.keys().collect::<Vec<_>>(), vec!["SESSION_SECRET"]);
 }
 
+/// The person gives the value after the fill looked and before it writes: theirs is the one that stays.
+#[tokio::test]
+async fn a_value_the_person_gives_while_the_fill_writes_is_the_one_that_stays() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(move |_: &wiremock::Request| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"variables": []}))
+                .set_delay(std::time::Duration::from_millis(200))
+        })
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&s.server)
+        .await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    let fill = fill_of(&auto, &[("TOKEN", AutoHow::Placeholder)]);
+    let given = async {
+        // The fill's second read is the one right before its write.
+        while reads.load(std::sync::atomic::Ordering::SeqCst) < before + 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let request = ProvideRequest {
+            name: Some("TOKEN".into()),
+            value: Some("the-persons-own".into()),
+            ..Default::default()
+        };
+        iii_cloud::secret::provide(&s.h.ctx, request).await
+    };
+    let (filled, given) = tokio::join!(iii_cloud::auto::fill(&s.h.ctx, fill), given);
+    filled.unwrap();
+    given.unwrap();
+    let sent: Vec<_> = puts(&s)
+        .await
+        .into_iter()
+        .map(|(_, b)| b["value"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        ["iii-placeholder-not-a-real-value", "the-persons-own"]
+    );
+}
+
 #[tokio::test]
 async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_persons_mode() {
     let s = setup(plan(false)).await;

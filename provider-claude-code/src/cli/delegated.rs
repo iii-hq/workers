@@ -439,7 +439,7 @@ mod tests {
         let settings = w.config.conversation_settings_file("c1");
         assert_eq!(person[1], settings.to_string_lossy());
         let on_file = |w: &Worker| -> Value {
-            w.write_conversation_settings("c1").unwrap();
+            w.write_conversation_settings("c1", None).unwrap();
             serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap()
         };
         assert!(on_file(&w).get("permissions").is_none());

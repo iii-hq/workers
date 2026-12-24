@@ -128,6 +128,24 @@ pub struct Folder {
     pub branch: Option<String>,
 }
 
+/// `iii-cloud::clone` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloneRequest {
+    /// `owner/name` on GitHub.
+    pub repository: String,
+    /// The folder to clone into, under the home folder: absolute, or starting with `~/`. Its
+    /// parent must exist; the folder itself must not, or be empty.
+    pub path: String,
+}
+
+/// The folder `iii-cloud::clone` made.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Cloned {
+    /// Absolute.
+    pub path: String,
+}
+
 /// `iii-cloud::project::resolve` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -825,7 +843,7 @@ pub struct ProvideRequest {
     pub value: Option<String>,
     #[serde(default)]
     pub leave_empty: Option<bool>,
-    /// With `name`: the environment the page is showing. Refused with ENVIRONMENT_CHANGED when another is selected now.
+    /// The environment the value is for, whichever is in use; what is in use stays. Default: the one in use.
     #[serde(default)]
     pub environment_id: Option<String>,
 }
@@ -2752,6 +2770,8 @@ pub enum CloudOutcome {
 pub enum LocalOutcome {
     Set,
     Skipped,
+    /// The project has no folder on this machine: the value is in iii cloud only.
+    NoFolder,
 }
 
 /// Why a value saved for iii cloud did not reach the run's `.env` (`local: skipped`): the page
@@ -2777,6 +2797,9 @@ pub enum LocalSkip {
     /// `env://NAME`): iii cloud gives it to that worker's vault, and the run here takes it from
     /// the `secrets` worker, never from its `.env`.
     Vault,
+    /// Nothing here runs this environment (another one is in use, and no agent works on it here), so
+    /// no `.env` is its: the person's own folder keeps what it has.
+    NoRunHere,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3078,6 +3101,9 @@ pub struct Status {
     /// the environment's file changed since. Null: the environment's file.
     #[serde(default)]
     pub work_file: Option<String>,
+    /// The functions of this worker a screen may use, by id: one that isn't here has no button.
+    #[serde(default)]
+    pub can: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3280,6 +3306,9 @@ pub struct ValuesRequest {
     /// The hand-off whose environment this reads; default the selected one.
     #[serde(default)]
     pub handoff_id: Option<String>,
+    /// The environment to read, whichever is in use; what is in use stays. Default: the one in use.
+    #[serde(default)]
+    pub environment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3430,6 +3459,10 @@ pub struct Values {
     pub cloud: CloudRead,
     pub save: SaveAllowed,
     pub items: Vec<ValueItem>,
+    /// The compose file isn't on this machine (the project has no folder here, or the folder hasn't
+    /// got the file): the names are the ones iii cloud says the environment reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_from_cloud: bool,
 }
 
 /// One value `iii-cloud::values::save` writes. No `Debug`: it can hold a value.
@@ -3476,7 +3509,7 @@ impl SaveItem {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ValuesSave {
-    /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
+    /// The environment the values are for, whichever is in use; what is in use stays.
     pub environment_id: String,
     #[serde(default)]
     pub manifest: Option<String>,
@@ -3487,7 +3520,7 @@ pub struct ValuesSave {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ValuesSkip {
-    /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
+    /// The environment the names are skipped in, whichever is in use; what is in use stays.
     pub environment_id: String,
     pub names: Vec<String>,
     /// `false` undoes the skip.
@@ -3659,6 +3692,8 @@ pub enum StreamKind {
     Deployment,
     /// The environment's machines: a snapshot on every change, and scaling steps.
     Machines,
+    /// What happens in the environment: its deployments, and what iii cloud finds broken.
+    Environment,
 }
 
 /// `iii-cloud::stream::follow` input.
@@ -3731,7 +3766,7 @@ pub struct StreamEvent {
     /// `event` carries the cloud's event; `end` closes the follow.
     #[serde(rename = "type")]
     pub event_type: StreamEventType,
-    /// On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came.
+    /// On `event`: iii cloud's own event of that stream, as it came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Value>,
     /// On `end`: as in `LogEvent`; a deployment's follow also ends with `stream_ended` after its terminal status.
@@ -3813,6 +3848,10 @@ pub struct PromoteRequest {
     pub from_environment_id: String,
     /// The environment that takes it (production).
     pub to_environment_id: String,
+    /// Only up to this commit of the source branch (7 to 40 hexadecimal digits), not its head: the
+    /// pull request gets a branch of its own, made at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// The pull request `iii-cloud::promote` opened, or found already open.
@@ -3821,7 +3860,7 @@ pub struct Promoted {
     pub number: u64,
     pub url: String,
     pub title: String,
-    /// The `from` environment's branch.
+    /// The `from` environment's branch; with a `commit`, the branch made at it.
     pub head: String,
     /// The `to` environment's branch.
     pub base: String,
