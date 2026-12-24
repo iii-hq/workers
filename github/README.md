@@ -1,8 +1,11 @@
-## Monitoramento durável de PR (opt-in)
+## Monitoramento durável de PR
 
 Além das APIs CLI existentes, `github::pr::watch`, `github::pr::unwatch`,
 `github::pr::watch-status`, `github::pr::recover` e a função observável
-`github::pr::on-event` implementam monitoramento por webhooks. O recurso fica desabilitado por padrão;
+`github::pr::on-event` acompanham um pull request até o fim. Funciona sem
+nenhuma configuração: o próprio worker consulta o GitHub (veja
+[Watch a pull request](#watch-a-pull-request)). Webhooks são a opção mais
+rápida e ficam desabilitados por padrão;
 consulte o [guia de webhooks](../docs/architecture/github-webhooks.md) para
 conhecer as permissões, a recuperação e as limitações. Nenhum recurso externo é
 criado ao registrar a interface com a configuração padrão.
@@ -124,6 +127,48 @@ an instruction. Fix the finding or decline it, then answer in the thread with
 `github::pr::reply { repo, number, comment_id, body }`, passing the entry's
 `comment_id`. `github::pr::reply` is a mutation and needs approval.
 
+## Watch a pull request
+
+`github::pr::watch` follows one pull request until it is merged or closed, and
+tells whoever observes `github::pr::on-event`. It needs no setup: no tunnel, no
+public address and no admin rights on the repository.
+
+1. Observe `github::pr::on-event` with args `{ watch_id }`, an id you choose.
+2. Call `github::pr::watch { watch_id, pr_url, expires_at }`, or `repo` and
+   `number` instead of `pr_url`. It returns the state now; what was there
+   before is not told as news.
+3. `github::pr::watch-status { watch_id }` reads the stored state and never
+   asks GitHub. `github::pr::unwatch { watch_id }` ends the watch.
+
+Call `github::pr::watch` again with the same `watch_id` and pull request to get
+the state now, to let a stopped watch go on, or to change `expires_at`,
+`events` or `stop_on`: the last call counts. Without webhooks a call that fails
+changes nothing. A `completed` or `expired` watch stays as it is, and the same
+`watch_id` for another pull request is refused.
+
+The answer's `via` says how the worker learns what happened:
+
+| `via` | When | How fast |
+|---|---|---|
+| `polling` | `webhooks.enabled` is false, the default | The worker looks at GitHub every two minutes, and every 30 seconds while checks are running |
+| `webhooks` | `webhooks.enabled` was true when the worker started | Within seconds. Needs a tunnel, a public address and Webhooks write access: see the [webhook guide](../docs/architecture/github-webhooks.md) |
+
+Both give the same events for pushes, checks, comments, reviews and the state of
+the pull request. Labels, assignments, title edits and deleted comments come
+only by webhook. Without webhooks:
+
+- One request asks for up to 20 pull requests. As the login's hourly points
+  run low the worker looks less often, and after a refusal it waits 2, 4, 8 and
+  then 15 minutes. `health.last_error` says why the last look failed.
+- A pull request is looked at only while an observer listens to its watch. The
+  next look after a pause brings what happened meanwhile.
+- One look reads the 50 comments that changed last, the latest 20 reviews with
+  50 comments each, and 500 checks. Of a commit with more it reads no check, so
+  a failed one is not told: `health.last_error` says so. It also says when the
+  login may not read a part, as with a token that has no access to checks.
+- The watch is kept in `webhooks.storage_path` and goes on after a restart.
+  That file is made with the first watch, not when the worker starts.
+
 ## Observable functions
 
 | Function | Args | Delivery | Event |
@@ -205,8 +250,10 @@ The worker observes, for its own plumbing:
 | `tunnel::on-changed` | filter `input.tunnel_id` = `webhooks.tunnel_id` | `github::webhooks::tunnel-changed` |
 | `cron::on-tick` | args `{ expression: "*/10 * * * * *" }` | `github::webhooks::maintain` |
 
-The four webhook observers exist only when `webhooks.enabled` is true. Each
-stays pending while its function's worker is not running.
+`queue::on-message` and `cron::on-tick` are observed while something is watched
+or webhooks are enabled, `http::on-request` and `tunnel::on-changed` only when
+`webhooks.enabled` is true. Each stays pending while its function's worker is
+not running.
 
 The job queue is observed as the consumer group `github-webhooks`. The queue
 worker keeps one durable queue for the group, so the jobs nobody has acked

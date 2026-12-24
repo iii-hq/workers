@@ -21,6 +21,13 @@ pub fn listens(filter: &EventFilter, watch_id: &str, watch: &Watch) -> bool {
         && filter.number.is_none_or(|v| v == watch.spec.number)
 }
 
+/// Whether any observer listens to this watch now.
+pub fn observed(data: &Data, watch_id: &str, watch: &Watch) -> bool {
+    data.subscribers
+        .values()
+        .any(|s| listens(&s.filter, watch_id, watch))
+}
+
 /// Live watches that a removed observer listened to and that no remaining
 /// observer listens to. A watch nobody ever observed is never selected: only
 /// losing a listener can orphan a watch.
@@ -28,7 +35,7 @@ pub fn orphaned(data: &Data, removed: &[EventFilter]) -> Vec<String> {
     data.watches
         .iter()
         .filter(|(id, w)| w.live() && removed.iter().any(|f| listens(f, id, w)))
-        .filter(|(id, w)| !data.subscribers.values().any(|s| listens(&s.filter, id, w)))
+        .filter(|(id, w)| !observed(data, id, w))
         .map(|(id, _)| id.clone())
         .collect()
 }
@@ -78,10 +85,7 @@ pub fn expire_orphans(data: &mut Data, now: DateTime<Utc>, grace: Duration) -> V
         let Some(w) = data.watches.get(&id) else {
             continue;
         };
-        let listened = data
-            .subscribers
-            .values()
-            .any(|s| listens(&s.filter, &id, w));
+        let listened = observed(data, &id, w);
         let since = w.orphaned_at;
         let Some(w) = data.watches.get_mut(&id) else {
             continue;

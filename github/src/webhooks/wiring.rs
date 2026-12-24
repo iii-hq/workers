@@ -124,7 +124,9 @@ impl Service {
         }
         let id = obs.id().to_owned();
         storage_task(async move {
-            if let Some(store) = &self.store {
+            // Without a store nothing is watched yet: `open_for_polling` takes
+            // the observers that are there by then.
+            if let Some(store) = self.store.get() {
                 store.change(|d| {
                     d.subscribers.insert(id.clone(), Subscriber { id, filter });
                     Ok(())
@@ -141,7 +143,7 @@ impl Service {
     async fn remove_subscriber(self: Arc<Self>, obs: Observer) {
         let id = obs.id().to_owned();
         let result = storage_task(async move {
-            if self.store.is_some() {
+            if self.store.get().is_some() {
                 self.drop_subscribers(&[id]).await?;
             }
             Ok(())
@@ -157,6 +159,8 @@ impl Service {
 pub const INVALID_ARGS: &str = "INVALID_ARGS";
 /// Rejection code of an observer the webhook store could not persist.
 pub const STORAGE_FAILURE: &str = "STORAGE_FAILURE";
+
+pub(crate) const WATCH_DESCRIPTION: &str = "Watch a pull request until it is merged, or with stop_on: closed also until it is closed. Observe github::pr::on-event with the same watch_id first, then call this; it returns the state now. Works without any setup: the worker looks at GitHub every two minutes, and every 30 seconds while checks run. With webhooks.enabled GitHub calls it instead, and a missing prerequisite is refused with the fix list (github::setup::webhooks-status). expires_at must be in the future, within webhooks.max_watch_days (default 30). Calling it again for the same pull request answers the state now, lets a stopped watch go on, and applies another expires_at, events or stop_on; a completed or expired watch stays as it is.";
 
 /// `onObservationDeliver` of `github::pr::on-event`. Each call carries one
 /// subscriber's notification (its id in `metadata.subscriber`, matched by
@@ -190,11 +194,22 @@ async fn deliver_notification(
     .await
 }
 
-/// Registration has no external prerequisite. Disabled defaults never open the
-/// database, probe gh, acquire a tunnel, register HTTP or publish to a queue.
+/// Registration has no external prerequisite. Disabled defaults never probe gh,
+/// acquire a tunnel or register HTTP, and open the database and use a queue only
+/// once something is watched, or was when the worker stopped.
 pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
     let config = cell.read().await.webhooks.clone();
-    let (store, storage_error) = if config.enabled {
+    // Without webhooks a plain start opens nothing: only watches, or a last
+    // notification, that a previous process left behind.
+    let before = config.clone();
+    let watched_before = storage_task(async move {
+        let path = Path::new(&before.storage_path);
+        Ok(path.exists()
+            && Store::inspect(path).is_ok_and(|d| !d.watches.is_empty() || !d.jobs.is_empty()))
+    })
+    .await
+    .unwrap_or(false);
+    let (store, storage_error) = if config.enabled || watched_before {
         let storage_config = config.clone();
         match storage_task(async move {
             validate_config(&storage_config)?;
@@ -202,14 +217,14 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         })
         .await
         {
-            Ok(s) => (Some(s), None),
+            Ok(s) => (OnceLock::from(s), None),
             Err(e) => {
                 tracing::error!(error = %e, "webhook storage unavailable; mutations disabled");
-                (None, Some(e.to_string()))
+                (OnceLock::new(), Some(e.to_string()))
             }
         }
     } else {
-        (None, None)
+        (OnceLock::new(), None)
     };
     let service = Arc::new(Service {
         iii: iii.clone(),
@@ -218,6 +233,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         store,
         storage_error,
         operations: Mutex::new(()),
+        clock: Default::default(),
         #[cfg(test)]
         bus: None,
     });
@@ -276,8 +292,10 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
             let s = s.clone();
             async move {
                 storage_task(async move {
-                    // Definite missing prerequisites refuse with the fix list.
-                    if s.store.is_some() {
+                    if s.polls() {
+                        s.open_for_polling().await?;
+                    } else if s.store.get().is_some() {
+                        // Definite missing prerequisites refuse with the fix list.
                         s.require_setup().await?;
                     }
                     s.watch(req).await
@@ -286,7 +304,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Watch a PR via authenticated webhooks until merged/closed; expires_at must be in the future within webhooks.max_watch_days (default 30, the tunnel lease cap). Refuses with the fix list when a webhook prerequisite is missing (see github::setup::webhooks-status).")
+        .description(WATCH_DESCRIPTION)
         .metadata(titles::metadata("github::pr::watch")),
     );
     function!(
@@ -398,6 +416,12 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         RegisterFunction::new_async(move |_req: MaintenanceRequest| {
             let s = s.clone();
             async move {
+                let looks = s.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = storage_task(async move { looks.poll(false).await }).await {
+                        tracing::warn!(error = %e, "looking at the watched pull requests failed; trying again later");
+                    }
+                });
                 storage_task(async move {
                     let response = s.maintain().await?;
                     if let Err(e) = s.reconcile_subscribers().await {
@@ -409,10 +433,10 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Internal bounded cleanup, expiry and outbox recovery; never polls PRs.")
+        .description("Internal bounded cleanup, expiry and outbox recovery; without webhooks it also looks at what is watched when that is due.")
         .metadata(titles::metadata("github::webhooks::maintain")),
     );
-    if service.store.is_some() {
+    if service.store.get().is_some() {
         activate(&service);
         tracing::info!(
             "webhook observers submitted; activation failures are logged and recorded in health"
@@ -446,7 +470,7 @@ pub(super) fn validate_config(config: &WebhookConfig) -> Result<()> {
     }
     Ok(())
 }
-fn activate(s: &Arc<Service>) {
+pub(super) fn activate(s: &Arc<Service>) {
     // No private server. Only this route opts into the sibling HTTP worker's
     // separate public listener; all other functions remain on the private bus.
     let queue_observer = queue_observer_id(
@@ -455,6 +479,15 @@ fn activate(s: &Arc<Service>) {
         &s.config.queue,
     );
     for (source, target, options) in observed_sources(&s.config, queue_observer) {
+        // Without webhooks nothing comes in: no public route, no tunnel.
+        if s.polls()
+            && matches!(
+                source.function_id(),
+                "http::on-request" | "tunnel::on-changed"
+            )
+        {
+            continue;
+        }
         tokio::spawn(keep_observed(s.clone(), source, target, options));
     }
     let service = s.clone();

@@ -1,0 +1,335 @@
+//! Watching without webhooks: the worker looks at GitHub itself.
+//!
+//! It is what a watch uses while `webhooks.enabled` is false, and needs no
+//! tunnel, no public address and no admin rights. Every ten seconds the
+//! maintenance tick asks whether a look is due: a whole one every two minutes,
+//! one at the checks alone every 30 seconds while any are running. Only
+//! watches that somebody observes are looked at; one nobody observes keeps
+//! where it was, and its next look brings what happened meanwhile.
+
+use tokio::time::Instant;
+
+use super::*;
+use crate::reads::gh::Problem;
+
+mod clock;
+pub(crate) mod read;
+mod remarks;
+#[cfg(test)]
+mod tests;
+pub(super) use clock::Clock;
+use read::Look;
+
+/// A pull request: its repository and number.
+type Thing = (String, u64);
+
+/// What `look` brings to `w`, through the same normalization as a webhook
+/// delivery: each event with the source its id is made from.
+fn take_in(w: &mut Watch, look: &Look) -> Result<Vec<(PrEvent, String)>> {
+    let first = w.progress.remarks_through.is_none();
+    let mut events = Vec::new();
+    let mut news = look.deliveries(w);
+    // A delivery that finds the pull request over ends the watch, so what was
+    // written until then goes first, as on one that is still open.
+    let written = |inbox: &Inbox| {
+        let category = normalize::category(&inbox.event);
+        matches!(category, Some(Category::Comments | Category::Reviews))
+    };
+    let over = look.pr["state"] == "closed";
+    if over {
+        news.sort_by_key(|inbox| !written(inbox));
+    }
+    for inbox in news {
+        let event = if over && written(&inbox) {
+            normalize::written(w, &inbox)
+        } else {
+            let current = normalize::snapshot(&look.pr, &w.snapshot)?;
+            normalize::normalize(w, &inbox, current)
+        };
+        if let Some(event) = event {
+            let last = event.final_event;
+            events.push((event, inbox.delivery));
+            if last {
+                break;
+            }
+        }
+    }
+    w.snapshot = normalize::snapshot(&look.pr, &w.snapshot)?;
+    let unseen = look.too_many_checks && w.spec.events.contains(&Category::Ci);
+    let too_many = unseen.then(|| read::TOO_MANY_CHECKS.to_owned());
+    w.error = too_many.or_else(|| look.kept_back.clone());
+    look.remember(w);
+    if first {
+        // What was there before the watch is its state, not its news.
+        w.status = WatchState::Active;
+        return Ok(vec![(normalize::state_event(w), "initial".into())]);
+    }
+    if w.live() {
+        w.status = WatchState::Active;
+        // Asked for again with another `stop_on`, it can be over already.
+        let state = normalize::state_event(w);
+        if state.final_event {
+            events.push((state, "over".into()));
+        }
+    }
+    Ok(events)
+}
+
+impl Service {
+    /// Whether watches are looked at instead of being told by webhooks.
+    pub(super) fn polls(&self) -> bool {
+        !self.config.enabled
+    }
+
+    /// Opens the store with the first watch, and takes in who observes already.
+    pub(super) async fn open_for_polling(self: &Arc<Self>) -> Result<()> {
+        let _guard = self.operations.lock().await;
+        if self.store.get().is_none() {
+            wiring::validate_config(&self.config)?;
+            let store = Store::open(Path::new(&self.config.storage_path))?;
+            if self.store.set(store).is_ok() {
+                wiring::activate(self);
+            }
+        }
+        self.adopt_observers()
+    }
+
+    /// Persists the observers that came before there was a store.
+    fn adopt_observers(&self) -> Result<()> {
+        let known = self.store()?.read()?.subscribers;
+        let mut came = Vec::new();
+        for obs in self.iii.observers(ON_EVENT_FN) {
+            if known.contains_key(obs.id()) {
+                continue;
+            }
+            // One with args that do not parse was refused when it came.
+            if let Ok(filter) = obs.args::<EventFilter>() {
+                let id = obs.id().to_owned();
+                came.push(Subscriber { id, filter });
+            }
+        }
+        if came.is_empty() {
+            return Ok(());
+        }
+        self.store()?.change(|d| {
+            for sub in came {
+                d.subscribers.insert(sub.id.clone(), sub);
+            }
+            Ok(())
+        })
+    }
+
+    /// `github::pr::recover` and a start without webhooks: what is pending is
+    /// published again, and everything observed is looked at now.
+    /// `asked`: somebody waits for the answer. A start leaves a failed read to
+    /// the health of the watches, which the next look clears.
+    pub(super) async fn recover_polling(&self, asked: bool) -> Result<OperationResponse> {
+        self.store()?.change(|d| {
+            d.publications.clear();
+            d.last_error = None;
+            Ok(())
+        })?;
+        self.maintain().await?;
+        if let Err(e) = self.poll(true).await {
+            if asked {
+                return Err(e);
+            }
+            tracing::warn!(error = %e, "the first look after the start failed; trying again later");
+        }
+        self.operation_response()
+    }
+
+    /// Looks at what is due; `anyway` looks at everything observed at once.
+    pub(super) async fn poll(&self, anyway: bool) -> Result<()> {
+        if !self.polls() {
+            return Ok(());
+        }
+        // A look can take longer than the tick that asks for the next one.
+        let Ok(mut clock) = self.clock.try_lock() else {
+            return Ok(());
+        };
+        self.adopt_observers()?;
+        let data = self.store()?.read()?;
+        clock
+            .looked
+            .retain(|id, _| data.watches.get(id).is_some_and(Watch::live));
+        let observed: Vec<&Watch> = data
+            .watches
+            .iter()
+            .filter(|(id, w)| w.live() && listeners::observed(&data, id, w))
+            .map(|(_, w)| w)
+            .collect();
+        let now = Instant::now();
+        let (due, whole) = if anyway {
+            (observed, true)
+        } else {
+            clock.due(&observed, now)
+        };
+        // Several watches of one pull request share its place in the request.
+        let mut things: Vec<Thing> = due
+            .iter()
+            .map(|w| (w.spec.repo.clone(), w.spec.number))
+            .collect();
+        things.sort();
+        things.dedup();
+        let cfg = self.cell.read().await.clone();
+        let mut batches: Vec<Vec<Thing>> = things
+            .chunks(read::AT_ONCE)
+            .map(<[Thing]>::to_vec)
+            .collect();
+        let (mut failed, mut answered) = (None, false);
+        while let Some(mut things) = batches.pop() {
+            let looks = match read::look(&cfg, &things, whole).await {
+                Ok(looks) => looks,
+                // One that GitHub cannot answer must not take the others along.
+                Err(e) if things.len() > 1 && e.may_be_one_of_them() => {
+                    let half = things.split_off(things.len() / 2);
+                    batches.extend([things, half]);
+                    continue;
+                }
+                Err(e) => {
+                    let asked = self.unread(&things, &e)?;
+                    if !e.may_be_one_of_them() {
+                        clock.refused(now);
+                        return Err(e);
+                    }
+                    // Its turn comes again like that of any other. Due at every
+                    // tick, it would bring a look at the others each time.
+                    for id in asked {
+                        clock.saw(&id, now, whole);
+                    }
+                    failed = Some(e);
+                    continue;
+                }
+            };
+            answered = true;
+            clock.answered(looks.rate);
+            let looks: Vec<_> = things.into_iter().zip(looks.found).collect();
+            let _guard = self.operations.lock().await;
+            for id in self.absorb(&looks).await? {
+                clock.saw(&id, now, whole);
+            }
+            // It keeps the error in health, and maintenance publishes again.
+            let _ = self.publish_pending().await;
+        }
+        match failed {
+            Some(e) if !answered => {
+                clock.refused(now);
+                Err(e)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The look inside `github::pr::watch`. `before`: the watch as it was,
+    /// `None` for a new one. When the look fails nothing has changed: no new
+    /// watch, no stopped one that goes on, and no other expiry.
+    pub(super) async fn start_polling(
+        &self,
+        id: &str,
+        before: Option<Watch>,
+    ) -> Result<WatchResponse> {
+        let data = self.store()?.read()?;
+        let w = data.watches.get(id).ok_or(Failure::NotFound)?;
+        if !w.live() {
+            return self.status(id);
+        }
+        let thing = (w.spec.repo.clone(), w.spec.number);
+        let cfg = self.cell.read().await.clone();
+        let look = read::look(&cfg, std::slice::from_ref(&thing), true)
+            .await
+            .and_then(|mut looks| match looks.found.remove(0) {
+                Ok(look) => Ok(look),
+                Err(problem) => Err(problem.into()),
+            });
+        let look = match look {
+            Ok(look) => look,
+            Err(e) => {
+                self.store()?.change(|d| {
+                    let Some(before) = before else {
+                        d.watches.remove(id);
+                        return Ok(());
+                    };
+                    if let Some(w) = d.watches.get_mut(id) {
+                        if before.live() {
+                            w.spec = before.spec;
+                        } else {
+                            *w = before;
+                        }
+                        w.error = Some(e.to_string());
+                    }
+                    Ok(())
+                })?;
+                return Err(e);
+            }
+        };
+        self.absorb(&[(thing, Ok(look))]).await?;
+        // The look that is running took its list before this watch was there.
+        if let Ok(mut clock) = self.clock.try_lock() {
+            clock.saw(id, Instant::now(), true);
+        }
+        let _ = self.publish_pending().await;
+        self.status(id)
+    }
+
+    /// Brings `looks` into the watches they are for and commits what they
+    /// notify together with how far each got. The ids of those watches.
+    async fn absorb(
+        &self,
+        looks: &[(Thing, std::result::Result<Look, Problem>)],
+    ) -> Result<Vec<String>> {
+        let policy = self.policy(&self.store()?.read()?).await;
+        self.store()?.change(|d| {
+            let mut seen = Vec::new();
+            for (thing, look) in looks {
+                for id in watches_of(d, thing) {
+                    let Some(w) = d.watches.get_mut(&id) else {
+                        continue;
+                    };
+                    let events = match look {
+                        Ok(look) => take_in(w, look)?,
+                        Err(problem) => {
+                            w.error = Some(Failure::from(problem.clone()).to_string());
+                            Vec::new()
+                        }
+                    };
+                    for (event, source) in events {
+                        let id = normalize::persist_event_with_policy(d, event, &source, &policy);
+                        // Each carries the whole state: a repository with many
+                        // checks would fill the store with progress nobody reads.
+                        if !notifications::pending(d, &id) {
+                            d.event_history.remove(&id);
+                        }
+                    }
+                    seen.push(id);
+                }
+            }
+            Ok(seen)
+        })
+    }
+
+    /// GitHub gave no answer at all: every watch asked about says why. The ids
+    /// of those watches.
+    fn unread(&self, things: &[Thing], e: &Failure) -> Result<Vec<String>> {
+        self.store()?.change(|d| {
+            let ids: Vec<_> = things.iter().flat_map(|t| watches_of(d, t)).collect();
+            for id in &ids {
+                if let Some(w) = d.watches.get_mut(id) {
+                    w.error = Some(e.to_string());
+                }
+            }
+            Ok(ids)
+        })
+    }
+}
+
+/// The live watches of one pull request that a look is for: not one that nobody
+/// observes, whose news would reach nobody, unless it is its first look.
+fn watches_of(d: &Data, (repo, number): &Thing) -> Vec<String> {
+    d.watches
+        .iter()
+        .filter(|(_, w)| w.live() && w.spec.repo == *repo && w.spec.number == *number)
+        .filter(|(id, w)| w.progress.remarks_through.is_none() || listeners::observed(d, id, w))
+        .map(|(id, _)| id.clone())
+        .collect()
+}

@@ -609,6 +609,7 @@ mod tests {
             data,
             problems: Vec::new(),
             missing: Vec::new(),
+            kept_back: Vec::new(),
         }
     }
 

@@ -13,7 +13,8 @@ pub struct WebhookConfig {
     /// Default delivery policy; an observer of github::pr::on-event can override
     /// it with its `notifications` arg. Hot-reloaded.
     pub notifications: super::notifications::NotificationPolicy,
-    /// Opt in only after configuring the durable queue and public HTTP listener.
+    /// Let GitHub call the worker, instead of the worker looking at GitHub every
+    /// two minutes. Opt in only after configuring the durable queue and public HTTP listener.
     pub enabled: bool,
     /// Private, persistent directory; not a shared/network filesystem.
     pub storage_path: String,
@@ -87,6 +88,9 @@ pub struct WatchRequest {
     pub number: Option<u64>,
     /// Omitted means all four categories; empty means lifecycle notifications only.
     pub events: Option<BTreeSet<Category>>,
+    /// `merged`, the default: only a merge ends the watch, and one that is closed
+    /// without it is watched on until `expires_at`. `closed`: closing it ends the
+    /// watch too, which is right unless somebody is expected to open it again.
     #[serde(default)]
     pub stop_on: StopOn,
     /// Required absolute RFC3339 expiry; leases never outlive this deadline.
@@ -230,12 +234,24 @@ pub struct Health {
     /// Quick Tunnels can lose ingress during outages. Redelivery is bounded by GitHub retention.
     pub delivery_guarantee: String,
 }
+/// How a watch learns what happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchVia {
+    /// GitHub calls the worker (`webhooks.enabled`): within seconds.
+    Webhooks,
+    /// The worker looks at GitHub itself: within two minutes, and every 30
+    /// seconds while checks are running.
+    Polling,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WatchResponse {
     pub watch_id: String,
     pub repo: String,
     pub number: u64,
     pub status: WatchState,
+    /// Which of the two ways this worker uses.
+    pub via: WatchVia,
     pub snapshot: Snapshot,
     pub health: Health,
 }
@@ -311,6 +327,18 @@ pub struct Watch {
     /// watch stops once this is older than `orphan_grace_minutes`.
     #[serde(default)]
     pub orphaned_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub progress: Progress,
+}
+/// How far the worker's own looks at GitHub got, for a watch without webhooks.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    /// When the newest comment or review it has seen was written or changed.
+    /// `None` before the first look.
+    pub remarks_through: Option<String>,
+    /// The ones of exactly that moment.
+    pub remark_ids: BTreeSet<String>,
+    pub draft: bool,
 }
 impl Watch {
     pub fn live(&self) -> bool {

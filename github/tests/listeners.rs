@@ -20,6 +20,7 @@ fn watch(id: &str, number: u64) -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        progress: Default::default(),
     }
 }
 fn by_watch(id: &str) -> EventFilter {

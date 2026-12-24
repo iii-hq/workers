@@ -29,6 +29,7 @@ fn watch(id: &str) -> Watch {
         error: None,
         seen: Default::default(),
         orphaned_at: None,
+        progress: Default::default(),
     }
 }
 fn hook() -> RepoHook {
