@@ -1101,17 +1101,22 @@ impl RabbitMQAdapter {
     }
 
     pub async fn new(config: RabbitMQConfig, invoker: Arc<dyn Invoker>) -> anyhow::Result<Self> {
+        // One limit for the connect and what opens on it: the client has none of
+        // its own, and a broker can stop at any step and leave it waiting.
+        let url = config.amqp_url.clone();
+        tokio::time::timeout(RECONNECT_CONNECT_TIMEOUT, Self::open(config, invoker))
+            .await
+            .map_err(|_| no_connection(&url))?
+    }
+
+    async fn open(config: RabbitMQConfig, invoker: Arc<dyn Invoker>) -> anyhow::Result<Self> {
         // Both `ring` and `aws-lc-rs` are compiled in, so rustls panics on the
         // first amqps:// connect unless a default is installed. Err means one
         // is already installed, which is fine.
         let _ = rustls::crypto::ring::default_provider().install_default();
-        // The client has no deadline of its own, and a broker that closes the
-        // socket during the handshake can leave it waiting for ever.
-        let connect = Connection::connect(&config.amqp_url, ConnectionProperties::default());
         let connection = Arc::new(
-            tokio::time::timeout(RECONNECT_CONNECT_TIMEOUT, connect)
+            Connection::connect(&config.amqp_url, ConnectionProperties::default())
                 .await
-                .map_err(|_| no_connection(&config.amqp_url))?
                 .map_err(|e| connect_error(&config.amqp_url, e))?,
         );
         let (lost_tx, lost) = watch::channel(false);
@@ -2779,9 +2784,10 @@ async fn requeue_rabbitmq_deliveries(
 mod tests {
     use super::*;
 
-    /// A broker that does the handshake up to `tune`, and then says nothing.
-    /// The receiver ends when the client has answered.
-    fn silent_broker() -> (u16, tokio::sync::oneshot::Receiver<()>) {
+    /// A broker that takes a connection and stops: after `tune`, or, when
+    /// `opens`, at the first channel. The receiver ends when the client waits
+    /// for the answer that does not come.
+    fn silent_broker(opens: bool) -> (u16, tokio::sync::oneshot::Receiver<()>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2791,17 +2797,32 @@ mod tests {
         };
         let start = frame(b"\0\x0a\0\x0a\0\x09\0\0\0\0\0\0\0\x05PLAIN\0\0\0\x05en_US");
         let tune = frame(b"\0\x0a\0\x1e\x07\xff\0\x02\0\0\0\x3c");
-        let (answered, waits) = tokio::sync::oneshot::channel();
+        let open_ok = frame(b"\0\x0a\0\x29\0");
+        let (waiting, waits) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut read = [0; 4096];
-            for answer in [start, tune] {
-                assert!(socket.read(&mut read).unwrap() > 0);
-                socket.write_all(&answer).unwrap();
+            let mut read = Vec::new();
+            // Reads on until the client has sent the method `class`, `method`.
+            let mut until = |socket: &mut std::net::TcpStream, method: [u8; 4]| {
+                while !read.windows(4).any(|bytes| bytes == method) {
+                    let mut more = [0; 4096];
+                    let n = socket.read(&mut more).unwrap();
+                    assert!(n > 0);
+                    read.extend_from_slice(&more[..n]);
+                }
+            };
+            // The protocol header, `start-ok`, then `open`.
+            until(&mut socket, *b"AMQP");
+            socket.write_all(&start).unwrap();
+            until(&mut socket, [0, 10, 0, 11]);
+            socket.write_all(&tune).unwrap();
+            until(&mut socket, [0, 10, 0, 40]);
+            if opens {
+                socket.write_all(&open_ok).unwrap();
+                until(&mut socket, [0, 20, 0, 10]);
             }
-            assert!(socket.read(&mut read).unwrap() > 0);
-            answered.send(()).unwrap();
-            while socket.read(&mut read).is_ok_and(|n| n > 0) {}
+            waiting.send(()).unwrap();
+            while socket.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {}
         });
         (port, waits)
     }
@@ -2835,8 +2856,8 @@ mod tests {
         assert!(!error.contains("made-up"), "{error}");
     }
 
-    #[tokio::test]
-    async fn a_broker_that_never_ends_the_handshake_fails_the_connect() {
+    /// What the adapter says of a broker that stops, when its time is over.
+    async fn connect_to_a_broker_that_stops(opens: bool) {
         struct Nobody;
         #[async_trait]
         impl Invoker for Nobody {
@@ -2844,15 +2865,14 @@ mod tests {
                 Ok(None)
             }
         }
-        let (port, answered) = silent_broker();
+        let (port, waits) = silent_broker(opens);
         let config = RabbitMQConfig {
             amqp_url: format!("amqp://user:secret@127.0.0.1:{port}/%2f"),
             ..RabbitMQConfig::default()
         };
-        let connect = RabbitMQAdapter::new(config, Arc::new(Nobody));
-        let connect = tokio::spawn(connect);
-        answered.await.unwrap();
-        // The handshake is where the broker stopped: the rest is the clock's.
+        let connect = tokio::spawn(RabbitMQAdapter::new(config, Arc::new(Nobody)));
+        waits.await.unwrap();
+        // The broker has stopped: the rest is the clock's.
         tokio::time::pause();
         let ended = tokio::time::timeout(2 * RECONNECT_CONNECT_TIMEOUT, connect).await;
         let error = ended
@@ -2864,6 +2884,16 @@ mod tests {
             error.to_string(),
             format!("Failed to connect to RabbitMQ at 127.0.0.1:{port}: no answer in 30s")
         );
+    }
+
+    #[tokio::test]
+    async fn a_broker_that_never_ends_the_handshake_fails_the_connect() {
+        connect_to_a_broker_that_stops(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_broker_that_never_opens_the_channel_fails_the_connect() {
+        connect_to_a_broker_that_stops(true).await;
     }
 
     #[tokio::test(start_paused = true)]
