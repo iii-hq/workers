@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::paste::{is_image_paste, waits_here};
 use super::{
@@ -1206,20 +1206,28 @@ impl App {
             self.notify("No conversation to rename", Tone::Warn);
             return;
         };
-        if let Some(meta) = self
-            .sessions
-            .rows_mut()
-            .iter_mut()
-            .find(|s| s.session_id == session_id)
+        self.rename(session_id, title.to_string());
+    }
+
+    fn rename(&mut self, session_id: String, title: String) {
+        // Its first message no longer names it.
+        if self
+            .title_for
+            .as_ref()
+            .is_some_and(|(id, _)| *id == session_id)
         {
-            meta.title = title.to_string();
+            self.title_for = None;
         }
         self.act(
-            "session::set-meta",
-            json!({ "session_id": session_id, "title": title }),
+            "session::patch-meta",
+            rename_request(&session_id, &title),
             "Conversation renamed",
             None,
         );
+        let rows = self.sessions.rows_mut();
+        if let Some(meta) = rows.iter_mut().find(|s| s.session_id == session_id) {
+            meta.title = title;
+        }
     }
 
     // ------------------------------------------------------ transcript
@@ -1720,21 +1728,9 @@ impl App {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
                     let title = input.text().trim().to_string();
-                    if !title.is_empty() {
-                        if let Some(meta) = self
-                            .sessions
-                            .rows_mut()
-                            .iter_mut()
-                            .find(|s| s.session_id == session_id)
-                        {
-                            meta.title = title.clone();
-                        }
-                        self.act(
-                            "session::set-meta",
-                            json!({ "session_id": session_id, "title": title }),
-                            "Conversation renamed",
-                            None,
-                        );
+                    // The name it opened with, left as it was, was not typed.
+                    if !title.is_empty() && title != self.session_title(&session_id).trim() {
+                        self.rename(session_id, title);
                     }
                 }
                 code => {
@@ -1757,10 +1753,26 @@ impl App {
     }
 }
 
+/// A name a person typed says so, as in the ADE: nothing that names
+/// conversations by itself replaces it.
+fn rename_request(session_id: &str, title: &str) -> Value {
+    json!({ "session_id": session_id, "title": title, "set": { "title_manual": true } })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{delete_source_lines, parse_pending};
+    use super::{delete_source_lines, parse_pending, rename_request};
     use crate::composer::Composer;
+
+    #[test]
+    fn a_typed_name_is_marked_as_one() {
+        assert_eq!(
+            rename_request("s_1", "Mine"),
+            serde_json::json!({
+                "session_id": "s_1", "title": "Mine", "set": { "title_manual": true }
+            })
+        );
+    }
 
     #[test]
     fn dd_with_a_count_on_the_last_line_keeps_the_lines_above() {

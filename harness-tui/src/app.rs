@@ -4336,6 +4336,25 @@ mod tests {
         );
     }
 
+    /// Prevents: Enter on the name the dialog opened with marking it as
+    /// typed, and the first message naming a conversation after a person did.
+    #[tokio::test]
+    async fn only_a_changed_name_counts_as_typed_and_the_first_message_leaves_it() {
+        let (mut app, _rx) = reopened_empty(None);
+        let first_message = ("s".to_string(), "the first message".to_string());
+        app.title_for = Some(first_message.clone());
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.open_rename();
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.title_for, Some(first_message), "nothing was renamed");
+        app.open_rename();
+        for code in [KeyCode::Char('x'), KeyCode::Enter] {
+            app.on_key(key(code));
+        }
+        assert_eq!(app.title_for, None);
+        assert!(app.popup.is_none());
+    }
+
     #[tokio::test]
     async fn a_reopened_empty_conversation_does_not_hold_without_approval_gate() {
         let (mut app, _rx) = reopened_empty(Some(false));
