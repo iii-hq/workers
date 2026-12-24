@@ -333,17 +333,26 @@ pub async fn model_list(config: &Config) -> Value {
 
 fn rows(config: &Config, answer: Option<&Answer>) -> Value {
     let settings = catalog::settings(&config.config_dir);
-    let listed = with_own(
-        answer.map_or_else(catalog::fixed, |a| a.models.clone()),
-        config,
-        answer,
-    );
+    let mut reported = answer.map_or_else(Vec::new, |a| a.models.clone());
+    // Claude Code leaves out models it still runs (Opus 5.5 once 5.6 is there).
+    // Where the settings say which ones may run, its list is the whole of it.
+    let whole = answer.is_none() || !catalog::names_models(&settings);
+    if whole {
+        let missing = |m: &Listed| !reported.iter().any(|r| r.id.eq_ignore_ascii_case(&m.id));
+        let missing: Vec<Listed> = catalog::fixed().into_iter().filter(missing).collect();
+        reported.extend(missing);
+    }
+    let listed = with_own(reported, config, answer);
+    // One that may not run here is no default, though the settings or Claude
+    // Code itself name it.
+    let is_listed = |id: &String| listed.iter().any(|m| m.id == *id);
     let default_model = settings
         .get("model")
         .and_then(Value::as_str)
         .filter(|name| js::trim(name) != "default")
         .and_then(|name| id_for(config, name))
-        .or_else(|| answer?.default.clone())
+        .filter(|id| whole || is_listed(id))
+        .or_else(|| answer?.default.clone().filter(is_listed))
         .or_else(|| listed.first().map(|m| m.id.clone()))
         .unwrap_or_default();
     let default_effort = settings

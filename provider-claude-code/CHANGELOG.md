@@ -6,18 +6,19 @@
 
 - **The model picker has Claude Code's own models, with `max`.** The harness
   asks Claude Code for its models and their efforts instead of listing six
-  fixed ones with four efforts each; a gateway's models are listed when
-  Claude Code finds them (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`). The
-  fixed list stays for a Claude Code that does not answer. A model Claude Code
-  does not report, such as Opus 5.5 without a gateway, is no longer listed;
-  `harness.models` brings it back, and a conversation on it goes on.
+  fixed ones with four efforts each; a gateway's models are listed when Claude
+  Code finds them (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`). Those of the
+  six it does not report, such as Opus 5.5, stay listed after them, unless
+  `availableModels` is set. The six are also the list when Claude Code does not
+  answer.
 - **`harness.models`** in `config.yaml`: models of your own (`id`,
   `display_name?`, `efforts?`). One with the id of a reported model wins.
 - **The chosen effort reaches `claude --effort` by its own name.** A turn may
-  carry `provider_options["claude-code"].reasoning_effort`, read before
-  `thinking_level`, which has no word for `max`. It needs a harness that
-  passes `provider_options` on. An effort the model does not have is lowered
-  and the conversation says so; a word that is no effort fails the turn.
+  carry `model_options`, or from an older client `reasoning_effort`, read
+  before `thinking_level`, which has no word for `max`. It needs a harness that
+  sends them. Default after another effort restarts without one. An effort the model does not have is
+  lowered and the conversation says so; a word that is no effort fails the
+  turn.
 
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,

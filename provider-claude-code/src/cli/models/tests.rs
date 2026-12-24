@@ -105,8 +105,11 @@ impl Fake {
         with_kept(&key(&self.config), |k| k.next = None);
     }
 
+    /// What the last answer has, or the fixed list without one.
     fn ids(&self) -> Vec<String> {
-        ids(&rows(&self.config, kept(&self.config).as_deref()))
+        kept(&self.config).map_or_else(fixed_ids, |answer| {
+            answer.models.iter().map(|m| m.id.clone()).collect()
+        })
     }
 }
 
@@ -169,6 +172,57 @@ fn reported_rows_become_models_once_each_without_the_pointer() {
     );
     assert!(read(&[]).is_none());
     assert!(read(&[json!({ "value": "default" }), json!("x")]).is_none());
+}
+
+/// Claude Code leaves out models it still runs. Nobody loses one they had,
+/// except where the settings say which ones may run.
+#[test]
+fn the_fixed_ones_it_does_not_report_stay_after_the_reported() {
+    let fake = Fake::new();
+    let answer = read(&reported());
+    let listed = ids(&rows(&fake.config, answer.as_ref()));
+    assert_eq!(listed[..2], ["claude-opus-5-6", "claude-sonnet-5-6"]);
+    assert_eq!(
+        listed[5..],
+        [
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5"
+        ]
+    );
+    let settings = json!({ "availableModels": ["opus", "sonnet"] });
+    std::fs::write(
+        fake.config.config_dir.join("settings.json"),
+        settings.to_string(),
+    )
+    .unwrap();
+    assert_eq!(ids(&rows(&fake.config, answer.as_ref())).len(), 5);
+}
+
+// Prevents: a new conversation on a model the settings do not let run.
+#[test]
+fn a_default_that_is_not_listed_gives_way_to_the_first_that_is() {
+    let fake = Fake::new();
+    let answer = Answer {
+        models: vec![Listed {
+            id: "claude-sonnet-5-6".into(),
+            name: "Sonnet 5.6".into(),
+            efforts: vec!["low".into()],
+        }],
+        default: Some("claude-opus-5-6".into()),
+        ..read(&reported()).unwrap()
+    };
+    for settings in [
+        r#"{"availableModels":["sonnet"]}"#,
+        r#"{"availableModels":["sonnet"],"model":"claude-opus-5-5"}"#,
+    ] {
+        fake.settings(settings);
+        let list = rows(&fake.config, Some(&answer));
+        assert_eq!(ids(&list), ["claude-sonnet-5-6"], "{settings}");
+        let default = &list["providers"][0]["default_model"];
+        assert_eq!(default, "claude-sonnet-5-6", "{settings}");
+    }
 }
 
 #[test]
@@ -235,14 +289,14 @@ fn own_models_stand_beside_the_reported_ones_and_win() {
     let list = rows(&fake.config, kept(&fake.config).as_deref());
     // In the reported one's place, once, with what it leaves out as reported.
     assert_eq!(
-        ids(&list)[2..],
+        ids(&list)[2..5],
         [
             "claude-gw-large",
             "claude-opus-4-6",
-            "claude-haiku-4-5-20251001",
-            "acme/own"
+            "claude-haiku-4-5-20251001"
         ]
     );
+    assert_eq!(ids(&list).last().unwrap(), "acme/own");
     let models = list["models"].as_array().unwrap();
     assert_eq!(models[2]["display_name"], "My Large");
     assert_eq!(models[2]["reasoning_efforts"].as_array().unwrap().len(), 5);
@@ -251,7 +305,7 @@ fn own_models_stand_beside_the_reported_ones_and_win() {
         models[3]["reasoning_efforts"],
         json!([{ "effort": "high" }])
     );
-    assert_eq!(models[5]["display_name"], "acme/own");
+    assert_eq!(models.last().unwrap()["display_name"], "acme/own");
     assert_eq!(name(&fake.config, "claude-gw-large"), "My Large");
     // Beside the fixed list too.
     assert_eq!(ids(&rows(&fake.config, None)).len(), fixed_ids().len() + 3);
@@ -292,7 +346,7 @@ async fn claude_code_is_asked_once_and_the_answer_served_until_it_is_old() {
         answers(&reported())
     ));
     fake.runs(1).await;
-    assert_eq!(ids(&model_list(&fake.config).await).len(), 5);
+    assert_eq!(ids(&model_list(&fake.config).await).len(), 5 + 4);
     let asked: Value = serde_json::from_str(fake.read("asked").trim()).unwrap();
     assert_eq!(asked["type"], "control_request");
     assert_eq!(asked["request"], json!({ "subtype": "initialize" }));
@@ -312,7 +366,7 @@ async fn claude_code_is_asked_once_and_the_answer_served_until_it_is_old() {
     fake.grows_old().await;
     fake.claude(&format!("{}\ncat > /dev/null", answers(&reported()[..2])));
     let (a, b) = tokio::join!(model_list(&fake.config), model_list(&fake.config));
-    assert_eq!((ids(&a).len(), ids(&b).len()), (5, 5));
+    assert_eq!((ids(&a).len(), ids(&b).len()), (5 + 4, 5 + 4));
     fake.runs(2).await;
     assert_eq!(fake.ids(), ["claude-opus-5-6"]);
     assert_eq!(fake.read("runs").lines().count(), 2);
