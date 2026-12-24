@@ -71,6 +71,7 @@ const FORBIDDEN: &[&str] = &[
     "secrets::future-operation",
     // The person's own in iii cloud.
     "iii-cloud::secret::generate",
+    "iii-cloud::promote",
     "iii-cloud::clone",
     "iii-cloud::folders",
 ];
