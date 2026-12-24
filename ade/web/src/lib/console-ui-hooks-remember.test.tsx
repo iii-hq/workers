@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { useWorkerLive, type WorkerLive } from '@iii-dev/console-ui/hooks'
-import { act, StrictMode } from 'react'
+import { Activity, act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionIii } from '@/types/injectable-ui'
@@ -47,16 +47,17 @@ function tab() {
       return null
     }
     const root = createRoot(document.createElement('div'))
-    const render = (key?: readonly unknown[]) =>
-      root.render(
-        strict ? (
-          <StrictMode>
-            <Page remember={key} />
-          </StrictMode>
-        ) : (
+    let mode: 'visible' | 'hidden' = 'visible'
+    let shownKey = remember ?? undefined
+    const render = (key?: readonly unknown[]) => {
+      shownKey = key
+      const page = (
+        <Activity mode={mode}>
           <Page remember={key} />
-        ),
+        </Activity>
       )
+      root.render(strict ? <StrictMode>{page}</StrictMode> : page)
+    }
     let closed = false
     const close = () => {
       if (!closed) act(() => root.unmount())
@@ -72,6 +73,11 @@ function tab() {
       },
       async ask(key?: readonly unknown[]) {
         await act(async () => render(key))
+      },
+      /** Hidden, React keeps the page's state and stops its effects. */
+      async turn(next: 'visible' | 'hidden') {
+        mode = next
+        await act(async () => render(shownKey))
       },
       async refresh() {
         await act(async () => page.now.refresh())
@@ -360,6 +366,45 @@ describe('useWorkerLive with remember', () => {
     await act(async () => page.asked[1].resolve('two'))
     await act(async () => page.asked[0].reject({ code: 'FORBIDDEN' }))
     expect(page.now).toMatchObject({ data: 'two', fresh: true, error: null })
+  })
+
+  it('does not bring back, when shown again, what was refused while it was hidden', async () => {
+    const { open } = tab()
+    const earlier = await open()
+    await earlier.answer('two orders')
+    earlier.close()
+    const page = await open()
+    expect(page.now.data).toBe('two orders')
+    await page.answer('two orders')
+    await page.turn('hidden')
+
+    const other = await open()
+    await other.fail({ code: 'FORBIDDEN' })
+    const renders = page.seen.length
+    await page.turn('visible')
+    expect(page.now).toMatchObject({ data: null, fresh: false, readAt: null })
+    await page.fail({ code: 'TIMEOUT' })
+    expect(page.now).toMatchObject({ data: null, fresh: false })
+    expect(page.seen.length).toBeGreaterThan(renders)
+  })
+
+  it('shows an answer that came while it was hidden as not fresh, and reads again', async () => {
+    const { open } = tab()
+    const page = await open()
+    await page.turn('hidden')
+    await page.answer('two orders')
+    vi.advanceTimersByTime(5 * 60_000)
+    const reads = page.asked.length
+    await page.turn('visible')
+    expect(page.now).toMatchObject({
+      data: 'two orders',
+      fresh: false,
+      readAt: START,
+      loading: true,
+    })
+    expect(page.asked.length).toBe(reads + 1)
+    await page.answer('three orders')
+    expect(page.now).toMatchObject({ data: 'three orders', fresh: true })
   })
 
   it('works under StrictMode’s double mount', async () => {

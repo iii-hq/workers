@@ -174,7 +174,9 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
   const key = remember === undefined ? undefined : JSON.stringify(remember)
   const memory = key === undefined ? null : memoryOf(iii)
   // What an earlier read, of this visit or one before, left for this key.
-  const earlier = useMemo(() => memory?.recall(key) ?? null, [memory, key])
+  const [shows, setShows] = useState(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: shows is a re-run token (shown again after being hidden)
+  const earlier = useMemo(() => memory?.recall(key) ?? null, [memory, key, shows])
   // What the last settled read of this key came to.
   // `answer`: undefined until one came, null once a refusal cleared it.
   const [settled, setSettled] = useState(NOT_SETTLED)
@@ -188,13 +190,21 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
   fetchRef.current = fetch
   const refresh = useCallback(() => setToken((t) => t + 1), [])
 
-  // Going back to a key starts from the memory, which heard how its reads ended.
-  useEffect(() => (memory ? () => setSettled(NOT_SETTLED) : undefined), [memory, key])
   // What the page on screen asks for: a render that was given up asks nothing.
   const askedRef = useRef(null)
   useLayoutEffect(() => {
     askedRef.current = { memory, key, earlier }
   }, [memory, key, earlier])
+
+  // Going back to a key, or showing a page again that React hid (`<Activity>`
+  // keeps its state), starts from the memory, which heard how its reads ended:
+  // what the page held then may be refused or old by now.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when shown, not when `earlier` changes
+  useLayoutEffect(() => {
+    if (!memory) return
+    if (memory.recall(key) !== earlier) setShows((n) => n + 1)
+    setSettled((was) => (was.memory === memory && was.key === key ? NOT_SETTLED : was))
+  }, [memory, key])
 
   useEffect(() => memory?.hold(), [memory])
 

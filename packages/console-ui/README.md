@@ -315,6 +315,8 @@ const live = useWorkerLive({
   `fresh` beside the `error`. Any other failure clears the data, for this
   visit and the next. A `fetch` that wraps a failure in an error of its own
   must carry the `code` over, or it counts as a refusal.
+- A page hears only its own reads. One that is open in another pane keeps what
+  it shows, also after a refusal there, until its own next read.
 - Leave `remember` out for secrets, sign-in links and codes, and the state of
   a running sign-in: nothing is kept then.
 
