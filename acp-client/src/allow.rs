@@ -12,25 +12,18 @@ use serde_json::{Value, json};
 use crate::config::AutoAllow;
 use crate::permission;
 
-/// The option to answer with when `level` allows the request, else `None`:
-/// at `All` the first `allow_once`, else the first `allow_always`; at
-/// `Edits` only an `allow_once`.
+/// The request's first `allow_once` option when `level` allows it, else
+/// `None`: also with no such option, and for what only the person answers.
 pub(crate) fn answer(
     level: AutoAllow,
     params: &Value,
     folder: Option<&ChatFolder>,
     named: &Named,
 ) -> Option<String> {
-    if !allows(level, params, folder, named) {
+    if permission::needs_person(params) || !allows(level, params, folder, named) {
         return None;
     }
-    match level {
-        AutoAllow::All => permission::allow_option(params),
-        // `allow_always` could end the agent's asking about a later change
-        // outside the folder.
-        AutoAllow::Edits => permission::allow_once_option(params),
-        AutoAllow::Unread | AutoAllow::Off | AutoAllow::Chat => None,
-    }
+    permission::allow_once_option(params)
 }
 
 /// The folder a chat's agent started in: its path as it resolved then, and
@@ -786,14 +779,22 @@ mod tests {
             {"optionId": "always", "kind": "allow_always"},
             {"optionId": "no", "kind": "reject_once"},
         ]);
-        assert_eq!(answer(AutoAllow::All, &edit).as_deref(), Some("always"));
-        assert_eq!(answer(E, &edit), None);
+        for level in [AutoAllow::All, E] {
+            assert_eq!(answer(level, &edit), None);
+        }
 
         let once = json!({"optionId": "once", "kind": "allow_once"});
         edit["options"].as_array_mut().unwrap().push(once);
         assert_eq!(answer(AutoAllow::All, &edit).as_deref(), Some("once"));
         assert_eq!(answer(E, &edit).as_deref(), Some("once"));
         assert_eq!(answer(AutoAllow::Off, &edit), None);
+
+        // A question, at every level.
+        let mut question = edit.clone();
+        question["toolCall"]["toolCallId"] = json!("interaction_1");
+        for level in [AutoAllow::All, E] {
+            assert_eq!(answer(level, &question), None);
+        }
 
         edit["toolCall"]["kind"] = json!("execute");
         assert_eq!(answer(E, &edit), None);

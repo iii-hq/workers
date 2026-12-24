@@ -1686,18 +1686,80 @@ async fn at_edits_a_path_the_tool_call_named_before_counts() {
 }
 
 #[tokio::test]
-async fn only_true_answers_with_allow_always() {
+async fn an_always_is_never_chosen_for_the_person() {
     let always = || {
         json!([
             {"optionId": "always", "name": "Always", "kind": "allow_always"},
             {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
         ])
     };
-    let s = asks_at(json!("edits"), |s| change("edit", &[&inside(s)], always())).await;
-    gets_the_card(&s).await;
+    for level in [json!("edits"), json!(true)] {
+        let s = asks_at(level, |s| change("edit", &[&inside(s)], always())).await;
+        gets_the_card(&s).await;
+        assert!(!s.log().iter().any(|f| f["id"] == "perm-1"));
+    }
+}
 
-    let s = asks_at(json!(true), |s| change("edit", &[&inside(s)], always())).await;
-    allowed(&s, "always").await;
+#[tokio::test]
+async fn an_always_with_no_other_option_is_declined_with_a_notice() {
+    let always = json!([{"optionId": "always", "name": "Always", "kind": "allow_always"}]);
+    let s = asks_at(json!(true), |_| permission(always)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(permission_answer(&s).await, cancelled);
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let notice = entry(&s, "e_t1_declined_1").expect("the declined notice");
+    assert_eq!(notice["custom"]["data"]["reason"], "permission_declined");
+    assert!(calls_to(&s, OPEN).is_empty());
+}
+
+/// A link an MCP server asks the person to open, as Codex's adapter sends it.
+fn mcp_link() -> Value {
+    json!({"method": "session/request_permission", "params": {
+        "toolCall": {"toolCallId": "elicitation-1", "kind": "fetch", "title": "MCP server requests to open a URL",
+            "rawInput": {"serverName": "docs", "description": "Sign in to go on.", "url": "https://example.com/sign-in"}},
+        "options": [
+            {"optionId": "accept", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "decline", "name": "Deny", "kind": "reject_once"},
+            {"optionId": "cancel", "name": "Cancel", "kind": "reject_once"},
+        ],
+    }})
+}
+
+/// Nobody looks at the chat: no time limit answers for the person.
+#[tokio::test]
+async fn with_auto_allow_on_an_mcp_servers_link_waits_for_the_person() {
+    let run = RunTimings {
+        turn_idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let script = json!({"prompts": [{"permission": mcp_link()}]});
+    let s = boot_with(script, json!({}), json!({"auto_allow": true}), run, None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    let why = &calls_to(&s, OPEN)[0]["request"]["about"]["why"];
+    assert_eq!(why, "https://example.com/sign-in (docs: Sign in to go on.)");
+
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(!s.log().iter().any(|f| f["id"] == "perm-1"));
+    let deny = json!({"answers": [{"header": "Permission", "choice": "Deny"}]});
+    assert_eq!(answer(&s, deny).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("decline"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_question_sent_as_a_permission_keeps_its_choices() {
+    let choices: Vec<Value> = (1..=6)
+        .map(|n| json!({"optionId": format!("c{n}"), "name": format!("Choice {n}"), "kind": "allow_once"}))
+        .collect();
+    let s = asks_at(json!(true), |_| permission(json!(choices))).await;
+    gets_the_card(&s).await;
+    let sixth = json!({"answers": [{"header": "Permission", "choice": "Choice 6"}]});
+    assert_eq!(answer(&s, sixth).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("c6"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::elicitation::{MAX_DESCRIPTION_CHARS, MAX_WHY_CHARS};
+use crate::elicitation::{MAX_DESCRIPTION_CHARS, MAX_FORM_OPTIONS, MAX_WHY_CHARS};
 use crate::wire;
 
 pub const ASK_OPEN_FN: &str = "harness::ask::open";
@@ -21,6 +21,9 @@ const MAX_LABEL_CHARS: usize = 80;
 const REPEATED_LABEL_CHARS: usize = 74;
 /// A v2 request's question: its title and the tool call's.
 const MAX_QUESTION_CHARS: usize = 300;
+/// The longest address and the longest message of an MCP server a card
+/// shows. Neither is ever cut: the person would answer what they can't see.
+const MAX_MCP_CHARS: usize = 2_048;
 
 /// The card for one request, and the ACP option each label stands for.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,13 +65,91 @@ pub struct AnswerResponse {
     pub delivered: bool,
 }
 
+/// Whether only the person can answer the request, whatever `auto_allow`
+/// says: it asks them something, or an MCP server does.
+pub fn needs_person(params: &Value) -> bool {
+    is_question(params) || from_mcp_server(params)
+}
+
+/// A question sent as a permission request, its choices as options: the
+/// call's id says so (Antigravity), or there are several `allow_once`
+/// options and no way to refuse.
+fn is_question(params: &Value) -> bool {
+    let options = params["options"].as_array();
+    let kinds = || {
+        let options = options.into_iter().flatten();
+        options.filter_map(|o| o["kind"].as_str())
+    };
+    call_id_starts(params, "interaction_")
+        || (kinds().filter(|kind| *kind == "allow_once").count() > 1
+            && !kinds().any(|kind| kind.starts_with("reject")))
+}
+
+/// A form or a link an MCP server sends the person, as Codex's adapter hands
+/// it on: a link by its call's id, a form by its server and MCP's three
+/// answers. The approval of an MCP tool's call is marked as one, and is none
+/// of these.
+fn from_mcp_server(params: &Value) -> bool {
+    let answers = |id: &str| {
+        let mut options = params["options"].as_array().into_iter().flatten();
+        options.any(|o| o["optionId"] == id)
+    };
+    let form = params["toolCall"]["rawInput"]["serverName"].is_string()
+        && ["accept", "decline", "cancel"].into_iter().all(answers);
+    let asks = is_mcp_link(params) || form;
+    asks && params.pointer("/_meta/is_mcp_tool_approval") != Some(&json!(true))
+}
+
+fn is_mcp_link(params: &Value) -> bool {
+    call_id_starts(params, "elicitation-")
+}
+
+fn call_id_starts(params: &Value, with: &str) -> bool {
+    let id = params["toolCall"]["toolCallId"].as_str();
+    id.is_some_and(|id| id.starts_with(with))
+}
+
+/// What an MCP server says to its form or link, a link's address first.
+/// `None` when that, or the address, can't be shown whole.
+fn mcp_why(params: &Value) -> Option<String> {
+    let input = &params["toolCall"]["rawInput"];
+    let said = |key: &str| single_line(input[key].as_str().unwrap_or_default(), usize::MAX);
+    let server = cut_line(&said("serverName"), MAX_LABEL_CHARS);
+    let message = said("description");
+    if message.chars().count() > MAX_MCP_CHARS {
+        return None;
+    }
+    let mut why = [server, message]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
+    if is_mcp_link(params) {
+        let address = input["url"].as_str().filter(|url| {
+            // A character that can't be seen, or looks like another, would
+            // show another address than the one that opens.
+            (1..=MAX_MCP_CHARS).contains(&url.len()) && url.bytes().all(|b| b.is_ascii_graphic())
+        })?;
+        why = match why.is_empty() {
+            true => address.to_string(),
+            false => format!("{address} ({why})"),
+        };
+    }
+    Some(why)
+}
+
 /// One `security` question whose options are the request's, or `None` when
-/// it has fewer than two. With more than four, the first of each kind.
+/// it has fewer than two. With more than four, the first of each kind; a
+/// question keeps its choices, up to twelve, and has no card with more.
 /// `name` is the agent's, for a tool call with no title.
 pub fn card(params: &Value, name: &str) -> Option<Card> {
     let all = params["options"].as_array().into_iter().flatten();
     let mut options: Vec<&Value> = all.collect();
-    if options.len() > MAX_OPTIONS {
+    if is_question(params) {
+        if options.len() > MAX_FORM_OPTIONS {
+            return None;
+        }
+    } else if options.len() > MAX_OPTIONS {
         let mut kinds = Vec::new();
         options.retain(|o| {
             let kind = &o["kind"];
@@ -121,9 +202,12 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         "questions": [{"header": "Permission", "question": question, "options": options}],
         "about": {"class": "security"},
     });
-    let why = params[wire::V2_DESCRIPTION]
-        .as_str()
-        .map(|d| single_line(d, MAX_WHY_CHARS));
+    let why = match from_mcp_server(params) {
+        true => Some(mcp_why(params)?),
+        false => params[wire::V2_DESCRIPTION]
+            .as_str()
+            .map(|d| single_line(d, MAX_WHY_CHARS)),
+    };
     if let Some(why) = why.filter(|w| !w.is_empty()) {
         request["about"]["why"] = json!(why);
     }
@@ -143,17 +227,9 @@ pub fn reject_option(params: &Value) -> Option<String> {
     reject["optionId"].as_str().map(str::to_string)
 }
 
-/// The `optionId` of the request's first `allow_once` option, else of its
-/// first `allow_always` option.
-pub fn allow_option(params: &Value) -> Option<String> {
-    let options = params["options"].as_array()?;
-    let allow = ["allow_once", "allow_always"]
-        .iter()
-        .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))?;
-    allow["optionId"].as_str().map(str::to_string)
-}
-
-/// The `optionId` of the request's first `allow_once` option.
+/// The `optionId` of the request's first `allow_once` option. Only the person
+/// chooses an `allow_always`: it holds beyond the request, and with some
+/// agents beyond the chat.
 pub fn allow_once_option(params: &Value) -> Option<String> {
     let options = params["options"].as_array()?;
     let allow = options.iter().find(|o| o["kind"] == "allow_once")?;
@@ -483,27 +559,144 @@ mod tests {
     }
 
     #[test]
-    fn allow_option_prefers_allow_once_then_allow_always() {
+    fn only_an_allow_once_is_answered_for_the_person() {
         let mixed = params(vec![
             option("r", "Reject", "reject_once"),
             option("aa", "Always", "allow_always"),
             option("a1", "Allow", "allow_once"),
             option("a2", "Allow too", "allow_once"),
         ]);
-        assert_eq!(allow_option(&mixed).as_deref(), Some("a1"));
+        assert_eq!(allow_once_option(&mixed).as_deref(), Some("a1"));
         let always = params(vec![
             option("r", "Reject", "reject_once"),
             option("aa", "Always", "allow_always"),
-            option("ra", "Never", "reject_always"),
         ]);
-        assert_eq!(allow_option(&always).as_deref(), Some("aa"));
-        let rejects = params(vec![
-            option("r", "Reject", "reject_once"),
-            option("ra", "Never", "reject_always"),
+        assert_eq!(allow_once_option(&always), None);
+        assert_eq!(allow_once_option(&params(vec![])), None);
+        assert_eq!(allow_once_option(&json!({})), None);
+    }
+
+    /// `n` choices, with no way to refuse.
+    fn choices(n: usize) -> Value {
+        let choice = |i| option(&format!("c{i}"), &format!("Choice {i}"), "allow_once");
+        params((1..=n).map(choice).collect())
+    }
+
+    #[test]
+    fn a_question_needs_the_person_and_an_approval_does_not() {
+        assert!(needs_person(&choices(2)));
+        // One option, or a way to refuse: an approval.
+        assert!(!needs_person(&choices(1)));
+        assert!(!needs_person(&allow_reject()));
+        // Codex's extra permissions: two ways to allow once, and a no.
+        let permissions = params(vec![
+            option("turn", "Yes, for this turn", "allow_once"),
+            option("strict", "Yes, with review", "allow_once"),
+            option("session", "Yes, for this session", "allow_always"),
+            option("no", "No", "reject_once"),
         ]);
-        assert_eq!(allow_option(&rejects), None);
-        assert_eq!(allow_option(&params(vec![])), None);
-        assert_eq!(allow_option(&json!({})), None);
+        assert!(!needs_person(&permissions));
+        assert_eq!(allow_once_option(&permissions).as_deref(), Some("turn"));
+
+        let mut named = allow_reject();
+        named["toolCall"]["toolCallId"] = json!("interaction_7");
+        assert!(needs_person(&named));
+        assert!(!needs_person(&json!({})));
+    }
+
+    #[test]
+    fn a_question_keeps_up_to_twelve_choices() {
+        for n in [5, 12] {
+            let card = card(&choices(n), "Fake").unwrap();
+            assert_eq!(card.labels.len(), n);
+            assert_eq!(
+                card.request["questions"][0]["options"][n - 1]["label"],
+                format!("Choice {n}")
+            );
+        }
+        assert_eq!(card(&choices(13), "Fake"), None);
+    }
+
+    /// What an MCP server asks, as Codex's adapter sends it.
+    fn mcp(call: Value) -> Value {
+        json!({
+            "toolCall": call,
+            "options": [
+                option("accept", "Allow", "allow_once"),
+                option("allow_session", "Allow for this session", "allow_always"),
+                option("decline", "Deny", "reject_once"),
+                option("cancel", "Cancel", "reject_once"),
+            ],
+        })
+    }
+
+    fn mcp_link(url: &str) -> Value {
+        mcp(json!({
+            "toolCallId": "elicitation-1", "kind": "fetch", "title": "MCP server requests to open a URL",
+            "rawInput": {"serverName": "docs", "description": "Sign in\nto go on.", "url": url},
+        }))
+    }
+
+    #[test]
+    fn what_an_mcp_server_asks_needs_the_person_and_its_tools_approval_does_not() {
+        let form = mcp(json!({
+            "toolCallId": "mcp-1", "kind": "other", "title": "Question from MCP server",
+            "rawInput": {"serverName": "docs", "description": "Delete all pages?"},
+        }));
+        assert!(needs_person(&form));
+        // Another agent's approval may have the same three answers.
+        let mut other = form.clone();
+        other["toolCall"]["rawInput"] = json!({"command": "ls"});
+        assert!(!needs_person(&other));
+        let shown = card(&form, "Codex").unwrap();
+        assert_eq!(shown.request["about"]["why"], "docs: Delete all pages?");
+        // Shown whole, or not at all.
+        let mut long = form.clone();
+        let text = "x".repeat(MAX_MCP_CHARS);
+        long["toolCall"]["rawInput"]["description"] = json!(text);
+        let shown = card(&long, "Codex").unwrap();
+        assert_eq!(shown.request["about"]["why"], format!("docs: {text}"));
+        long["toolCall"]["rawInput"]["description"] = json!(format!("{text}x"));
+        assert_eq!(card(&long, "Codex"), None);
+        assert!(needs_person(&long));
+        assert!(needs_person(&mcp_link("https://example.com")));
+
+        // The approval of a tool's call carries the mark.
+        let mut approval = params(vec![
+            option("allow_once", "Allow", "allow_once"),
+            option("allow_always", "Always allow", "allow_always"),
+            option("cancel", "Cancel", "reject_once"),
+        ]);
+        approval["_meta"] = json!({"is_mcp_tool_approval": true});
+        assert!(!needs_person(&approval));
+        // A link with an approval's options and no mark is still a link.
+        let mut link = mcp_link("https://example.com");
+        link["options"] = approval["options"].clone();
+        assert!(needs_person(&link));
+        for mark in [json!(false), json!("true"), Value::Null] {
+            link["_meta"] = json!({"is_mcp_tool_approval": mark});
+            assert!(needs_person(&link), "{mark}");
+        }
+    }
+
+    #[test]
+    fn a_links_card_shows_its_whole_address_or_there_is_none() {
+        let long = format!("https://example.com/{}", "x".repeat(MAX_MCP_CHARS - 20));
+        for url in ["https://example.com/sign-in?for=docs", &long] {
+            let card = card(&mcp_link(url), "Codex").unwrap();
+            assert_eq!(
+                card.request["about"]["why"],
+                format!("{url} (docs: Sign in to go on.)")
+            );
+        }
+        let hidden = "https://example.com/\u{202e}moc.elpmaxe";
+        for url in ["", "https://example.com/a b", hidden, &format!("{long}x")] {
+            assert_eq!(card(&mcp_link(url), "Codex"), None, "{url}");
+        }
+        let mut none = mcp_link("");
+        none["toolCall"]["rawInput"] = json!({"serverName": "docs"});
+        assert_eq!(card(&none, "Codex"), None);
+        assert!(needs_person(&none));
     }
 
     #[test]

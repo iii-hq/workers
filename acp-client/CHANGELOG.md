@@ -7,6 +7,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **A question waits for the person, and only the person chooses "always".**
+  With `"auto_allow": true`, and in a chat on Full, three kinds
+  of request now show a card: one whose only way to allow is `allow_always`,
+  a question an agent sends as a permission request, and a form or a link an
+  MCP server sends through Codex. Every other approval is still allowed at
+  once, with the first `allow_once` option.
+  - **A chat nobody watches can now wait at a card where it went on before.**
+    If you set `"auto_allow": true` for such chats, look in on them, or stop
+    the turn. Between turns, when no card can open, these requests are
+    cancelled with a notice.
+  - A question's card keeps up to 12 choices. The card of a form or a link
+    shows the server's whole message and the whole address.
 - **Agents ask by default: a permission request follows the chat's permission
   mode.** With no `auto_allow` in the entry, an agent's permission request
   was allowed with no card in every chat. It is now allowed only in a chat on

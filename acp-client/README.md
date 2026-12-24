@@ -92,7 +92,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
 | `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
-| `auto_allow` | What the permission requests agents make get with no card. `"chat"`, the default: what the chat's permission mode says, every request on Full and none on Manual or Auto. `true`: every request, in every chat where nobody picked a mode. `"edits"`: only reads and file changes inside the chat's folder. `false`: none. The rest shows on a card. See [Permission requests](#permission-requests), [Allow everything](#allow-everything) and [Allow file changes only](#allow-file-changes-only). Any other value reads as `false`. |
+| `auto_allow` | What the permission requests agents make get with no card. `"chat"`, the default: what the chat's permission mode says, every approval on Full and none on Manual or Auto. `true`: every approval, in every chat where nobody picked a mode. `"edits"`: only reads and file changes inside the chat's folder. `false`: none. The rest shows on a card. See [Permission requests](#permission-requests), [Allow everything](#allow-everything) and [Allow file changes only](#allow-file-changes-only). Any other value reads as `false`. |
 | `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `protocol_v2` | `true` offers ACP version 2 to the built-in `codex`, which it needs for the parts of [ACP version 2](#acp-version-2) below; `false` speaks version 1 with every agent. Default `true`. A value that is not `true` or `false` reads as `true`. Your own entries always speak version 1. |
@@ -196,13 +196,13 @@ By default (`auto_allow` absent, or `"chat"`) a chat's permission mode decides, 
 
 | The chat's mode | A permission request of its agent |
 |---|---|
-| Full | Allowed with no card, as [Allow everything](#allow-everything) describes. |
+| Full | Approvals are allowed with no card, as [Allow everything](#allow-everything) describes. |
 | Manual | A card. |
 | Auto | A card: the Auto allowlist names iii functions, not what an agent does with its own tools. |
 
 The worker asks [approval-gate](https://github.com/iii-hq/workers/tree/main/approval-gate) for the mode (`approval::get-settings`) when a request arrives, and again when one that waited behind a card has its turn, so a change reaches the next request. A card shows whenever the mode is not known to be Full: approval-gate is not installed, it answers with an error, or not within 2 s. A chat started with no person at it, such as a delegated one, has the mode of approval-gate's `default_mode` until someone changes it there.
 
-**Before this version a missing `auto_allow` allowed every request.** To keep that, set `"auto_allow": true`. A value you had set (`true`, `"edits"`, `false`) means what it did, whatever the chat's mode.
+**Before this version a missing `auto_allow` allowed every request.** To keep that for approvals, set `"auto_allow": true`. A value you had set (`true`, `"edits"`, `false`) means what it did, whatever the chat's mode.
 
 A mode picked in the agent's own list wins in that chat, also on Full: from then on no permission request of that chat is allowed on its own, until the chat's options are reset to the settings. In a turn a request shows as a card; between turns, when no card can open, it is cancelled, as below. A chat where nobody picked a mode follows `auto_allow`.
 
@@ -227,7 +227,15 @@ An agent that can reach the engine (`iii call`) can also change settings there, 
 
 **Warning:** with `"auto_allow": true`, and by default in a chat on Full, an agent's permission requests are allowed with no card, so it runs commands and changes files on this computer as the worker's user with no approval from iii.
 
-With `"auto_allow": true`, or in a chat on Full by default, every permission request an agent makes during a turn is answered at once with its first `allow_once` option, or its first `allow_always` option when it has no `allow_once`. No card opens, no notice is written, and the agent's own tool call shows in the Chat as usual. Nothing about the request is looked at: not the tool, not the command. A request with no allow option still gets a card, or is declined, as above. A request that comes after the turn was stopped, while the worker probes the agent, or while a loaded session's earlier messages are replayed is still answered `cancelled`. Between turns, when a sub-agent still works and no card can open, a permission request is allowed the same way; when the chat asks, for a request that `"edits"` does not allow, or in a chat where a mode was picked, it is answered `cancelled`, and a notice line in the chat says so (at most three between two turns).
+With `"auto_allow": true`, or in a chat on Full by default, every approval an agent asks for during a turn is answered at once with its first `allow_once` option. No card opens, no notice is written, and the agent's own tool call shows in the Chat as usual. Neither the tool nor the command is looked at. Three kinds of request still get a card, or are declined as above when they can't be one:
+
+- **One with no `allow_once` option.** Only the person chooses an `allow_always`: it holds beyond the request, with some agents beyond the chat.
+- **A question sent as a permission request:** its tool call's id starts with `interaction_`, or it has several `allow_once` options and none that refuses. Its card keeps up to 12 choices.
+- **What an MCP server asks the person through Codex:** a form or a link. The card shows the server's whole message, and a link's whole address. A message or an address longer than 2,048 characters, or an address with characters outside plain ASCII, is declined. The approval of an MCP tool's call is allowed like any other.
+
+**A chat nobody watches can wait at such a card** until somebody answers it or stops the turn.
+
+A request that comes after the turn was stopped, while the worker probes the agent, or while a loaded session's earlier messages are replayed is still answered `cancelled`. Between turns, when a sub-agent still works and no card can open, a permission request is allowed the same way; when the chat asks, for one of the three kinds above, for a request that `"edits"` does not allow, or in a chat where a mode was picked, it is answered `cancelled`, and a notice line in the chat says so (at most three between two turns).
 
 The setting is read when each request arrives, so a change reaches the next request, also in agents that are already running. If the worker cannot re-read the entry after a change, it turns the setting to `false` until it reads a later change to the entry. A value that is not `true`, `false`, `"edits"` or `"chat"` also reads as `false`. A card that is already open stays open until the person answers it or the turn ends.
 
