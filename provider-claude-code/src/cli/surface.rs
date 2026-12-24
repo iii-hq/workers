@@ -449,14 +449,18 @@ pub struct TurnRequest {
     pub provider: Option<String>,
     #[serde(default)]
     pub thinking_level: Option<String>,
-    /// The effort by the model's own name (`max`), from a client without
-    /// `model_options`. It comes before `thinking_level`.
+    /// The effort by the model's own name (`max`), or `default`, from a client
+    /// without `model_options`. It comes before `thinking_level`.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    /// What the person picked for the model, as `[{ id, value }]`. `effort`
-    /// is the model's own word (`max`) and comes before both: one the model
-    /// does not have is lowered, and the conversation says so; a word that is
-    /// no effort fails the turn. Left out, it is at its default.
+    /// What the person picked for the model, as `[{ id, value }]`: `effort`,
+    /// `ultracode`, `fastMode`, `thinking` and `contextWindow`, as the
+    /// model's `option_descriptors` have them. They come before
+    /// `reasoning_effort` and `thinking_level`; one that is left out is at
+    /// its default, and without the field the conversation keeps what it had.
+    /// An option the model does not have is ignored and an effort it does not
+    /// have is lowered, and the conversation says so; any other wrong value
+    /// fails the turn.
     #[serde(default)]
     pub model_options: Option<Vec<ModelOptionPick>>,
     /// The conversation's folder.

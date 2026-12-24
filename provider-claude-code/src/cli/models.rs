@@ -13,6 +13,8 @@
 mod ask;
 pub(crate) mod effort;
 pub(crate) mod options;
+mod picks;
+pub(crate) mod started;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -122,10 +124,7 @@ fn read(rows: &[Value]) -> Option<Answer> {
         }
         let ids = [&id, &resolved].map(|id| id.to_ascii_lowercase());
         if ids.iter().any(|id| !id.is_empty() && seen.contains(id)) {
-            let mut listed = answer.models.iter_mut();
-            if let Some(listed) = listed.find(|m| m.id.eq_ignore_ascii_case(&id)) {
-                listed.starts_1m |= starts_1m;
-            }
+            // Its first row says at which window it starts.
             continue;
         }
         seen.extend(ids);
@@ -416,11 +415,8 @@ pub(crate) fn name(config: &Config, id: &str) -> String {
 pub async fn model_list(config: &Config) -> Value {
     refresh(config);
     let (mut state, started) = with_kept(&key(config), |k| (k.state.subscribe(), k.started));
-    let unanswered = {
-        let now = state.borrow();
-        now.answer.is_none() && now.runs == 0
-    };
-    if unanswered {
+    // An answer before the end of the first run lacks what is asked last.
+    if with_kept(&key(config), |k| k.state.borrow().runs == 0) {
         let left = started.map_or(Duration::ZERO, |at| FIRST_WAIT.saturating_sub(at.elapsed()));
         let _ = tokio::time::timeout(left, state.wait_for(|s| s.runs > 0)).await;
     }

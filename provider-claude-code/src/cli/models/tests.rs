@@ -181,6 +181,11 @@ fn reported_rows_become_models_once_each_without_the_pointer() {
     .unwrap();
     assert_eq!(answer.models[0].name, "Opus 9.9");
     assert_eq!(answer.models[1].id, "acme/small[1m]");
+    // Both windows of one model are one row, which starts at the first's.
+    let row = |id: &str| said(id, id, "Opus 4.6", &ALL);
+    let answer = read(&[row("claude-opus-4-6"), row("claude-opus-4-6[1m]")]).unwrap();
+    assert_eq!(answer.models.len(), 1);
+    assert!(!answer.models[0].starts_1m);
     // Without `resolvedModel` (an older Claude Code) the family's name runs it.
     let old = json!({ "value": "opus", "displayName": "Opus", "description": "Opus 4.9 · Old" });
     let answer = read(&[old]).unwrap();
@@ -227,6 +232,7 @@ fn a_default_that_is_not_listed_gives_way_to_the_first_that_is() {
             id: "claude-sonnet-5-6".into(),
             name: "Sonnet 5.6".into(),
             efforts: vec!["low".into()],
+            ..Default::default()
         }],
         default: Some("claude-opus-5-6".into()),
         ..read(&reported()).unwrap()
