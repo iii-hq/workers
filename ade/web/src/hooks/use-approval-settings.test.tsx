@@ -92,10 +92,10 @@ describe('a refused change of the mode', () => {
     vi.mocked(setApprovalMode)
       .mockRejectedValueOnce(new Error('first'))
       .mockRejectedValueOnce(new Error('second'))
-    const narrowed = { settings: base, lockedReason: 'Not in the list.' }
-    vi.mocked(getApprovalSettings)
-      .mockResolvedValueOnce(narrowed)
-      .mockResolvedValueOnce(narrowed)
+    vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+      settings: base,
+      lockedReason: 'Not in the list.',
+    })
     await act(async () => {
       const first = get().setMode('full')
       await Promise.all([first, get().setMode('auto')])
@@ -122,6 +122,70 @@ describe('a refused change of the mode', () => {
     expect(get().settings.mode).toBe('full')
     expect(get().modeError).toBe('away')
     quiet.mockRestore()
+  })
+
+  it('shows the mode of a slow change when a later one is refused', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const get = await mount()
+    // As the gate does it: what it holds changes when the slow answer comes.
+    let holds = base
+    let answer = () => {}
+    vi.mocked(setApprovalMode)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = () => {
+              holds = { ...base, mode: 'full' }
+              resolve(holds)
+            }
+          }),
+      )
+      .mockRejectedValueOnce(new Error('second'))
+    vi.mocked(getApprovalSettings).mockImplementationOnce(async () => ({
+      settings: holds,
+      lockedReason: null,
+    }))
+    let changes: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      changes = Promise.all([get().setMode('full'), get().setMode('auto')])
+    })
+    await act(async () => {
+      answer()
+      await changes
+    })
+    expect(get().settings.mode).toBe('full')
+    expect(get().modeError).toBe('second')
+    quiet.mockRestore()
+  })
+
+  it('sends quick changes in the order they were made', async () => {
+    const get = await mount()
+    vi.mocked(setApprovalMode).mockClear()
+    let answer = () => {}
+    vi.mocked(setApprovalMode)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = () => resolve({ ...base, mode: 'full' })
+          }),
+      )
+      .mockResolvedValueOnce(base)
+    let changes: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      changes = Promise.all([get().setMode('full'), get().setMode('manual')])
+    })
+    // The picker shows the last pick at once; the gate gets it second.
+    expect(get().settings.mode).toBe('manual')
+    expect(setApprovalMode).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      answer()
+      await changes
+    })
+    expect(vi.mocked(setApprovalMode).mock.calls).toEqual([
+      ['s', 'full'],
+      ['s', 'manual'],
+    ])
+    expect(get().settings.mode).toBe('manual')
   })
 
   it('says nothing of a refused change once a later one was made', async () => {

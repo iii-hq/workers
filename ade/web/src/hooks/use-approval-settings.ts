@@ -4,6 +4,7 @@ import {
   type ApprovalSettings,
   DEFAULT_APPROVAL_SETTINGS,
   getApprovalSettings,
+  MODE_TIMEOUT_MS,
   type PermissionMode,
   addAlwaysAllow as rpcAddAlwaysAllow,
   approveAlways as rpcApproveAlways,
@@ -51,6 +52,8 @@ export function useApprovalSettings(
   const changeRef = useRef(0)
   /** The settings the gate last answered with. */
   const heldRef = useRef(DEFAULT_APPROVAL_SETTINGS)
+  /** The chat's last change of the mode, settled once the gate answered it. */
+  const pendingRef = useRef<{ sessionId: string; done: Promise<void> }>(null)
 
   useEffect(() => {
     activeRef.current = sessionId
@@ -120,7 +123,7 @@ export function useApprovalSettings(
   }, [sessionId, enabled])
 
   const setMode = useCallback(
-    async (mode: PermissionMode) => {
+    (mode: PermissionMode) => {
       // Optimistic — flip the UI now so the click feels responsive even
       // when the backend round-trip is slow. Revert on failure.
       const change = ++changeRef.current
@@ -128,23 +131,37 @@ export function useApprovalSettings(
         activeRef.current === sessionId && changeRef.current === change
       setModeError(null)
       setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
-      try {
-        const next = await setApprovalMode(sessionId, mode)
-        if (activeRef.current === sessionId) heldRef.current = next
-        if (last()) setSettings(next)
-      } catch (err) {
-        console.error('[approval-settings] set_mode failed', err)
-        // What the gate holds, not what was shown before: that can be an
-        // earlier change it refused too. Its list of deciders may be new.
-        const read = await getApprovalSettings(sessionId).catch(() => null)
-        if (!last()) return
-        if (read) {
-          heldRef.current = read.settings
-          setLockedReason(read.lockedReason)
+      // One at a time: two at once could reach the gate in the other order,
+      // and a read after a refusal could miss one still on its way.
+      const pending = pendingRef.current
+      const before = pending?.sessionId === sessionId ? pending.done : null
+      const make = async () => {
+        await before
+        try {
+          const next = await setApprovalMode(sessionId, mode)
+          if (activeRef.current === sessionId) heldRef.current = next
+          if (last()) setSettings(next)
+        } catch (err) {
+          console.error('[approval-settings] set_mode failed', err)
+          // A later change shows its own answer.
+          if (!last()) return
+          // What the gate holds, not what was shown before: that can be an
+          // earlier change it refused too. Its list of deciders may be new.
+          const read = await getApprovalSettings(sessionId, {
+            timeoutMs: MODE_TIMEOUT_MS,
+          }).catch(() => null)
+          if (!last()) return
+          if (read) {
+            heldRef.current = read.settings
+            setLockedReason(read.lockedReason)
+          }
+          setSettings(heldRef.current)
+          setModeError(errText(err))
         }
-        setSettings(heldRef.current)
-        setModeError(errText(err))
       }
+      const done = make()
+      pendingRef.current = { sessionId, done }
+      return done
     },
     [sessionId],
   )
