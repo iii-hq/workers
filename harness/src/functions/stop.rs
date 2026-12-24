@@ -81,6 +81,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             turn_id: None,
             found: true,
             runs: false,
+            compacts: false,
         };
         deps.cancels.note_stop(&node.session_id, asked_at);
         let read =
@@ -90,6 +91,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             Ok(Some(record)) => {
                 node.asked_at = deps.cancels.later_than(asked_at, record.written_at);
                 node.runs = !record.status.is_terminal() && !record.began_after(node.asked_at);
+                node.compacts = record.compacting.is_some();
                 if node.runs {
                     deps.cancels.stop(&record.turn_id, node.asked_at);
                 }
@@ -159,8 +161,9 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
 }
 
 /// Stops that were answered before they were written on their turn, by session. The
-/// next start finishes what a restart cut ([`flag_cut_at_boot`], [`finish_cut`]) and
-/// clears them. One that is left over is about a turn that has ended. Private: a
+/// next start finishes what a restart cut ([`flag_cut_at_boot`], [`finish_cut`]). Cleared
+/// when the stop is through; one that is left over is about a turn that has ended, and
+/// nothing after it. Private: a
 /// public write could end a turn another harness runs.
 pub const SCOPE: &str = "harness_stop";
 
@@ -235,9 +238,7 @@ async fn flag_cut(deps: &Deps, note: &Asked, timeout: u64) -> Result<(), Harness
     let Some(mut record) = read.filter(|r| Some(&r.turn_id) == note.turn_id.as_ref()) else {
         return Ok(());
     };
-    // One that only compacts at its end has its reply (D158): the stop is about the
-    // compaction, and what waited behind it keeps its turn.
-    if record.status.is_terminal() || record.compacting.is_some() {
+    if record.status.is_terminal() {
         return Ok(());
     }
     record.abort = true;
@@ -248,7 +249,6 @@ async fn flag_cut(deps: &Deps, note: &Asked, timeout: u64) -> Result<(), Harness
 /// The rest of those stops: a turn that waits for an approval, or that another harness
 /// runs, has no step to see the flag, and jobs and parents outlive the harness.
 pub async fn finish_cut(deps: &Deps, notes: Vec<Asked>) {
-    let timeout = deps.cfg().await.session_timeout_ms;
     let mut finished = Vec::new();
     for note in notes {
         match Box::pin(finish_turn(deps, &note)).await {
@@ -261,12 +261,18 @@ pub async fn finish_cut(deps: &Deps, notes: Vec<Asked>) {
     let mut sessions = Vec::new();
     for note in &finished {
         crate::child_report::close_parked(deps, &note.session_id, &note.dropped).await;
-        if !runs_anew(deps, &note.session_id, note.turn_id.as_deref()).await {
+        if !went_on(deps, &note.session_id, note.turn_id.as_deref()).await {
             sessions.push(note.session_id.clone());
         }
     }
     kill_session_jobs(deps, sessions).await;
-    for note in &finished {
+    clear(deps, &finished).await;
+}
+
+/// Take back the notes of stops that are through.
+async fn clear(deps: &Deps, notes: &[Asked]) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    for note in notes {
         let key = &note.session_id;
         // A newer stop of the session may have left its own by now.
         let stored = crate::state::state_get(&deps.iii, SCOPE, key, timeout).await;
@@ -355,6 +361,8 @@ struct Node {
     found: bool,
     /// Its turn runs, and was told to stop.
     runs: bool,
+    /// It has its reply and only compacts at its end (D158).
+    compacts: bool,
 }
 
 impl Node {
@@ -377,7 +385,8 @@ struct Plan {
 }
 
 impl Plan {
-    /// What a restart must not lose of a stop that is answered early.
+    /// What a restart must not lose of a stop that is answered early. Not that a turn
+    /// only compacted: its reply is final, and the stop was about the compaction.
     fn notes(&self, running: &[Node]) -> Vec<Asked> {
         let turns = running.iter().map(|node| (&node.session_id, node));
         let turns: BTreeMap<_, _> = turns.collect();
@@ -385,7 +394,9 @@ impl Plan {
             let node = turns.get(session_id);
             Asked {
                 session_id: session_id.clone(),
-                turn_id: node.and_then(|node| node.turn_id.clone()),
+                turn_id: node
+                    .filter(|node| !node.compacts)
+                    .and_then(|node| node.turn_id.clone()),
                 asked_at: node.map_or(self.noted_at, |node| node.asked_at),
                 dropped: dropped.clone(),
             }
@@ -447,11 +458,14 @@ async fn settle(
     let swept = plan.swept.load(std::sync::atomic::Ordering::SeqCst);
     let mut stopped = Vec::new();
     for (session_id, turn_id) in &plan.turns {
-        if !swept || !runs_anew(deps, session_id, turn_id.as_deref()).await {
+        if !swept || !went_on(deps, session_id, turn_id.as_deref()).await {
             stopped.push(session_id.clone());
         }
     }
     kill_session_jobs(deps, stopped).await;
+    if swept {
+        clear(deps, &plan.notes(&running)).await;
+    }
     if !done.errors.is_empty() {
         return Err(HarnessError::Dependency(done.errors.join("; ")));
     }
@@ -460,33 +474,42 @@ async fn settle(
     })
 }
 
-/// Whether the session runs a later turn than `turn_id`, the one that was stopped: a
-/// person can go on as soon as the stop is answered, and the jobs are that turn's.
-async fn runs_anew(deps: &Deps, session_id: &str, turn_id: Option<&str>) -> bool {
+/// Whether the session has a later turn than `turn_id`, the one that was stopped, also
+/// one that has ended: a person can go on as soon as the stop is answered, and the jobs
+/// are that turn's.
+async fn went_on(deps: &Deps, session_id: &str, turn_id: Option<&str>) -> bool {
     let timeout = deps.cfg().await.session_timeout_ms;
     let read = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
-    read.is_ok_and(|record| {
-        record.is_some_and(|record| {
-            !record.status.is_terminal() && !record.abort && turn_id != Some(&*record.turn_id)
-        })
+    // Unreadable counts as yes: the jobs were killed once already.
+    read.map_or(true, |record| {
+        record.is_some_and(|record| turn_id != Some(&*record.turn_id))
     })
 }
 
 /// Stop one session of the tree; answers whether anything of it was running.
 async fn stop_node(deps: &Deps, plan: &Plan, node: &Node) -> Result<bool, HarnessError> {
     let mut tries = Tries::new();
+    let mut turn_id = None;
     loop {
-        match try_stop_node(deps, plan, node).await {
-            Err(error) if tries.again(&node.session_id, &error).await => {}
+        match try_stop_node(deps, plan, node, turn_id.clone()).await {
+            // By then the session can have gone on: only this turn.
+            Err(error) if tries.again(&node.session_id, &error).await => {
+                turn_id.clone_from(&node.turn_id);
+            }
             stopped => return stopped,
         }
     }
 }
 
-async fn try_stop_node(deps: &Deps, plan: &Plan, node: &Node) -> Result<bool, HarnessError> {
+async fn try_stop_node(
+    deps: &Deps,
+    plan: &Plan,
+    node: &Node,
+    turn_id: Option<String>,
+) -> Result<bool, HarnessError> {
     let req = StopRequest {
         session_id: node.session_id.clone(),
-        turn_id: None,
+        turn_id,
         quiet_deadlines: plan.quiet_deadlines,
     };
     // A sub-agent another harness runs (chat-harnesses H32): its worker

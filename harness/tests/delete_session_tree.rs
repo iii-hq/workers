@@ -2206,6 +2206,23 @@ async fn what_is_left_of_an_answered_stop_spares_the_next_turn() {
 
     assert_eq!(swept_sessions(&stack), [all, json!(["grandchild1"])]);
     assert_ne!(turn_field(&stack, "child2", "abort"), true);
+    // Through: its note is gone, so no later start takes it up again.
+    let noted = async {
+        let is_left = || {
+            let store = stack.store.lock().unwrap();
+            let mut notes = store
+                .state
+                .iter()
+                .filter(|((scope, _), _)| scope == "harness_stop");
+            notes.any(|(_, note)| !note.is_null())
+        };
+        while is_left() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), noted)
+        .await
+        .expect("the note is cleared");
 }
 
 /// A background job started in another namespace runs under that namespace's

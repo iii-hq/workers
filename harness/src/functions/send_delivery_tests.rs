@@ -4982,6 +4982,13 @@ mod after_a_stop {
         let turn = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
         assert!(!turn.await.unwrap().unwrap().abort);
         assert!(stop::flag_cut_at_boot(&stack.deps).await.is_empty());
+        // Nor do the jobs go that the later turn left running when it ended.
+        let data = stack.data.lock().unwrap();
+        let sweeps = data
+            .calls
+            .iter()
+            .filter(|(id, _)| id == "shell::kill-session-jobs");
+        assert!(sweeps.count() == 0);
     }
 
     /// A stop that was asked for at `asked_at` and only now looks at the turn.
