@@ -1154,8 +1154,9 @@ await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'brow
 Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
 `true`), `smoke` (default `true`), `failBytes` (the size the build fails
-above; default `limits.bundleFailBytes`), `dropTestTags`, `shortChildren` and
-`dropUnusedTypes` (default `false`), `watch` (default `false`), `log` (default `console`).
+above; default `limits.bundleFailBytes`), `dropTestTags`, `shortChildren`,
+`dropUnusedTypes` and `shareStrings` (default `false`), `watch` (default
+`false`), `log` (default `console`).
 esbuild bundles to one IIFE (ES2020, platform neutral, `browser` and
 `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
@@ -1188,7 +1189,12 @@ namespace before the host's `init`. Then:
   an app with most of them and 11 in one with four: what the app's code can come to is in it (JSX, a map of
   components, `import * as Ui`), and a component that is made by its name
   alone (`createElement('Video')`, `<video>`) fails the build with that name,
-  since its page would;
+  since its page would. `shareStrings: true` writes a string that is there
+  many times (`"center"`) once and reads it by a short name, where that
+  saves 100 bytes or more in all: 15 KiB of an app of 640, which compiles 2
+  to 3 % slower the first time a version is opened, and evaluates and draws
+  as before. Keys, directives, templates and regular expressions stay, and
+  the build fails if the bundle isn't the same program with its strings back;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;

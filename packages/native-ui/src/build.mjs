@@ -19,6 +19,8 @@
  * catalogue's names: a name no host has fails the build.
  * `dropUnusedTypes: true` leaves out the catalogue's tables of the
  * components that aren't in the bundle (unused-types.mjs).
+ * `shareStrings: true` writes each string that is there many times once
+ * (shared-strings.mjs).
  *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
@@ -34,6 +36,7 @@ import { types as t, transformAsync, transformFromAstAsync } from '@babel/core'
 import tsPreset from '@babel/preset-typescript'
 import solidPreset from 'babel-preset-solid'
 import esbuild from 'esbuild'
+import { checkShared, shareStrings as shared } from './shared-strings.mjs'
 import { createTestHost } from './testing/index.mjs'
 import { byNamePlugin, lookForNames, tiedSources } from './unused-types.mjs'
 
@@ -423,7 +426,8 @@ export function widgetsFileOf(outfile) {
  * really bigger than `limits.bundleFailBytes`; `dropTestTags` leaves out
  * the tags of what only shows something; `shortChildren` writes children in
  * fewer bytes; `dropUnusedTypes` leaves out the tables of the components
- * that aren't in it. Resolves with
+ * that aren't in it; `shareStrings` writes a string that is there many
+ * times once. Resolves with
  * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
  * every change. When the app declares widgets (and the smoke run read
@@ -441,6 +445,7 @@ export async function buildNativeUi({
   dropTestTags = false,
   shortChildren = false,
   dropUnusedTypes = false,
+  shareStrings = false,
   watch = false,
   log = console,
 }) {
@@ -466,7 +471,9 @@ export async function buildNativeUi({
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))
-    const source = result.outputFiles[0].text
+    const made = result.outputFiles[0].text
+    const { source, names } = shareStrings ? shared(made) : { source: made }
+    if (names) checkShared(made, source, names)
     const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke, failBytes, checkIcons })
     await writeAtomic(target, source)
     const widgets = ready?.widgets ?? []

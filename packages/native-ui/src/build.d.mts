@@ -89,6 +89,14 @@ export interface BuildOptions {
    * fails the build, with that name. Default false.
    */
   dropUnusedTypes?: boolean
+  /**
+   * Write a string that is in the bundle many times (`"center"`) once, and
+   * read it by a short name elsewhere, where that saves 100 bytes or more in
+   * all: 15 KiB of an app of 640, whose first start takes 2 % longer. The
+   * build fails if the bundle isn't the same program with each string back
+   * at its place. Default false.
+   */
+  shareStrings?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
