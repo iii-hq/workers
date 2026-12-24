@@ -111,6 +111,7 @@ import {
   runWords,
   sendingTo,
   sendLabel,
+  servingDeploy,
   servingNamed,
   settingWords,
   sha7,
@@ -126,6 +127,7 @@ import {
   valueMessage,
   waitsFor,
   wayOf,
+  wentUp,
   workingOnIds,
 } from './model'
 import { Dot, ErrorPanel, Mono, Notice, PageAction, PressNote, Spinner, Summary, useNow } from './parts'
@@ -341,6 +343,14 @@ export function TextLink({ href, children, icon }: { href: string; children: Rea
   )
 }
 
+/**
+ * The environment has the check's commits by now (a squash on GitHub gives them another sha): that it doesn't was so
+ * only before the deploy. One that failed, or is still running, put nothing there.
+ */
+const deployed = (s: Status, c: Check): boolean =>
+  sameCommit(servingDeploy(s, c.environment_id)?.commit.sha ?? '', c.commit) ||
+  (wentUp(s, c) && s.deploys.find((d) => d.environment_id === c.environment_id)?.outcome === 'ready')
+
 /** "3 commits dev doesn't have, 1 by your agent": the check's commits, and whose they are. */
 function commitsWords(s: Status, c: Check | null, env: string): { text: string; agent: number; none?: boolean } {
   const p = s.project
@@ -366,7 +376,7 @@ function commitsWords(s: Status, c: Check | null, env: string): { text: string; 
   const agent = !from ? all.length : at >= 0 ? at : from === c.base ? all.length : null
   const text = c.commits
     ? all.length
-      ? `${plural(all.length, 'commit')} ${env} doesn't have`
+      ? `${plural(all.length, 'commit')} ${deployed(s, c) ? `deployed to ${env}` : `${env} doesn't have`}`
       : `nothing ${env} doesn't have`
     : `commit ${sha7(c.commit)}`
   return { text, agent: agent ?? 0, none: !!c.commits && !all.length }
@@ -374,7 +384,7 @@ function commitsWords(s: Status, c: Check | null, env: string): { text: string; 
 
 /** The person's commits that only their folder has, by name: the ones that go, and the ones that stay behind. */
 function yourCommits(s: Status, c: Check): string[] {
-  const goes = yours(c.unsent ?? [])
+  const goes = deployed(s, c) ? null : yours(c.unsent ?? [])
   return [goes && `Includes ${goes}`, leavesOut(s, c)].filter((x) => x != null)
 }
 
@@ -397,7 +407,7 @@ function CodeWords({ s, c, env, replaced }: { s: Status; c: Check | null; env: s
           ) : (
             words.text
           )}
-          {whose ? `, ${whose}` : `, to ${env}`}
+          {whose ? `, ${whose}` : c && deployed(s, c) ? null : `, to ${env}`}
           {!replaced && c ? yourCommits(s, c).map((line) => `. ${line}`) : null}
         </>
       ) : (

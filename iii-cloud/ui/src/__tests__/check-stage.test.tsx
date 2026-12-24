@@ -661,6 +661,50 @@ describe('the confirmation says what the deploy does', () => {
     expect(text()).not.toContain('Includes your')
   })
 
+  it("a check that went live doesn't say that its commits are missing there (D-219)", async () => {
+    const mine = { sha: 'e41a7c3'.padEnd(40, '0'), message: 'Explica as trocas' }
+    const commits = [{ sha: passed.commit, message: 'Add the lock' }, mine]
+    const at = (deploy: Partial<Status['deploys'][number]>, check: Partial<typeof passed> = {}): Status => ({
+      ...dev,
+      check: { ...passed, commits, unsent: [mine], ...check },
+      deploys: [
+        {
+          ...failedDeploy,
+          id: 'dep-90',
+          number: 90,
+          environment_id: passed.environment_id,
+          check_id: null,
+          outcome: 'ready',
+          status: 'ready',
+          error: null,
+          failure: null,
+          ...deploy,
+        },
+        ...dev.deploys,
+      ],
+    })
+    const code = () => region('What it checked')?.textContent
+    const same = { commit: { sha: passed.commit, message: null } }
+    // This very commit, and one merged with a squash, which is live in another commit.
+    for (const s of [at(same), at({ commit: { sha: 'd'.repeat(40), message: null } }, { went_up: true })]) {
+      await stage(s)
+      expect(code()).toContain('billing: 2 commits deployed to dev')
+      expect(code()).toContain(', 1 by your agent')
+      expect(text()).not.toContain("2 commits dev doesn't have")
+      expect(text()).not.toContain('not on GitHub yet')
+    }
+    // A commit made since is still left out of what is live.
+    const later = { sha: 'f'.repeat(40), message: 'Prepara as ofertas' }
+    const s = at(same)
+    await stage({ ...s, project: { ...s.project!, checkout: { ...s.project!.checkout, unsent: [later, mine] } } })
+    expect(code()).toContain(', 1 by your agent. Leaves out your commit Prepara as ofertas, not on GitHub yet')
+    // On its way, or failed: dev doesn't have them.
+    for (const outcome of ['running', 'failed'] as const) {
+      await stage(at({ ...same, outcome }, { went_up: true }))
+      expect(code()).toContain("billing: 2 commits dev doesn't have")
+    }
+  })
+
   // An environment that is not production, on the default branch, with no pull request anywhere.
   const onDefault = (brief?: boolean): Status => {
     const p = dev.project!
