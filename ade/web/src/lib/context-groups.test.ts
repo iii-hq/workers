@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   foldAllGroups,
   mergeOrder,
   moveSection,
   resetFoldedGroups,
+  revealGroup,
+  setSectionHidden,
+  useHiddenSections,
 } from './context-groups'
 
 const kept = (): string[] =>
@@ -65,5 +70,54 @@ describe('fold all', () => {
     expect(folded()).toEqual(['workflow-runs', 'project', 'links'])
     foldAllGroups(false, ['project', 'links'])
     expect(folded()).toEqual(['workflow-runs'])
+  })
+})
+
+describe('Agents and Sidechats, now one section', () => {
+  const KEY = 'iii-context-hidden'
+  const hidden = (): string[] =>
+    JSON.parse(window.localStorage.getItem(KEY) ?? '[]')
+  /** Read the list as a new page does, with `before` stored. */
+  const load = (before: string[]) => {
+    window.localStorage.setItem(KEY, JSON.stringify(before))
+    resetFoldedGroups()
+    revealGroup('nothing')
+    return hidden()
+  }
+
+  it('comes back for somebody who hid Agents and used Sidechats', () => {
+    expect(load(['subagents', 'links'])).toEqual(['links'])
+  })
+
+  it('stays hidden where both were', () => {
+    expect(load(['subagents', 'sidechats'])).toEqual(['subagents'])
+  })
+
+  it('keeps the rest hidden when the browser stores nothing more', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    window.localStorage.setItem(KEY, JSON.stringify(['subagents', 'links']))
+    resetFoldedGroups()
+    const full = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError')
+      })
+    let shown: ReadonlySet<string> = new Set()
+    const root = createRoot(document.createElement('div'))
+    const Hidden = () => {
+      shown = useHiddenSections()
+      return null
+    }
+    act(() => root.render(createElement(Hidden)))
+    act(() => root.unmount())
+    full.mockRestore()
+    vi.unstubAllGlobals()
+    expect([...shown]).toEqual(['links'])
+  })
+
+  it('stays hidden once somebody hides the new section', () => {
+    load([])
+    setSectionHidden('subagents', true)
+    expect(load(hidden())).toEqual(['subagents'])
   })
 })

@@ -85,12 +85,11 @@ export interface RegisteredContextSection extends ContextSectionRegistration {
 /**
  * The Context panel's own sections in their default order (chat-projects
  * D11): the agent's finished Checklists, then the common ones every
- * surface shows — Subagents, Pull requests, Links, Attachments, Images —
+ * surface shows — Related chats, Pull requests, Links, Attachments, Images —
  * then the ADE's own.
  */
 export const CONTEXT_PANEL_GROUPS = [
   'checklists',
-  'sidechats',
   'subagents',
   'prs',
   'links',

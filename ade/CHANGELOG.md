@@ -24,6 +24,14 @@
 
 ### Added
 
+- **A chat's whole family in one list.** The Context panel's "Related chats" takes the place of
+  Sidechats and Agents: the parent on top, then forks (never shown before), sub-agents and side
+  chats, newest first, each with its own children under it. A fork's or a side chat's source counts
+  as its parent, and one that was deleted says so. Titles follow a rename. The Context tab counts
+  the same chats, nested ones too. On a phone one "Chats" chip shows them. Gone from the rows: a
+  side chat's message count (a screen reader still hears it), "10m ago", and the icon and colour an
+  agent picked for itself, which its chip above the composer keeps. The header counts agents that
+  run, no longer those that wait. Hid Agents but not Sidechats? The section shows again, once.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

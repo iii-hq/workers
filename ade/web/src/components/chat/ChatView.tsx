@@ -300,6 +300,7 @@ import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
+import { useRelatedChatCount } from './lineage/use-related-chat-count'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
@@ -486,6 +487,7 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
+const NO_CONVERSATIONS: readonly Conversation[] = []
 const NO_PROVIDERS: ProviderListEntry[] = []
 
 /**
@@ -782,8 +784,14 @@ export function ChatView({
       new Set(dismissedPullRequests({ sessionMetadata: conversationMetadata })),
     [conversationMetadata],
   )
+  const relatedCount = useRelatedChatCount(
+    conversation,
+    listedConversations ?? NO_CONVERSATIONS,
+    contextItems.items,
+    engineSideChats,
+  )
   const contextCount = contextItems.items
-    ? contextItemCount(contextItems.items, dismissedPrKeys)
+    ? contextItemCount(contextItems.items, relatedCount, dismissedPrKeys)
     : 0
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
