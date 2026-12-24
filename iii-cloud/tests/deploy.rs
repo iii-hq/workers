@@ -2555,6 +2555,66 @@ async fn failed_release(s: &Setup, lines: &[&str], settings_release: Option<&str
         .await;
 }
 
+/// The lines of a deployment that failed are of the same log: without what `.env` holds, and an agent gets none when that
+/// can't be read. The person's page has them, and says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_lines_of_a_deployment_hide_what_the_env_file_holds() {
+    use support::live::{as_agent, as_caller, as_person};
+    use support::pipe::*;
+    let ask = || WatchRequest {
+        handoff_id: None,
+        deployment_id: Some(DEP_ID.into()),
+    };
+    let lines = ["using copper-lantern-river", "ELIFECYCLE Command exited 1"];
+    for gives in [true, false] {
+        let s = setup(plan(false)).await;
+        let ctx = &s.h.ctx;
+        let file = s.ws.join(".env.local");
+        let pipe = gives.then(|| Pipe::giving(&file, "PAY_KEY=copper-lantern-river\n"));
+        if !gives {
+            make(&file);
+        }
+        failed_release(&s, &lines, Some("pnpm migrate")).await;
+        // This worker reads the deployment by itself: it doesn't open it.
+        let page = as_person(watch(ctx, ask())).await.unwrap();
+        assert_eq!(pipe.as_ref().map_or(0, Pipe::asked), 0);
+        let shown = page.failure.unwrap();
+        assert!(json!(shown).to_string().contains("copper-lantern-river"));
+        assert!(page.unhidden.unwrap().ends_with("may be shown here."));
+        // Whoever listens to the events may be an agent.
+        let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+        assert!(events.contains(DEP_ID) && !events.contains("copper-lantern-river"));
+        let agents = as_agent("a-chat", watch(ctx, ask())).await.unwrap();
+        let all = json!(agents).to_string();
+        assert!(!all.contains("copper-lantern-river"), "{all}");
+        let failure = agents.failure.unwrap();
+        assert_eq!(failure.title, "The release command failed: `pnpm migrate`");
+        let status = iii_cloud::status::status(ctx, StatusRequest::default());
+        let status = json!(as_agent("a-chat", status).await.unwrap()).to_string();
+        assert!(status.contains(DEP_ID) && !status.contains("copper-lantern-river"));
+        for relay in ["code-runner", "queue"] {
+            let told = as_caller(relay, watch(ctx, ask())).await.unwrap();
+            assert!(!json!(told).to_string().contains("copper-lantern-river"));
+        }
+        match gives {
+            true => {
+                assert_eq!(failure.log_tail, ["using [redacted]", lines[1]]);
+                assert_eq!(agents.unhidden, None);
+                assert_eq!(pipe.as_ref().map(Pipe::asked), Some(1));
+            }
+            false => {
+                assert!(failure.log_tail.is_empty());
+                let why = agents.unhidden.unwrap();
+                assert!(
+                    why.contains("the words of the log are left out here"),
+                    "{why}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_failed_release_says_what_failed_with_the_release_logs_redacted() {
     let s = setup(plan(false)).await;
@@ -2673,6 +2733,10 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -2816,6 +2880,10 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -2865,6 +2933,10 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -5112,6 +5184,10 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
             mode,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -5122,6 +5198,8 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
 fn auto_deploy(id: &str) -> AutoDeployRequest {
     AutoDeployRequest {
         handoff_id: id.into(),
+        why: None,
+        expected_serving: None,
     }
 }
 
@@ -5737,6 +5815,59 @@ async fn a_name_the_person_sets_while_the_fill_runs_stops_it_and_only_written_na
     assert_eq!(marks.keys().collect::<Vec<_>>(), vec!["SESSION_SECRET"]);
 }
 
+/// The person gives the value after the fill looked and before it writes: theirs is the one that stays.
+#[tokio::test]
+async fn a_value_the_person_gives_while_the_fill_writes_is_the_one_that_stays() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(move |_: &wiremock::Request| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"variables": []}))
+                .set_delay(std::time::Duration::from_millis(200))
+        })
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&s.server)
+        .await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    let fill = fill_of(&auto, &[("TOKEN", AutoHow::Placeholder)]);
+    let given = async {
+        // The fill's second read is the one right before its write.
+        while reads.load(std::sync::atomic::Ordering::SeqCst) < before + 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let request = ProvideRequest {
+            name: Some("TOKEN".into()),
+            value: Some("the-persons-own".into()),
+            ..Default::default()
+        };
+        iii_cloud::secret::provide(&s.h.ctx, request).await
+    };
+    let (filled, given) = tokio::join!(iii_cloud::auto::fill(&s.h.ctx, fill), given);
+    filled.unwrap();
+    given.unwrap();
+    let sent: Vec<_> = puts(&s)
+        .await
+        .into_iter()
+        .map(|(_, b)| b["value"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        ["iii-placeholder-not-a-real-value", "the-persons-own"]
+    );
+}
+
 #[tokio::test]
 async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_persons_mode() {
     let s = setup(plan(false)).await;
@@ -5752,6 +5883,10 @@ async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_pers
         mode,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     let code = |r: Result<HandoffResponse, iii_cloud::error::CloudError>| r.unwrap_err().code;
     let ctx = &s.h.ctx;

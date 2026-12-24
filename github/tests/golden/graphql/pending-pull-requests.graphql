@@ -1,0 +1,50 @@
+query($search: String!) {
+  search(query: $search, type: ISSUE, first: 10) { issueCount nodes { ...PullCard ... on PullRequest { repository { ...Counts } } } }
+}
+fragment PullCard on PullRequest {
+  __typename number title url state isDraft createdAt updatedAt body
+  repository { nameWithOwner }
+  author { ...Who }
+  assignees(first: 10) { nodes { login name } }
+  labels(first: 20) { ...Labels }
+  milestone { number title }
+  additions deletions changedFiles
+  mergeable mergeStateStatus reviewDecision
+  autoMergeRequest { mergeMethod }
+  comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
+  reviewRequests(first: 10) { nodes { requestedReviewer {
+    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug team: name }
+  } } }
+  latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
+  reviewThreads(last: 15) { nodes {
+    isResolved isOutdated path line diffSide
+    last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
+  } }
+  closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+  asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
+    ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { login } } }
+  } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
+}
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Labels on LabelConnection { nodes { name color } }
+fragment Checks on StatusCheckRollup {
+  contexts(first: 100) {
+    totalCount
+    checkRunCountsByState { state count }
+    statusContextCountsByState { state count }
+    nodes {
+      __typename
+      ... on CheckRun {
+        databaseId name status conclusion startedAt completedAt detailsUrl
+        checkSuite { workflowRun { databaseId event workflow { name } } }
+      }
+      ... on StatusContext { context state targetUrl createdAt }
+    }
+  }
+}
+fragment Counts on Repository {
+  nameWithOwner
+  pullRequests(states: OPEN) { totalCount }
+  issues(states: OPEN) { totalCount }
+}

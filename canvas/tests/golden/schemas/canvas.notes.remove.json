@@ -1,0 +1,43 @@
+{
+  "description": "Removes a note that wasn't sent.",
+  "function_id": "canvas::notes::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "note": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "canvas_id",
+      "note"
+    ],
+    "title": "RemoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "left": {
+        "description": "How many are left to send.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "note": {
+        "description": "The one that is gone.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "left",
+      "note"
+    ],
+    "title": "RemoveResponse",
+    "type": "object"
+  }
+}

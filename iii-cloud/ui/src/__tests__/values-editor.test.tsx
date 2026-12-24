@@ -1,6 +1,6 @@
 // The values editor (VALUES-PLAN §3.1): the names a compose file reads, where each value comes from, one Save
 // through `values::save`. Typed values stay in the component: never in a payload but the save, storage or the page.
-import { act } from 'react'
+import { act, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 // The shared cases the worker's Rust parser reads too.
 import envCases from '../../../tests/fixtures/env-parse.json'
@@ -9,7 +9,15 @@ import { rcFixing, TEST_ENV } from '../fixtures/check'
 import { devValues, RC_PROD, RC_URL, rcValues, valueItem } from '../fixtures/values'
 import { Destinations } from '../SecretEntry'
 import type { Status, Values } from '../types'
-import { isVariableName, parseEnv, runFiles, ValuesDialog, ValuesEditor, type ValuesEditorProps } from '../ValuesEditor'
+import {
+  isVariableName,
+  parseEnv,
+  runFiles,
+  useValues,
+  ValuesDialog,
+  ValuesEditor,
+  type ValuesEditorProps,
+} from '../ValuesEditor'
 import { type Call, fakeHost } from './host'
 import { btn, byText, click, el, flush, root, text, type, ui, usePage } from './util'
 
@@ -275,6 +283,38 @@ describe('the groups', () => {
   })
 })
 
+describe('an env file that is a pipe (1Password asks the person when it is opened)', () => {
+  function Page({ host, status }: Pick<ValuesEditorProps, 'host' | 'status'>) {
+    const read = useValues(host, status, {})
+    const [open, setOpen] = useState(false)
+    if (open) return <ValuesEditor host={host} status={status} narrow={false} read={read} />
+    return (
+      <button type="button" onClick={() => setOpen(true)}>
+        Set values
+      </button>
+    )
+  }
+  it('a page that opens leaves it closed; the person who opens the values opens it, once', async () => {
+    const s = selecting(rcValues)
+    const h = fakeHost(s, {
+      'iii-cloud::values': (p: Record<string, unknown>) =>
+        p.unasked ? { ...rcValues, unopened: ['.env.local'] } : rcValues,
+    })
+    const read = () => of(h.calls, 'iii-cloud::values')
+    await act(async () => root.render(<Page host={h.host} status={s} />))
+    await flush()
+    expect(read()).toEqual([{ unasked: true }])
+    await click(btn('Set values'))
+    await flush()
+    expect(read()).toEqual([{ unasked: true }, {}])
+    expect(names().length).toBeGreaterThan(0)
+  })
+  it('the editor by itself is the person', async () => {
+    const h = await editor(rcValues)
+    expect(of(h.calls, 'iii-cloud::values')).toEqual([{}])
+  })
+})
+
 describe('Save', () => {
   it('counts what is chosen, says what it is, and nothing is written before Save', async () => {
     const h = await editor(rcValues, {}, { after: 'and check again' })
@@ -412,7 +452,7 @@ describe('Save', () => {
     await type(input('SESSION_SECRET'), 'kept-value')
     await click(btn('Save 13'))
     await flush()
-    expect(text()).toContain('Another environment was selected while you chose. Nothing was saved')
+    expect(text()).toContain('Another environment is selected now. Nothing was changed')
     expect(input('SESSION_SECRET').value).toBe('kept-value')
     expect(btn('Save 13')).toBeTruthy()
   })

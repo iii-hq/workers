@@ -949,8 +949,12 @@ pub struct Selected {
 
 /// The selected environment, its workspace and team.
 pub fn selected(ctx: &Ctx) -> Res<Selected> {
-    let cfg_conn = ctx.store.read(|s| s.project.clone());
-    let project = cfg_conn.ok_or_else(CloudError::no_project)?;
+    let project = ctx.store.read(|s| s.project.clone());
+    selected_of(ctx, &project.ok_or_else(CloudError::no_project)?)
+}
+
+/// The same of a project that was read already.
+pub fn selected_of(ctx: &Ctx, project: &crate::types::Project) -> Res<Selected> {
     let (Some(ws), Some(env)) = (project.workspace.clone(), project.environment.clone()) else {
         return Err(CloudError::no_project());
     };
@@ -986,6 +990,10 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
         .read(|s| s.handoffs.iter().find(|h| h.is(id)).cloned())
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
     let (Some(env), false) = (h.env.clone(), h.workspace_path.is_empty()) else {
+        // It knows its own project, and that project's code is not here: never the selection's.
+        if let Some(home) = &h.live.home {
+            return Err(crate::home::no_folder(home));
+        }
         // A hand-off made before it recorded its worktree: the global selection.
         return selected(ctx);
     };
@@ -1042,7 +1050,8 @@ async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<S
     for p in &mine {
         // A copy is a file both sides can read, with the same bytes: a deletion
         // on both sides, or a directory, is not.
-        let same = match (std::fs::read(ws.join(p)), std::fs::read(folder.join(p))) {
+        let read = |of: &Path| crate::bounded::plain(&of.join(p), crate::bounded::LONG);
+        let same = match (read(ws), read(folder)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
@@ -1476,10 +1485,8 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let manifest = Manifest::load(&sel.workspace, manifest_path.as_deref());
     // The names the run here fills from the person's env files count as set
     // (`LOCAL_VARIABLE_UNSET` is what is left after the fill); their values are dropped here.
-    let checkout = ctx
-        .store
-        .read(|s| s.project.as_ref().map(|p| PathBuf::from(&p.path)))
-        .unwrap_or_else(|| sel.workspace.clone());
+    let checkout =
+        crate::home::checkout_of(ctx, &sel.workspace).unwrap_or_else(|| sel.workspace.clone());
     // What iii cloud will resolve at deploy: the plan just fetched, so no round trip of its own.
     let cloud_set = crate::values::cloud_has(ctx, &sel.env.id, plan_value.as_ref());
     let from_files = crate::values::here_values(
@@ -1496,10 +1503,12 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         // A name skipped for now runs here with an empty value.
         .chain(skipped.iter().cloned())
         .collect();
+    let unread = crate::values::pipe_unread(&checkout, manifest_path.as_deref(), &sel.env);
     let here_problems = local_checks(&LocalInput {
         workspace: &sel.workspace,
         manifest: manifest.as_ref(),
         filled: &filled,
+        unread: unread.as_deref(),
         cloud_set: &cloud_set,
         settings: &settings,
         matrix: matrix.as_ref(),
@@ -1507,6 +1516,23 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         plan_workers: plan_workers.as_deref(),
     });
     let mut here_problems = here_problems;
+    // A compose file that is there and isn't read: nothing of it was looked at.
+    let file = manifest_path.as_deref().unwrap_or("worker-compose.yaml");
+    if manifest.is_none()
+        && let Some(why) = Manifest::left_out(&sel.workspace, file)
+    {
+        let mut unread = crate::local::here(
+            "COMPOSE_FILE_NOT_READ",
+            "The compose file was not checked here".into(),
+            Some(format!(
+                "{why} So it isn't checked here, and the run here can't start. iii cloud reads it by itself."
+            )),
+            Owner::Agent,
+            Some(file.to_string()),
+        );
+        unread.severity = Severity::Warn;
+        here_problems.push(unread);
+    }
     // Why the local `iii` is missing, with the setting that fixes it.
     if let Err(why) = &iii_probe
         && let Some(p) = here_problems
@@ -1669,11 +1695,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let dirty = own_changes.as_ref().is_none_or(|p| !p.is_empty());
     // After the split (which clears the mark once the worktree is clean).
     let interrupted = crate::run::unrecorded(ctx, &sel.workspace);
-    let folder = ctx.store.read(|s| {
-        s.project
-            .as_ref()
-            .map(|p| std::path::PathBuf::from(&p.path))
-    });
+    let folder = crate::home::checkout_of(ctx, &sel.workspace);
     let copies = match &folder {
         Some(f) if request.commit.is_none() && dirty && !run_going && *f != sel.workspace => {
             copies_of_the_folders_changes(&sel.workspace, f).await

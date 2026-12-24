@@ -145,6 +145,10 @@ fn ready_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     }
 }
 
@@ -366,6 +370,10 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -406,6 +414,10 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -422,6 +434,10 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -434,6 +450,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
             handoff_id: Some(b.id[..8].to_string()),
             working_on: vec![],
             note: Some("starting".into()),
+            measure: None,
         },
     )
     .await
@@ -449,6 +466,18 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
     .await
     .unwrap();
     assert_eq!(c.handoff_id.as_deref(), Some(b.id.as_str()));
+}
+
+/// What the model must never read is found also in a `.env` that is too long for a run, or that isn't all text.
+#[tokio::test]
+async fn the_values_to_hide_are_found_in_a_long_env_file_too() {
+    let (h, _s, _r, ws) = setup().await;
+    let line = [b"# caf\xe9 ".as_slice(), &[b'x'; 1_000], b"\n"].concat();
+    let mut text = line.repeat(5_000);
+    text.extend(b"TOKEN=hunter2hunter2\n");
+    std::fs::write(ws.join(".env"), text).unwrap();
+    let hidden = iii_cloud::handoff::env_values(&h.ctx);
+    assert!(hidden.contains(&"hunter2hunter2".to_string()));
 }
 
 #[tokio::test]
@@ -545,6 +574,12 @@ async fn when_the_agent_finishes_one_fast_check_runs_and_it_is_done() {
     let w = world();
     let created = create(&h.ctx, ready_req()).await.unwrap();
     seed_passed_run(&h, &ws);
+    // 1Password may ask the person when it is opened, and nobody asked for this check.
+    #[cfg(target_os = "linux")]
+    let mut opens = {
+        support::pipe::make(&ws.join(".env"));
+        support::pipe::Opens::of(&ws.join(".env"))
+    };
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
     until(&h, "working", |a| a.state == AgentPhase::Working).await;
     let before = h.ctx.store.read(|s| s.check.as_ref().map(|c| c.id.clone()));
@@ -568,6 +603,8 @@ async fn when_the_agent_finishes_one_fast_check_runs_and_it_is_done() {
     assert_eq!(h.ctx.store.read(|s| s.checks.len()), count, "only once");
     let kinds = h.fake.kinds();
     assert!(kinds.contains(&"agent:true".to_string()), "{kinds:?}");
+    #[cfg(target_os = "linux")]
+    assert_eq!(opens.count(), 0);
 }
 
 #[tokio::test]
@@ -703,6 +740,10 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -726,6 +767,10 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 mode: None,
                 intent: None,
                 context: None,
+                environment_id: None,
+                moment: None,
+                reach: None,
+                device: Default::default(),
             }
         )
         .await
@@ -800,24 +845,29 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         (brief.check_id.as_deref(), brief.commit.as_deref()),
         (Some("chk"), Some("abc"))
     );
-    // The page moved to another project: the hand-off names none of the page's, never as its own.
-    let elsewhere = h.ctx.store.read(|s| {
-        let mut s = s.clone();
+    // The page moved to another project: the hand-off names its own, never the page's.
+    let elsewhere = |known: bool| {
+        let mut s = h.ctx.store.read(|s| s.clone());
+        if !known {
+            s.handoffs[0].live.home = None;
+        }
         let mine = s.handoffs[0].environment_id.clone();
         let p = s.project.as_mut().unwrap();
         p.environment.as_mut().unwrap().id = "another-env".into();
         p.environments.retain(|e| e.id != mine);
-        iii_cloud::handoff::brief(&s, &s.handoffs[0], &[])
-    });
+        let b = iii_cloud::handoff::brief(&s, &s.handoffs[0], &[]);
+        assert_eq!(b.worktree, brief.worktree, "its own worktree stays");
+        (b.repository, b.checkout_path)
+    };
     assert_eq!(
+        elsewhere(true),
         (
-            elsewhere.repository,
-            elsewhere.project,
-            elsewhere.checkout_path
-        ),
-        (None, None, None)
+            Some("ada/hello-iii".to_string()),
+            Some(repo.checkout.to_string_lossy().into_owned())
+        )
     );
-    assert_eq!(elsewhere.worktree, brief.worktree, "its own worktree stays");
+    // One made before it kept them names none.
+    assert_eq!(elsewhere(false), (None, None));
     assert_eq!(brief.agent_problems.len(), 1);
     assert_eq!(brief.person_problems.len(), 1);
     assert_eq!(
@@ -869,6 +919,10 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -924,6 +978,10 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1645,6 +1703,7 @@ async fn the_agent_says_what_it_works_on_and_it_clears_when_the_problems_go() {
         handoff_id: None,
         working_on: names.iter().map(|n| n.to_string()).collect(),
         note: note.map(str::to_owned),
+        measure: None,
     };
     assert_eq!(
         progress(&h.ctx, say(&["p1"], None)).await.unwrap_err().code,
@@ -1812,6 +1871,10 @@ async fn a_chat_with_no_folder_works_in_the_hand_offs_worktree() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     create(&h.ctx, req).await.unwrap();
     let folder = h.ctx.store.read(|s| s.handoffs[0].workspace_path.clone());
@@ -1861,6 +1924,10 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1943,6 +2010,10 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     h.ctx
         .store
@@ -1979,6 +2050,10 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -2028,8 +2103,10 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
     let (h, _s, repo, ws) = setup().await;
     create(&h.ctx, ready_req()).await.unwrap();
     let note = |h: &Harness| h.ctx.store.read(|s| s.handoffs[0].clone());
-    let brief =
-        |h: &Harness| iii_cloud::handoff::brief(&h.ctx.store.read(|s| s.clone()), &note(h), &[]);
+    let brief = |h: &Harness| {
+        let s = h.ctx.store.read(|s| s.clone());
+        iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &note(h), &[]))
+    };
     assert_eq!(brief(&h).remote_branch_note, None, "nothing on origin");
     // An earlier try's branch on origin, with a commit this worktree does not have.
     let t = tempfile::tempdir().unwrap();
@@ -2653,7 +2730,7 @@ async fn here() -> (Harness, MockServer, Repo) {
 
 fn brief_of(h: &Harness) -> HandoffBrief {
     let s = h.ctx.store.read(|s| s.clone());
-    iii_cloud::handoff::brief(&s, &s.handoffs[0], &[])
+    iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &s.handoffs[0], &[]))
 }
 
 #[tokio::test]
@@ -2760,6 +2837,18 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     assert_eq!(first.branch, "iii-cloud/ready-production");
     assert_eq!(first.merged_from.as_deref(), Some("main"));
     assert_eq!(first.conflict, None);
+    // What it changes from here on is told: its copy has the person's commits on top of what it started from.
+    let asked = iii_cloud::copy::HandoffChangesRequest {
+        handoff_id: id.clone(),
+    };
+    support::live::each_is_a_screen(&h.fake);
+    let copy = support::live::as_person(iii_cloud::copy::changes(&h.ctx, asked))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&copy.branch, Some(&copy.base)),
+        (&first.branch, first.base.as_ref().map(|b| &b.sha))
+    );
     assert_eq!(
         git(&wt, &["log", "-1", "--format=%s"]),
         "Merge main into main for the check"
@@ -3978,6 +4067,10 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -4029,6 +4122,10 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
     assert_eq!(
@@ -4077,6 +4174,10 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 mode: None,
                 intent: None,
                 context: None,
+                environment_id: None,
+                moment: None,
+                reach: None,
+                device: Default::default(),
             }
         }),
     )
@@ -4202,6 +4303,10 @@ fn fix_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     }
 }
 
@@ -4222,6 +4327,54 @@ async fn failed_deploy(h: &Harness) {
         ..dep
     };
     h.ctx.store.update(|s| s.put_deploy(dep));
+}
+
+/// iii cloud's diagnosis quotes the log, in its own words too: an agent gets none of it when a value may be there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_diagnosis_that_may_hold_a_value_stays_from_the_agent() {
+    use support::live::{as_agent, as_person};
+    let (h, server, _r, ws) = setup().await;
+    let (cause, log) = ("copper-lantern is no key", "refused copper-lantern");
+    diagnose(&server, cause, log, &[]).await;
+    failed_deploy(&h).await;
+    std::os::unix::fs::symlink("/dev/zero", ws.join(".env.local")).unwrap();
+    let id = create(&h.ctx, fix_req()).await.unwrap().id;
+    let brief = async || {
+        let request = HandoffBriefRequest {
+            handoff_id: id.clone(),
+        };
+        let told = iii_cloud::handoff::brief_for(&h.ctx, request).await;
+        told.unwrap().brief.deploy.unwrap()
+    };
+    let status = || iii_cloud::status::status(&h.ctx, StatusRequest::default());
+    let agents = as_agent("a-chat", status()).await.unwrap();
+    assert!(!json!(agents).to_string().contains("copper-lantern"));
+    let told = brief().await;
+    let d = told.diagnosis.unwrap();
+    assert_eq!(
+        (d.cause.as_str(), d.next_step.as_str()),
+        ("[redacted]", "[redacted]")
+    );
+    assert_eq!(d.evidence[0], "[redacted]");
+    assert!(
+        d.evidence[1].starts_with("file: src/search/cache.ts:7-9"),
+        "{d:?}"
+    );
+    let why = told.unhidden.unwrap();
+    assert!(
+        why.starts_with("`.env.local` couldn't be read whole"),
+        "{why}"
+    );
+    // The person's page has all of it.
+    let whole = json!(as_person(status()).await.unwrap()).to_string();
+    assert!(whole.contains(cause) && whole.contains(log), "{whole}");
+    // Read again, now that it can be.
+    std::fs::remove_file(ws.join(".env.local")).unwrap();
+    std::fs::write(ws.join(".env.local"), "REDIS_KEY=copper-lantern\n").unwrap();
+    let told = brief().await;
+    assert_eq!(told.diagnosis.unwrap().cause, "[redacted] is no key");
+    assert_eq!(told.unhidden, None);
 }
 
 #[tokio::test]
@@ -4589,9 +4742,15 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
             {"session_id": "s-ours", "question_id": "q2", "questions": [{"header": "A"}, {"header": "B"}]},
         ]}))
     });
-    let out = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap();
+    let out = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(out.session_id.as_deref(), Some("s-ours"));
     // Only what was said: never the model's thinking, never a notification the harness put in the chat.
     let all: String = out.lines.iter().map(|l| l.text.as_str()).collect();
@@ -4659,9 +4818,15 @@ async fn the_feed_keeps_its_asks_when_the_lines_fail_and_never_cuts_a_question()
     h.fake.on("session::messages-tail", |_| {
         Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
     });
-    let out = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap();
+    let out = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(out.lines.is_empty());
     assert_eq!(out.asks.len(), 1);
     assert_eq!(out.asks[0].question, long.trim());
@@ -4690,6 +4855,7 @@ async fn a_several_question_ask_is_answered_together_and_a_wrong_shape_is_refuse
         Ok(json!({"ok": true}))
     });
     let ask = |answers: Option<Vec<AskAnswer>>, choice: Option<&str>| AgentAnswerRequest {
+        environment_id: None,
         question_id: "q2".into(),
         choice: choice.map(Into::into),
         text: None,
@@ -4805,9 +4971,15 @@ async fn a_harness_without_chat_functions_marks_the_chat_unsupported_never_unrea
     tokio::time::sleep(Duration::from_millis(400)).await;
     let a = until(&h, "still unsupported", |a| a.chat_unsupported).await;
     assert!(!a.unreachable);
-    let err = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap_err();
+    let err = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.code, "CHAT_UNSUPPORTED");
     // The harness gets the functions: the flag clears.
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
@@ -5036,6 +5208,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     let out = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "  Keep the names.  ".into(),
             handoff_id: None,
             intent: None,
@@ -5052,6 +5225,7 @@ async fn send_and_answer_go_into_the_agents_session() {
         send(
             &h.ctx,
             AgentSendRequest {
+                environment_id: None,
                 text: "  ".into(),
                 handoff_id: None,
                 intent: None,
@@ -5076,6 +5250,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q1".into(),
             choice: Some("Managed".into()),
             text: None,
@@ -5095,6 +5270,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q1".into(),
             choice: None,
             text: Some("My own".into()),
@@ -5108,6 +5284,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     let gone = answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q9".into(),
             choice: Some("x".into()),
             text: None,
@@ -5121,6 +5298,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     let both = answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q1".into(),
             choice: Some("x".into()),
             text: Some("y".into()),
@@ -5141,13 +5319,20 @@ async fn with_no_agent_there_is_no_feed_and_nothing_is_sent() {
     });
     h.fake
         .on("harness::send", |_| panic!("no agent: nothing is sent"));
-    let out = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap();
+    let out = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(out.session_id.is_none() && out.lines.is_empty() && out.asks.is_empty());
     let err = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "hi".into(),
             handoff_id: None,
             intent: None,
@@ -5160,6 +5345,7 @@ async fn with_no_agent_there_is_no_feed_and_nothing_is_sent() {
     let err = answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q".into(),
             choice: Some("a".into()),
             text: None,
@@ -5194,6 +5380,7 @@ fn says(
 ) -> AgentSendRequest {
     let _ = h;
     AgentSendRequest {
+        environment_id: None,
         text: text.into(),
         handoff_id: handoff_id.map(Into::into),
         intent: None,
@@ -5311,6 +5498,7 @@ async fn a_question_after_a_fix_reads_only_and_the_worker_changes_nothing_until_
             handoff_id: Some(created.id.clone()),
             working_on: vec![],
             note: Some("editing".into()),
+            measure: None,
         },
     )
     .await;
@@ -5392,6 +5580,7 @@ async fn a_failed_resume_keeps_the_fix_paused_and_its_scope_unchanged() {
     let error = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Go ahead".into(),
             handoff_id: Some(created.id.clone()),
             intent: Some(Intent::Fix),
@@ -5445,6 +5634,7 @@ async fn resume_accepts_the_latest_own_check_without_widening_its_scope() {
     let old = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Continue the fix".into(),
             handoff_id: Some(created.id.clone()),
             intent: Some(Intent::Fix),
@@ -5457,6 +5647,7 @@ async fn resume_accepts_the_latest_own_check_without_widening_its_scope() {
     let unauthorized = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Continue the fix".into(),
             handoff_id: Some(created.id.clone()),
             intent: Some(Intent::Fix),
@@ -5474,6 +5665,7 @@ async fn resume_accepts_the_latest_own_check_without_widening_its_scope() {
     let resumed = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Continue the fix".into(),
             handoff_id: Some(created.id),
             intent: Some(Intent::Fix),
@@ -5516,6 +5708,7 @@ async fn a_fix_from_an_old_check_never_falls_through_to_every_item_of_the_new_ch
     let error = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Fix it".into(),
             handoff_id: Some(asked.id.clone()),
             intent: Some(Intent::Fix),
@@ -5545,6 +5738,10 @@ fn ask_req(text: &str, context: Option<ChatContext>) -> HandoffRequest {
         mode: None,
         intent: None,
         context,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     }
 }
 
@@ -5791,6 +5988,19 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
         .store
         .read(|s| s.handoffs[0].agent.context.clone().unwrap());
     assert!(kept.excerpt.is_empty());
+    // A value that nobody knows may be in them: they stay here.
+    std::os::unix::fs::symlink("/dev/zero", ws.join(".env.local")).unwrap();
+    let logs = ChatContext {
+        place: ChatPlace::Logs,
+        excerpt: vec!["refused copper-lantern".into(), "GET /hello 200".into()],
+        ..Default::default()
+    };
+    let asks = says(&h, "Why this one?", Some(&created.id), Some(logs));
+    iii_cloud::minichat::send(&h.ctx, asks).await.unwrap();
+    let message = sends(&h).pop().unwrap()["message"].to_string();
+    assert!(!message.contains("refused") && !message.contains("GET"));
+    assert!(message.contains("`.env.local` couldn't be read whole"));
+    assert!(message.contains("Why this one?"), "{message}");
     // Secrets: the name and whether it is set, never its value.
     let secrets = ChatContext {
         place: ChatPlace::Secrets,
@@ -5818,6 +6028,7 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
     let feed = iii_cloud::minichat::feed(
         &h.ctx,
         AgentFeedRequest {
+            environment_id: None,
             handoff_id: Some(created.id.clone()),
         },
     )

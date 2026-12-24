@@ -161,9 +161,11 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            &[],
         )
         .description(surface::STREAM_DESC)
         .metadata(json!({ "internal": true })),

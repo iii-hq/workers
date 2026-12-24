@@ -9,11 +9,19 @@ import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
 import { ENUMS, IN, METHOD, type MicEnd } from './generated/catalog'
 import * as LIMITS from './generated/limits'
-import { checkSince } from './runtime/tree'
+import { appCatalog, checkSince, declares, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
-import type { JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
+import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
 export { IiiError }
+
+/** Where the screen bends (catalogue 7), in dp of the box that `env.width` and `env.height` measure. */
+export interface Hinge {
+  /** From the box's start side with posture `book`, from its top with `tabletop`. */
+  at: number
+  /** How wide (or tall) the hinge is; 0 for a screen that bends without a gap: the second half begins at `at + size`. */
+  size: number
+}
 
 export interface Env {
   /** The window's 720 dp cut (the app's navigation rules). */
@@ -45,6 +53,12 @@ export interface Env {
    */
   width: number
   height: number
+  /**
+   * The hinge, for a page laid out on both sides of it; null when the device
+   * is flat, has none, or it isn't inside the box. Catalogue 7: an older iii
+   * app does not send it, and it stays null.
+   */
+  hinge: Readonly<Hinge> | null
 }
 
 export interface CallOptions {
@@ -151,6 +165,32 @@ export interface ShareFile {
   data: string
   mime: string
   filename: string
+}
+/** A file the worker has, in place of its bytes (catalogue 7): the app fetches it, at most 100 MB. */
+export interface ShareHostFile {
+  file: HostFile
+  filename: string
+  /** Missing = the file's own. */
+  mime?: string
+}
+
+export interface Clipboard {
+  writeText(text: string): Promise<void>
+  /**
+   * Puts a file the worker has on the clipboard (catalogue 7): a PNG, JPEG or
+   * WebP `as` an `image` that other apps paste, or UTF-8 `as` `text`. The app
+   * fetches it, and this resolves once it is there: say "Copied" then, not
+   * before. Only within 60 s of a touch of the person on a page (what
+   * `iii.mic.start` counts, and a press on a Canvas), so the script may first
+   * ask its worker to make the picture; else `forbidden`, and always from a
+   * widget. Another page on top doesn't take that touch away, as it does
+   * `iii.mic.start`'s. In an iii app that draws an older catalogue, and in an
+   * app that declares one, `unsupported` at once (`share` and `saveFile` of a
+   * file too). Rejects also with `too_big`, `unsupported` (another type),
+   * `cancelled` (a newer copy took its place) and what the file's function
+   * fails with.
+   */
+  writeFile(file: HostFile, as: 'image' | 'text'): Promise<void>
 }
 
 /** The app's Chat (catalogue 6). */
@@ -281,12 +321,25 @@ export interface Iii {
   readonly env: Readonly<Env>
   onEnv(handler: (env: Readonly<Env>, changed: ReadonlyArray<keyof Env>) => void): Unsubscribe
   readonly ui: Ui
-  readonly clipboard: { writeText(text: string): Promise<void> }
+  readonly clipboard: Clipboard
   /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
   openUrl(url: string): Promise<boolean>
-  share(item: ShareText | ShareFile): Promise<void>
-  /** Saves into Downloads/iii (Android) and resolves with the path shown to the person. A phone or a tablet saves at once; a computer asks where first, as `ui.confirm` asks. */
-  saveFile(file: ShareFile): Promise<{ path: string }>
+  /**
+   * The system's own sheet for sharing. It resolves when the sheet is shown,
+   * not when something was sent: don't say "Sent" then. With a file the worker has (catalogue
+   * 7) it comes once the app has all of it, and only within 60 s of a touch of
+   * the person on a page, as `clipboard.writeFile`: else `forbidden`.
+   * `cancelled` when the person stopped it, or left the page meanwhile.
+   */
+  share(item: ShareText | ShareFile | ShareHostFile): Promise<void>
+  /**
+   * Saves into Downloads/iii (Android) and resolves with the path shown to
+   * the person. A phone or a tablet saves at once; a computer asks where
+   * first, as `ui.confirm` asks. A file the worker has (catalogue 7) needs a
+   * touch of the last 60 s, as `share`'s, and goes on downloading when the
+   * person leaves the page.
+   */
+  saveFile(file: ShareFile | ShareHostFile): Promise<{ path: string }>
   readonly storage: KvStorage
   readonly chat: Chat
   readonly mic: Mic
@@ -333,6 +386,7 @@ const ENV_DEFAULTS: Env = {
   timeZone: 'UTC',
   width: 0,
   height: 0,
+  hinge: null,
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
@@ -350,7 +404,7 @@ function applyEnv(changes: unknown): void {
   const changed: EnvKey[] = []
   batch(() => {
     for (const [key, value] of Object.entries(changes as Record<string, unknown>)) {
-      if (!(key in ENV_DEFAULTS) || value === undefined || env[key as EnvKey] === value) continue
+      if (!(key in ENV_DEFAULTS) || value === undefined || sameValue(env[key as EnvKey], value)) continue
       envSetters[key as EnvKey](() => value)
       changed.push(key as EnvKey)
     }
@@ -381,6 +435,31 @@ function args(fields: Record<string, unknown>): JsonObject {
   const out: JsonObject = {}
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) out[k] = v as JsonValue
   return out
+}
+
+/**
+ * A file of the worker (catalogue 7) as a request names it. Refused here where the iii app that runs this one draws
+ * an older catalogue, which would take it for something else, and where this app declares one: it would fail only on
+ * somebody else's.
+ */
+function fileOf(asked: string, file: HostFile): JsonObject {
+  if (typeof file?.fn !== 'string' || !file.fn)
+    throw new IiiError('invalid', `${asked}: a file is { fn, payload?, key? }`)
+  const draws = hostInfo?.catalog
+  if (!(Number(draws) >= 7 && declares(7))) {
+    throw new IiiError(
+      'unsupported',
+      `${asked}: a file is catalogue 7, this iii app draws ${draws} and defineApp says ${appCatalog.version}`,
+    )
+  }
+  checkOwn('call', file.fn)
+  return args({ fn: file.fn, payload: file.payload, key: file.key })
+}
+
+/** What `share` and `saveFile` send of a file: its bytes, or where the worker has it. */
+function sent(asked: string, { data, file, mime, filename }: Partial<ShareFile & ShareHostFile>): JsonObject {
+  if (data === undefined && file === undefined) throw new IiiError('invalid', `${asked} has nothing to send`)
+  return args({ file: file === undefined ? file : fileOf(asked, file), data, mime, filename })
 }
 
 function enumIndex(name: 'toastKind' | 'keyboardType', value: string | undefined): number | undefined {
@@ -605,6 +684,12 @@ export const iii: Iii = {
     writeText(text) {
       return request(METHOD.clipboardWrite, { text: String(text) }).then(() => undefined)
     },
+    async writeFile(file, as) {
+      if (as !== 'image' && as !== 'text') {
+        throw new IiiError('invalid', "iii.clipboard.writeFile: as is 'image' or 'text'")
+      }
+      await request(METHOD.clipboardWrite, { file: fileOf('iii.clipboard.writeFile', file), as })
+    },
   },
   openUrl(url) {
     if (!URL_SCHEMES.test(String(url))) {
@@ -612,17 +697,14 @@ export const iii: Iii = {
     }
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },
-  share(item) {
-    const fields =
-      'data' in item
-        ? { data: item.data, mime: item.mime, filename: item.filename }
-        : { text: item.text, title: (item as ShareText).title }
-    return request(METHOD.share, args(fields)).then(() => undefined)
+  async share(item) {
+    const it: Partial<ShareText & ShareFile & ShareHostFile> = item ?? {}
+    const words = it.text !== undefined && it.data === undefined && it.file === undefined
+    await request(METHOD.share, words ? args({ text: it.text, title: it.title }) : sent('iii.share', it))
   },
-  saveFile(file) {
-    return request(METHOD.saveFile, { data: file.data, mime: file.mime, filename: file.filename }).then((v) => ({
-      path: String(field<string>('path', '')(v)),
-    }))
+  async saveFile(item) {
+    const saved = await request(METHOD.saveFile, sent('iii.saveFile', item ?? {}))
+    return { path: String(field<string>('path', '')(saved)) }
   },
   storage,
   reportError(error, opts) {
