@@ -126,11 +126,8 @@ export function SettingsNavigation({
       ]),
     [results],
   )
-  const icons = useMemo(() => {
-    const map = new Map<string, LucideIcon>([[GENERAL_SEARCH_ID, Settings2]])
-    for (const entry of entries) map.set(entry.id, entry.icon)
-    return map
-  }, [entries])
+  const icons = new Map<string, LucideIcon>([[GENERAL_SEARCH_ID, Settings2]])
+  for (const entry of entries) icons.set(entry.id, entry.icon)
 
   const [active, setActive] = useState(0)
   // A new result set starts on its best match.

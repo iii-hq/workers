@@ -142,58 +142,49 @@ export const BottomSheetContent = React.forwardRef<
       }
       pageActivationFrameRef.current = null
     }, [])
-    const openPage = React.useCallback(
-      (id: string, labelledBy: string, describedBy?: string) => {
-        cancelPageActivation()
-        setRenderedPageId(id)
-        setPageLabelledBy(labelledBy)
-        setPageDescribedBy(describedBy ?? null)
+    const openPage = (id: string, labelledBy: string, describedBy?: string) => {
+      cancelPageActivation()
+      setRenderedPageId(id)
+      setPageLabelledBy(labelledBy)
+      setPageDescribedBy(describedBy ?? null)
 
-        /* Page side-by-side needs the incoming page to reach its inactive
+      /* Page side-by-side needs the incoming page to reach its inactive
  offset for one paint before data-active flips. Mounting and
  activating in the same commit skips the transition entirely. */
-        setActivePageId(null)
-        if (
-          typeof window === 'undefined' ||
-          typeof window.requestAnimationFrame !== 'function' ||
-          (typeof window.matchMedia === 'function' &&
-            window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-        ) {
-          setActivePageId(id)
-          return
-        }
+      setActivePageId(null)
+      if (
+        typeof window === 'undefined' ||
+        typeof window.requestAnimationFrame !== 'function' ||
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      ) {
+        setActivePageId(id)
+        return
+      }
+      pageActivationFrameRef.current = window.requestAnimationFrame(() => {
         pageActivationFrameRef.current = window.requestAnimationFrame(() => {
-          pageActivationFrameRef.current = window.requestAnimationFrame(() => {
-            pageActivationFrameRef.current = null
-            setActivePageId(id)
-          })
+          pageActivationFrameRef.current = null
+          setActivePageId(id)
         })
-      },
-      [cancelPageActivation],
-    )
-    const closePage = React.useCallback(
-      (id: string) => {
-        cancelPageActivation()
-        setActivePageId((current) => (current === id ? null : current))
-      },
-      [cancelPageActivation],
-    )
+      })
+    }
+    const closePage = (id: string) => {
+      cancelPageActivation()
+      setActivePageId((current) => (current === id ? null : current))
+    }
     React.useEffect(
       () => () => {
         cancelPageActivation()
       },
       [cancelPageActivation],
     )
-    const pageNavigation = React.useMemo(
-      () => ({
-        activePageId,
-        renderedPageId,
-        pageHost,
-        openPage,
-        closePage,
-      }),
-      [activePageId, renderedPageId, pageHost, openPage, closePage],
-    )
+    const pageNavigation = {
+      activePageId,
+      renderedPageId,
+      pageHost,
+      openPage,
+      closePage,
+    }
     const pageAria =
       activePageId !== null
         ? {
