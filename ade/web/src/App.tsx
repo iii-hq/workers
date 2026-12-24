@@ -59,7 +59,7 @@ import {
   replaceHash,
   useHashRoute,
 } from '@/hooks/use-hash-route'
-import { isTyping, useKeybindings } from '@/hooks/use-keybindings'
+import { useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
@@ -609,7 +609,7 @@ export function App({
     },
     // Read at the keystroke: without an offer the key stays the browser's.
     get 'chat.undo'() {
-      return shortcutUndo(isTyping(document.activeElement))
+      return shortcutUndo(document.activeElement)
     },
     'project.add': () => {
       openWorkspaceScreen(CHAT_SCREEN)
