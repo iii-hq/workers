@@ -35,6 +35,10 @@ struct ManifestModel {
     /// The efforts the model takes, least first, in the vendor's own words.
     /// Empty: it takes none.
     efforts: Vec<String>,
+    /// The effort the model runs at when a request names none, where the
+    /// vendor documents it.
+    #[serde(default)]
+    default_effort: Option<String>,
     /// Whether the provider worker can ask this model to think.
     thinking: bool,
     /// Whether thinking can be switched off; absent when there is none to switch.
@@ -63,6 +67,11 @@ impl ModelManifest {
             for model in &list.models {
                 if model.id.trim().is_empty() || model.efforts.iter().any(|e| e.trim().is_empty()) {
                     return Err(format!("{provider}: an empty model id or effort"));
+                }
+                if let Some(own) = &model.default_effort
+                    && !model.efforts.contains(own)
+                {
+                    return Err(format!("{provider}: {} has no effort {own}", model.id));
                 }
                 if !ids.insert(model.id.as_str()) {
                     return Err(format!("{provider}: {} is listed twice", model.id));
@@ -96,9 +105,18 @@ impl ModelManifest {
                     .map(|effort| ReasoningEffort {
                         effort: effort.clone(),
                         description: None,
+                        default: false,
                     })
                     .collect(),
             );
+        }
+        // Vendors list a model's efforts without saying which is its own.
+        if let Some(efforts) = &mut model.reasoning_efforts
+            && !efforts.iter().any(|e| e.default)
+        {
+            for effort in efforts {
+                effort.default = known.default_effort.as_ref() == Some(&effort.effort);
+            }
         }
         if model.supports_xhigh.is_none() {
             model.supports_xhigh = model
@@ -211,6 +229,7 @@ mod tests {
         model.reasoning_efforts = Some(vec![ReasoningEffort {
             effort: "ultra".into(),
             description: None,
+            default: false,
         }]);
         model.supports_thinking_off = Some(true);
         ModelManifest::bundled().fill(&mut model);
@@ -230,6 +249,40 @@ mod tests {
         assert_eq!(model.supports_thinking, Some(false));
         assert_eq!(model.reasoning_efforts, None);
         assert_eq!(model.supports_thinking_off, None);
+    }
+
+    #[test]
+    fn the_models_own_effort_is_marked_also_on_a_reported_list() {
+        let own = |model: &Model| {
+            let efforts = model.reasoning_efforts.iter().flatten();
+            let own: Vec<&str> = efforts
+                .filter(|e| e.default)
+                .map(|e| e.effort.as_str())
+                .collect();
+            own.join(",")
+        };
+        let listed = |names: &[&str], default: &str| {
+            let list = names.iter().map(|name| ReasoningEffort {
+                effort: name.to_string(),
+                description: None,
+                default: *name == default,
+            });
+            Some(list.collect::<Vec<_>>())
+        };
+        for (id, reported, want) in [
+            ("claude-opus-5-6", None, "medium"),
+            ("claude-opus-5", None, "high"),
+            ("claude-opus-5-6", listed(&["low", "medium"], ""), "medium"),
+            // The provider's word wins, and a list without the level gets no mark.
+            ("claude-opus-5-6", listed(&["low", "medium"], "low"), "low"),
+            ("claude-opus-5-6", listed(&["low", "high"], ""), ""),
+            ("claude-haiku-4-5", None, ""),
+        ] {
+            let mut model = bare("anthropic", id);
+            model.reasoning_efforts = reported;
+            ModelManifest::bundled().fill(&mut model);
+            assert_eq!(own(&model), want, "{id}");
+        }
     }
 
     #[test]
@@ -255,6 +308,9 @@ mod tests {
         assert!(ModelManifest::parse(&file(1, vec![model("a"), model("a")])).is_err());
         assert!(ModelManifest::parse(&file(1, vec![model(" ")])).is_err());
         assert!(ModelManifest::parse("not json").is_err());
+        let mut odd = model("a");
+        odd["default_effort"] = json!("high");
+        assert!(ModelManifest::parse(&file(1, vec![odd])).is_err());
     }
 
     #[test]

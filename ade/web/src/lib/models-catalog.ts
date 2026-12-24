@@ -57,7 +57,11 @@ function parseReasoningEfforts(
       typeof row.description === 'string' && row.description.trim()
         ? row.description.trim()
         : undefined
-    efforts.push({ effort, description })
+    efforts.push({
+      effort,
+      description,
+      ...(row.default === true ? { default: true } : {}),
+    })
   }
   return efforts.length > 0 ? efforts : undefined
 }

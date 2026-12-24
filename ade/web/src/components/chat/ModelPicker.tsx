@@ -110,6 +110,17 @@ const DEFAULT_EFFORT: ReasoningEffortOption = {
   description: 'use the model default',
 }
 
+/** Default, with the level it stands for where the catalog knows it. */
+function defaultOptionFor(model: ModelOption): ReasoningEffortOption {
+  const own = model.reasoningEfforts?.find((option) => option.default)
+  if (!own) return DEFAULT_EFFORT
+  return {
+    ...DEFAULT_EFFORT,
+    label: `default (${own.effort})`,
+    description: `use the model default, ${own.effort}`,
+  }
+}
+
 const FILTER_KEYS = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', 'Escape']
 const MODEL_PICKER_PAGE_TRANSITION_MS = 250
 
@@ -257,7 +268,7 @@ export function effortOptionsFor(
   if (!model) return []
   if (model.reasoningEfforts && model.reasoningEfforts.length > 0) {
     return [
-      DEFAULT_EFFORT,
+      defaultOptionFor(model),
       ...offOptionFor(model),
       ...inEffortOrder(
         model.reasoningEfforts.filter(

@@ -550,7 +550,10 @@ for a model that cannot) from its model file
 model id; a gateway's prefix, a snapshot date and dots in the version make no
 difference). What a provider reports is never replaced, and a model neither of
 them describes stays unknown. The file is applied when the catalog is read, so
-the stored rows are the provider's own.
+the stored rows are the provider's own. One level may carry `default: true`:
+the model runs at it when a request names none. Vendors rarely say so in their
+lists, so the file marks it also on a list the provider reported, unless the
+provider marked one itself. No mark means nobody says.
 
 ### Pricing tiers
 

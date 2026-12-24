@@ -2621,6 +2621,8 @@ export type ThinkingLevel = string
 export interface ReasoningEffortOption {
   effort: string
   description?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
 }
 export interface ModelOption {
   id: ModelId

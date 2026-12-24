@@ -178,6 +178,7 @@ function parseReasoningEfforts(value: unknown) {
       {
         effort: row.effort.trim(),
         description: typeof row.description === 'string' && row.description.trim() ? row.description.trim() : undefined,
+        ...(row.default === true ? { default: true } : {}),
       },
     ]
   })

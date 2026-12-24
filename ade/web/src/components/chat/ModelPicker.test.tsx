@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
-import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import { effortOptionsFor, ModelPicker, ModelPickerPanel } from './ModelPicker'
 
 const MARK =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>'
@@ -337,6 +337,38 @@ describe('Speed', () => {
     expect(trigger('anthropic::claude-sonnet-5-5', 'fast')).not.toContain(
       'data-speed-label',
     )
+  })
+})
+
+describe('effortOptionsFor', () => {
+  const model: ModelOption = {
+    id: 'p::m',
+    label: 'm',
+    supportsThinking: true,
+    supportsThinkingOff: false,
+  }
+
+  it('says which level Default stands for where the catalog knows it', () => {
+    const [first, ...levels] = effortOptionsFor({
+      ...model,
+      reasoningEfforts: [
+        { effort: 'low' },
+        { effort: 'medium', default: true },
+      ],
+    })
+    expect(first).toMatchObject({
+      effort: 'default',
+      label: 'default (medium)',
+    })
+    expect(levels.map((option) => option.effort)).toEqual(['low', 'medium'])
+  })
+
+  it('leaves Default plain where it does not', () => {
+    for (const reasoningEfforts of [undefined, [{ effort: 'low' }]]) {
+      const [first] = effortOptionsFor({ ...model, reasoningEfforts })
+      expect(first.effort).toBe('default')
+      expect(first.label).toBeUndefined()
+    }
   })
 })
 
