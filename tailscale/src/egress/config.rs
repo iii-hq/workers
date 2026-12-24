@@ -80,6 +80,11 @@ pub struct RouteConfig {
     /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
     /// node's public endpoints, as the route's own node reports them.
     pub expect_addresses: Vec<String>,
+    /// Keep the route as it is until the worker restarts, whoever changes the settings meanwhile:
+    /// for a site that must never see another address. `tailscale_binary` and everything else
+    /// under `egress` but the other routes stay too. Taking the lock off counts from the next
+    /// start.
+    pub locked: bool,
 }
 
 impl Default for RouteConfig {
@@ -96,6 +101,7 @@ impl Default for RouteConfig {
             auth_key: String::new(),
             hostname: String::new(),
             expect_addresses: Vec::new(),
+            locked: false,
         }
     }
 }
@@ -107,6 +113,17 @@ pub fn valid_route_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+impl RouteConfig {
+    /// The host name of the node of the route `name` on the tailnet.
+    pub fn node_hostname(&self, name: &str) -> String {
+        if self.hostname.is_empty() {
+            format!("iii-egress-{name}")
+        } else {
+            self.hostname.clone()
+        }
+    }
 }
 
 impl EgressConfig {
@@ -167,6 +184,21 @@ impl EgressConfig {
             if !route.hostname.is_empty() && !valid_hostname(&route.hostname) {
                 return Err(format!("{at}.hostname must be a DNS label"));
             }
+            // An exit node two machines answer to is none: the other route would go down or move.
+            let hostname = route.node_hostname(name);
+            let named = |node: &String| {
+                let node = node.trim().trim_end_matches('.');
+                node.eq_ignore_ascii_case(&hostname)
+            };
+            if let Some((other, _)) = self
+                .routes
+                .iter()
+                .find(|(other, route)| *other != name && route.exit_nodes.iter().any(named))
+            {
+                return Err(format!(
+                    "{at}.hostname is `{hostname}`, an exit node of route `{other}`"
+                ));
+            }
         }
         Ok(())
     }
@@ -193,6 +225,26 @@ fn valid_hostname(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_route_cannot_take_the_name_of_anothers_exit_node() {
+        let config = |hostname: &str, exit_node: &str| {
+            let mut config = EgressConfig::default();
+            let mut home = route(1055);
+            home.exit_nodes = vec![exit_node.into()];
+            let mut office = route(1057);
+            office.exit_nodes = vec!["elsewhere".into()];
+            office.hostname = hostname.into();
+            config.routes.insert("home".into(), home);
+            config.routes.insert("office".into(), office);
+            config
+        };
+        for (hostname, exit_node) in [("home-router", "Home-Router."), ("", "iii-egress-office")] {
+            let error = config(hostname, exit_node).validate().unwrap_err();
+            assert!(error.contains("an exit node of route `home`"), "{error}");
+        }
+        config("office-egress", "home-router").validate().unwrap();
+    }
 
     #[test]
     fn two_routes_cannot_share_a_wireguard_port() {

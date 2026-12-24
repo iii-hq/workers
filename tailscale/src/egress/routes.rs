@@ -16,14 +16,15 @@ use super::{Egress, RouteState};
 use crate::api::secrets;
 use crate::config::WorkerConfig;
 use crate::configuration::config_id;
+use crate::guard;
 
 pub const LIST_ID: &str = "tailscale::egress::routes::list";
 pub const SET_ID: &str = "tailscale::egress::routes::set";
 pub const REMOVE_ID: &str = "tailscale::egress::routes::remove";
 
 pub const LIST_DESC: &str = "Every egress route this worker has, with its exit nodes, its proxies on loopback, whether its node has signed in, and its state (up, why not, the exit node in use).";
-pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. A new route gets the ports you leave out; an existing one keeps everything you leave out.";
-pub const REMOVE_DESC: &str = "Take an egress route out: its node stops and its proxies close. Its node stays in the tailnet and its state folder on disk, so the same route set again keeps its identity.";
+pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. A new route gets the ports you leave out; an existing one keeps everything you leave out. A locked route is refused.";
+pub const REMOVE_DESC: &str = "Take an egress route out: its node stops and its proxies close. Its node stays in the tailnet and its state folder on disk, so the same route set again keeps its identity. A locked route is refused.";
 
 /// The first loopback port a route's proxies are given, and the first WireGuard port.
 const FIRST_PROXY_PORT: u16 = 1055;
@@ -46,6 +47,8 @@ pub struct RouteSummary {
     pub exit_nodes: Vec<String>,
     /// What the route does while its exit node is down.
     pub on_down: OnDown,
+    /// The worker keeps the route as it is until it restarts.
+    pub locked: bool,
     /// The route's SOCKS5 proxy on loopback (`socks5h`).
     pub proxy: String,
     /// The route's HTTP proxy on loopback, when it has one.
@@ -108,6 +111,7 @@ fn summary(egress: &Egress, name: &str, route: &RouteConfig) -> RouteSummary {
         route: name.to_string(),
         exit_nodes: route.exit_nodes.clone(),
         on_down: route.on_down,
+        locked: route.locked,
         proxy: format!("socks5h://127.0.0.1:{}", route.socks5_port),
         http_proxy: (route.http_port != 0).then(|| format!("http://127.0.0.1:{}", route.http_port)),
         wireguard_port: route.wireguard_port,
@@ -197,6 +201,23 @@ async fn store(
     .map_err(|error| format!("unavailable: the settings could not be saved: {error}"))
 }
 
+/// Refuses to change a route that is locked: in the settings the worker runs with, whatever is
+/// stored since, or in those stored now.
+pub(super) fn unlocked(
+    egress: &Egress,
+    name: &str,
+    stored: Option<&RouteConfig>,
+) -> Result<(), String> {
+    let running = egress.settings();
+    let locked = |route: Option<&RouteConfig>| route.is_some_and(|route| route.locked);
+    if locked(running.egress.routes.get(name)) || locked(stored) {
+        return Err(format!(
+            "refused: route `{name}` is locked; to change it, take `locked` off in the worker's settings and restart the worker"
+        ));
+    }
+    Ok(())
+}
+
 pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, String> {
     let name = input.route.trim().to_string();
     if !valid_route_name(&name) {
@@ -206,7 +227,9 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     }
     let _saving = egress.saving.lock().await;
     let mut settings = current(egress).await?;
+    let running = egress.settings();
     let stored = settings.egress.routes.remove(&name);
+    unlocked(egress, &name, stored.as_ref())?;
     let new = stored.is_none();
     let mut route = stored.unwrap_or_default();
     // What this call sets. The rest of a stored route stays as written, templates included.
@@ -235,7 +258,9 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
         route.http_port = port;
         changed.push("http_port");
     }
-    let others = || settings.egress.routes.values();
+    // A locked route keeps its ports while the worker runs, whatever is stored since.
+    let locked = || running.egress.routes.values().filter(|route| route.locked);
+    let others = || settings.egress.routes.values().chain(locked());
     if let Some(port) = input.socks5_port {
         route.socks5_port = port;
         changed.push("socks5_port");
@@ -254,8 +279,10 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
         route.wireguard_port = free_from(FIRST_WIREGUARD_PORT, &taken);
     }
     settings.egress.routes.insert(name.clone(), route.clone());
+    // As stored, which counts from the next start, and as this worker takes it on.
     settings
         .validate()
+        .and_then(|()| guard::keep_locked(&running, settings).map(drop))
         .map_err(|error| format!("invalid_request: {error}; nothing was changed"))?;
     let stored = serde_json::to_value(&route).expect("a route serializes");
     store(egress, |routes| match routes.get_mut(&name) {
@@ -275,7 +302,10 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
 pub async fn remove(egress: &Egress, input: RemoveInput) -> Result<RemoveOutput, String> {
     let name = input.route.trim().to_string();
     let _saving = egress.saving.lock().await;
-    if !current(egress).await?.egress.routes.contains_key(&name) {
+    let settings = current(egress).await?;
+    let stored = settings.egress.routes.get(&name);
+    unlocked(egress, &name, stored)?;
+    if stored.is_none() {
         return Err(format!("unknown_route: no egress route `{name}`"));
     }
     store(egress, |routes| {

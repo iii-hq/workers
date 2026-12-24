@@ -1,5 +1,5 @@
 {
-  "description": "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.",
+  "description": "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down. A locked route is refused.",
   "function_id": "tailscale::egress::use",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

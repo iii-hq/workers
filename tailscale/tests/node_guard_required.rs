@@ -19,14 +19,15 @@ fn the_environment_requires_a_guard_and_holds_it() {
     unsafe { std::env::remove_var("III_TAILSCALE_NODE_GUARD") };
     let started = guard::at_start(guarded(None));
     assert_eq!(started.node_guard, None);
-    assert_eq!(guard::on_reload(&started, wide.clone()), wide);
+    let reloaded = guard::on_reload(&started, &started, wide.clone()).unwrap();
+    assert_eq!(reloaded, wide);
 
     // SAFETY: as above.
     unsafe { std::env::set_var("III_TAILSCALE_NODE_GUARD", "required") };
     let started = guard::at_start(guarded(None));
     assert_eq!(started.node_guard, Some(NodeGuard::default()));
     for next in [wide, guarded(None)] {
-        let held = guard::on_reload(&started, next);
+        let held = guard::on_reload(&started, &started, next).unwrap();
         assert_eq!(held.node_guard, started.node_guard);
     }
 }

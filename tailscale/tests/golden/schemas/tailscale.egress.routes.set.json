@@ -1,5 +1,5 @@
 {
-  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. A new route gets the ports you leave out; an existing one keeps everything you leave out.",
+  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. A new route gets the ports you leave out; an existing one keeps everything you leave out. A locked route is refused.",
   "function_id": "tailscale::egress::routes::set",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -325,6 +325,10 @@
         "description": "Its node has signed in to the tailnet before; it keeps its identity, and needs the key again only once Tailscale expires its own.",
         "type": "boolean"
       },
+      "locked": {
+        "description": "The worker keeps the route as it is until it restarts.",
+        "type": "boolean"
+      },
       "on_down": {
         "allOf": [
           {
@@ -363,6 +367,7 @@
       "auth_key",
       "exit_nodes",
       "joined",
+      "locked",
       "on_down",
       "proxy",
       "route",

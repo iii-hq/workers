@@ -93,6 +93,8 @@ pub fn observe_config_changes(
     let started = config.load_full();
     let shared = config.clone();
     let engine = iii.clone();
+    // One reload at a time, so that none undoes a lock another has just taken on.
+    let taking_on = std::sync::Arc::new(std::sync::Mutex::new(()));
     iii.register_function(
         CONFIG_FUNCTION_ID,
         RegisterFunction::new_async(move |_input: OnConfigChangeInput| {
@@ -100,10 +102,15 @@ pub fn observe_config_changes(
             let engine = engine.clone();
             let started = started.clone();
             let applied = applied.clone();
+            let taking_on = taking_on.clone();
             async move {
-                let ok = match fetch_config(&engine).await {
+                let next = fetch_config(&engine).await;
+                let _one = taking_on.lock().unwrap();
+                let next =
+                    next.and_then(|next| crate::guard::on_reload(&started, &shared.load(), next));
+                let ok = match next {
                     Ok(next) => {
-                        shared.store(std::sync::Arc::new(crate::guard::on_reload(&started, next)));
+                        shared.store(std::sync::Arc::new(next));
                         applied();
                         tracing::info!("tailscale configuration reloaded");
                         true

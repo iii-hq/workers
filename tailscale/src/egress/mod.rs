@@ -930,6 +930,8 @@ impl Egress {
         node: Option<(String, Instant)>,
     ) -> Result<(), String> {
         let mut runtimes = self.runtimes.lock().await;
+        // Only now: the settings may have changed while this waited.
+        routes::unlocked(self, route, None)?;
         let runtime = runtimes.get_mut(route).ok_or_else(|| {
             format!(
                 "starting: route `{route}` has not been started yet; ask again in a few seconds"
@@ -1086,11 +1088,7 @@ impl Egress {
         })
         .await?
         .map_err(|error| format!("the route's key file: {error}"))?;
-        let hostname = if route.hostname.is_empty() {
-            format!("iii-egress-{name}")
-        } else {
-            route.hostname.clone()
-        };
+        let hostname = route.node_hostname(name);
         let result = cli(
             settings,
             socket,

@@ -208,3 +208,74 @@ async fn a_route_is_removed_and_the_others_stay() {
     let error = remove("nowhere").await.unwrap_err();
     assert!(error.starts_with("unknown_route:"), "{error}");
 }
+
+#[tokio::test]
+async fn a_new_route_keeps_off_the_ports_of_a_locked_one_the_settings_dropped() {
+    let rig = rig();
+    let mut running = WorkerConfig::from_json(&stored(&rig)).unwrap();
+    running.egress.routes.get_mut("home").unwrap().locked = true;
+    rig.config.store(Arc::new(running));
+    let before = WorkerConfig::default().to_json();
+    rig.engine.lock().unwrap().config = Some(before.clone());
+
+    let on_its_port = json!({"route": "office", "exit_nodes": ["x"], "socks5_port": 1055});
+    let error = routes::set(&rig.egress, serde_json::from_value(on_its_port).unwrap())
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("used by") && error.contains("locked"),
+        "{error}"
+    );
+    assert_eq!(stored(&rig), before);
+
+    let made = routes::set(&rig.egress, set_input("office", None))
+        .await
+        .unwrap();
+    assert_eq!(made.proxy, "socks5h://127.0.0.1:1057");
+    assert_eq!(made.wireguard_port, 41643);
+}
+
+#[tokio::test]
+async fn a_locked_route_is_refused_by_every_function_that_changes_one() {
+    use tailscale::egress::functions::{self, UseInput};
+    let rig = rig();
+    let lock = |config: &mut WorkerConfig, locked| {
+        config.egress.routes.get_mut("home").unwrap().locked = locked;
+    };
+    let refused = async || {
+        let route = || "home".to_string();
+        let set = routes::set(&rig.egress, set_input("home", None)).await;
+        let remove = routes::remove(&rig.egress, RemoveInput { route: route() }).await;
+        [set.map(drop), remove.map(drop)]
+            .into_iter()
+            .all(|result| result.is_err_and(|error| error.starts_with("refused:")))
+    };
+    let unlocked = WorkerConfig::from_json(&stored(&rig)).unwrap();
+    let mut locked = unlocked.clone();
+    lock(&mut locked, true);
+
+    // The worker runs with the lock; it was taken off in the stored settings since.
+    rig.config.store(Arc::new(locked.clone()));
+    let before = stored(&rig);
+    assert!(refused().await);
+    assert_eq!(stored(&rig), before);
+    assert!(routes::list(&rig.egress, ListInput {}).routes[0].locked);
+    let input = UseInput {
+        route: "home".into(),
+        exit_node: Some("exit-1".into()),
+        hold_minutes: None,
+    };
+    let error = functions::use_exit_node(&rig.egress, input)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("refused:"), "{error}");
+    // Another route is not held.
+    routes::set(&rig.egress, set_input("office", None))
+        .await
+        .unwrap();
+
+    // The lock is stored, and the worker has not taken it on yet.
+    rig.config.store(Arc::new(unlocked));
+    rig.engine.lock().unwrap().config = Some(locked.to_json());
+    assert!(refused().await);
+}

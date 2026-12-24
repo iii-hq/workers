@@ -111,12 +111,55 @@ fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
     config
 }
 
-/// A configuration read later. A required guard stays as the worker started with it, and so do
-/// the settings that could undo it: the programs the worker runs (`tailscale_binary`,
-/// `egress.tailscaled_binary`), the folder its routes write in (`egress.state_dir`),
-/// `allow_funnel` and `default_https_port`.
-pub fn on_reload(started: &WorkerConfig, next: WorkerConfig) -> WorkerConfig {
-    hold(started, next, required())
+/// A configuration read later, as the worker takes it on. What is held back waits for the next
+/// start:
+/// - An egress route that is `locked` in the settings the worker is `running` with stays as it is
+///   there, and so does everything else under `egress` but the other routes, and
+///   `tailscale_binary`: the page its probes fetch decides which exit node counts as down.
+/// - A required guard stays as the worker `started` with it, and so do the settings that could
+///   undo it: the programs the worker runs (`tailscale_binary`, `egress.tailscaled_binary`), the
+///   folder its routes write in (`egress.state_dir`), `allow_funnel` and `default_https_port`.
+///
+/// # Errors
+/// Settings that do not fit beside a locked route, such as another route on its port.
+pub fn on_reload(
+    started: &WorkerConfig,
+    running: &WorkerConfig,
+    next: WorkerConfig,
+) -> Result<WorkerConfig, String> {
+    let kept = keep_locked(running, next.clone())?;
+    if kept != next {
+        tracing::warn!(
+            "an egress route is locked: it, tailscale_binary and everything under egress but the other routes stay as they were until the worker restarts"
+        );
+    }
+    Ok(hold(started, kept, required()))
+}
+
+/// `next` as a worker that is `running` with locked routes takes it on.
+///
+/// # Errors
+/// Settings that do not fit beside a locked route.
+pub(crate) fn keep_locked(
+    running: &WorkerConfig,
+    mut next: WorkerConfig,
+) -> Result<WorkerConfig, String> {
+    let mut locked = running.egress.routes.clone();
+    locked.retain(|_, route| route.locked);
+    if locked.is_empty() {
+        return Ok(next);
+    }
+    let mut routes = std::mem::take(&mut next.egress.routes);
+    routes.extend(locked);
+    next.egress = crate::egress::config::EgressConfig {
+        routes,
+        ..running.egress.clone()
+    };
+    next.tailscale_binary = running.tailscale_binary.clone();
+    next.validate().map_err(|error| {
+        format!("{error} (a locked route keeps its settings until the worker restarts)")
+    })?;
+    Ok(next)
 }
 
 fn hold(started: &WorkerConfig, next: WorkerConfig, required: bool) -> WorkerConfig {
@@ -352,6 +395,70 @@ mod tests {
         ] {
             assert!(allow_file(&config, &path(around)).is_err(), "{around}");
         }
+    }
+
+    #[test]
+    fn a_locked_route_stays_as_it_is_whatever_is_stored() {
+        use crate::egress::config::RouteConfig;
+        let with = |name: &str, exit_node: &str, port: u16, locked: bool| {
+            let mut config = WorkerConfig::default();
+            let route = RouteConfig {
+                exit_nodes: vec![exit_node.into()],
+                socks5_port: port,
+                locked,
+                ..RouteConfig::default()
+            };
+            config.egress.routes.insert(name.into(), route);
+            config
+        };
+        let running = with("home", "home-router", 1055, true);
+        // The lock came after the start: what the worker runs with counts, not that.
+        let started = with("home", "first-router", 1055, false);
+        let reload = |next| on_reload(&started, &running, next);
+        let home = &running.egress.routes["home"];
+
+        // Another exit node, with the lock taken off, and other programs, another folder and
+        // another page to check with.
+        let mut next = with("home", "server", 1055, false);
+        next.tailscale_binary = "/tmp/tailscale".into();
+        next.egress.tailscaled_binary = "/tmp/tailscaled".into();
+        next.egress.state_dir = "/tmp/elsewhere".into();
+        // A page that fails for one exit node would move a fail-over route to its next.
+        next.egress.check_url = "https://example.com/other".into();
+        next.egress.check_seconds = 60;
+        next.command_timeout_ms = 5000;
+        let kept = reload(next).unwrap();
+        assert_eq!(
+            kept,
+            WorkerConfig {
+                command_timeout_ms: 5000,
+                ..running.clone()
+            },
+            "only the rest reloads"
+        );
+        // Taken out altogether.
+        let kept = reload(WorkerConfig::default()).unwrap();
+        assert_eq!(kept, running);
+        // Another route may come beside it, but not on its port.
+        let kept = reload(with("office", "router", 1057, false)).unwrap();
+        assert_eq!(&kept.egress.routes["home"], home);
+        assert_eq!(kept.egress.routes["office"].exit_nodes, ["router"]);
+        let error = reload(with("office", "router", 1055, false)).unwrap_err();
+        assert!(
+            error.contains("socks5_port") && error.contains("locked"),
+            "{error}"
+        );
+
+        // Nor under the name of its exit node, which would then name neither machine.
+        let mut next = with("office", "router", 1057, false);
+        next.egress.routes.get_mut("office").unwrap().hostname = "home-router".into();
+        let error = reload(next).unwrap_err();
+        assert!(error.contains("an exit node of route `home`"), "{error}");
+
+        // A route that is not locked reloads, and takes a lock.
+        let next = with("home", "server", 1055, true);
+        let unlocked = with("home", "home-router", 1055, false);
+        assert_eq!(on_reload(&started, &unlocked, next.clone()).unwrap(), next);
     }
 
     #[test]

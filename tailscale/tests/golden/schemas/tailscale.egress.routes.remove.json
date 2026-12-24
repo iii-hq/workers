@@ -1,5 +1,5 @@
 {
-  "description": "Take an egress route out: its node stops and its proxies close. Its node stays in the tailnet and its state folder on disk, so the same route set again keeps its identity.",
+  "description": "Take an egress route out: its node stops and its proxies close. Its node stays in the tailnet and its state folder on disk, so the same route set again keeps its identity. A locked route is refused.",
   "function_id": "tailscale::egress::routes::remove",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

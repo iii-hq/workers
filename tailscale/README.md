@@ -173,9 +173,12 @@ egress:
       auth_key: secret://HOME_EGRESS_KEY  # used when the node has to sign in
       hostname: ""                    # empty: iii-egress-<route>
       expect_addresses: []            # addresses egress::verify must see
+      locked: false                   # true: keep the route as it is until the worker restarts
 ```
 
 `egress::verify` fetches `check_url` through the route and reports the public address the page saw. That address must be one of `expect_addresses` or, when the list is empty, a public endpoint the tailnet shows for the exit node. `verify` also fetches the page without the route: when both answers are the same address, the exit node cannot be told apart from this machine, and `ok` is false. If the page cannot be fetched without the route, that comparison is left out and `direct_note` says why.
+
+Lock a route when a site must never see another address. While the worker runs with `locked: true`, the route keeps every setting it has, and `routes::set`, `routes::remove` and `egress::use` refuse it. `tailscale_binary` and everything else under `egress` stay as well, except the other routes. A change of any of these in the stored settings, the lock included, counts from the next start. If the stored settings do not fit beside a locked route, such as another route on its port or one that names its own node like the locked route's exit node, the worker keeps all the settings it has and logs why. A locked route with `on_down: fail-over` still moves between its own exit nodes. The lock holds the exit node's name or address, not the device: whatever the tailnet gives that name or address to is what the route uses. Name the exit nodes by Tailscale IP or full MagicDNS name: a plain host name stops naming a machine once a second one has it. It also holds the reference to the auth key, not the key behind it. A lock stored while the worker runs counts once the worker has read it, and the route takes on its settings at its next check.
 
 `egress::use` sends a route through another of its exit nodes for a while. `egress::on-changed` is called with the route's state on every change; observe it to react when a route goes down.
 

@@ -75,7 +75,8 @@ unless `serve::reset` is called with `confirm=true`.
   `up` is false. `routes::set` takes the name of the secret that holds the
   auth key, never the key.
 - An answer starting with `refused:` comes from the operator's `node_guard`
-  setting and holds for every caller: report it, do not look for another way.
+  setting or a locked egress route, and holds for every caller: report it, do
+  not look for another way.
 
 ## Functions
 

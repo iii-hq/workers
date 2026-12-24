@@ -230,6 +230,10 @@
             "description": "Its node has signed in to the tailnet before; it keeps its identity, and needs the key again only once Tailscale expires its own.",
             "type": "boolean"
           },
+          "locked": {
+            "description": "The worker keeps the route as it is until it restarts.",
+            "type": "boolean"
+          },
           "on_down": {
             "allOf": [
               {
@@ -268,6 +272,7 @@
           "auth_key",
           "exit_nodes",
           "joined",
+          "locked",
           "on_down",
           "proxy",
           "route",
