@@ -322,6 +322,8 @@ pub struct Told {
     /// The person's commits that go live with it, and the ones that stay in their folder.
     pub commits: Vec<cloud::Commit>,
     pub leaves_out: Vec<cloud::Commit>,
+    /// The messages of its conversation that only asked for another fix, by id.
+    pub asides: Vec<String>,
     #[serde(flatten)]
     pub changed: Changed,
 }
@@ -353,7 +355,8 @@ impl Commits {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Changed {
-    /// Last, the files the agent said nothing of. Empty when the worker does not say it.
+    /// After what the agent said of, the files it did not, then the person's own. Empty when the worker does
+    /// not say it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Change>,
     /// The files that are not in `changes`.
@@ -370,6 +373,9 @@ pub(crate) fn is_zero(number: &u32) -> bool {
 pub struct Change {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
+    /// Only the person's own commits changed these files.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
     pub files: Vec<ChangedFile>,
     /// `seen` (this machine has the test), `said` (only the agent does) or `no`. Absent: nobody said.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -398,7 +404,8 @@ impl Change {
     /// As a browser reads it: what this version does not know of a test is not known.
     pub(crate) fn known(&mut self) {
         self.what = self.what.as_deref().and_then(asked::told);
-        if !["seen", "said", "no"].contains(&self.tested.as_deref().unwrap_or_default()) {
+        let known = ["seen", "said", "no"].contains(&self.tested.as_deref().unwrap_or_default());
+        if self.yours || !known {
             (self.tested, self.with, self.at) = (None, None, None);
         }
     }
@@ -484,6 +491,9 @@ struct Last {
     commits: Option<Commits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     leaves_out: Option<Commits>,
+    /// What the agent answered to these messages is not of this fix.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    asides: Vec<String>,
     deploy: Option<Deploy>,
     /// The project here, while no conversation says it ([`no_conversation`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -678,6 +688,7 @@ pub(super) fn keep(
             carries,
             commits: Commits::of(&fix.commits),
             leaves_out: Commits::of(&fix.leaves_out),
+            asides: fix.asides.clone(),
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
@@ -814,8 +825,8 @@ pub(super) struct Entry {
     /// The fixes that its press puts live with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     carries: Vec<String>,
-    /// Of `unpublished`, when it is ready: the person's commits that its press puts live, and the ones that
-    /// stay in their folder.
+    /// When it is ready: the person's commits that its press puts live (of `unpublished`), and the ones that stay in
+    /// their folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     commits: Option<Commits>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -919,7 +930,7 @@ pub(super) fn shown(
         let over = ["ready", "failed", "stopped"].contains(&last.state.as_str());
         let line = said
             .filter(|_| over)
-            .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id));
+            .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id, &last.asides));
         out[at].1.push(Entry {
             line,
             handoff_id: last.handoff_id,
@@ -1639,6 +1650,7 @@ mod tests {
                   "tested": "seen", "with": "pnpm test", "at": 7 },
                 { "what": "Adds it", "files": [{ "file": "a.png", "is": "new" }], "tested": "no" },
                 { "files": [file("package.json")] },
+                { "yours": true, "files": [file("frete.py")] },
             ])
         };
         // As the worker says it; and with a word of a later version of it.

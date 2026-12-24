@@ -2579,6 +2579,68 @@ async fn commits_that_never_left_the_folder_go_with_it_and_need_no_first_turn() 
     assert_eq!(sent["session"]["title"], "Publish commits · production");
 }
 
+/// D-220: the files of the person's own commits were told with the ones the agent changed and said nothing of. A
+/// file both changed is the agent's: nobody else says that it did.
+#[tokio::test]
+async fn what_only_the_person_changed_is_told_as_theirs() {
+    let w = world(&[]).await;
+    github(&w);
+    w.commits_in_their_folder("worker-compose.yaml", APP);
+    for (file, message) in [("mine", "Mine"), ("both", "Both"), ("gone", "Gone")] {
+        w.commits_in_their_folder(file, message);
+    }
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    })
+    .await;
+    w.write("both", "Both, and the agent's");
+    w.write("quiet", "x");
+    w.write("told", "x");
+    std::fs::remove_file(w.worktree().join("gone")).unwrap();
+    let mut request = w.request().await;
+    request.changes = vec![said("Adds what is told", &["told"], "no")];
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    w.push(request).await.unwrap();
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let groups: Vec<(Value, Value, Vec<&str>)> = told
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let files = c["files"].as_array().unwrap().iter();
+            let files = files.map(|f| f["file"].as_str().unwrap()).collect();
+            (c["what"].clone(), c["yours"].clone(), files)
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            (json!("Adds what is told"), Value::Null, vec!["told"]),
+            (Value::Null, Value::Null, vec!["both", "quiet"]),
+            (
+                Value::Null,
+                json!(true),
+                vec!["mine", "worker-compose.yaml"]
+            ),
+        ],
+        "{told}"
+    );
+    let theirs = told[2].as_object().unwrap();
+    assert_eq!(theirs.keys().collect::<Vec<_>>(), ["files", "yours"]);
+
+    // Which commit is theirs is not known: nothing is told as theirs.
+    w.h.ctx.store.update(|s| s.worktree_source_sha.clear());
+    git(&w.repo.checkout, &["checkout", "-q", "--orphan", "other"]);
+    git(&w.repo.checkout, &["commit", "-q", "-m", "Other"]);
+    let told = changes(&w).await;
+    assert!(!told.to_string().contains("yours"), "{told}");
+    assert_eq!(told[1]["files"].as_array().unwrap().len(), 4, "{told}");
+}
+
 /// D-188: what the person asks of a check waits for them as any fix does once it is ready, in any
 /// environment, and they may have left the page by then. A newer check of theirs that is not ready ends that.
 #[tokio::test]
@@ -2932,7 +2994,16 @@ impl World {
     }
 
     /// The call is refused with this, and neither the worktree's commit nor GitHub changed.
+    /// The person is not asked about it before (D-214).
     async fn refuses(&self, request: HandoffPushRequest, code: &str, says: &[&str]) {
+        let asked = serde_json::to_value(&request).unwrap();
+        let before = self.said_of_sending("chat-1", &asked).await.unreadable;
+        let error = self.refuses_late(request, code, says).await;
+        let before = before.unwrap_or_else(|| panic!("the person would be asked: {error}"));
+        assert!(before.contains(&error), "{before}\n{error}");
+    }
+
+    async fn refuses_late(&self, request: HandoffPushRequest, code: &str, says: &[&str]) -> String {
         let (commit, there) = (self.commit(), self.on_github());
         let error = self.push(request).await.expect_err("it is refused");
         assert_eq!(error.code, code, "{error}");
@@ -2941,6 +3012,7 @@ impl World {
         }
         assert_eq!((self.commit(), self.on_github()), (commit, there));
         assert!(!self.asked_gh().contains("pr create"));
+        error.message
     }
 
     fn branches(&self) -> String {
@@ -3574,8 +3646,9 @@ async fn a_secret_in_a_line_the_fix_adds_does_not_go() {
         &format!("#!/bin/sh\necho 'by {other}' >> \"$1\"\n"),
     );
     let request = w.request().await;
-    w.refuses_secret(other, request, &["of `message` (the value of SIGNER)."])
-        .await;
+    let says = ["of `message` (the value of SIGNER)."];
+    let error = w.refuses_late(request, "PUSH_REFUSED", &says).await;
+    assert!(!error.contains(other));
     std::fs::remove_file(&hook).unwrap();
     // The vault's own, which has no name here.
     let vault = "Zq7Kx2Lm9Rb4Tn6Wd8VhZq7Kx2Lm9Rb4";
@@ -4053,6 +4126,25 @@ async fn one_ready_on_the_page() -> (World, FixStatus) {
     (w, ready)
 }
 
+/// The fix of a deployment does not take what only the person's folder has either, and it says so.
+#[tokio::test]
+async fn a_ready_fix_says_what_stays_in_the_persons_folder() {
+    let (w, ready) = one_ready_on_the_page().await;
+    let live = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    assert_eq!(w.status_with(&live).await.leaves_out, []);
+    w.commits_in_their_folder("offers", "Get the offers ready");
+    let told = w.status_with(&live).await;
+    assert_eq!(
+        (told.handoff_id, told.state),
+        (ready.handoff_id, FixState::Ready)
+    );
+    let names: Vec<&str> = told.leaves_out.iter().map(|c| &*c.message).collect();
+    assert_eq!(
+        (told.commits, names),
+        (vec![], vec!["Get the offers ready"])
+    );
+}
+
 impl World {
     /// The page has the project of the hand-off that is there, in its worktree.
     fn shows(&self) {
@@ -4425,6 +4517,8 @@ async fn words_written_in_any_chat_begin_the_fix_they_name_and_leave_the_ready_o
         (first.state, first.pull_request),
         (FixState::Ready, Some(41))
     );
+    // What the agent answered to those words is not said of it, by whoever reads the chat (D-179).
+    assert_eq!(first.asides, ["e_idem_u1"]);
 }
 
 /// Said while the agent works on its own fix, they are in the same turn: it goes on with it.
@@ -4487,6 +4581,167 @@ async fn only_what_the_person_typed_in_the_chat_of_a_fix_begins_another() {
     );
     assert!(w.step("t2", 6).await.is_string());
     assert_eq!(w.waiting().len(), 1);
+}
+
+impl World {
+    /// This machine's folder is linked to the project, as its control plane has it read.
+    async fn links(&self) {
+        let staging = format!("/teams/{ACME}/environments/{STAGING}/deployments");
+        get(&self.server, &staging, json!({ "deployments": [] })).await;
+        let folder = self.repo.checkout.to_string_lossy().into_owned();
+        let request = json!({ "folders": [folder] });
+        let request = serde_json::from_value(request).unwrap();
+        iii_cloud::linked::status(&self.h.ctx, request)
+            .await
+            .unwrap();
+    }
+
+    /// The person writes in a conversation that is no fix's: what its agent is told, or nothing.
+    async fn writes_elsewhere(&self, text: &str) -> String {
+        self.agent.lock().unwrap().said = Some(text.into());
+        self.first_step(json!({})).await
+    }
+
+    async fn first_step(&self, other: Value) -> String {
+        let mut step = json!({ "session_id": "talk", "turn_id": "t1", "step": 0, "depth": 0 });
+        step.as_object_mut()
+            .unwrap()
+            .extend(other.as_object().unwrap().clone());
+        let answer = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        assert_eq!(answer["decision"], "continue");
+        let told = answer.pointer("/mutations/append_messages/0/content");
+        let told = told.and_then(Value::as_array).into_iter().flatten();
+        let told: Vec<&str> = told.filter_map(|part| part["text"].as_str()).collect();
+        told.join("\n")
+    }
+}
+
+/// D-215: asked for in "Ask this machine", the fix is the one of the button: its own agent, its own copy, its own
+/// line. The agent asked looked for the code in the person's folder, and nothing showed in iii cloud.
+#[tokio::test]
+async fn words_in_any_chat_begin_the_fix_of_the_deployment_they_name() {
+    let about = "<iii-context scope=\"company\">\nIt is about their work.\n</iii-context>\n\n";
+    let card = "<iii-context scope=\"project\" project=\"prj_shop\">\nIt is about their work.\n</iii-context>\n\n";
+    for text in [
+        "Conserte o deploy #41 da Shop, por favor.".to_owned(),
+        format!("{about}\u{c9} no iii cloud. Conserte o deploy #41 da shop."),
+        // The one project this machine has.
+        "Fix deployment #41".into(),
+        // The project is on the card they chose.
+        format!("{card}Fix #41"),
+    ] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        w.links().await;
+        let folder = w.repo.checkout.to_string_lossy().into_owned();
+        w.h.fake.on("harness::projects::list", move |_| {
+            Ok(json!({ "projects": [{ "id": "prj_shop", "folders": [folder] }] }))
+        });
+        let told = w.writes_elsewhere(&text).await;
+        for says in [
+            "The fix of #41 of Shop \u{b7} production begins now",
+            "Do nothing else about it",
+            "Then end your turn.",
+        ] {
+            assert!(told.contains(says), "{text}: {told}");
+        }
+        w.agent.lock().unwrap().said = None;
+        w.may_go_on(2).await;
+        let h = w.handoff();
+        assert_eq!(h.deployment_id.as_deref(), Some(FAILED));
+        assert_ne!(Path::new(&h.workspace_path), w.repo.checkout);
+        let brief = w.sent()[0]["message"].as_str().unwrap().to_owned();
+        assert!(
+            brief.contains("#41") && !brief.contains("iii-context"),
+            "{brief}"
+        );
+        // Asked for in words, its sending asks for one OK.
+        w.write("release.sh", "exit 0");
+        assert!(!w.may_send().await, "{text}");
+        // Asked for again, it is the one that is there.
+        let told = w.writes_elsewhere(&text).await;
+        assert!(told.contains("has an agent on it already."), "{told}");
+        assert!(w.waiting().is_empty());
+    }
+}
+
+/// D-203: what this machine has as going on may have failed since. iii cloud is read before anybody says no.
+#[tokio::test]
+async fn what_this_machine_does_not_know_as_failed_is_read_from_iii_cloud_first() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.links().await;
+    let body = deployment(FAILED, 41, "bad", "deploying");
+    let of = (None, None, "production");
+    let going = iii_cloud::watch::to_deploy("http://x", of, &body, None, false).unwrap();
+    assert_eq!(going.outcome, Outcome::Running);
+    w.h.ctx.store.update(|s| s.put_deploy(going));
+    let told = w.writes_elsewhere("Fix deploy #41 of Shop").await;
+    assert!(told.contains("The fix of #41"), "{told}");
+
+    // It is there, and did not fail.
+    let told = w.writes_elsewhere("Fix deploy #40 of Shop").await;
+    let says = "iii cloud was read just now: Shop has no failed deployment with that number";
+    assert!(told.contains(says), "{told}");
+    // Not read is not "not there".
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&w.server)
+        .await;
+    let told = w.writes_elsewhere("Fix deploy #40 of Shop").await;
+    assert!(told.contains("iii cloud can't be read now"), "{told}");
+    assert_eq!(
+        w.h.ctx.store.read(|s| s.fix_queue.len() + s.handoffs.len()),
+        1
+    );
+}
+
+/// In doubt nothing begins, and the agent asks. What is not about a deployment is the agent's, unread when it
+/// is not the person's, or of a side chat.
+#[tokio::test]
+async fn words_in_any_chat_that_leave_a_doubt_begin_nothing() {
+    let w = world(&["boom"]).await;
+    let text = "Fix deploy #41 of Shop";
+    assert_eq!(
+        w.writes_elsewhere(text).await,
+        "",
+        "no project here is linked"
+    );
+    w.links().await;
+    let told = w
+        .writes_elsewhere("Fix the deploys #41 and #42 of Shop")
+        .await;
+    let ask = "Ask them to write which one it is, as in \"Fix #41 of Shop\", and look for it in no folder.";
+    assert!(
+        told.contains("Nothing began: more than one") && told.contains(ask),
+        "{told}"
+    );
+    for text in [
+        "Fix #41 in the login screen",
+        "Fix issue #41 of Shop",
+        "Why did deploy #41 of Shop fail?",
+        "Deploy #41 of Shop failed.",
+        "Fix the deploy script of Shop",
+        "Fix #41 of shop-api",
+        "Fix #40 of Shop",
+    ] {
+        assert_eq!(w.writes_elsewhere(text).await, "", "{text}");
+    }
+    w.agent.lock().unwrap().said = Some(text.into());
+    for other in [json!({ "step": 1 }), json!({ "depth": 1 })] {
+        assert_eq!(w.first_step(other.clone()).await, "", "{other}");
+    }
+    let answer = iii_activity::answer_entry_id("talk", "q1");
+    for by in [answer.as_str(), "e_1f00"] {
+        w.agent.lock().unwrap().by = Some(by.into());
+        assert_eq!(w.first_step(json!({})).await, "", "{by}");
+    }
+    w.agent.lock().unwrap().by = None;
+    let side = json!({ "meta": { "metadata": { "side_chat_of": "chat-7" } } });
+    w.h.fake.on("session::get", move |_| Ok(side.clone()));
+    assert_eq!(w.first_step(json!({})).await, "", "a side chat");
+    assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
 }
 
 /// An iii cloud that does not answer holds no turn: the fix the words name begins on its turn, and finds
@@ -5064,6 +5319,63 @@ async fn a_fix_that_is_live_asks_nothing_more_of_anybody() {
     }
 }
 
+/// D-219: the person deployed it, and the next check of theirs found "main has commits this branch does not
+/// have", for an agent to bring together. There is nothing to bring together.
+#[tokio::test]
+async fn the_check_after_a_deploy_has_what_was_deployed() {
+    let by_person = || CheckRequest {
+        from_page: true,
+        ..Default::default()
+    };
+    let behind = |c: &Check| c.problems.iter().any(|p| p.code == "BASE_NOT_IN_HISTORY");
+    for method in ["squash", "merge"] {
+        let (w, id, _) = ready_before_the_turn_ends(method).await;
+        w.puts_up(&id).await.unwrap();
+        w.rests().await;
+        w.no_more_than(2).await;
+        w.shows();
+        let check = async || {
+            iii_cloud::check::check(&w.h.ctx, by_person())
+                .await
+                .unwrap()
+        };
+        let after = check().await;
+        assert!(!behind(&after), "{method}: {:?}", after.problems);
+        assert_eq!(after.commit, after.base, "{method}");
+        assert!(after.commits.is_empty(), "{method}: {:?}", after.commits);
+        // It is no work of the fix that is live: nobody is asked for anything.
+        w.rests().await;
+        w.no_more_than(2).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Ready, "{method}");
+
+        // A teammate merges the same file since: that is for an agent, and the copy stays as it was.
+        let here = || {
+            let of = |args: &[&str]| git(&w.worktree(), args);
+            (of(&["rev-parse", "HEAD"]), of(&["status", "--porcelain"]))
+        };
+        w.write("theirs", "mine");
+        w.commits("Mine");
+        let theirs = w.main_moves();
+        let before = here();
+        assert!(behind(&check().await), "{method}");
+        assert_eq!(here(), before, "{method}");
+
+        // Nor is it touched with a file that is not committed.
+        std::fs::remove_file(w.worktree().join("theirs")).unwrap();
+        w.write("mine", "mine");
+        let before = here();
+        assert!(behind(&check().await), "{method}");
+        assert_eq!(here(), before, "{method}");
+
+        // What git can join comes along with what the person has there.
+        w.commits("Mine, of another name");
+        let joined = check().await;
+        assert!(!behind(&joined), "{method}: {:?}", joined.problems);
+        assert!(w.has(&theirs) && w.has(&before.0), "{method}");
+        assert!(w.worktree().join("mine").exists() && w.worktree().join("theirs").exists());
+    }
+}
+
 /// The same when it was merged on GitHub, where the worker sees no deploy.
 #[tokio::test]
 async fn a_fix_merged_on_github_asks_nothing_more_of_its_agent() {
@@ -5238,6 +5550,39 @@ impl World {
         let mut all = self.puts_up(id).await.unwrap().fixes;
         all.sort();
         all
+    }
+}
+
+/// D-217: the branch of the next fix began over the one before, which went live as one commit of GitHub's: the
+/// pull request had the title of the fix that was live already.
+#[tokio::test]
+async fn a_pull_request_says_what_its_own_fix_changes() {
+    for (commits, others) in [(1, false), (2, true)] {
+        let (w, ..) = ready_before_the_turn_ends("squash").await;
+        if commits == 2 {
+            w.write("more", "x");
+            w.sends_as("Fix the rest of the first").await;
+        }
+        if others {
+            w.main_moves();
+        }
+        w.merges_on_github(41, "--squash");
+        w.rests().await;
+        let live = w.commit();
+        w.ask(errors(&w, "api")).await;
+        w.may_go_on(4).await;
+        // As a branch that went on over it, whatever this worker does with its own copy.
+        git(&w.worktree(), &["fetch", "-q", "origin"]);
+        git(&w.worktree(), &["reset", "-q", "--hard", &live]);
+        git(&w.worktree(), &["merge", "-q", "--no-edit", "origin/main"]);
+        w.finishes("two", "Fix the second").await;
+        let gh = w.asked_gh();
+        let opened = gh.split("gh pr create").last().unwrap();
+        let says = format!("{commits} {others}: {opened}");
+        assert!(
+            opened.contains("--title Fix the second --body ##"),
+            "{says}"
+        );
     }
 }
 
@@ -7117,7 +7462,7 @@ impl World {
         let h = self.handoff();
         let push = HandoffPushRequest {
             handoff_id: h.id,
-            repository: "acme/shop".into(),
+            repository: "ada/hello-iii".into(),
             branch: h.branch,
             files: vec!["release.sh".into()],
             message: "Point the release at the new script".into(),
@@ -7182,6 +7527,7 @@ async fn a_sending_says_to_the_person_what_it_does() {
     ]);
     let says = async |arguments: &Value| {
         let said = w.said_of_sending("chat-1", arguments).await;
+        assert_eq!(said.unreadable, None);
         said.sends.expect("it is a sending")
     };
     let sends = says(&arguments).await;
@@ -7219,7 +7565,7 @@ async fn a_sending_says_to_the_person_what_it_does() {
     );
     assert_eq!(
         (sends.repository, sends.branch),
-        ("acme/shop".into(), w.handoff().branch)
+        ("ada/hello-iii".into(), w.handoff().branch)
     );
 
     // With nothing told of its changes, the commit's first line says what they are.
@@ -7232,6 +7578,7 @@ async fn a_sending_says_to_the_person_what_it_does() {
     );
 
     // No pull request, and one that is open already.
+    arguments["message"] = json!("Point the release at the new script");
     arguments["pull_request"] = json!(false);
     let sends = says(&arguments).await;
     assert_eq!(sends.title, "Send Fix #41 to GitHub");
@@ -7254,11 +7601,17 @@ async fn a_sending_says_to_the_person_what_it_does() {
         "Send Fix #41 to GitHub and update pull request #12"
     );
 
-    // Of a fix that is not known, it is what the call says.
+    // Of a fix that is not there nobody is asked. Of work that is no fix, it is what the call says.
     let mut unknown = arguments.clone();
     unknown["handoff_id"] = json!("gone");
-    let said = w.said_of_sending("chat-of-another", &unknown).await;
-    let sends = said.sends.unwrap();
+    let said = w.said_of_sending("chat-1", &unknown).await;
+    assert!(said.sends.is_none() && said.unreadable.unwrap().contains("no such hand-off"));
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        (h.kind, h.deployment_id) = (HandoffKind::Ready, None);
+        h.fix.as_mut().unwrap().pull = None;
+    });
+    let sends = says(&arguments).await;
     assert_eq!(
         sends.title,
         "Send the agent's changes to GitHub and open their pull request"
@@ -7453,7 +7806,10 @@ async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on(button: AskedFrom)
         !w.allows(from("chat-2", None, w.call(EDIT, file.clone())))
             .await
     );
-    // A sub-agent changes the same copy, and does not send it.
+    // A sub-agent changes the same copy, and does not send it: nobody is asked for that.
+    let sends = from("child", Some("chat-1"), w.sending().await);
+    let said = iii_cloud::leave::allows(&w.h.ctx, sends).await.unwrap();
+    assert!(said.sends.is_none() && said.unreadable.unwrap().contains("Nobody was asked."));
     assert!(
         w.allows(from("child", Some("chat-1"), w.call(EDIT, file.clone())))
             .await
@@ -8314,7 +8670,7 @@ async fn a_sending_that_cannot_be_read_is_told_so(button: AskedFrom) {
     }
     let none = with("pull_request", json!(false));
     let none = w.said_of_sending("chat-1", &none).await;
-    assert!(!none.allowed && none.unreadable.is_none());
+    assert_eq!((none.allowed, none.unreadable), (false, None));
     // Only the sending is read here.
     let edit = iii_cloud::leave::allows(&w.h.ctx, w.call(EDIT, nested)).await;
     assert_eq!(edit.unwrap().unreadable, None);

@@ -110,6 +110,20 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
     out
 }
 
+/// The words a message begins with when it says to fix something.
+pub(crate) const FIX: &[&str] = &[
+    "fix",
+    "apply",
+    "corrija",
+    "corrige",
+    "conserte",
+    "arrume",
+    "aplique",
+    "pode corrigir",
+    "pode aplicar",
+    "faça a correção",
+];
+
 /// Only an explicit instruction starts a fix. A plain continuation keeps the current mode.
 /// Everything else is a question, including an ambiguous follow-up to an earlier fix.
 pub fn intent_of(text: &str, current: Intent) -> Intent {
@@ -123,18 +137,6 @@ pub fn intent_of(text: &str, current: Intent) -> Intent {
             })
         })
     };
-    const FIX: &[&str] = &[
-        "fix",
-        "apply",
-        "corrija",
-        "corrige",
-        "conserte",
-        "arrume",
-        "aplique",
-        "pode corrigir",
-        "pode aplicar",
-        "faça a correção",
-    ];
     const LOOK: &[&str] = &[
         "investigate",
         "look into",
@@ -181,6 +183,14 @@ pub(crate) fn numbers(text: &str) -> Vec<u64> {
         after[..end].parse().ok()
     };
     text.match_indices('#').filter_map(number).collect()
+}
+
+/// Whether the words ask for the fix of what they number: the message begins by asking for it, or the
+/// sentence with the number does ("It is in iii cloud. Fix #9 of the shop.").
+pub(crate) fn asks_to_fix(text: &str) -> bool {
+    let fix = |words: &str| intent_of(words, Intent::Ask) == Intent::Fix;
+    let sentences = || text.split_inclusive(['.', '!', ';', '\n']);
+    fix(text) || (!text.contains('?') && sentences().any(|s| !numbers(s).is_empty() && fix(s)))
 }
 
 fn choices_of(q: &Value) -> Vec<FeedChoice> {

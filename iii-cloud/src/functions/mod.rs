@@ -26,6 +26,7 @@ pub const FOLDERS_ID: &str = "iii-cloud::folders";
 pub const CLONE_ID: &str = "iii-cloud::clone";
 pub const RESOLVE_ID: &str = "iii-cloud::project::resolve";
 pub const PROJECT_STATUS_ID: &str = "iii-cloud::project::status";
+pub const CHECKOUT_ID: &str = "iii-cloud::project::checkout";
 pub const USE_ID: &str = "iii-cloud::project::use";
 pub const FORGET_ID: &str = "iii-cloud::project::forget";
 pub const CREATE_PROJECT_ID: &str = "iii-cloud::project::create";
@@ -85,6 +86,7 @@ pub const RESOLVE_DESC: &str = "Read the local folder and find its project and e
 pub const PROJECT_STATUS_DESC: &str = "What iii cloud runs of the code in some folders of this machine: for each folder its repository, branch and unpushed work, every iii cloud project it belongs to with its environments (what is live, what is on its way, the health, what waits for a person, the commits that are not live yet), and the commits made here. It only reads: the project selected on the page stays the same.";
 pub const FOLDERS_DESC: &str = "The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from.";
 pub const CLONE_DESC: &str = "The page's own: git clone a GitHub repository (owner/name) into a new folder under the home folder, the command Add a project shows for a project not on this machine yet. Agents never call it.";
+pub const CHECKOUT_DESC: &str = "The page's own: the folder of the project in use as its git has it now (its branch, changed files and the commits that are not live), asked every few seconds while the page is looked at. Git alone, no network. Agents never call it.";
 pub const USE_DESC: &str = "Select the environment and prepare a worktree for you to work in. `path` and `mode` (`worktree`, recommended, or `checkout`) are required.";
 pub const FORGET_DESC: &str = "The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.";
 pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.";
@@ -177,6 +179,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CloneRequest, Cloned>(CLONE_ID, CLONE_DESC),
         spec::<ResolveRequest, Project>(RESOLVE_ID, RESOLVE_DESC),
         spec::<ProjectStatusRequest, ProjectStatus>(PROJECT_STATUS_ID, PROJECT_STATUS_DESC),
+        spec::<CheckoutRequest, CheckoutNow>(CHECKOUT_ID, CHECKOUT_DESC),
         spec::<UseRequest, Project>(USE_ID, USE_DESC),
         spec::<ProjectForget, ProjectForgotten>(FORGET_ID, FORGET_DESC),
         spec::<ProjectCreateRequest, CreateResponse>(CREATE_PROJECT_ID, CREATE_PROJECT_DESC),
@@ -421,6 +424,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         PROJECT_STATUS_DESC,
         false,
         |c, r: ProjectStatusRequest| async move { crate::linked::status(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        CHECKOUT_ID,
+        CHECKOUT_DESC,
+        false,
+        |c, r: CheckoutRequest| async move { crate::status::checkout(&c, r).await },
     );
     register(
         iii,

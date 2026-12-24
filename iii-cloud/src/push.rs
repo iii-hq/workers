@@ -3,8 +3,9 @@
 //! the pull request once that check is ready. It deploys nothing.
 //!
 //! The person approves the call by its arguments, so what it would do is compared with them first,
-//! and anything else is refused before the first commit. A call that repeats finds its own commit,
-//! branch and pull request, and goes on from there.
+//! and anything else is refused before the first commit. What can be refused so is looked at before they
+//! are asked too (`refusal`). A call that repeats finds its own commit, branch and pull request, and goes
+//! on from there.
 //!
 //! What goes is read for secrets before it is sent (`leak`), as nobody may see it first: a commit with
 //! one is undone.
@@ -12,6 +13,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -48,31 +50,11 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     }
     crate::kept::take_in(ctx, &h.id, ws, &env.branch).await;
 
-    let mut other = vec![];
-    if !request.repository.eq_ignore_ascii_case(repository) {
-        other.push(format!("the repository is {repository}"));
-    }
-    if request.branch != h.branch {
-        other.push(format!("the branch is {}", h.branch));
-    }
-    if request.pull_request && !env.production {
-        other.push(format!(
-            "{} is not production, so it has no pull request",
-            env.name
-        ));
-    }
-    if !other.is_empty() {
-        return Err(not_what_it_says(&other.join("; ")));
-    }
-
+    as_it_says(&h, repository, &env, &request)?;
     let gh_bin = ctx.config().await.gh_bin.clone();
     let remote = remote_head(ws, &h.branch).await?;
     let lease = may_send(&gh_bin, ws, &h.branch, remote.as_deref()).await?;
-    let named: BTreeSet<String> = request.files.iter().cloned().collect();
-    let changed = changed(ctx, &copy, &named).await?;
-    let going: BTreeSet<String> = changed.iter().cloned().chain(unsent(ws).await?).collect();
-    as_named(ctx, ws, &env, &named, &going).await?;
-    no_secret_file(ws, &changed).await?;
+    let changed = goes(ctx, &copy, &env, &request).await?;
 
     // The person may have stopped or paused it while git and iii cloud answered.
     own(ctx, &h.id, &callers)?;
@@ -87,7 +69,8 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let secrets = Secrets::of(&every_pair_at(ctx, &copy.sel, &copy.folder));
     let compared = [env.branch.as_str(), h.branch.as_str()];
     let now = (commit != before).then_some(commit.as_str());
-    if let Err(refusal) = no_secret_value(ws, &secrets, &compared, now).await {
+    let going = leak::going(ws, now).await?;
+    if let Err(refusal) = no_secret_value(ws, &secrets, &compared, &going).await {
         if now.is_some() {
             // Its files are changes again, as they were.
             git(ws, &["reset", "--quiet", &before]).await?;
@@ -165,6 +148,49 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
         false => nothing.unwrap_or_else(|| next(&done, is_ready, &h.branch, &env)),
     };
     Ok(done)
+}
+
+/// How long the gate waits for what a call would be refused for: past it, the person is asked.
+const LOOKS: Duration = Duration::from_secs(2);
+
+/// Why the call would be refused with nothing sent, looked at before the person is asked about it: their OK is
+/// not spent on that. The call looks again when it runs. None: nothing is in its way, or git, GitHub or iii
+/// cloud did not say in time.
+pub(crate) async fn refusal(
+    ctx: &Arc<Ctx>,
+    h: &Handoff,
+    copy: &Copy,
+    request: &HandoffPushRequest,
+) -> Option<CloudError> {
+    let (ws, env) = (copy.sel.workspace.as_path(), &copy.sel.env);
+    let here = async {
+        as_it_says(h, &copy.repository, env, request)?;
+        fix_branch(&copy.sel).await?;
+        let changed = goes(ctx, copy, env, request).await?;
+        let secrets = Secrets::of(&every_pair_at(ctx, &copy.sel, &copy.folder));
+        let going = leak::would_go(ws, &changed, &request.message).await?;
+        let compared = [env.branch.as_str(), h.branch.as_str()];
+        no_secret_value(ws, &secrets, &compared, &going).await
+    };
+    let in_cloud = async { environment(ctx, &copy.sel).await.map(drop) };
+    let there = async {
+        let gh_bin = ctx.config().await.gh_bin.clone();
+        let remote = remote_head(ws, &h.branch).await?;
+        let lease = may_send(&gh_bin, ws, &h.branch, remote.as_deref()).await;
+        lease.map(drop)
+    };
+    let (in_cloud, there, here) = tokio::join!(
+        tokio::time::timeout(LOOKS, in_cloud),
+        tokio::time::timeout(LOOKS, there),
+        tokio::time::timeout(LOOKS, here)
+    );
+    let all = [in_cloud, there, here].into_iter().flatten();
+    all.filter_map(Res::err).find(is_refusal)
+}
+
+/// Said by this worker of the call, and not of a program that failed, which may answer the next time.
+pub(crate) fn is_refusal(e: &CloudError) -> bool {
+    !["GIT_FAILED", "GH_FAILED", "TOOL_MISSING"].contains(&&*e.code)
 }
 
 /// The arguments of the call for the worktree as it is now. `None` when the hand-off has nothing it
@@ -384,6 +410,51 @@ async fn environment(ctx: &Arc<Ctx>, sel: &Selected) -> Res<EnvironmentInfo> {
 
 // --- what would go, and where ---------------------------------------------------------------
 
+/// The call says where its fix goes.
+fn as_it_says(
+    h: &Handoff,
+    repository: &str,
+    env: &EnvironmentInfo,
+    request: &HandoffPushRequest,
+) -> Res<()> {
+    let mut other = vec![];
+    if !request.repository.eq_ignore_ascii_case(repository) {
+        other.push(format!("the repository is {repository}"));
+    }
+    if request.branch != h.branch {
+        other.push(format!("the branch is {}", h.branch));
+    }
+    if request.pull_request && !env.production {
+        other.push(format!(
+            "{} is not production, so it has no pull request",
+            env.name
+        ));
+    }
+    match other.is_empty() {
+        true => Ok(()),
+        false => Err(not_what_it_says(&other.join("; "))),
+    }
+}
+
+/// The files the call would commit, when it names all that goes and none is there to hold secrets.
+async fn goes(
+    ctx: &Ctx,
+    copy: &Copy,
+    env: &EnvironmentInfo,
+    request: &HandoffPushRequest,
+) -> Res<Vec<String>> {
+    let ws = copy.sel.workspace.as_path();
+    let named: BTreeSet<String> = request.files.iter().cloned().collect();
+    let changed = changed(ctx, copy, &named).await?;
+    let going: BTreeSet<String> = changed.iter().cloned().chain(unsent(ws).await?).collect();
+    as_named(ctx, ws, env, &named, &going).await?;
+    no_secret_file(ws, &changed).await?;
+    if !changed.is_empty() && request.message.trim().is_empty() {
+        return Err(CloudError::invalid("message is empty"));
+    }
+    Ok(changed)
+}
+
 /// The arguments are not what the call would do.
 fn not_what_it_says(what: &str) -> CloudError {
     CloudError::invalid(format!(
@@ -563,15 +634,13 @@ async fn no_secret_file(ws: &Path, changed: &[String]) -> Res<()> {
 }
 
 /// No line that the fix adds has a secret in it, in any commit that goes, and no message has one.
-/// `now`: the commit this call made.
 async fn no_secret_value(
     ws: &Path,
     secrets: &Secrets,
     compared: &[&str],
-    now: Option<&str>,
+    going: &[Piece],
 ) -> Res<()> {
-    let going = leak::going(ws, now).await?;
-    let leaks = secrets.leaks(ws, compared, &going).await?;
+    let leaks = secrets.leaks(ws, compared, going).await?;
     if leaks.is_empty() {
         return Ok(());
     }
@@ -602,9 +671,6 @@ fn said(leaks: &[Leak]) -> String {
 async fn commit(ws: &Path, files: &[String], message: &str) -> Res<Vec<String>> {
     if files.is_empty() {
         return Ok(vec![]);
-    }
-    if message.trim().is_empty() {
-        return Err(CloudError::invalid("message is empty"));
     }
     // Only a file git does not know yet has to be added: `--only` takes the others as they are here,
     // deleted ones too. A name is a name: `*` or `:(top)` in one means nothing to git.
@@ -707,17 +773,21 @@ async fn pull_request(
 
 /// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,
 /// from the first one on, without the lines that say who wrote them, then the check's report. `over`:
-/// the commit it began at, whose messages are of an earlier fix. No title: it has only merges.
+/// the commit it began at, whose messages are of an earlier fix, as are those of what went live since. No title:
+/// it has only merges.
 async fn says(
     ws: &Path,
     base: &str,
     over: Option<&str>,
     report: &str,
 ) -> Res<(Option<String>, String)> {
+    let live = live_in_another_commit(ws, base).await;
     let not = [
-        Some(format!("^origin/{base}")),
-        over.map(|c| format!("^{c}")),
+        Some(format!("origin/{base}")),
+        over.map(str::to_owned),
+        live,
     ];
+    let not: Vec<String> = not.iter().flatten().map(|c| format!("^{c}")).collect();
     let mut args = vec![
         "log",
         "-z",
@@ -726,7 +796,7 @@ async fn says(
         "--format=%B",
         "HEAD",
     ];
-    args.extend(not.iter().flatten().map(String::as_str));
+    args.extend(not.iter().map(String::as_str));
     let log = git(ws, &args).await?;
     let all = log.split('\0').map(|message| {
         let mine = |line: &&str| !line.to_ascii_lowercase().starts_with("co-authored-by:");
@@ -739,6 +809,32 @@ async fn says(
     let title = Some(title.trim()).filter(|t| !t.is_empty());
     let body = format!("{}\n\n{}", rest.trim(), report.trim());
     Ok((title.map(str::to_owned), body.trim().to_owned()))
+}
+
+/// The newest of the branch's own commits that `base` has in another one: a squash leaves one there, and the
+/// branch goes on over its own. To merge it would change nothing. None too when git can't say.
+async fn live_in_another_commit(ws: &Path, base: &str) -> Option<String> {
+    let base = format!("origin/{base}");
+    let not = format!("^{base}");
+    let own = [
+        "log",
+        "--format=%H",
+        "--no-merges",
+        "-n",
+        "50",
+        "HEAD",
+        &not,
+    ];
+    let files = git(ws, &["rev-parse", &format!("{base}^{{tree}}")])
+        .await
+        .ok()?;
+    for commit in git(ws, &own).await.ok()?.lines() {
+        let merged = git(ws, &["merge-tree", "--write-tree", &base, commit]).await;
+        if merged.is_ok_and(|tree| tree.trim() == files.trim()) {
+            return Some(commit.to_owned());
+        }
+    }
+    None
 }
 
 /// The title of a pull request whose commits say nothing of their own. Its number has no "#": on

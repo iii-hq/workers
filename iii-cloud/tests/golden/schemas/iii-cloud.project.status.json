@@ -223,6 +223,10 @@
               "string",
               "null"
             ]
+          },
+          "yours": {
+            "description": "The person's own commits changed these files, and the agent did not: nothing else is said of them.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -311,6 +315,13 @@
             "description": "What it is about: the deployment, the incident, `errors` or `unpublished`.",
             "type": "string"
           },
+          "asides": {
+            "description": "The messages of its chat, by id, that only asked for another fix: what the agent answered to them is not of this one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "carries": {
             "description": "With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have their changes too. Absent: none.",
             "items": {
@@ -330,7 +341,7 @@
             "description": "Whether the agent saw the cause in what failed or in the code, or only took a guess at it. Absent: it did not say."
           },
           "changes": {
-            "description": "Of a fix that is ready, or goes with one: what it changed, as its agent told it, and last the files it said nothing of. Absent: git did not say.",
+            "description": "Of a fix that is ready, or goes with one: what it changed, as its agent told it, then the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`). Absent: git did not say.",
             "items": {
               "$ref": "#/definitions/FixChange"
             },
@@ -420,7 +431,7 @@
             ]
           },
           "leaves_out": {
-            "description": "With it too: the ones that only their folder has, and that stay behind when it goes.",
+            "description": "With `ready`: the ones that only their folder has, and that stay behind when it goes.",
             "items": {
               "$ref": "#/definitions/CommitLine"
             },

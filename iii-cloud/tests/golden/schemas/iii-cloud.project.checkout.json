@@ -1,0 +1,151 @@
+{
+  "description": "The page's own: the folder of the project in use as its git has it now (its branch, changed files and the commits that are not live), asked every few seconds while the page is looked at. Git alone, no network. Agents never call it.",
+  "function_id": "iii-cloud::project::checkout",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::project::checkout` input.",
+    "title": "CheckoutRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "BranchRef": {
+        "description": "A branch `project::use {from: checkout, source: name}` can take.",
+        "properties": {
+          "ahead": {
+            "description": "Commits the selected environment's branch (`origin/<branch>`) does not have; null when that branch is not on origin.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "committed_at": {
+            "type": "string"
+          },
+          "is_env_branch": {
+            "description": "The selected environment deploys this branch.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "`main`, or `origin/feature-x` for a branch only on origin.",
+            "type": "string"
+          },
+          "remote": {
+            "type": "boolean"
+          },
+          "sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "committed_at",
+          "is_env_branch",
+          "name",
+          "remote",
+          "sha"
+        ],
+        "type": "object"
+      },
+      "Checkout": {
+        "properties": {
+          "ahead": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branches": {
+            "default": [],
+            "description": "Local branches and origin's, newest commit first, at most 30; a local branch hides its origin twin. Read on refresh, from the refs as they are.",
+            "items": {
+              "$ref": "#/definitions/BranchRef"
+            },
+            "type": "array"
+          },
+          "changed_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "head": {
+            "type": "string"
+          },
+          "not_served": {
+            "default": null,
+            "description": "The checkout's commits the selected environment does not serve (`<served>..HEAD`, newest first, at most 50), read on refresh. Null when nothing is served yet or the served commit could not be fetched.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unsent": {
+            "description": "Of the same branch, the person's commits that only this folder has: neither GitHub nor the environment's branch does. Null when there are too many to say, or git did not answer.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ahead",
+          "changed_files",
+          "head"
+        ],
+        "type": "object"
+      },
+      "CommitLine": {
+        "properties": {
+          "message": {
+            "description": "The subject line.",
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "sha"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The folder of the project in use, as its git has it now.",
+    "properties": {
+      "checkout": {
+        "$ref": "#/definitions/Checkout"
+      },
+      "environment_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "checkout",
+      "path"
+    ],
+    "title": "CheckoutNow",
+    "type": "object"
+  }
+}

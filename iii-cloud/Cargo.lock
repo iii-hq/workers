@@ -841,6 +841,7 @@ dependencies = [
  "hex",
  "iii-activity",
  "iii-console-ui",
+ "iii-filter",
  "iii-helpers",
  "iii-open-files",
  "iii-sdk",

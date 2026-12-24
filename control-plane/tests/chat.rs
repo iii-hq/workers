@@ -4177,7 +4177,8 @@ async fn each_fix_says_the_order_it_began_with() {
 }
 
 /// D-179: two fixes of one conversation, one after the other. Each says what its own agent said last, and
-/// never the other's. With Conversations off, neither says it.
+/// never the other's, nor its answer to the words that asked for the other. With Conversations off,
+/// neither says it.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_fix_says_its_own_last_sentence() {
     let Some(w) = rig().await else { return };
@@ -4192,6 +4193,8 @@ async fn each_fix_says_its_own_last_sentence() {
             "iii-cloud hand-off aaaaaaaa\nFix #9 in production.",
         ),
         ("agent", &format!("It ends here: {first}")),
+        ("person", "Fix #10 too."),
+        ("agent", "The fix of #10 is next in line."),
         (
             "person",
             "iii-cloud hand-off bbbbbbbb\nFix #10 in production.",
@@ -4217,7 +4220,9 @@ async fn each_fix_says_its_own_last_sentence() {
         })
     };
     const LATER: &str = "77777777-7777-4777-8777-777777777777";
-    *linked.fixes.lock().unwrap() = json!([one(nine, FAILED, "ready"), one(ten, LATER, "ready")]);
+    let mut all = json!([one(nine, FAILED, "ready"), one(ten, LATER, "ready")]);
+    all[0]["asides"] = json!(["m2"]);
+    *linked.fixes.lock().unwrap() = all;
     let mut talk = session("s1", Some("p1"));
     w.put(talk.clone()).await;
     let id = session_id("s1");

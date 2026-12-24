@@ -382,6 +382,15 @@ it is not of the fix of the chat: one that was `ready` stays so, and nothing is 
 failed deployment, more than one, or this chat's own are the agent's, and so is a question. An agent that the harness runs
 in another program (Claude Code, for one) has no such step, and gets the words as they are.
 
+**"Fix deploy #9 of the shop"**, in any other conversation of the person's ("Ask this machine", the Console's, iii cloud's, a
+channel), begins the same fix as the button does: with its own agent, in its own copy, in its own line, and on the page and
+in iii cloud. The words have to say which one without doubt: the number, and the project by its name, by the card the
+chat is about, or because this machine is linked to one alone. What this machine does not know as failed is read from iii
+cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
+The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
+with a message that begins by asking for a fix, or with the note of what of the person's work it is about: no other
+conversation is read, or waits for this worker. A side chat is not one of them.
+
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who
 or where. Only this machine's own branches are resumed. A `ready-<environment>` of an earlier version is resumed when
@@ -423,7 +432,9 @@ The approval gate asks this worker about such a call only when nothing else deci
 policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
 from what the call says of itself. No answer, or one it is not sure of, means the call asks. A sending whose arguments
 `iii-cloud::handoff::push` can't read asks nobody, `always_ask` or not: it would do nothing, so it goes back to the agent
-with what is wrong and how to write it. So does a sending of a fix with nothing new to send: it has nothing the
+with what is wrong and how to write it. So does a sending that would be refused before anything is sent (a file that is
+not named, a secret, the wrong chat, a branch an environment deploys): the refusals of the list below are looked at before
+you are asked, and again when the call runs. So does a sending of a fix with nothing new to send: it has nothing the
 environment or the ready fix it began over does not have, or all of it is on GitHub, checked, with its pull request.
 These always ask:
 
@@ -543,7 +554,10 @@ call, holds the fix back or asks anybody. `project::status` has it in `changes` 
 - `tested: said`: the agent says so and this machine did not see it. A command in a pipe or before a `;`, one that is no
   test, one of a subagent and one whose newest run failed are here;
 - `tested: no`: the agent says it did not test it. Absent: it did not say;
-- the files the agent said nothing of are the last entry, with no `what`. Over 60 files, `more_files` counts the rest.
+- the files the agent changed and said nothing of are an entry with no `what`. Of the person's own commits being made
+  ready to deploy (`about: unpublished`), the last entry has `yours: true`: the files that are as their newest commit
+  there has them, which the agent did not touch. A file both changed is the agent's. Nothing else is said of `yours`: no
+  `what`, `tested`, `with` or `at`. Over 60 files, `more_files` counts the rest.
 
 `seen` says that the command passed. That it tests that change is the agent's word, so show the command with it.
 

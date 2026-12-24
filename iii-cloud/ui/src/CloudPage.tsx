@@ -8,7 +8,7 @@ import { clearAnswered, clearRefusal } from './asked'
 import { ConnectView } from './ConnectView'
 import { CloudHeader, onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
-import { useActions, useHeld, useStatus } from './hub'
+import { useActions, useHeld, useStatus, useWatched } from './hub'
 import { LookArea } from './Look'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
@@ -125,21 +125,14 @@ export function CloudPage({
   useEffect(() => {
     if (!asksPerson) clearAnswered()
   }, [asksPerson])
-  // No event says what is deployed from elsewhere, or in a project that is not the one in use: while Projects is on
-  // screen it is read each minute, and when the person is back on this pane.
+  // No event says a commit was made in the folder, nor all that changes in iii cloud: it is read while this pane is on
+  // screen, and when the person is back on it.
+  useWatched(host, visible)
   const hidden = useRef(false)
   useEffect(() => {
     if (visible && hidden.current) void refresh(true, true)
     hidden.current = !visible
   }, [visible, refresh])
-  const onProjects = visible && route?.at === 'start'
-  useEffect(() => {
-    if (!onProjects) return
-    const t = setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh(true, true)
-    }, 60_000)
-    return () => clearInterval(t)
-  }, [onProjects, refresh])
 
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.

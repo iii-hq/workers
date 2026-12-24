@@ -405,6 +405,37 @@ pub async fn going(ws: &Path, now: Option<&str>) -> Res<Vec<Piece>> {
     Ok(pieces)
 }
 
+/// The same of a call that is not made yet: its commit would have these files, as they are now, and `message`.
+pub async fn would_go(ws: &Path, files: &[String], message: &str) -> Res<Vec<Piece>> {
+    let mut pieces = going(ws, None).await?;
+    if files.is_empty() {
+        return Ok(pieces);
+    }
+    pieces.push(Piece::new(None, message));
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff",
+        "HEAD",
+    ];
+    args.extend(PATCH);
+    args.push("--");
+    args.extend(&names);
+    pieces.extend(added(&tool::git(ws, &args).await?));
+    // Git has nothing to compare a new file with.
+    let mut new = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+    new.extend(&names);
+    let new = tool::git(ws, &new).await?;
+    for file in new.split('\0').filter(|file| !file.is_empty()) {
+        let bytes = crate::bounded::plain(&ws.join(file), crate::bounded::LONG);
+        let text = bytes.map(|b| String::from_utf8_lossy(&b).into_owned());
+        pieces.extend(text.ok().map(|text| Piece::new(Some(file), &text)));
+    }
+    Ok(pieces)
+}
+
 /// The lines a patch adds, with their numbers, and the message of each commit it is of.
 fn added(patch: &str) -> Vec<Piece> {
     let mut pieces: Vec<Piece> = vec![];

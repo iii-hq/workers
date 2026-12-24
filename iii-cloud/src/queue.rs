@@ -189,7 +189,7 @@ pub(crate) fn number_of(s: &State, q: &QueuedFix) -> Option<u64> {
 }
 
 /// The agent the queue of an environment waits for: it works there, or waits for the person.
-fn ahead<'a>(s: &'a State, env: &str) -> Option<&'a Handoff> {
+pub(crate) fn ahead<'a>(s: &'a State, env: &str) -> Option<&'a Handoff> {
     let first = waiting(s, env).next()?;
     let mut agents = s.handoffs.iter().filter(|h| h.environment_id == env);
     // Its own hand-off is a start that a restart of the worker cut: it goes on.

@@ -441,6 +441,14 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
         listed.into_iter().filter(hears).collect::<Vec<Value>>()
     };
     assert!(hooks().await.is_empty(), "no fix has a chat yet");
+    // The other conversations are chosen by what is in them, and the engine takes that choice.
+    let listed = call(&probe, "engine::observers::list", json!({})).await;
+    let listed = listed.unwrap()["observers"].as_array().unwrap().clone();
+    let first = |o: &&Value| o["target"]["function_id"] == iii_cloud::heard::FIRST_FN;
+    let first: Vec<&Value> = listed.iter().filter(first).collect();
+    assert_eq!(first.len(), 1, "{listed:?}");
+    let filters = first[0]["filters"].to_string();
+    assert!(filters.contains(r#""input.step":{"$eq":0}"#), "{filters}");
     let out = call(
         &probe,
         "iii-cloud::handoff",
@@ -573,6 +581,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             fix: None,
             next: None,
             aside: None,
+            asides: vec![],
             leave: Leave::default(),
             went_up: None,
         });
@@ -646,6 +655,7 @@ fn previous() -> iii_cloud::types::Handoff {
         fix: None,
         next: None,
         aside: None,
+        asides: vec![],
         leave: Leave::default(),
         went_up: None,
     }

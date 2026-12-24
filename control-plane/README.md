@@ -493,8 +493,8 @@ not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in th
 with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
 the sealed set (`fixes`, by activity, for 14 days), never in the clear. `line` of an entry that is over is what its agent said last of
 it, up to the next request of the same conversation (with Conversations on). `commits` and `leaves_out` (`{count, names}`,
-the newest three subjects) of a ready entry `about` `unpublished` are the person's commits that go live with it and the ones
-that stay in their folder; without `commits`, none of theirs goes. `work_id` of an entry is the order that began it,
+the newest three subjects) of a ready entry are the person's commits that go live with it, said only of one `about`
+`unpublished`, and the ones that stay in their folder; without `commits`, none of theirs goes. `work_id` of an entry is the order that began it,
 absent when the fix began on the machine: one conversation has the fixes of many orders. The agent stops when the fix is ready; the
 chat's `deploy_fix {activity_id, environment_id?, handoff_id?}` puts it live, needs the chat and `remote_commands`, and
 is one deploy however many times it is asked for. With `handoff_id` it is that fix or none: `not_ready` when another one
@@ -526,8 +526,9 @@ next one works again, stops or fails. An entry that is `failed`, `why: already_f
 A ready entry, or one with `goes_with`, says what the fix changed in `changes [{what, files [{file, added, removed, is}],
 tested, with, at}]`, as the `iii-cloud` worker tells it ("What the fix changed, and what was tested" in its README): the
 files are git's, `what` is the agent's words, and `tested` is `seen` (this machine has that test, `with` it, after the
-last edit), `said` (only the agent does) or `no`. The last one, with no `what`, has the files the agent said nothing of,
-and `more_files` counts the ones left out. Absent means not known. It is in memory only, like the agent's reasons, and of
+last edit), `said` (only the agent does) or `no`. One with no `what` has the files the agent said nothing of, and one with
+`yours: true` the files that only the person's own commits changed, of which nothing else is said.
+`more_files` counts the ones left out. Absent means not known. It is in memory only, like the agent's reasons, and of
 one conversation the newest fixes say it first, up to 40 KiB.
 
 **What the chat did.** Each action a conversation of the person takes through the control plane

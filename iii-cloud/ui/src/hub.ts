@@ -33,6 +33,8 @@ export type Hub = {
   subscribe(listener: () => void): () => void
   /** `coalesce`: a read already going answers it (focus and visibility fire together). A read asked after a write is never coalesced. */
   refresh(fresh?: boolean, coalesce?: boolean): Promise<void>
+  /** The folder of the project in use alone, as git has it now. A read of the status that is going answers it. */
+  look(): Promise<void>
   /**
    * A check of an environment is running: the page shows it for that environment everywhere, not only on the button
    * that asked. No `envId`: the environment is unknown, and it counts for every one.
@@ -277,6 +279,7 @@ export function hubOf(host: Host): Hub {
   // One fresh read answers every coalescing `refresh(true, true)` that comes while it goes.
   let inflight: Promise<void> | null = null
   let reading = 0
+  let looking = false
   // While the worker does not answer, the page asks again by itself: 2 s, 4 s, ... up to a minute.
   let retry: ReturnType<typeof setTimeout> | null = null
   let failures = 0
@@ -373,6 +376,22 @@ export function hubOf(host: Host): Hub {
       inflight = shared
       return shared
     },
+    async look() {
+      if (looking || reading || !state.status?.project) return
+      looking = true
+      const asked = seq
+      const now = await host.iii
+        .call<CheckoutNow>('iii-cloud::project::checkout', {}, { timeoutMs: 15_000 })
+        .catch(() => null)
+      looking = false
+      // A whole status read since, or another project in use, says more than this.
+      const status = state.status
+      const p = status?.project
+      if (!now?.checkout || asked !== seq || !status || !p) return
+      if (p.path !== now.path || (p.environment?.id ?? null) !== now.environment_id) return
+      if (JSON.stringify(p.checkout) === JSON.stringify(now.checkout)) return
+      set({ status: { ...status, project: { ...p, checkout: now.checkout } } })
+    },
     subscribe(listener) {
       listeners.add(listener)
       if (listeners.size === 1) {
@@ -403,6 +422,29 @@ export function hubOf(host: Host): Hub {
   }
   hubs.set(host, hub)
   return hub
+}
+
+/** What `iii-cloud::project::checkout` answers. */
+type CheckoutNow = {
+  path: string
+  environment_id: string | null
+  checkout: NonNullable<Status['project']>['checkout']
+}
+
+/** How often a page that is looked at reads the folder again (its git alone), and all of it. */
+const LOOK_EVERY = 5_000
+const READ_EVERY = 60_000
+
+/** While the page is on screen, a commit made in the folder shows in seconds, and what changed in iii cloud in a minute. */
+export function useWatched(host: Host, visible: boolean) {
+  useEffect(() => {
+    if (!visible) return
+    const hub = hubOf(host)
+    const each = (ms: number, read: () => void) =>
+      setInterval(() => document.visibilityState === 'visible' && read(), ms)
+    const timers = [each(LOOK_EVERY, () => void hub.look()), each(READ_EVERY, () => void hub.refresh(true, true))]
+    return () => timers.forEach(clearInterval)
+  }, [host, visible])
 }
 
 /** A status the worker kept longer than this is read again from iii cloud when the page opens. */

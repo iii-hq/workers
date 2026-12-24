@@ -112,6 +112,10 @@
               "string",
               "null"
             ]
+          },
+          "yours": {
+            "description": "The person's own commits changed these files, and the agent did not: nothing else is said of them.",
+            "type": "boolean"
           }
         },
         "required": [

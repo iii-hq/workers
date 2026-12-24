@@ -637,6 +637,9 @@ describe('the confirmation says what the deploy does', () => {
     const left = 'Leaves out your commit Prepara as ofertas da semana, not on GitHub yet'
     expect(text()).toContain(left)
     expect((await confirmation())?.textContent).toContain(left)
+    // Nothing goes, and there is something of theirs that doesn't.
+    await stage({ ...at([later]), check: { ...passed, commits: [] } })
+    expect(text()).toContain(`that dev doesn't have. ${left}`)
     // All of it goes, or the worker doesn't say.
     for (const none of [[mine], undefined]) {
       await stage(at(none))

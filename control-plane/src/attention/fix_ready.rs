@@ -203,6 +203,12 @@ impl Ready {
             return refusal(code, environment.and_then(|e| e.branch.as_deref())).words();
         }
         let place = environment.map_or("iii cloud", |e| &e.name);
+        let says = self.once_deployed(place);
+        let left = self.leaves_out().map(|left| format!(" {left}"));
+        format!("{says}{}", left.unwrap_or_default())
+    }
+
+    fn once_deployed(&self, place: &str) -> String {
         if self.unpublished() {
             let says = match self.commits {
                 _ if self.review => {
@@ -211,11 +217,7 @@ impl Ready {
                 Some(_) => format!("Deploy it to put your commits live in {place}."),
                 None => format!("Deploy it to put the change live in {place}."),
             };
-            let left = self.leaves_out().map(|left| format!(" {left}"));
-            return format!(
-                "Checked on this machine. {says}{}",
-                left.unwrap_or_default()
-            );
+            return format!("Checked on this machine. {says}");
         }
         let gain = match self.deployment {
             Some(_) => format!("get your change live in {place}"),
@@ -1074,6 +1076,13 @@ mod tests {
         assert_eq!(
             said(FAILED, json!("not_found")),
             "Checked, but the cause wasn't found. Deploying it may not get your change live in production."
+        );
+        let mut last = a_ready(1, "with one that stays");
+        last["leaves_out"] = json!({ "count": 1, "names": ["Later"] });
+        told(&store, FAILED, last, &broken());
+        assert_eq!(
+            store.with_conn(raised).unwrap()[0].description,
+            "Checked on this machine. Deploy it to get your change live in production. Leaves out your commit Later, not on GitHub yet."
         );
     }
 

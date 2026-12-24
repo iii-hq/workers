@@ -415,6 +415,12 @@ async fn project_of(ctx: &Ctx, path: &str, main: &Path) -> Option<String> {
     of(Path::new(path.trim())).or_else(|| of(main))
 }
 
+/// The machine's project a folder of this machine is of.
+pub(crate) async fn project_at(ctx: &Ctx, path: &str) -> Option<String> {
+    let main = crate::project::main_checkout(Path::new(path)).await.ok()?;
+    project_of(ctx, path, &main).await
+}
+
 /// The machine's project a hand-off is of: the one it was asked for in, else the one of the
 /// repository its copy is of.
 pub(crate) async fn project_here(ctx: &Ctx, h: &Handoff) -> Option<String> {
@@ -422,8 +428,7 @@ pub(crate) async fn project_here(ctx: &Ctx, h: &Handoff) -> Option<String> {
     if asked.is_some() || h.workspace_path.is_empty() {
         return asked;
     }
-    let main = crate::project::main_checkout(Path::new(&h.workspace_path)).await;
-    project_of(ctx, &h.workspace_path, &main.ok()?).await
+    project_at(ctx, &h.workspace_path).await
 }
 
 /// Files the chat of a hand-off under its project: the page opens one in the copy, which is in no
@@ -502,12 +507,15 @@ async fn at(ctx: &Arc<Ctx>, target: &HandoffTarget, kind: HandoffKind) -> Res<Se
     })
 }
 
+/// What is about the person's own commits, and no failure.
+pub(crate) const UNPUBLISHED: &str = "unpublished";
+
 /// What a fix is about, so a request that repeats is told from another one.
 fn about(kind: HandoffKind, deployment: Option<&str>, incident: Option<&str>) -> String {
     match kind {
         HandoffKind::DeployFix => deployment.unwrap_or_default().to_string(),
         HandoffKind::LiveFix => incident.unwrap_or("errors").to_string(),
-        _ => "unpublished".to_string(),
+        _ => UNPUBLISHED.to_string(),
     }
 }
 
@@ -1807,7 +1815,14 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
         }
         let ready = check.filter(|_| state == FixState::Ready);
         let (changes, more_files) = match &ready {
-            Some(c) => crate::changes::of(Path::new(&h.workspace_path), fix, c).await,
+            Some(c) => {
+                let ws = Path::new(&h.workspace_path);
+                let theirs = match about_of(&h) == UNPUBLISHED {
+                    true => crate::check::of_the_person(ctx, ws, &c.commit).await,
+                    false => vec![],
+                };
+                crate::changes::of(ws, fix, c, &theirs).await
+            }
             None => None,
         }
         .unwrap_or_default();
@@ -1846,6 +1861,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             more_files,
             commits: vec![],
             leaves_out: vec![],
+            asides: h.asides.clone(),
         });
     }
     crate::kept::go_together(ctx, &mut out).await;
@@ -1905,6 +1921,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         more_files: 0,
         commits: vec![],
         leaves_out: vec![],
+        asides: vec![],
     }
 }
 

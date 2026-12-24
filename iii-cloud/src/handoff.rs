@@ -1080,6 +1080,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
         fix: None,
         next: None,
         aside: None,
+        asides: vec![],
         leave: Leave::default(),
         went_up: None,
     }
@@ -1494,37 +1495,57 @@ pub(crate) async fn named(
     at: Option<&ChatContext>,
 ) -> Option<ChatContext> {
     let numbers = crate::minichat::numbers(text);
-    let (mut failed, unknown) = ctx.store.read(|s| {
-        let here = s.deploys.iter().filter(|d| d.environment_id == env);
-        let of = |n: &u64| here.clone().find(|d| d.number == *n);
-        let failed = |d: &&Deploy| matches!(d.outcome, Outcome::Failed | Outcome::NoRoute);
-        let failed = numbers.iter().filter_map(of).filter(failed);
-        let failed: Vec<String> = failed.map(|d| d.id.clone()).collect();
-        (failed, numbers.iter().any(|n| of(n).is_none()))
-    });
-    if unknown {
-        let route = format!("/teams/{team}/environments/{env}/deployments");
-        let all = ctx.call(&Req::get(route)).await.unwrap_or_default();
-        let named = all["deployments"].as_array().into_iter().flatten();
-        let named = named.filter(|d| d["number"].as_u64().is_some_and(|n| numbers.contains(&n)));
-        // Held for what its plan found, it is as good as failed.
-        let stopped = named.filter(|d| d["status"] == "failed" || d["status"] == "needs_action");
-        failed.extend(stopped.filter_map(|d| d["id"].as_str().map(str::to_owned)));
-    }
-    failed.sort();
-    failed.dedup();
-    let [id] = failed.as_slice() else {
+    let (failed, _) = failed_of(ctx, team, env, &numbers).await;
+    let [(id, _)] = failed.as_slice() else {
         return None;
     };
-    let id = Some(id.clone());
-    Some(ChatContext {
+    Some(on_deployment(id, at))
+}
+
+/// The page on this deployment, with what else is said of where the person is.
+pub(crate) fn on_deployment(id: &str, at: Option<&ChatContext>) -> ChatContext {
+    ChatContext {
         place: ChatPlace::Deployment,
-        deployment_id: id,
+        deployment_id: Some(id.to_owned()),
         check_id: None,
         problem_id: None,
         stage: None,
         ..at.cloned().unwrap_or_default()
-    })
+    }
+}
+
+/// The failed deployments of `env` with these numbers, and whether all there is was read. What this machine does
+/// not know as failed is read from iii cloud: it may have failed since (D-203).
+pub(crate) async fn failed_of(
+    ctx: &Ctx,
+    team: &str,
+    env: &str,
+    numbers: &[u64],
+) -> (Vec<(String, u64)>, bool) {
+    let mut failed: Vec<(String, u64)> = ctx.store.read(|s| {
+        let here = s.deploys.iter().filter(|d| d.environment_id == env);
+        let failed = here.filter(|d| matches!(d.outcome, Outcome::Failed | Outcome::NoRoute));
+        let named = failed.filter(|d| numbers.contains(&d.number));
+        named.map(|d| (d.id.clone(), d.number)).collect()
+    });
+    let mut read = true;
+    if numbers.iter().any(|n| !failed.iter().any(|(_, f)| f == n)) {
+        let route = format!("/teams/{team}/environments/{env}/deployments");
+        let all = ctx.call(&Req::get(route)).await;
+        read = all.is_ok();
+        let all = all.unwrap_or_default();
+        // Held for what its plan found, it is as good as failed.
+        let stopped = |d: &&Value| d["status"] == "failed" || d["status"] == "needs_action";
+        let named = |d: &Value| {
+            let number = d["number"].as_u64().filter(|n| numbers.contains(n))?;
+            Some((d["id"].as_str()?.to_owned(), number))
+        };
+        let all = all["deployments"].as_array().into_iter().flatten();
+        failed.extend(all.filter(stopped).filter_map(named));
+    }
+    failed.sort();
+    failed.dedup();
+    (failed, read)
 }
 
 /// Words that say to fix it begin the fix of a deployment that failed: in the chat of a question, the
@@ -1715,7 +1736,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 44] = [
+const DENY: [&str; 46] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1732,6 +1753,7 @@ const DENY: [&str; 44] = [
     "iii-cloud::project::forget",
     "iii-cloud::clone",
     "iii-cloud::folders",
+    "iii-cloud::project::checkout",
     "iii-cloud::project::create",
     "iii-cloud::project::create_environment",
     "iii-cloud::check::cancel",
@@ -1740,6 +1762,7 @@ const DENY: [&str; 44] = [
     "iii-cloud::on-federation",
     "iii-cloud::on-chat-frames",
     "iii-cloud::on-pre-generate",
+    "iii-cloud::on-first-step",
     "iii-cloud::ui-content",
     "iii-cloud::deploy",
     "iii-cloud::promote",

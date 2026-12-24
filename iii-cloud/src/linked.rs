@@ -13,6 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 
+use crate::alerts::Place;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
@@ -99,6 +100,31 @@ impl Cache {
         out
     }
 
+    /// The environments of those projects with their team, as iii cloud last said them: the one that went live
+    /// last first.
+    pub(crate) fn environments(&self) -> Vec<(String, Place)> {
+        let here = self.here();
+        let cloud = lock(&self.cloud);
+        let all = cloud.iter().flat_map(|(_, read)| &read.projects);
+        let linked = all.filter(|p| here.iter().any(|link| link.cloud_project_id == p.id));
+        let mut out: Vec<_> = linked
+            .flat_map(|p| p.environments.iter().map(move |e| (p, e)))
+            .collect();
+        out.sort_by_key(|(_, e)| {
+            std::cmp::Reverse(e.current.as_ref().and_then(|live| live.finished_at.clone()))
+        });
+        let place = |(p, e): (&Seen, &LinkedEnvironment)| {
+            let place = Place {
+                environment_id: e.id.clone(),
+                cloud_project_id: Some(p.id.clone()),
+                project: p.name.clone(),
+                environment: e.name.clone(),
+            };
+            (p.team.id.clone(), place)
+        };
+        out.into_iter().map(place).collect()
+    }
+
     /// What a folder is linked to now.
     fn keep(&self, folder: &FolderStatus, cloud: &[Seen], removed: &[String]) {
         let mut here = lock(&self.here);
@@ -154,8 +180,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
         .buffered(AT_ONCE)
         .collect()
         .await;
-    for fix in fixes.iter_mut().filter(|f| is_going(f)) {
-        if is_up_already(&folders, fix).await {
+    for fix in fixes.iter_mut().filter(|f| f.state == FixState::Ready) {
+        if is_going(fix) && is_up_already(&folders, fix).await {
             (fix.state, fix.why) = (FixState::Stopped, Some("already_live".into()));
         } else {
             (fix.commits, fix.leaves_out) = of_theirs(ctx, &folders, fix).await.unwrap_or_default();
@@ -164,6 +190,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
     for folder in &folders {
         ctx.linked.keep(folder, &cloud.projects, &request.removed);
     }
+    // What happens in them is told as it happens, as in the project the page has open.
+    crate::alerts::reconcile(ctx);
     Ok(ProjectStatus {
         account,
         read_at: cloud.read_at,
@@ -777,7 +805,7 @@ fn is_sha(text: &str) -> bool {
 
 /// Commits of the person's that an agent has ready, and that wait for their press.
 fn is_going(fix: &FixStatus) -> bool {
-    fix.state == FixState::Ready && fix.about == "unpublished"
+    fix.state == FixState::Ready && fix.about == crate::fix::UNPUBLISHED
 }
 
 /// The environments of `project` that had a fix or a deployment from the folder at `root`: what stayed in it
@@ -825,7 +853,11 @@ async fn of_theirs(
         ))
     })?;
     let (copy, folder) = (Path::new(&copy), Path::new(&folder));
-    let theirs = crate::check::of_the_person(ctx, copy, commit).await;
+    // The fix of a failure is not named by them.
+    let theirs = match is_going(fix) {
+        true => crate::check::of_the_person(ctx, copy, commit).await,
+        false => vec![],
+    };
     let live: Vec<String> = match &env.current {
         None => vec![],
         // Code that came with no commit: what is new over it is not known.

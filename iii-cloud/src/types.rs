@@ -91,6 +91,19 @@ pub struct StatusRequest {
     pub refresh: Option<bool>,
 }
 
+/// `iii-cloud::project::checkout` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckoutRequest {}
+
+/// The folder of the project in use, as its git has it now.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CheckoutNow {
+    pub path: String,
+    pub environment_id: Option<String>,
+    pub checkout: Checkout,
+}
+
 /// `iii-cloud::folders` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -440,8 +453,9 @@ pub struct FixStatus {
     /// their changes too. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
-    /// Of a fix that is ready, or goes with one: what it changed, as its agent told it, and last the
-    /// files it said nothing of. Absent: git did not say.
+    /// Of a fix that is ready, or goes with one: what it changed, as its agent told it, then the files it
+    /// changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`).
+    /// Absent: git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<FixChange>,
     /// The files it changed that are not in `changes`, which has 60 at most.
@@ -451,9 +465,12 @@ pub struct FixStatus {
     /// While nothing is live there, only the newest. Absent: none of theirs goes, or git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<CommitLine>,
-    /// With it too: the ones that only their folder has, and that stay behind when it goes.
+    /// With `ready`: the ones that only their folder has, and that stay behind when it goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaves_out: Vec<CommitLine>,
+    /// The messages of its chat, by id, that only asked for another fix: what the agent answered to them is not of this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asides: Vec<String>,
 }
 
 fn is_zero(number: &u32) -> bool {
@@ -466,6 +483,9 @@ pub struct FixChange {
     /// The agent's words for it. Absent: it said nothing of these files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
+    /// The person's own commits changed these files, and the agent did not: nothing else is said of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
     pub files: Vec<FixFile>,
     /// Absent: nobody said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1536,6 +1556,9 @@ pub struct Handoff {
     /// The turn that only carried the person's words for another fix (`heard`): it says nothing of this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<String>,
+    /// The ids of those words, of every such turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asides: Vec<String>,
     /// What the fix does with no OK of the person's.
     #[serde(default)]
     pub leave: Leave,

@@ -1155,7 +1155,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     };
     project.environment = Some(env.clone());
     project.workspace = Some(workspace);
-    let (not_served, unsent) = crate::status::folder_commits(ctx, &project).await;
+    let (not_served, unsent) = crate::status::folder_commits(ctx, &project, true).await;
     (project.checkout.not_served, project.checkout.unsent) = (not_served, unsent);
     ctx.store.update(|s| {
         // An API-key session has no cloud project to switch back to: not kept.
@@ -2148,6 +2148,50 @@ async fn own_name(ctx: &Ctx, wt: &Path, branch: String, mine: String, base: &str
         now_on(s, &path, &branch, &mine);
     });
     mine
+}
+
+/// The copy that a check of the person's is for takes what its environment has and it doesn't, by a commit of
+/// git's own. False, with the copy as it was: it is their own folder, somebody works in it or has work there that
+/// waits to go live, not all of it is committed, or the two conflict, which is an agent's to bring together.
+pub(crate) async fn take_base(ctx: &Ctx, sel: &crate::check::Selected) -> bool {
+    let wt = sel.workspace.as_path();
+    let Ok(branch) = crate::check::fix_branch(sel).await else {
+        return false;
+    };
+    let path = wt.to_string_lossy();
+    let held = ctx.store.read(|s| {
+        let mut here = s.handoffs.iter().chain(&s.ready_fixes);
+        here.any(|h| {
+            let waits = h.kind != HandoffKind::Ask && !crate::kept::is_live(h);
+            h.workspace_path == path && (crate::fix::at_work(h) || h.branch == branch && waits)
+        })
+    });
+    let running = ctx.runs.lock().unwrap().contains_key(&*path);
+    let dirty = crate::snapshot::dirty_paths(ctx, wt).await;
+    if held || running || same_path(&sel.checkout(), wt) || dirty.is_none_or(|p| !p.is_empty()) {
+        return false;
+    }
+    if merging(wt).await {
+        return false;
+    }
+    let gh_bin = ctx.config().await.gh_bin.clone();
+    let origin = format!("origin/{}", sel.env.branch);
+    if !refresh_merged_worktree(&gh_bin, &sel.checkout(), wt, &branch, &origin).await
+        && let Err(e) = catch_up(wt, &branch, &origin, &sel.env.branch).await
+    {
+        tracing::info!(code = %e.code, "the copy did not take what its environment has");
+        return false;
+    }
+    // The hand-off that is live there has no new work for it.
+    let head = git(wt, &["rev-parse", "HEAD"]).await.unwrap_or_default();
+    ctx.store.update(|s| {
+        for h in s.handoffs.iter_mut().filter(|h| h.workspace_path == path) {
+            if let Some(up) = &mut h.went_up {
+                up.on = Some(head.trim().to_owned());
+            }
+        }
+    });
+    true
 }
 
 /// A resumed fix branch takes the environment's base (`origin`): reset to it

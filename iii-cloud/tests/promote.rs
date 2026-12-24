@@ -330,7 +330,7 @@ async fn a_commit_that_was_never_sent_is_still_the_persons_after_a_promotion() {
     git(c, &["commit", "-q", "--allow-empty", "-m", "Only here"]);
     let page = || async {
         let project = s.h.ctx.store.read(|s| s.project.clone()).unwrap();
-        let (_, unsent) = iii_cloud::status::folder_commits(&s.h.ctx, &project).await;
+        let (_, unsent) = iii_cloud::status::folder_commits(&s.h.ctx, &project, true).await;
         let unsent = unsent.expect("the folder can be read");
         unsent.into_iter().map(|c| c.message).collect::<Vec<_>>()
     };
