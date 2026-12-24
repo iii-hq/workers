@@ -513,7 +513,7 @@
   },
   {
     "code": "PR_HEAD_CHANGED",
-    "message": "The pull request's head is not the commit that was checked."
+    "message": "GitHub has another commit in pull request #{number} than the one that was checked: nothing was merged. Check that commit, or push the checked one."
   },
   {
     "code": "PR_NOT_MERGEABLE",

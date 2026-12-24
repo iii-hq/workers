@@ -1,66 +1,69 @@
 a request that failed, and its line
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360) [Around] 2 of 61 requests failed in the 10 minutes around the change.
 a line that no request came with
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 an ordinary line
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 failed requests alone
   NotSeen 5 to 17.1, 0 of 74 requests failed (before: 0 of 360), all of the log [Around] 2 of 61 requests failed in the 10 minutes around the change.
   NotSeen 5 to 17.1, 0 of 74 requests failed (before: 0 of 360), all of the log [Around] 2 of 61 requests failed in the 10 minutes around the change.
 a queue
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), 8 left orders::label, 0 failed, all of the log [Rare] It went about 3 minutes without showing. Next: 60.
-  NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360), 58 left orders::label, 0 failed
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), 8 went through orders::label, 0 failed, all of the log [Rare] Before, it could go 3 minutes without showing. (next look: 60)
+  NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360), 58 went through orders::label, 0 failed
 restarts
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 a value
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360) [Around] 2 of 61 requests failed in the 10 minutes around the change.
 a busy log
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360) [Rare] It went about 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360) [Rare] Before, it could go 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360) [Around] 2 of 61 requests failed in the 10 minutes around the change.
 a quiet app
-  NotSeen 1.6 to 6.6, 0 of 0 requests failed (before: 0 of 0), all of the log [Rare] It went about 3 minutes without showing. [LateLog] Nothing was written in the log since the change. Next: 60.
+  NotSeen 1.6 to 6.6, 0 of 0 requests failed (before: 0 of 0), all of the log [Rare] Before, it could go 3 minutes without showing. [LateLog] Nothing was written in the log since the change. (next look: 60)
   NotSeen 1.6 to 59, 0 of 0 requests failed (before: 0 of 0) [LateLog] Nothing was written in the log since the change.
 a log that is 4 minutes late
-  NotSeen 4.5 to 6.5, 0 of 14 requests failed (before: 0 of 360), all of the log [TookLonger] It took 4 minutes to show the first time. [Rare] It went about 3 minutes without showing. [LateLog] The newest line of the log was 4 minutes old. Next: 60.
+  NotSeen 4.5 to 6.5, 0 of 14 requests failed (before: 0 of 360), all of the log [TookLonger] It took 4 minutes to show the first time. [Rare] Before, it could go 3 minutes without showing. [LateLog] The newest line of the log was 4 minutes old. (next look: 60)
   NotSeen 4.5 to 56, 0 of 314 requests failed (before: 0 of 360) [LateLog] The newest line of the log was 4 minutes old.
+a log that is 3 minutes late, and it comes back in 5
+  CameBack 3.5 to 5, 0 of 14 requests failed. The log said the same once.
+  CameBack 3.5 to 5, 0 of 14 requests failed. The log said the same once.
 it took 26 minutes, and was there once
-  NotSeen 1.1 to 32, 0 of 164 requests failed (before: 0 of 360), all of the log [Rare] It was said once. Next: 60.
+  NotSeen 1.1 to 32, 0 of 164 requests failed (before: 0 of 360), all of the log [Rare] Before, it was said once. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 one request in a hundred
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 20 minutes without showing. [Rare] 2 of 166 requests failed when it was there, and 14 came since. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 20 minutes without showing. [Rare] Before, 2 of 166 requests failed; 14 came since. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 it comes back in 2 minutes
   CameBack 1.1 to 2. The log said the same once.
   CameBack 1.1 to 2. The log said the same once.
 it comes back in 40 minutes
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. [Around] 2 of 61 requests failed in the 10 minutes around the change. (next look: 60)
   CameBack 1.1 to 59.5, 1 of 315 requests failed (before: 0 of 360). The log said the same once.
 requests alone, and one fails again
-  NotKnown 5 to 22.1, 1 of 104 requests failed (before: 0 of 360), all of the log. Requests still fail, and iii cloud doesn't say whether it is for the same reason. [StillFailing] 1 of 104 requests failed. Before the version that had the problem, 0 of 360 did. [Around] 2 of 62 requests failed in the 10 minutes around the change. Next: 60.
+  NotKnown 5 to 22.1, 1 of 104 requests failed (before: 0 of 360), all of the log. Requests still fail, and iii cloud doesn't say whether it is for the same reason. [StillFailing] 1 of 104 requests failed. Before the version that had the problem, 0 of 360 did. [Around] 2 of 62 requests failed in the 10 minutes around the change. (next look: 60)
   NotSeen 60 to 1437.3, 0 of 8264 requests failed (before: 0 of 360), all of the log [Around] 20 of 740 requests failed in the 120 minutes around the change.
 requests alone, and as many fail again
   CameBack 5 to 12.1, 2 of 46 requests failed. 2 of 46 requests failed.
   CameBack 5 to 12.1, 2 of 46 requests failed. 2 of 46 requests failed.
 other requests still fail
-  NotSeen 1.1 to 7, 1 of 15 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. [StillFailing] 1 of 15 requests failed. Before the version that had the problem, 0 of 360 did. [Around] 3 of 62 requests failed in the 10 minutes around the change. Next: 60.
+  NotSeen 1.1 to 7, 1 of 15 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. [StillFailing] 1 of 15 requests failed. Before the version that had the problem, 0 of 360 did. [Around] 3 of 62 requests failed in the 10 minutes around the change. (next look: 60)
   NotSeen 1.1 to 59.5, 1 of 315 requests failed (before: 0 of 360) [StillFailing] 1 of 315 requests failed. Before the version that had the problem, 0 of 360 did. [Around] 3 of 62 requests failed in the 10 minutes around the change.
 an error of another worker that was never there
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. [NewError] mail has a new error, said 2 times: “no letter for the parcel”. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. [NewError] mail has a new error, said 2 times: “no letter for the parcel”. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360) [NewError] mail has a new error, said 2 times: “no letter for the parcel”.
 something restarted by itself
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. [Restarted] orders restarted 2 minutes after the change. Next: 60.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. [Restarted] orders restarted 2 minutes after the change. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360) [Restarted] orders restarted 2 minutes after the change.
 another version after 90 minutes
-  NotSeen 1.1 to 32, 0 of 164 requests failed (before: 0 of 360), all of the log [Rare] It was said once. Next: 60.
+  NotSeen 1.1 to 32, 0 of 164 requests failed (before: 0 of 360), all of the log [Rare] Before, it was said once. (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 the value is changed again after 9 minutes
-  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] It went about 3 minutes without showing. Next: 60.
-  NotSeen 1.1 to 8 [Replaced] Not seen in 6 minutes, until POOL_SIZE was changed again. [Rare] It went about 3 minutes without showing.
+  NotSeen 1.1 to 7, 0 of 14 requests failed (before: 0 of 360), all of the log [Rare] Before, it could go 3 minutes without showing. (next look: 60)
+  NotSeen 1.1 to 8 [Replaced] Not seen in 6 minutes, until POOL_SIZE was changed again. [Rare] Before, it could go 3 minutes without showing.
 another version after 20 seconds
   NotKnown. Before it could be looked at, #59 took its place.
   NotKnown. Before it could be looked at, #59 took its place.
@@ -69,7 +72,17 @@ it is down
   CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
 a second change, and the first problem stays away
   CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
+  NotSeen 1.1 to 9.6, 0 of 14 requests failed (before: 0 of 360), all of the log (next look: 60)
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 a second change, and the first problem is back
   CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
   CameBack 1.1 to 4. The log said the same once.
+  CameBack 1.1 to 4. The log said the same once.
+it took 26 minutes, was back in 2, and a second change
+  CameBack 1.1 to 2. The log said the same once.
+  NotSeen 1.1 to 34.5, 0 of 164 requests failed (before: 0 of 360), all of the log (next look: 60)
+  NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
+an error that the first change brought, and a second change
+  CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
+  NotSeen 1.1 to 9.6, 0 of 14 requests failed (before: 0 of 360), all of the log [NewError] mail has a new error, said 9 times: “no letter for the parcel”. (next look: 60)
+  NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360) [NewError] mail has a new error, said 9 times: “no letter for the parcel”.

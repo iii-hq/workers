@@ -647,11 +647,11 @@ pub(crate) fn weighed(sign: &Sign, seen: &Seen) -> Vec<Doubt> {
         Some(every) if Some(every * 2) > watched => {
             say(
                 Rare,
-                format!("It went about {} without showing.", long(every)),
+                format!("Before, it could go {} without showing.", long(every)),
             );
         }
         None if sign.once && sign.took.is_none_or(|took| Some(took * 2) > watched) => {
-            say(Rare, "It was said once.".into());
+            say(Rare, "Before, it was said once.".into());
         }
         _ => (),
     }
@@ -663,7 +663,7 @@ pub(crate) fn weighed(sign: &Sign, seen: &Seen) -> Vec<Doubt> {
     {
         say(
             Rare,
-            format!("{e} of {r} requests failed when it was there, and {came} came since."),
+            format!("Before, {e} of {r} requests failed; {came} came since."),
         );
     }
     if failed > 0 {
@@ -1316,13 +1316,13 @@ mod tests {
         let long = "It took 6 hours to show the first time.";
         assert_eq!(
             told(&sign, &hours(1)),
-            [long, "It went about 2 hours without showing."]
+            [long, "Before, it could go 2 hours without showing."]
         );
         assert_eq!(told(&sign, &hours(5)), [long]);
         assert!(told(&sign, &hours(8)).is_empty());
         sign.every = None;
         sign.once = true;
-        assert_eq!(told(&sign, &hours(8)), ["It was said once."]);
+        assert_eq!(told(&sign, &hours(8)), ["Before, it was said once."]);
         assert!(told(&sign, &hours(16)).is_empty());
         // Requests: one in a hundred failed, and few came.
         sign.once = false;
@@ -1337,7 +1337,7 @@ mod tests {
         seen.requests = Some(requests(299, 0, None));
         assert_eq!(
             told(&sign, &seen),
-            ["9 of 900 requests failed when it was there, and 299 came since."]
+            ["Before, 9 of 900 requests failed; 299 came since."]
         );
         seen.requests = Some(requests(300, 0, None));
         assert!(told(&sign, &seen).is_empty());

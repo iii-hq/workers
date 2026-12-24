@@ -496,7 +496,7 @@ async fn the_pull_request_is_its_own_at_the_checked_commit() {
     old["number"] = json!(6);
     a.gh("list.json", &json!([fork, old]).to_string());
     a.gh("create.out", "https://github.com/acme/courier/pull/7\n");
-    assert_eq!(code(a.deploy().await), "GH_FAILED");
+    assert_eq!(code(a.deploy().await), "PR_HEAD_CHANGED");
     assert!(a.gh_calls("pr merge").is_empty());
     assert_eq!(a.last().outcome, ActOutcome::NotSent);
     // Not on GitHub: nothing is opened for something else.
@@ -613,6 +613,38 @@ async fn an_agent_that_deletes_the_workflows_waits_as_long() {
     );
     assert_eq!(code(a.deploy().await), "PR_CHECKS");
     assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
+}
+
+/// Somebody pushed to the branch: before the pull request was listed, or while its checks were awaited. The sentence
+/// says what is where, so nobody looks at the wrong thing.
+#[tokio::test]
+async fn a_pull_request_at_another_commit_is_said_so_and_not_merged() {
+    let says = "GitHub has another commit in pull request #7 than the one that was checked: nothing was merged.";
+    for opened in [false, true] {
+        let a = with_workflows().await;
+        let sha = a.fixed();
+        a.merges(&sha);
+        let list = a.s.root.path().join("fakegh/list.json");
+        let other = json!([a.pull(&a.s.v2, json!([]))]).to_string();
+        if opened {
+            a.gh("list.json", &json!([a.pull(&sha, json!([]))]).to_string());
+        } else {
+            let (from, to) = (list.with_file_name("other.json"), list.display());
+            a.gh("other.json", &other);
+            a.gh("create.sh", &format!("cp {} {to}\n", from.display()));
+        }
+        let (out, _) = tokio::join!(a.deploy(), async {
+            if opened {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                std::fs::write(&list, &other).unwrap();
+            }
+        });
+        let e = out.unwrap_err();
+        assert_eq!(e.code, "PR_HEAD_CHANGED", "{}", e.message);
+        assert!(e.message.starts_with(says), "{}", e.message);
+        assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
+        assert_eq!(a.last().outcome, ActOutcome::NotSent);
+    }
 }
 
 /// M3. `gh pr merge` says yes there too, and merges nothing yet.

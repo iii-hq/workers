@@ -994,10 +994,7 @@ async fn send(
                 }
                 "OPEN" => {
                     if !same_commit(&head, &check.commit) {
-                        return Err(CloudError::new(
-                            "PR_HEAD_CHANGED",
-                            "The pull request's head is not the commit that was checked.",
-                        ));
+                        return Err(crate::pull::another_commit(number));
                     }
                     if v.get("baseRefName").and_then(Value::as_str) != Some(sel.env.branch.as_str())
                     {

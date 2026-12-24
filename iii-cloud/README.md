@@ -344,7 +344,7 @@ which, so the numbers are all there is.
 | `kind` | For example |
 |---|---|
 | `took_longer` | It took 38 minutes to show the first time. |
-| `rare` | It went about 10 minutes without showing. |
+| `rare` | Before, it could go 10 minutes without showing. |
 | `still_failing` | 3 of 812 requests failed. Before the version that had the problem, 1 of 900 did. |
 | `around` | 5 of 8 requests failed in the 10 minutes around the change. |
 | `new_error` | mail has a new error, said 200 times: “orders::label not found”. An agent gets it without the words of the log. |

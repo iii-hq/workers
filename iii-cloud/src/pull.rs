@@ -62,12 +62,16 @@ pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<
         None => {
             open(ctx, permit, &gh, ws, &repo, commit).await?;
             tokio::time::sleep(ctx.secs(LOOK_SECONDS)).await;
-            of(false).await?.ok_or_else(|| {
-                CloudError::new(
-                    "GH_FAILED",
-                    "The pull request was opened, and GitHub does not list it yet. Try again in a moment.",
-                )
-            })?
+            match of(false).await? {
+                Some(p) => p,
+                None => {
+                    moved(&gh, ws, &repo, &h.branch, &env.branch).await?;
+                    return Err(CloudError::new(
+                        "GH_FAILED",
+                        "The pull request was opened, and GitHub does not list it yet. Try again in a moment.",
+                    ));
+                }
+            }
         }
     };
     keep(ctx, permit, &pull);
@@ -87,15 +91,19 @@ pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<
     {
         tokio::time::sleep(ctx.secs(LOOK_SECONDS)).await;
         // Closed, merged or moved on meanwhile: the next call starts from what it is then.
-        pull = of(false).await?.ok_or_else(|| {
-            CloudError::new(
-                "GH_FAILED",
-                format!(
-                    "Pull request #{} changed while its checks were awaited, so it was not merged. Try again.",
-                    pull.number
-                ),
-            )
-        })?;
+        pull = match of(false).await? {
+            Some(p) => p,
+            None => {
+                moved(&gh, ws, &repo, &h.branch, &env.branch).await?;
+                return Err(CloudError::new(
+                    "GH_FAILED",
+                    format!(
+                        "Pull request #{} was closed or merged while its checks were awaited: nothing was merged here. Try again.",
+                        pull.number
+                    ),
+                ));
+            }
+        };
     }
     let n = pull.number;
     match pull.checks {
@@ -207,8 +215,26 @@ pub(crate) fn in_line(number: u64) -> CloudError {
     )
 }
 
-/// The pull request of this branch at exactly this commit, from the repository itself (never a fork's branch of the
-/// same name).
+/// GitHub has another commit in a pull request than the one that was checked.
+pub(crate) fn another_commit(number: u64) -> CloudError {
+    CloudError::new(
+        "PR_HEAD_CHANGED",
+        format!(
+            "GitHub has another commit in pull request #{number} than the one that was checked: nothing was merged. Check that commit, or push the checked one."
+        ),
+    )
+}
+
+/// Asked when none is open at the checked commit: refuses when one is, at another.
+async fn moved(gh: &str, ws: &Path, repo: &str, head: &str, base: &str) -> Res<()> {
+    let open = list(gh, ws, repo, head, base, "open").await?;
+    match open.iter().find_map(|p| p.get("number")?.as_u64()) {
+        Some(number) => Err(another_commit(number)),
+        None => Ok(()),
+    }
+}
+
+/// The pull request of this branch at exactly this commit.
 async fn find(
     gh: &str,
     ws: &Path,
@@ -219,25 +245,9 @@ async fn find(
     merged: bool,
 ) -> Res<Option<Pull>> {
     let state = if merged { "merged" } else { "open" };
-    let out = tool::gh(
-        gh,
-        ws,
-        &[
-            "pr", "list", "--repo", repo, "--head", head, "--base", base, "--state", state,
-            "--json", FIELDS, "--limit", "20",
-        ],
-    )
-    .await?;
-    let all: Vec<Value> = serde_json::from_str(&out)
-        .map_err(|_| CloudError::new("GH_FAILED", "gh printed no JSON."))?;
+    let all = list(gh, ws, repo, head, base, state).await?;
     Ok(all
         .iter()
-        .filter(|p| p.get("isCrossRepository").and_then(Value::as_bool) == Some(false))
-        .filter(|p| {
-            p.get("state")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.eq_ignore_ascii_case(state))
-        })
         .find(|p| p.get("headRefOid").and_then(Value::as_str) == Some(commit))
         .and_then(|p| {
             Some(Pull {
@@ -247,6 +257,35 @@ async fn find(
                 merged,
             })
         }))
+}
+
+/// Those of this branch, from the repository itself (never a fork's branch of the same name).
+async fn list(
+    gh: &str,
+    ws: &Path,
+    repo: &str,
+    head: &str,
+    base: &str,
+    state: &str,
+) -> Res<Vec<Value>> {
+    let out = tool::gh(
+        gh,
+        ws,
+        &[
+            "pr", "list", "--repo", repo, "--head", head, "--base", base, "--state", state,
+            "--json", FIELDS, "--limit", "20",
+        ],
+    )
+    .await?;
+    let mut all: Vec<Value> = serde_json::from_str(&out)
+        .map_err(|_| CloudError::new("GH_FAILED", "gh printed no JSON."))?;
+    all.retain(|p| {
+        p.get("isCrossRepository").and_then(Value::as_bool) == Some(false)
+            && p.get("state")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case(state))
+    });
+    Ok(all)
 }
 
 /// Open it, from the branch as it is on GitHub: at the checked commit, or not at all.
