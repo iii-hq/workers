@@ -149,10 +149,27 @@ def test_a_known_gap_only_warns(tmp_path: Path, capsys: pytest.CaptureFixture[st
 
 
 @pytest.mark.usefixtures("notes_is_a_known_gap")
-def test_a_closed_gap_says_to_take_the_worker_out() -> None:
-    functions = [function("notes::create"), function("notes::on-changed", private=True)]
-    [finding] = event_findings("notes", functions, {})
-    assert "take it out of KNOWN_GAPS" in finding
+def test_a_closed_gap_fails_until_the_worker_is_taken_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    interface = write_interface(tmp_path, function("notes::create"), function("notes::on-changed", private=True))
+    assert main(["--worker", "notes", "--interface", interface]) == 1
+    [line] = capsys.readouterr().out.splitlines()
+    assert line.startswith("::error::notes has the event notes::on-changed") and "take it out of KNOWN_GAPS" in line
+
+
+@pytest.mark.usefixtures("notes_is_a_known_gap")
+def test_a_known_gap_excuses_no_incomplete_watch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    interface = write_interface(
+        tmp_path, function("notes::create"), function("notes::page::watch", fields=("watch_id",))
+    )
+    assert main(["--worker", "notes", "--interface", interface]) == 1
+    missing, watch = capsys.readouterr().out.splitlines()
+    assert missing.startswith("::warning::notes changes data")
+    assert watch.startswith("::error::notes::page::watch is missing")
+
+
+@pytest.mark.usefixtures("notes_is_a_known_gap")
+def test_a_known_gap_excuses_no_unreadable_interface(tmp_path: Path) -> None:
+    assert main(["--worker", "notes", "--interface", str(tmp_path / "missing.json")]) == 1
 
 
 def test_an_unreadable_interface_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
