@@ -149,6 +149,26 @@ fn a_call_with_a_rule_says_what_it_does_and_to_what() {
             "Send “Fix” to GitHub",
         ),
         (
+            "iii-cloud::promote",
+            json!({ "from_environment_id": "env_dev", "to_environment_id": "env_prod" }),
+            "Open the pull request that takes the environment env_dev into env_prod",
+        ),
+        (
+            "iii-cloud::promote",
+            json!({ "from_environment_id": "env_dev", "to_environment_id": "env_prod", "commit": "2c1f0ab" }),
+            "Open the pull request that takes the environment env_dev into env_prod, up to the commit 2c1f0ab",
+        ),
+        (
+            "iii-cloud::secret::generate",
+            json!({ "environment_id": "env_dev", "name": "SESSION_KEY", "replace": true }),
+            "Give the secret SESSION_KEY of the environment env_dev a random value, over the one it has",
+        ),
+        (
+            "iii-cloud::clone",
+            json!({ "repository": "ana/loja", "path": "~/work/loja" }),
+            "Clone ana/loja into ~/work/loja",
+        ),
+        (
             "github::pr::merge",
             json!({ "repo": "ana/loja", "number": 12, "method": "squash", "delete_branch": true }),
             "Merge pull request #12 of ana/loja, and delete its branch",

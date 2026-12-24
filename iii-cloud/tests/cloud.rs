@@ -292,6 +292,27 @@ fn uuid_like(s: &str) -> bool {
     s.len() == 36 && s.matches('-').count() == 4
 }
 
+/// An answer without an end doesn't fill this worker's memory.
+#[tokio::test]
+async fn an_answer_longer_than_is_worth_keeping_is_refused() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    for (route, len) in [("large", 8 << 20), ("larger", 64 << 20)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json("x".repeat(len)))
+            .mount(&server)
+            .await;
+    }
+    let told = h.ctx.call(&Req::get("/large")).await.unwrap();
+    assert_eq!(told.as_str().unwrap().len(), 8 << 20);
+    let e = h.ctx.call(&Req::get("/larger")).await.unwrap_err();
+    assert_eq!(
+        (e.message.as_str(), e.status),
+        (iii_cloud::cloud::TOO_LONG, Some(200))
+    );
+}
+
 #[tokio::test]
 async fn the_error_envelope_becomes_cloud_error_with_status_and_fix() {
     let server = MockServer::start().await;
@@ -525,6 +546,44 @@ async fn the_browser_flow_waits_backs_off_and_stores_the_token_only_in_the_vault
     let events = serde_json::to_string(&*h.fake.events.lock().unwrap()).unwrap();
     assert!(!state.contains("iiia_secrettoken") && !events.contains("iiia_secrettoken"));
     assert_eq!(h.fake.kinds(), vec!["connection:false", "connection:true"]);
+}
+
+/// Signed in over the one before, who didn't sign out: what was read of a log for that one is forgotten.
+#[tokio::test]
+async fn another_sign_in_keeps_nothing_of_the_one_before() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let signed = || h.ctx.crashes.lock().unwrap().signed;
+    let first = signed();
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device"))
+        .respond_with(device_start())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"token": "iiia_leos", "session_id": "s", "expires_at": "2027-02-01T00:00:00Z", "user": {"id": "u2", "email": "leo@example.test", "name": "Leo"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"user": {"id": "u2", "email": "leo@example.test", "name": "Leo"}, "teams": []}),
+        ))
+        .mount(&server)
+        .await;
+    connect(&h.ctx, ConnectRequest::Browser {}).await.unwrap();
+    let conn = wait_for(&h, ConnStatus::Connected).await;
+    assert_eq!(conn.method, Some(Method::Browser));
+    let second = signed();
+    assert!(second > first, "a browser over a key");
+    let key = ConnectRequest::ApiKey {
+        secret: "MY_KEY".into(),
+        team_id: None,
+        environment_id: None,
+    };
+    connect(&h.ctx, key).await.unwrap();
+    assert!(signed() > second, "a key over a browser");
 }
 
 #[tokio::test]

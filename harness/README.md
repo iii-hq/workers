@@ -1202,7 +1202,8 @@ deduplicated retry answers nothing itself, but closes the card its first send
 answered when the harness died before that; an unkeyed send (the iii CLI, a
 script) settles nothing. A
 card asked after the message was sent stays open, and a worker's card
-(`deliver_to`, or a `permission`, `trust` or `terminal` object) is answered
+(`deliver_to`, or a `permission`, `trust`, `terminal` or `held_message`
+object) is answered
 through `harness::ask::answer` only. A person's send marks its idempotency
 record `person: true`. The legacy `harness::ask::settle` (the console's record
 for cards from before ask entries) closes a card's entry too, with nothing
@@ -1228,9 +1229,10 @@ uses it; the card's own "Let the agent decide" still uses `answer` with
 question for the calling agent's own session. Agents cannot supply another
 session id. Use it as soon as later work makes the decision unnecessary. A
 harness worker withdrawing its own card says why: `reason` is
-`answered_in_terminal` (with `detail` `allowed` or `denied` when known),
-`turn_stopped` or `hook_gone`; a reason this harness does not know is kept as
-`other`, so the card still closes. The entry keeps them as
+`answered_in_terminal` (with `detail` `allowed` or `denied` when known,
+`delivered` or `declined` for a held message), `turn_stopped`, `hook_gone`, or
+`expired` when nobody answered before the agent's own deadline; a reason this
+harness does not know is kept as `other`, so the card still closes. The entry keeps them as
 `withdraw: {reason, detail}` (`detail` at most 2,048 bytes). When the harness
 itself ends a worker's turn, it withdraws that turn's open cards (another
 turn's stay open) with `hook_gone` when the liveness check found the worker
@@ -1247,8 +1249,8 @@ Entries carry `session_id`, `question_id`, `turn_id`, `questions`, `about`,
 agent profile, captured from the session's `metadata.agent_profile.id`.
 Outcomes are `answered`, `dismissed`,
 `withdrawn`, `expired_default`, and `not_delivered`. A harness worker's card
-also carries `deliver_to`, its v2 object (`permission`, `trust` or `terminal`,
-as `harness::ask::open` took it), `relay` once its answer is on the way, and
+also carries `deliver_to`, its v2 object (`permission`, `trust`, `terminal` or
+`held_message`, as `harness::ask::open` took it), `relay` once its answer is on the way, and
 `withdraw` when it was withdrawn with a reason.
 
 `harness::on-ask` fires when an entry is
@@ -2513,8 +2515,9 @@ These internal functions serve the owning worker:
   that wrote the options. The harness tells it to the control plane, whose
   history says that a person approved or denied, and not what.
   `request` may carry one v2 object next to the question: `permission`,
-  `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
-  16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
+  `trust` or `terminal` (permission-requests §1–3), or `held_message`, a
+  message another session sent that the agent holds until the person delivers
+  or declines it (held-messages §1); a JSON object of at most 16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
   and the ask events, and reads only what the Needs-you index shows. A model's
   `harness::ask` has no such fields. A worker's card may also ask what a
   model's may not: a question with no `options` is a free-text question (the
@@ -2769,6 +2772,7 @@ call does, and to what, as approval-gate wrote it:
 | `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by` before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
+| `message` | … with `held_message` | `Message from ‹sender.name›` | `high`, none: it is read before it is answered |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
 | `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
 | `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |

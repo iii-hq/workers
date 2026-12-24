@@ -102,6 +102,7 @@ fn line(function: &str, args: &Value, t: Told, nested: bool) -> String {
         .or_else(|| commands(function, args, t))
         .or_else(|| github(function, args, t))
         .or_else(|| fixes(function, args, t))
+        .or_else(|| clouds(function, args, t))
         .or_else(|| worktrees(function, args, t))
         .or_else(|| requests(function, args, t))
         .or_else(|| database(function, args, t))
@@ -534,6 +535,36 @@ fn fixes(function: &str, args: &Value, t: Told) -> Option<String> {
     Some(format!("Send “{first}” to GitHub{then}"))
 }
 
+/// What is only the person's in iii cloud, and new enough that a machine's rules may not name it: the
+/// worker refuses it from an agent whatever they answer, and the line still says what was asked.
+fn clouds(function: &str, args: &Value, t: Told) -> Option<String> {
+    let named = |key: &str| Some(t.name(filled(&args[key])?));
+    Some(match function {
+        "iii-cloud::promote" => {
+            let (from, to) = (named("from_environment_id")?, named("to_environment_id")?);
+            let until = match &args["commit"] {
+                Value::Null => String::new(),
+                commit => format!(", up to the commit {}", t.name(filled(commit)?)),
+            };
+            format!("Open the pull request that takes the environment {from} into {to}{until}")
+        }
+        "iii-cloud::secret::generate" => {
+            let over = match yes(args, "replace") {
+                true => ", over the one it has",
+                false => "",
+            };
+            let (name, of) = (named("name")?, named("environment_id")?);
+            format!("Give the secret {name} of the environment {of} a random value{over}")
+        }
+        "iii-cloud::clone" => format!(
+            "Clone {} into {}",
+            named("repository")?,
+            t.name(filled(&args["path"])?)
+        ),
+        _ => return None,
+    })
+}
+
 /// `text`, or its beginning, for a line that says elsewhere that it is not all.
 fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
@@ -719,6 +750,9 @@ fn says(function: &str) -> &'static [&'static str] {
             "cause_found",
             "changes",
         ],
+        "iii-cloud::promote" => &["from_environment_id", "to_environment_id", "commit"],
+        "iii-cloud::secret::generate" => &["environment_id", "name", "replace"],
+        "iii-cloud::clone" => &["repository", "path"],
         "worktree::create" => &["repo_path", "branch"],
         "worktree::remove" => &["worktree_id", "delete_branch", "force"],
         "worktree::land" => &["worktree_id", "target_branch", "test_cmd"],

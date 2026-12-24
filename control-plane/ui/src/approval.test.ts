@@ -51,6 +51,16 @@ describe('what an approval would do', () => {
     // A provider's own approval has no list to open.
     expect(answersOf({ ...stop, source: 'release', subject: null }).map((a) => a.id)).toEqual(['approve', 'deny'])
   })
+  it('what waits in a conversation and is answered nowhere else has the way there, as a message another session sent', () => {
+    const held = item(null, {
+      kind: 'action_required', activity_kind: 'agent.session', subject: null, actions: [],
+      title: 'Message from Release checklist: read it in the conversation to deliver or decline it',
+    })
+    expect(rowButtons(held).map((b) => [b.action.id, b.label, opens(b)])).toEqual([['open_chat', 'Open chat', true]])
+    // One that is answered here, as a fix to deploy, keeps its own.
+    expect(answersOf({ ...held, actions: [{ id: 'deploy', label: 'Deploy' }] }).map((a) => a.id)).toEqual(['deploy'])
+    expect(answersOf({ ...held, activity_kind: 'workflow.run' })).toEqual([])
+  })
   it('lists all a command would touch, each with its project', () => {
     const group = commandGroup('stop', [
       { activity_id: 'a', name: 'Dev server', kind: 'shell.job', project_id: 'p' },

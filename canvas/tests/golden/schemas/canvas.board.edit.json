@@ -1,0 +1,161 @@
+{
+  "description": "Replaces exact pieces of a screen's HTML. A piece that isn't there once is refused with the nearest lines, and then nothing changes. On the engine's machine you may as well edit the file itself.",
+  "function_id": "canvas::board::edit",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "EditOne": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "default": false,
+            "description": "Every place where it is.",
+            "type": "boolean"
+          },
+          "new": {
+            "type": "string"
+          },
+          "old": {
+            "description": "The piece exactly as it is in the page, white space too. It has to be there once.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new",
+          "old"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "board": {
+        "type": "string"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "edits": {
+        "description": "All of them happen, one after the other, or none.",
+        "items": {
+          "$ref": "#/definitions/EditOne"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "default": null,
+        "description": "The version you read. Refused with `changed_meanwhile` if somebody changed the screen since.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "board",
+      "canvas_id",
+      "edits"
+    ],
+    "title": "EditRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "WontLoad": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "why"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "A screen as it was just drawn.",
+    "properties": {
+      "board": {
+        "type": "string"
+      },
+      "changed": {
+        "description": "Places changed, by canvas::board::edit.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "disk_trouble": {
+        "description": "The page is in its place, and not all that goes with it could be written.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "file": {
+        "description": "Where it is on the engine's machine: other tools can edit it too.",
+        "type": "string"
+      },
+      "h": {
+        "format": "int32",
+        "type": "integer"
+      },
+      "round": {
+        "description": "The round it was drawn in.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "type": "string"
+      },
+      "too_heavy": {
+        "description": "The page has more letters than can be shown, and what weighs the most.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "type": "string"
+      },
+      "w": {
+        "format": "int32",
+        "type": "integer"
+      },
+      "wont_load": {
+        "description": "What the page asks for and won't get.",
+        "items": {
+          "$ref": "#/definitions/WontLoad"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "board",
+      "file",
+      "h",
+      "round",
+      "title",
+      "version",
+      "w"
+    ],
+    "title": "Written",
+    "type": "object"
+  }
+}

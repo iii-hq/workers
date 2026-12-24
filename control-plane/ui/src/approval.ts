@@ -70,11 +70,14 @@ export const askedBy = (item: Pick<AttentionItem, 'call' | 'source' | 'subject'>
 /** The machine never says what an agent asks in its terminal: only its pane shows it, so there is nothing to say yes to from here. */
 const PANE: AttentionAction = { id: 'open_pane', label: 'Open pane', open: { page_id: 'tmux' } }
 
-/** The chat has the whole call: the way there is beside Approve when the call does more than the words say, and in its place when only a name is known. */
+const OPEN_CHAT: AttentionAction = { id: 'open_chat', label: 'Open chat' }
+
+/** The chat has the whole call: the way there is beside Approve when the call does more than the words say, and in its place when only a name is known. What is answered nowhere else, as a message another session sent, has only that way. */
 export function answersOf(item: AttentionItem): AttentionAction[] {
   if (isTerminalWait(item)) return [item.actions.find((a) => a.open) ?? PANE]
+  if (item.kind === 'action_required' && item.activity_kind === 'agent.session' && item.actions.length === 0) return [OPEN_CHAT]
   const ask = askOf(item)
-  if (ask?.blind) return [{ id: 'open_chat', label: 'Open chat' }, ...item.actions.filter((a) => a.id !== 'approve')]
+  if (ask?.blind) return [OPEN_CHAT, ...item.actions.filter((a) => a.id !== 'approve')]
   const more = item.asked?.sends ? SEE_DETAILS : !item.call?.cut ? null : ask ? SEE_ALL : isCommand(item) ? SEE_LIST : null
   return more ? item.actions.flatMap((a) => (a.id === 'approve' ? [a, more] : [a])) : item.actions
 }

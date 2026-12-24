@@ -234,4 +234,22 @@ async fn a_secret_value_is_not_recorded_in_traces() {
     assert_eq!(remote_code(refused), "NEEDS_BROWSER_SIGN_IN");
     let (_, traces) = traces_when(&probe, |n, _| n > seen).await;
     assert!(!traces.contains(saved), "a saved value is in the traces");
+
+    // A value for an environment that isn't in use: refused here (its cloud can't be reached), and
+    // the input crossed the engine all the same.
+    let (seen, _) = all_traces(&probe).await.unwrap();
+    let named = "named-environment-secret-dddddddd";
+    let refused = call(
+        &probe,
+        "iii-cloud::secret::provide",
+        json!({"name": "TOKEN", "environment_id": "elsewhere", "value": named}),
+    )
+    .await
+    .unwrap_err();
+    assert!(!refused.to_string().contains(named), "{refused}");
+    let (_, traces) = traces_when(&probe, |n, _| n > seen).await;
+    assert!(
+        !traces.contains(named),
+        "a named environment's value is in the traces"
+    );
 }

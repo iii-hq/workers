@@ -2330,7 +2330,18 @@ async fn ask_open_keeps_one_v2_object_of_at_most_16_kib() {
             .map(Value::Object),
         Some(permission)
     );
+    // A held message goes the same way, whole (held-messages §1).
+    let held = json!({"v": 1, "sender": {"name": "Release checklist"},
+        "body": "The staging build is ready.", "complete": true});
+    let mut req = ask_open_req(&turn, json!({ "held_message": held }));
+    req.question_id = "cc_msg_1".into();
+    let card = ask_open(&stack.deps, req).await.unwrap();
+    assert_eq!(serde_json::to_value(&card).unwrap()["held_message"], held);
     for (extra, why) in [
+        (
+            json!({"permission": {"v": 2}, "held_message": {"v": 1}}),
+            "at most one of",
+        ),
         (
             json!({"permission": {"v": 2}, "trust": {"v": 2}}),
             "at most one of",
@@ -2348,7 +2359,7 @@ async fn ask_open_keeps_one_v2_object_of_at_most_16_kib() {
             "{refused}"
         );
     }
-    assert_eq!(cards(&stack).await.len(), 1);
+    assert_eq!(cards(&stack).await.len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

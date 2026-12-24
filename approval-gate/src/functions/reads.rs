@@ -5,7 +5,8 @@
 //! - What the machine has to offer and where iii cloud stands ([`OPEN`]), in
 //!   any conversation. `iii-cloud::status` with `refresh` reads GitHub and iii
 //!   cloud again and keeps the answer; it changes nothing in either.
-//!   `iii-cloud::check::read` may return a file that a check left (`left`):
+//!   `iii-cloud::check::read` may return a file that a check left (`left`),
+//!   and `iii-cloud::version::file` returns one of the repository (`path`):
 //!   one with a closed name asks.
 //! - `fp`'s transforms ([`TRANSFORMS`]): each computes its answer from its
 //!   arguments, calls nothing and keeps nothing.
@@ -27,7 +28,7 @@ use crate::policy::{CONTRACT_LOOKUP_BUDGET_MS, PolicyClient};
 use crate::project_read;
 use crate::types::ApprovalSettings;
 
-const OPEN: [&str; 11] = [
+const OPEN: [&str; 14] = [
     "engine::functions::info",
     "engine::functions::list",
     "directory::skills::index",
@@ -39,8 +40,12 @@ const OPEN: [&str; 11] = [
     "iii-cloud::machine::status",
     "iii-cloud::alerts",
     "iii-cloud::check::get",
+    "iii-cloud::logs::said",
+    "iii-cloud::logs::lines",
+    "iii-cloud::version::changes",
 ];
 const CHECK_READ: &str = "iii-cloud::check::read";
+const VERSION_FILE: &str = "iii-cloud::version::file";
 
 /// Every transform of the `fp` worker; a test of `fp` keeps the two the same.
 pub const TRANSFORMS: [&str; 27] = [
@@ -117,12 +122,14 @@ impl Place<'_> {
         if OPEN.contains(&call.function_id) || TRANSFORMS.contains(&call.function_id) {
             return Some(Runs::AsSent);
         }
-        if call.function_id == CHECK_READ {
-            let open = match &call.arguments["left"] {
-                Value::Null => true,
-                left => left.as_str().is_some_and(|path| path_is_open("", path)),
-            };
-            return open.then_some(Runs::AsSent);
+        let open = |path: &Value| path.as_str().is_some_and(|path| path_is_open("", path));
+        match call.function_id {
+            CHECK_READ => {
+                let left = &call.arguments["left"];
+                return (left.is_null() || open(left)).then_some(Runs::AsSent);
+            }
+            VERSION_FILE => return open(&call.arguments["path"]).then_some(Runs::AsSent),
+            _ => {}
         }
         if !project_read::is_open(call)
             || !*self

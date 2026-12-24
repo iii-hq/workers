@@ -484,6 +484,35 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
     assert_eq!(c.handoff_id.as_deref(), Some(b.id.as_str()));
 }
 
+/// What the model must never read is found also in a `.env` that is too long for a run, or that isn't all text.
+#[tokio::test]
+async fn the_values_to_hide_are_found_in_a_long_env_file_too() {
+    let (h, _s, _r, ws) = setup().await;
+    let line = [b"# caf\xe9 ".as_slice(), &[b'x'; 1_000], b"\n"].concat();
+    let mut text = line.repeat(5_000);
+    text.extend(b"TOKEN=hunter2hunter2\n");
+    std::fs::write(ws.join(".env"), text).unwrap();
+    let hidden = iii_cloud::handoff::env_values(&h.ctx);
+    assert!(hidden.contains(&"hunter2hunter2".to_string()));
+}
+
+/// An agent reads `.env.production` as it reads `.env`: what a log and a version hide of it, its words do too.
+#[tokio::test]
+async fn the_secrets_of_the_other_env_files_are_hidden_and_their_ordinary_values_are_not() {
+    let (h, _s, _r, ws) = setup().await;
+    std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
+    std::fs::write(
+        ws.join(".env.production"),
+        "ADMIN_PASSWORD=sesame9sesame\nLOG_LEVEL=warning\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join(".env.example"), "ADMIN_PASSWORD=write-yours-here\n").unwrap();
+    let hidden = iii_cloud::handoff::env_values(&h.ctx);
+    let has = |value: &str| hidden.iter().any(|v| v == value);
+    assert!(has("hunter2hunter2") && has("sesame9sesame"));
+    assert!(!has("warning") && !has("write-yours-here"), "{hidden:?}");
+}
+
 #[tokio::test]
 async fn the_worker_finds_the_session_by_its_marker_and_reports_only_descriptions() {
     let (h, _s, _r, ws) = setup().await;
@@ -592,6 +621,34 @@ async fn a_question_for_the_person_is_waiting_for_you_and_quiet_is_stalled() {
         a.state == AgentPhase::Working
     })
     .await;
+}
+
+/// A message that another session sent waits in the agent's chat until the person lets it through: the page says who
+/// sent it and where it is read, and never its words as if the agent asked them.
+#[tokio::test]
+async fn a_message_held_in_the_agents_chat_is_told_without_its_words() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &world(), NOW_FN() + 1_000);
+    h.fake.on("harness::ask::list", |_| {
+        Ok(json!({"entries": [{
+            "session_id": "s-ours", "question_id": "q1",
+            "questions": [{
+                "header": "Message", "multi_select": false,
+                "question": format!("Release checklist sent this conversation a message. Deliver it to Claude?\n\n{BODY}"),
+                "options": [{"label": "Deliver"}, {"label": "Decline"}],
+            }],
+            "held_message": {"v": 1, "sender": {"name": "Release checklist"}, "body": BODY, "complete": true},
+        }]}))
+    });
+    let a = until(&h, "waiting_for_you", |a| {
+        a.state == AgentPhase::WaitingForYou
+    })
+    .await;
+    assert_eq!(
+        a.question.as_deref(),
+        Some("Release checklist sent this chat a message. Read it there to deliver or decline it.")
+    );
 }
 
 /// What `harness::needs-you::list` says of a call held for the person since `since`.
@@ -2184,8 +2241,10 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
     let (h, _s, repo, ws) = setup().await;
     create(&h.ctx, ready_req()).await.unwrap();
     let note = |h: &Harness| h.ctx.store.read(|s| s.handoffs[0].clone());
-    let brief =
-        |h: &Harness| iii_cloud::handoff::brief(&h.ctx.store.read(|s| s.clone()), &note(h), &[]);
+    let brief = |h: &Harness| {
+        let s = h.ctx.store.read(|s| s.clone());
+        iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &note(h), &[]))
+    };
     assert_eq!(brief(&h).remote_branch_note, None, "nothing on origin");
     // An earlier try's branch on origin, with a commit this worktree does not have.
     let t = tempfile::tempdir().unwrap();
@@ -2812,7 +2871,7 @@ async fn here() -> (Harness, MockServer, Repo) {
 
 fn brief_of(h: &Harness) -> HandoffBrief {
     let s = h.ctx.store.read(|s| s.clone());
-    iii_cloud::handoff::brief(&s, &s.handoffs[0], &[])
+    iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &s.handoffs[0], &[]))
 }
 
 #[tokio::test]

@@ -510,6 +510,19 @@ async fn what_the_machine_offers_and_where_iii_cloud_stands_do_not_ask() {
             "iii-cloud::check::read",
             json!({ "id": "chk_1", "left": "src/routes.json" }),
         ),
+        (
+            "iii-cloud::logs::said",
+            json!({ "environment_id": "env_1", "from": "2026-12-24T08:00:00Z", "to": "2026-12-24T09:00:00Z" }),
+        ),
+        ("iii-cloud::logs::lines", json!({ "group": "g_1" })),
+        (
+            "iii-cloud::version::changes",
+            json!({ "environment_id": "env_1", "from": "dep_1", "to": "dep_2" }),
+        ),
+        (
+            "iii-cloud::version::file",
+            json!({ "environment_id": "env_1", "path": "src/routes.ts", "from": "dep_1", "to": "dep_2" }),
+        ),
         ("coder::info", json!({})),
     ];
     with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -527,9 +540,14 @@ async fn what_the_machine_offers_and_where_iii_cloud_stands_do_not_ask() {
             "directory::skills::download",
             "iii-cloud::alerts::dismiss",
             "iii-cloud::check",
+            "iii-cloud::clone",
             "iii-cloud::deploy",
             "iii-cloud::project::status",
+            "iii-cloud::promote",
+            "iii-cloud::secret::generate",
             "iii-cloud::values",
+            // It names no file.
+            "iii-cloud::version::file",
             "shell::fs::grep",
         ] {
             for session in ["s_1", PROJECT_SESSION_ID] {
@@ -551,6 +569,12 @@ async fn what_the_machine_offers_and_where_iii_cloud_stands_do_not_ask() {
             let args = json!({ "id": "chk_1", "left": left });
             assert!(
                 !passes(&stack, PROJECT_SESSION_ID, "iii-cloud::check::read", args).await,
+                "{left}"
+            );
+            // The same of a file as a version of the repository has it.
+            let args = json!({ "path": left, "from": "dep_1", "to": "dep_2" });
+            assert!(
+                !passes(&stack, PROJECT_SESSION_ID, "iii-cloud::version::file", args).await,
                 "{left}"
             );
         }

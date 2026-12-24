@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1541,6 +1541,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
+ "unicode-width",
  "uuid",
  "vt100",
  "webpki-roots",

@@ -876,6 +876,9 @@ async fn evidence_of(
         }
         _ => (vec![], format!("Publish commits · {env}")),
     };
+    // A private key logged line by line: no line of it tells what it is.
+    let keys = crate::veil::logged_keys(&lines, |line| (None, line.as_str()));
+    let secrets: Vec<String> = keys.into_iter().map(str::to_owned).chain(secrets).collect();
     let lines = lines.iter().map(|l| clean(l, &secrets)).collect();
     Ok((lines, title, of))
 }
@@ -914,9 +917,11 @@ pub(crate) fn number_of(s: &crate::store::State, h: &Handoff) -> Option<u64> {
         .filter(|_| h.kind == HandoffKind::DeployFix)
 }
 
-/// One line of text from outside: no secret this machine knows, no control character, cut.
+/// One line of text from outside, a log's most of the time: no secret this machine knows or that the line tells, as
+/// `iii-cloud::logs::said` has it, no control character, cut.
 fn clean(line: &str, secrets: &[String]) -> String {
     let line = crate::run::redact(&crate::run::redact_urls(line), secrets);
+    let line = crate::veil::masked(&line, (0, line.len()), &crate::veil::logged(&line));
     line.chars()
         .map(|c| if c == '\t' { ' ' } else { c })
         .filter(|c| !c.is_control())
@@ -2222,6 +2227,30 @@ async fn guarded(worktree: &Path, project: &Project) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The evidence of a failure is read by the agent and shown on the page: what `logs::said` hides of a log's line,
+    /// it hides too.
+    #[test]
+    fn a_line_of_the_evidence_has_no_secret_that_a_log_hides() {
+        let key = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9".repeat(2));
+        for (line, shown) in [
+            (format!("api: sends {key}"), "api: sends [redacted]"),
+            (
+                "api: DB_PASS=natal57x refused".into(),
+                "api: DB_PASS=[redacted] refused",
+            ),
+            (
+                "api: login with sesame-9 failed".into(),
+                "api: login with [redacted] failed",
+            ),
+            (
+                "api: TypeError: x is not a function".into(),
+                "api: TypeError: x is not a function",
+            ),
+        ] {
+            assert_eq!(clean(&line, &["sesame-9".into()]), shown);
+        }
+    }
 
     #[test]
     fn a_line_from_outside_has_no_secret_no_control_character_and_an_end() {

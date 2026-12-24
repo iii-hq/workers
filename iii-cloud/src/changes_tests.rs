@@ -475,6 +475,25 @@ fn a_line_of_the_agent_has_no_secret() {
         clean(&said, &["sesame-9".into()], 160),
         "Sends [redacted] to postgres://[redacted]@db/x with [redacted]"
     );
+    // What the page of a version hides in a commit's message is hidden here too.
+    let hex = "0a1b2c3d4e5f6071".repeat(4);
+    for (said, shown) in [
+        (format!("used iiia_{hex} here"), "used [redacted] here"),
+        (
+            "ran with DB_PASS=natal57x".into(),
+            "ran with DB_PASS=[redacted]",
+        ),
+        (
+            format!("read https://files.acme.io/a.pdf?sig={hex}"),
+            "read https://files.acme.io/a.pdf?sig=[redacted]",
+        ),
+        (
+            "Fixes the port that the server listens on".into(),
+            "Fixes the port that the server listens on",
+        ),
+    ] {
+        assert_eq!(clean(&said, &[], 160), shown);
+    }
     let long = clean(&"é".repeat(200), &[], 160);
     assert_eq!((long.chars().count(), long.ends_with('…')), (160, true));
 }

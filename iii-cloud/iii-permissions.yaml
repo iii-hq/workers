@@ -29,6 +29,8 @@ rules:
   # Takes a secret value: the person types it on the page (a console call
   # bypasses this gate). The agent only sees that it was saved.
   - '!iii-cloud::secret::provide'
+  # Gives a secret a random value, over the one it has when asked to: the person's, on the page.
+  - '!iii-cloud::secret::generate'
   # Stops the agent's turn for a hand-off: the page's button, never the agent's call
   # (it could stop another session's work).
   - '!iii-cloud::handoff::stop'
@@ -47,6 +49,10 @@ rules:
   - '!iii-cloud::disconnect'
   # Removing a project from this machine deletes local work: the person's, on the page.
   - '!iii-cloud::project::forget'
+  # Cloning a repository into the home folder with the person's git: the person's, on the page.
+  - '!iii-cloud::clone'
+  # Lists the folders of the home folder, for the person to pick one.
+  - '!iii-cloud::folders'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.
@@ -100,10 +106,11 @@ rules:
   - 'iii-cloud::check::get'
   - 'iii-cloud::check::read'
   - 'iii-cloud::connect'
-  - 'iii-cloud::folders'
   - 'iii-cloud::handoff::brief'
   - 'iii-cloud::handoff::progress'
   - 'iii-cloud::handoff::worktree'
+  - 'iii-cloud::logs::lines'
+  - 'iii-cloud::logs::said'
   - 'iii-cloud::machine::status'
   - 'iii-cloud::project::resolve'
   - 'iii-cloud::project::status'
@@ -113,4 +120,6 @@ rules:
   - 'iii-cloud::site::preview'
   - 'iii-cloud::status'
   - 'iii-cloud::values'
+  - 'iii-cloud::version::changes'
+  - 'iii-cloud::version::file'
   - 'iii-cloud::watch'

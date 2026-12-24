@@ -146,18 +146,24 @@ pub(crate) fn is_a_word(ctx: &Ctx, entry: &Value) -> bool {
     is_sent(entry) && !ours && !noted
 }
 
+/// The values that no text shows: what the `.env` of the page's folder and of each fix hold, and the secrets of the
+/// other env files beside them (`.env.local`, `.env.production`), which `place::hidden` keeps from a log and a version.
 pub fn env_values(ctx: &Ctx) -> Vec<String> {
-    env_pairs(ctx).into_iter().map(|(_, v)| v).collect()
+    let mut out: Vec<String> = env_pairs(ctx).into_iter().map(|(_, v)| v).collect();
+    out.extend(crate::place::secrets_beside(&env_folders(ctx)));
+    out
 }
 
 /// `env_values`, with the ones of the folder `sel` works in, whatever the page shows.
 pub(crate) fn values_at(ctx: &Ctx, sel: &crate::check::Selected) -> Vec<String> {
     let mut out = env_values(ctx);
-    for dir in env_dirs(sel) {
+    let dirs = env_dirs(sel);
+    for dir in &dirs {
         if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
             out.extend(crate::local::parse_env(&text).into_iter().map(|(_, v)| v));
         }
     }
+    out.extend(crate::place::secrets_beside(&dirs));
     out
 }
 
@@ -224,6 +230,22 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
         );
     };
     let mut out = Vec::new();
+    for dir in env_folders(ctx) {
+        // A long one too: what is found here is hidden from the model.
+        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
+            out.extend(
+                crate::local::parse_env(&String::from_utf8_lossy(&text))
+                    .into_iter()
+                    .map(|(n, v)| (Some(n), v)),
+            );
+        }
+    }
+    known(&mut out);
+    out
+}
+
+/// The folders with a `.env` of the page's selection, and of each fix.
+fn env_folders(ctx: &Ctx) -> Vec<PathBuf> {
     let mut dirs = vec![];
     if let Ok(sel) = selected(ctx) {
         let checked = ctx
@@ -248,17 +270,7 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
     });
     let mut read = HashSet::new();
     dirs.retain(|d| read.insert(d.clone()));
-    for dir in dirs {
-        if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
-            out.extend(
-                crate::local::parse_env(&text)
-                    .into_iter()
-                    .map(|(n, v)| (Some(n), v)),
-            );
-        }
-    }
-    known(&mut out);
-    out
+    dirs
 }
 
 /// The worker's fix branches: a hand-off works on one of them, never another.
@@ -1651,7 +1663,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 41] = [
+const DENY: [&str; 44] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1666,6 +1678,8 @@ const DENY: [&str; 41] = [
     "iii-cloud::agent::answer",
     "iii-cloud::disconnect",
     "iii-cloud::project::forget",
+    "iii-cloud::clone",
+    "iii-cloud::folders",
     "iii-cloud::project::create",
     "iii-cloud::project::create_environment",
     "iii-cloud::check::cancel",
@@ -1691,6 +1705,7 @@ const DENY: [&str; 41] = [
     "iii-cloud::state::reset::dismiss",
     "iii-cloud::on-log",
     "iii-cloud::on-stream",
+    "iii-cloud::secret::generate",
     // What puts code in production is the person's, by whatever road.
     "github::pr::merge",
     "worktree::land",
@@ -2682,15 +2697,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     agent.unreachable = false;
     agent.chat_unsupported = unsupported;
     obs.question = match &asks {
-        Some(asks) => asks
-            .pointer("/entries/0/questions/0/question")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .map(|q| {
-                // In characters: a question has the same room in any alphabet.
-                let end = q.char_indices().nth(QUESTION_MAX);
-                cut(q, end.map_or(q.len(), |(at, _)| at))
-            }),
+        Some(asks) => asks.pointer("/entries/0").and_then(asked_in).map(|q| {
+            // In characters: a question has the same room in any alphabet.
+            let end = q.char_indices().nth(QUESTION_MAX);
+            cut(&q, end.map_or(q.len(), |(at, _)| at))
+        }),
         // No way to ask the harness: the question stays what was stored.
         None => handoff
             .agent
@@ -3268,6 +3279,21 @@ const CONFIRM_TEXT: &str =
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
 pub(crate) const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
 const PROPOSE_FN: &str = "ade::working-directory::propose";
+
+/// What the open card of a chat asks. One that holds a message of another session has that message's words in its
+/// question: they are not the agent's, and the person reads them whole, in the chat, before they answer.
+fn asked_in(entry: &Value) -> Option<String> {
+    if let Some(held) = entry.get("held_message").filter(|held| held.is_object()) {
+        let from = held.pointer("/sender/name").and_then(Value::as_str);
+        let from = from.map(str::trim).filter(|name| !name.is_empty());
+        return Some(format!(
+            "{} sent this chat a message. Read it there to deliver or decline it.",
+            from.unwrap_or("Another conversation")
+        ));
+    }
+    let question = entry.pointer("/questions/0/question")?.as_str()?;
+    Some(question.trim().to_owned())
+}
 
 /// The oldest call that waits for the person's OK in the session's tree. A harness that keeps no
 /// such list has none to say.
@@ -4008,7 +4034,7 @@ pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
         .split('\0')
         .filter(|f| !f.is_empty())
         .filter(|f| {
-            std::fs::read_to_string(worktree.join(f)).is_ok_and(|t| {
+            crate::bounded::text(&worktree.join(f), crate::bounded::WRITTEN).is_ok_and(|t| {
                 t.lines()
                     .any(|l| l.trim_end() == "containers:" || l.starts_with("containers:"))
             })
@@ -4284,10 +4310,6 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
                 branch: w.branch.clone(),
             }),
     };
-    let other_compose_files = worktree
-        .as_ref()
-        .map(|w| other_compose_files(Path::new(&w.path), &manifest))
-        .unwrap_or_default();
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
     let asks = h.kind == HandoffKind::Ask;
     let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
@@ -4358,9 +4380,6 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             question_step(i)
         ),
     };
-    let remote_branch_note = worktree
-        .as_ref()
-        .and_then(|w| earlier_try_note(Path::new(&w.path), &w.branch));
     let base = worktree
         .as_ref()
         .and_then(|w| s.worktree_base.get(&w.path))
@@ -4372,8 +4391,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         base,
         manifest,
         pushes_directly,
-        other_compose_files,
-        remote_branch_note,
+        // `with_worktree` has them.
+        other_compose_files: vec![],
+        remote_branch_note: None,
         handoff_id: h.id.clone(),
         team_id: h.team_id.clone(),
         environment_id: h.environment_id.clone(),
@@ -4455,6 +4475,16 @@ fn question_step(intent: Intent) -> String {
     )
 }
 
+/// A brief with what its worktree says. The records are let go by now: git is asked, and everything here waits for them.
+pub fn with_worktree(mut brief: HandoffBrief) -> HandoffBrief {
+    if let Some(w) = &brief.worktree {
+        let path = Path::new(&w.path);
+        brief.other_compose_files = other_compose_files(path, &brief.manifest);
+        brief.remote_branch_note = earlier_try_note(path, &w.branch);
+    }
+    brief
+}
+
 /// `iii-cloud::handoff::brief`: the brief alone, with the failed run's reason
 /// when the newest run of the hand-off's environment failed.
 pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<HandoffBriefResponse> {
@@ -4485,6 +4515,10 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
                 run_failure,
                 push,
             })
+        })
+        .map(|told| HandoffBriefResponse {
+            brief: with_worktree(told.brief),
+            ..told
         })
         .ok_or_else(|| CloudError::invalid("no such hand-off"))
 }
