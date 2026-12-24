@@ -64,7 +64,7 @@ import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, sure, useRead, useReads } from '../store'
 import { Axis, Marks, type Span } from './clock'
-import { high } from './field'
+import { cramped, high } from './field'
 import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
 import { nothingSaid, Unhidden } from './logsaid'
@@ -1224,8 +1224,8 @@ export function StreamColumn(props: {
   onShort?: () => void
 }) {
   const unhidden = () => props.place.said().value?.unhidden
-  /** The lines have at least half of the page: too low for the hours, or the keyboard stands in it. */
-  const bare = () => low() || (room() === 'phone' && props.place.typing())
+  /** The lines have at least half of the page: too low for the hours, or a keyboard may stand in it. */
+  const bare = () => low() || cramped() || (room() === 'phone' && props.place.typing())
   return (
     <Column weight={1}>
       <Column gap={8} padding={[4, 16, 8, 16]} visible={!bare() || !!unhidden()}>

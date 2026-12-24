@@ -58,3 +58,5 @@ const box = createRoot(() => {
 })
 /** How high the page is, a keyboard or not. */
 export const high = (): number => box().height
+/** Somebody types, and a keyboard may stand over the page: of one no higher than this it leaves room for only one thing. */
+export const cramped = (): boolean => !!typed() && inHand() && high() < 1000

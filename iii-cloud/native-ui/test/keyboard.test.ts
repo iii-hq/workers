@@ -176,7 +176,8 @@ describe('each field of a desk, on an iPad on its side', () => {
     const [id, tabs] = [field(tag), field('tabs')]
     const drawn = JSON.stringify(host.tree()).length
     await apple(414).tap(tag)
-    expect([host.envState.height, JSON.stringify(host.tree()).length]).toEqual([420, drawn])
+    // Only the hours over the lines of the log give way: `the lines of the log`, below.
+    expect([host.envState.height, JSON.stringify(host.tree()).length === drawn]).toEqual([420, tag !== 'search-field'])
     await host.type(tag, text)
     await host.tick(2000)
     await host.env({ height: 834 })
@@ -255,4 +256,38 @@ it('no page asks the app itself how high it is, nor has a field that doesn’t s
     .filter((name) => /\.tsx?$/.test(name))
     .filter((name) => /env\.height|<TextField/.test(readFileSync(join(src, name), 'utf8')))
   expect(own).toEqual(['ui/field.tsx'])
+})
+
+describe('the lines of the log', () => {
+  const HOURS = ['hours-above', 'standing', 'voices']
+  const stands = async (env: Json) => {
+    await open(whole(), 'logs', { id: 'cour-prod' }, env)
+    await show(host, 'Every line')
+    await host.tick(1500)
+  }
+  // Only Apple's says that the page got lower: an Android tablet's stands over it, and nothing tells.
+  it.each([
+    ['a foldable', { ...FOLD, platform: 'android', height: 768 }],
+    ['a tablet on its side', { ...IPAD, platform: 'android' }],
+    ['an iPad on its side', IPAD],
+  ] as const)('have what is left of %s while one searches them', async (_, env) => {
+    await stands(env)
+    expect(HOURS.map(there)).toEqual([true, true, true])
+    const search = field('search-field')
+    await host.emit(search, 'focus', [true])
+    await host.tick(2000)
+    expect([...HOURS.map(there), field('search-field') === search]).toEqual([false, false, false, true])
+    await host.emit(search, 'focus', [false])
+    await host.tick(2000)
+    expect(HOURS.map(there)).toEqual([true, true, true])
+  })
+  it.each([
+    ['a tablet held upright', { ...IPAD, width: 834, height: 1130 }],
+    ['a computer, whose keyboard is on the desk', { ...DESK, platform: 'macos' }],
+  ] as const)('leave the hours where they are on %s', async (_, env) => {
+    await stands(env)
+    await host.emit(field('search-field'), 'focus', [true])
+    await host.tick(2000)
+    expect(HOURS.map(there)).toEqual([true, true, true])
+  })
 })
