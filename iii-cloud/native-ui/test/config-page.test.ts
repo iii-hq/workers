@@ -237,7 +237,8 @@ describe('a change', () => {
     await host.press('field:notify near_km')
     await host.slide('ruler', 0)
     await host.tick(300)
-    expect(said()).toEqual(['It isn’t in the draft: workers.notify.near_km must be above 0'])
+    const why = 'What you typed in notify near_km isn’t saved: workers.notify.near_km must be above 0.'
+    expect([read(host, 'typed'), said(), there('foot')]).toEqual([[why], [], false])
   })
 })
 

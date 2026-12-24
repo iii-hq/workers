@@ -19,7 +19,7 @@ import {
   time,
 } from './model/api'
 import { lasts, Meanwhile, VALUE } from './model/became'
-import { type Config, draftMark, fieldsOf, readConfig } from './model/config'
+import { type Config, draftMark, fieldsOf, readConfig, same } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
 import {
   bodyOf,
@@ -36,7 +36,7 @@ import {
 } from './model/settings'
 import { type Login, linkOf, readCopies, readExport, readStores, type Store } from './model/stores'
 import { and, called, MINUTE, Refusal } from './model/words'
-import { again, againEnv, ask, cloud, envPath, readNow, sure, toast, type World } from './store'
+import { again, againEnv, ask, cloud, envPath, readNow, sure, toast, told, type World } from './store'
 
 export const SAVE = 'iii-cloud::values::save'
 export const GENERATE = 'iii-cloud::secret::generate'
@@ -310,31 +310,52 @@ const configNow = async (env: Env) => sure(readConfig, await cloud(`${envPath(en
 /** The same change asked again is the same; another value is another change. */
 const configure = (write: Write, env: Env, path: string, body: JsonObject, method: 'POST' | 'PATCH') =>
   write(`config ${env.id} ${path} ${JSON.stringify(body)}`, `${envPath(env)}/config/${path}`, body, method)
-/** Changes the draft, which nothing reads until it is applied; null: back to where the value came from. `drop`: it undoes what is there. */
-export const setDraft = (
-  env: Env,
-  workers: Record<string, Record<string, JsonValue>>,
-  drop?: boolean,
-): Promise<boolean> =>
-  configured(env, {
+type Workers = Record<string, Record<string, JsonValue>>
+/** Whether the draft has them; null: it has nothing of its own there. */
+const hasAll = (now: Config, workers: Workers): boolean =>
+  fieldsOf(now).every((f) => {
+    const to = workers[f.worker]?.[f.key]
+    return to === undefined || (to === null ? f.source !== 'ui' : same(f.draft, to))
+  })
+/**
+ * Changes the draft, which nothing reads until it is applied; null: back to where the value came from. What it gave is
+ * read after it: to a key it knows iii cloud says what was so then. `typed`: the field it was typed in, where all that
+ * comes of it is said; without it, it undoes what is there.
+ */
+export async function setDraft(env: Env, workers: Workers, typed?: string): Promise<Came<Config> | null> {
+  const key = configKey(env)
+  const tell = async (came: Came<Config> | null) => {
+    if (came?.is !== 'done') {
+      again((k) => k === key)
+      return came
+    }
+    const gave = await configNow(env).catch(() => came.gave)
+    told(key, gave)
+    return { ...came, gave }
+  }
+  const came = await change<Config>({
+    key,
+    on: called(env),
     about: 'the draft',
     blind: true,
-    not: drop ? 'Nothing was dropped' : 'It isn’t in the draft',
-    own: 'done',
-    send: (write) => configure(write, env, 'draft', { workers }, 'PATCH'),
-    done: () => (drop ? 'The changes are dropped' : 'It is in the draft'),
+    not: typed ? unsavedText(typed) : 'Nothing was dropped',
+    own: typed ? 'all' : 'done',
+    send: async (write) => sure(readConfig, await configure(write, env, 'draft', { workers }, 'PATCH')),
+    done: () => (typed ? 'It is in the draft' : 'The changes are dropped'),
     look: async () => {
-      const mine = fieldsOf(await configNow(env)).filter((f) => workers[f.worker]?.[f.key] !== undefined)
-      return mine.every((f) => {
-        const to = workers[f.worker][f.key]
-        return to === null ? f.source !== 'ui' : JSON.stringify(f.draft) === JSON.stringify(to)
-      })
+      const now = await configNow(env)
+      return hasAll(now, workers) && now
     },
   })
+  return came?.is === 'not_known' ? { ...came, later: came.later.then(tell) } : tell(came)
+}
+export const unsavedText = (id: string): string => `What you typed in ${id} isn’t saved`
 /** Applies the draft that was on the screen, or goes back to a version, when nobody changed anything meanwhile. */
 export const applyConfig = (env: Env, seen: Config, back: number | null): Promise<boolean> => {
   const trace = traceOf(env, [back === null ? 'config.apply' : 'config.restore'])
   return configured<unknown>(env, {
+    // It takes the draft as it is once it gets there: nothing goes into it until this one is known.
+    alone: configKey(env),
     about: back === null ? 'applying the changes' : `going back to version ${back}`,
     not: 'Nothing changed',
     moved: async () => {

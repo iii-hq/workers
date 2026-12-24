@@ -127,12 +127,17 @@ const forget = (what: string, as = what): void => {
 
 /** Who is signed in, once that is read. */
 let me: string | null = null
+/** What else is another person's, once that one signs in. */
+export const leaves: (() => void)[] = []
 /** Another person has nothing to do with what the one before asked for: it isn't waited for any more, nor told, nor kept. */
 export function signedIn(who: string): void {
   if (who === me) return
   // All that was asked for since this script started was another person's too, whatever is known of it.
   const had = me
-  if (had) open.clear()
+  if (had) {
+    open.clear()
+    for (const leave of leaves) leave()
+  }
   me = who
   const theirs = [...kept].filter(([, r]) => isTheirs(r) || (had && !r.who))
   for (const [as] of theirs) {

@@ -201,6 +201,8 @@ interface Entry {
   tried: number
   /** How many times in a row it failed. */
   failed: number
+  /** The last reading that began before something newer was told. */
+  past: number
 }
 const entries = new Map<string, Entry>()
 /** iii cloud answers a person's few questions at a time: thirty projects wait their turn. */
@@ -208,6 +210,8 @@ const AT_ONCE = 4
 /** What nobody looked at for so long is let go. */
 const KEPT = 200
 let flying = 0
+/** How many readings were begun. */
+let readings = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const queue: Entry[] = []
 
@@ -242,6 +246,7 @@ function entryOf<T>(ask: Ask<T>): Entry {
       busy: false,
       tried: 0,
       failed: 0,
+      past: 0,
     }
     entries.set(ask.key, e)
     if (entries.size > KEPT)
@@ -271,6 +276,7 @@ function fly(): void {
     }
     flying++
     e.tried = Date.now()
+    const nth = ++readings
     e.ask
       .run()
       // What comes together is drawn one after the other, each in a step of its own: no step grows with how much came.
@@ -278,7 +284,7 @@ function fly(): void {
       .then(
         (value) => {
           e.failed = 0
-          e.answered(value)
+          if (nth > e.past) e.answered(value)
         },
         (error: unknown) => {
           // A function that isn't there comes back only with another worker.
@@ -321,6 +327,13 @@ export function again(of: (key: string) => boolean = () => true): void {
     e.failed = 0
   }
   plan()
+}
+/** What it is now, by who just changed it: a reading that began before that is from before, whenever it comes. */
+export function told(key: string, value: unknown): void {
+  const e = entries.get(key)
+  if (!e) return
+  e.past = readings
+  e.answered(value)
 }
 /** Everything about an environment. */
 export const againEnv = (envId: string): void => again((key) => key.includes(envId) || key.startsWith('summary'))

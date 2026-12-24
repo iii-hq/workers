@@ -24,10 +24,12 @@ import {
   Slider,
   Text,
   Timestamp,
+  useContext,
   ValueView,
 } from '@iii-dev/native-ui'
 import { isBusy, waitsFor } from '../actions'
 import { applyConfig, configKey, mayChange, setDraft } from '../actions-inside'
+import { ended } from '../change'
 import { type Act, type Env, readActivity } from '../model/api'
 import {
   type Change,
@@ -52,7 +54,8 @@ import {
 } from '../model/config'
 import { clean } from '../model/logs'
 import { and, DAY, MINUTE, many, notFromHere, why } from '../model/words'
-import { type Ask, again, cloud, envPath, FN, sure, useRead, useReads, type World } from '../store'
+import { type Ask, again, cloud, envPath, FN, OnScreen, sure, toast, useRead, useReads, type World } from '../store'
+import { takeBack, type, typedOf, unsaved, watch } from '../typing'
 import { along } from './along'
 import { HoldOr } from './give'
 import { Each, Heading, low, room, Small } from './parts'
@@ -131,6 +134,8 @@ export function ConfigView(props: {
   })
   const [picked, setPicked] = createSignal<number | null>(null)
   const [open, setOpen] = createSignal<string | null>(null)
+  /** The one typed in: what looks like a secret since is still theirs to type. */
+  const [mine, setMine] = createSignal<string | null>(null)
   const [all, setAll] = createSignal(false)
   createEffect(() => {
     env().id
@@ -165,7 +170,8 @@ export function ConfigView(props: {
     const c = config()
     return c ? fieldsOf(c) : []
   })
-  const isSet = (f: Field) => f.source === 'ui' || f.changed || wouldBe().has(idOf(f))
+  const lost = (f: Field) => !!typedOf(env(), f)?.failed
+  const isSet = (f: Field) => f.source === 'ui' || f.changed || lost(f) || wouldBe().has(idOf(f))
   const some = () => fields().some(isSet)
   const workers = createMemo(() =>
     (config()?.workers ?? [])
@@ -193,11 +199,29 @@ export function ConfigView(props: {
   /** The one that may be turned: the one tapped, else the only one the draft changes. */
   const opened = createMemo(() => {
     const only = !view() && drafted().length === 1 ? idOf(drafted()[0]) : null
-    return (may() && fields().find((f) => f.editable && idOf(f) === (open() ?? only))) || null
+    const is = open() ?? only
+    return (may() && fields().find((f) => idOf(f) === is && (f.editable || is === mine()))) || null
   })
-  const busy = () => isBusy(configKey(env())) || !!waitsFor(configKey(env()))
-  const change = (f: Field, value: JsonValue) => void setDraft(env(), { [f.worker]: { [f.key]: value } })
+  const turning = createMemo(() => {
+    const f = opened()
+    return f && `${env().id} ${idOf(f)}`
+  })
+  /** Why nothing here is held yet. */
+  const shut = createMemo(() => waitsFor(configKey(env())) ?? unsaved(env()))
+  const busy = () => isBusy(configKey(env())) && !shut()
+  const ready = () => !busy() && !shut()
+  /** Pressed as something is typed: the app sends that first. */
+  const early = () => {
+    const w = shut()
+    if (w) toast(`${ended(w)} Nothing was sent.`, 'error')
+    return !!w
+  }
   const seen = () => config() as Config
+  const send = async (e: Env, was: Config, back: number | null) => {
+    if (early()) return false
+    if (back === null) setOpen(null)
+    return applyConfig(e, was, back)
+  }
 
   const stateOf = (v: ConfigVersion): ReleaseState =>
     v.status === 'failed'
@@ -326,18 +350,35 @@ export function ConfigView(props: {
       </Text>
     </Column>
   )
-  const Turn = (at: { f: Accessor<Field> }) => {
-    const f = () => at.f()
+  const Turn = () => {
+    const e = env()
+    const f = createMemo<Field>((had) => opened() ?? had, opened() as Field)
+    const id = idOf(f())
+    const onScreen = useContext(OnScreen)
+    createEffect(() => {
+      if (onScreen()) watch(e, f())
+    })
+    const typed = () => typedOf(e, f())
+    /** What was typed, until iii cloud has it. */
+    const is = () => typed()?.value ?? f().draft
+    const [turned, setTurned] = createSignal<number | null>(null)
+    // The app leaves its own text in a field with the cursor: what comes from anywhere else is shown in a new one.
+    const [drawn, setDrawn] = createSignal(1)
+    const write = (value: JsonValue) => {
+      setOpen(id)
+      setMine(id)
+      type(e, f(), value)
+    }
+    const set = (value: JsonValue) => {
+      write(value)
+      setTurned(null)
+      setDrawn((n) => n + 1)
+    }
     const numbers = createMemo(() => {
-      const had = past(idOf(f())).flatMap((p) => (typeof p.value === 'number' ? [p.value] : []))
-      return [f().value, f().draft].every((v) => typeof v === 'number')
+      const had = past(id).flatMap((p) => (typeof p.value === 'number' ? [p.value] : []))
+      return [f().value, is()].every((v) => typeof v === 'number')
         ? { had, ruler: rulerOf([...had, f().value as number]) }
         : null
-    })
-    const [turned, setTurned] = createSignal<number | null>(null)
-    createEffect(() => {
-      f().draft
-      setTurned(null)
     })
     return (
       <Column gap={10} testTag="turn">
@@ -351,45 +392,61 @@ export function ConfigView(props: {
             <Slider
               testTag="ruler"
               a11yLabel={`${f().worker} ${f().key}`}
-              value={turned() ?? (f().draft as number)}
+              value={turned() ?? (is() as number)}
               min={r().min}
               max={r().max}
               step={r().step}
               marks={numbers()?.had ?? []}
-              label={said(f().key, turned() ?? f().draft)}
-              enabled={!busy()}
+              label={said(f().key, turned() ?? is())}
               onChange={setTurned}
-              onCommit={(v) => change(f(), v)}
+              onCommit={set}
             />
           )}
         </Show>
-        <ValueView
-          testTag="exact"
-          value={f().draft}
-          base={f().value}
-          editable={!busy()}
-          onEdit={(path, v) => change(f(), put(f().draft, path, v))}
-        />
+        <Show when={drawn()} keyed>
+          {(_n: number) => (
+            <ValueView
+              testTag="exact"
+              value={is()}
+              base={f().value}
+              editable
+              onEdit={(path, v) => write(put(is(), path, v))}
+            />
+          )}
+        </Show>
+        <Text role="small" testTag="typed" tone={typed()?.failed ? 'danger' : 'muted'}>
+          {typed()?.says ?? 'Nothing reads it until it is applied.'}
+        </Text>
         <Row gap={8} wrap>
+          <Show when={typed()?.failed}>
+            <Button testTag="save-again" kind="outline" small onPress={() => write(is())}>
+              Save again
+            </Button>
+            <Button
+              testTag="take-back"
+              kind="outline"
+              small
+              onPress={() => {
+                takeBack(e, f())
+                setDrawn((n) => n + 1)
+              }}
+            >
+              Take it back
+            </Button>
+          </Show>
           <For
-            each={past(idOf(f()))
-              .filter((p) => p.version && !same(p.value, f().draft))
+            each={past(id)
+              .filter((p) => p.version && !same(p.value, is()))
               .slice(-3)}
           >
             {(p) => (
-              <Button
-                testTag={`had:${p.version}`}
-                kind="outline"
-                small
-                enabled={!busy()}
-                onPress={() => change(f(), p.value)}
-              >
+              <Button testTag={`had:${p.version}`} kind="outline" small onPress={() => set(p.value)}>
                 {`${clean(said(f().key, p.value), 20)}, version ${p.version}`}
               </Button>
             )}
           </For>
           <Show when={f().source === 'ui'}>
-            <Button testTag="default" kind="outline" small enabled={!busy()} onPress={() => change(f(), null)}>
+            <Button testTag="default" kind="outline" small onPress={() => set(null)}>
               Its default
             </Button>
           </Show>
@@ -426,7 +483,7 @@ export function ConfigView(props: {
                     <ListRow
                       testTag={`field:${idOf(f())}`}
                       title={f().key}
-                      subtitle={setBy(f())}
+                      subtitle={lost(f()) ? 'not saved' : setBy(f())}
                       selected={!!opened() && idOf(opened() as Field) === idOf(f())}
                       leading={!f().editable ? <Icon name="lock" size={14} tone="faint" /> : undefined}
                       trailing={
@@ -442,8 +499,9 @@ export function ConfigView(props: {
                         </Row>
                       }
                       onPress={
-                        f().editable && may()
+                        (f().editable || idOf(f()) === mine()) && may()
                           ? () => {
+                              setMine(null)
                               setOpen((o) => (o === idOf(f()) ? null : idOf(f())))
                               setPicked(open() ? next() : null)
                             }
@@ -480,7 +538,7 @@ export function ConfigView(props: {
               {(g) => (
                 <Half
                   title={`${many(would().length, 'field')} would change`}
-                  text={restarts(restartsOf(fields().filter((f) => wouldBe().has(idOf(f)))))}
+                  text={shut() ?? restarts(restartsOf(fields().filter((f) => wouldBe().has(idOf(f)))))}
                   unseen={unseenText(would())}
                 >
                   <Show when={may()}>
@@ -490,9 +548,9 @@ export function ConfigView(props: {
                       primary
                       text="Go back"
                       loading={busy()}
-                      enabled={!busy()}
+                      enabled={ready()}
                       what={[env(), seen(), g().v.number]}
-                      send={applyConfig}
+                      send={send}
                       onSent={(ok) => ok && setPicked(null)}
                     />
                   </Show>
@@ -503,7 +561,7 @@ export function ConfigView(props: {
         >
           <Half
             title={many(drafted().length, 'change')}
-            text={restarts(restartsOf(drafted()))}
+            text={shut() ?? restarts(restartsOf(drafted()))}
             unseen={unseenText(drafts())}
             stuck={may() ? and(stuck().map(idOf)) : ''}
           >
@@ -512,8 +570,10 @@ export function ConfigView(props: {
                 <Button
                   testTag="drop"
                   kind="outline"
-                  enabled={!busy()}
-                  onPress={() => void setDraft(env(), dropOf(drafted(), bare), true)}
+                  enabled={ready()}
+                  onPress={() => {
+                    if (!early()) void setDraft(env(), dropOf(drafted(), bare))
+                  }}
                 >
                   Drop
                 </Button>
@@ -524,12 +584,9 @@ export function ConfigView(props: {
                 primary
                 text="Apply"
                 loading={busy()}
-                enabled={!busy()}
+                enabled={ready()}
                 what={[env(), seen(), null]}
-                send={(...of: Parameters<typeof applyConfig>) => {
-                  setOpen(null)
-                  return applyConfig(...of)
-                }}
+                send={send}
                 onSent={(ok) => ok && setPicked(null)}
               />
             </Show>
@@ -549,15 +606,11 @@ export function ConfigView(props: {
     <Column gap={14} padding={16}>
       <Versions />
       <Changed />
-      <Show when={opened()}>
-        {(f) => (
-          <>
-            <Show when={!f().changed || drafted().length > 1}>
-              <Heading title={`${f().worker} ${f().key}`} />
-            </Show>
-            <Turn f={f} />
-          </>
-        )}
+      <Show when={!opened()?.changed || drafted().length > 1 ? opened() : null}>
+        {(f) => <Heading title={`${f().worker} ${f().key}`} />}
+      </Show>
+      <Show when={turning()} keyed>
+        {(_place: string) => <Turn />}
       </Show>
       <Text role="small" tone="muted" visible={!may()} testTag="cant-change">
         {props.world.can(FN.write)
