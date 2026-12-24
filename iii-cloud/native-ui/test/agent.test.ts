@@ -1073,7 +1073,8 @@ describe('every hand-off', () => {
     const verified = verify('not_seen', { seen: seen(6) })
     for (const env of [PHONE, FOLD, DESK]) {
       await list(() => [watching({ state: 'done', verify: verified })], { env })
-      expect(read(host, `line:${ID}`)).toEqual(expect.arrayContaining(['Not seen again', 'in 6 minutes']))
+      // The length of the watch, and when it was at work: two things, that read as one without a word between them.
+      expect(read(host, `line:${ID}`).join(' / ')).toContain('Not seen again / in 6 minutes / At work')
       host.dispose()
     }
     await list(() => [watching()], { env: DESK })
