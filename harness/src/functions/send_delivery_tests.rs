@@ -6441,6 +6441,18 @@ impl Told {
         .unwrap();
     }
 
+    async fn named(&self, title: &str, description: &str, at: i64) {
+        let event = json!({ "session_id": "s", "title": title, "description": description,
+            "metadata": { "agent_description": description }, "timestamp": at });
+        let delivered = crate::observed::envelope("session::on-meta-updated", event);
+        crate::activity::on_meta(
+            &self.stack.deps,
+            serde_json::from_value(delivered).expect("an observer envelope"),
+        )
+        .await
+        .unwrap();
+    }
+
     /// The states sent, in the order of their `seq`, once `count` of them left, and the last record.
     async fn states(&self, count: usize) -> (Vec<String>, Value) {
         let sent = || -> BTreeMap<u64, Value> {
@@ -6488,6 +6500,31 @@ async fn a_session_finishes_when_its_status_says_so_not_when_it_was_read() {
     told.event("done", None, 322_000).await;
     let (_, ended) = told.states(4).await;
     assert_eq!(ended["finished_at"], 322_000);
+}
+
+/// Claude Code writes the summary of a turn 10 and 60 seconds after its end, and may name the
+/// conversation then too. The first says nothing new; the name goes with the end it already had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_written_after_the_end_does_not_move_the_end() {
+    let told = Told::new().await;
+    told.stored("working", None, 1_000);
+    told.event("working", None, 1_000).await;
+    told.event("done", None, 2_000).await;
+    let (_, ended) = told.states(2).await;
+    assert_eq!(ended["finished_at"], 2_000);
+
+    let title = ended["name"].as_str().unwrap();
+    told.named(title, "Read the logs", 12_000).await;
+    told.named(title, "Read the logs and fixed the retry", 62_000)
+        .await;
+    let (states, _) = told.states(3).await;
+    assert_eq!(states, ["running", "completed"], "nothing to say");
+
+    told.named("Retry delays", "", 63_000).await;
+    let (states, named) = told.states(3).await;
+    assert_eq!(states.len(), 3);
+    assert_eq!(named["name"], "Retry delays");
+    assert_eq!(named["finished_at"], 2_000);
 }
 
 /// D-116: the events of session-manager come in no order. "stopping" that lands after the end it

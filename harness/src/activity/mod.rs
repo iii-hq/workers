@@ -100,11 +100,12 @@ enum Change {
         /// When session-manager changed it (the event's `timestamp`).
         at: i64,
     },
+    /// It says nothing of when: a name or a summary written after a session
+    /// ended does not make it end later.
     Meta {
         title: String,
         metadata: Option<Map<String, Value>>,
         harness: Option<String>,
-        at: i64,
     },
     /// Something else that shows in the record (an item opened or closed).
     Recheck,
@@ -155,9 +156,7 @@ impl Hub {
                 title,
                 metadata,
                 harness,
-                at,
             } => {
-                facts.updated_at = facts.updated_at.max(at);
                 facts.title = title;
                 if let Some(metadata) = metadata {
                     facts.workspace = Workspace::of(&metadata).await;
@@ -616,9 +615,6 @@ pub struct MetaEvent {
     pub metadata: Option<Map<String, Value>>,
     #[serde(default)]
     pub harness: Option<String>,
-    /// When it changed, ms since the epoch.
-    #[serde(default)]
-    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -656,7 +652,6 @@ pub async fn on_meta(deps: &Deps, delivered: Delivered<MetaEvent>) -> Result<Ack
                     title: event.title,
                     metadata: event.metadata,
                     harness: event.harness,
-                    at: event.timestamp,
                 },
             )
             .await;
