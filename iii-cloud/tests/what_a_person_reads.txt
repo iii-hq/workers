@@ -36,7 +36,7 @@ it took 26 minutes, and was there once
   NotSeen 1.1 to 239.5, 0 of 1350 requests failed (before: 0 of 270)
 one request in a hundred
   NotSeen 1.1 to 9.1, all of the log [Rare] Before, it could go 20 minutes without showing. (next look: 60)
-  NotSeen 1.1 to 239.5, 0 of 1260 requests failed (before: 0 of 270)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270)
 it comes back in 2 minutes
   CameBack 1.1 to 2. The log said the same once.
   CameBack 1.1 to 2. The log said the same once.

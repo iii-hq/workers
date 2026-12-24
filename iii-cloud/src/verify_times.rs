@@ -347,11 +347,7 @@ impl Town {
 
     /// As iii cloud tells them: an hour in parts of 5 minutes, a day in parts of 15, and 2 hours after that.
     fn count(&self, window: Span, now: At) -> Counted {
-        let (step, parts) = match now - window.0 {
-            age if age <= Duration::hours(1) => (300, 12),
-            age if age <= Duration::hours(24) => (900, 96),
-            _ => (7200, 84),
-        };
+        let (_, step, parts) = moment::period(now - window.0);
         let (read, told) = self.readings();
         let end = now.timestamp().div_euclid(step) * step + step;
         let since = end - parts * step;
@@ -1284,9 +1280,11 @@ fn untrue(t: &Town, l: &Live, all: &[(At, Verify)]) -> Option<String> {
             VerifyState::NotSeen if looked != told.map(|t| t.1) => {
                 let sign = Sign::all(l).unwrap();
                 let alone = sign.requests_alone();
-                // Of a log that came too late the evidence had nothing: then what else it had was the problem.
+                // Of a log that came too late the evidence had nothing, nor of a restart that iii cloud didn't list any
+                // more: then what else it had was the problem.
                 let own = match t.of {
-                    Of::Requests | Of::Restart => true,
+                    Of::Requests => true,
+                    Of::Restart => !sign.restarted.is_empty(),
                     Of::Asked if alone => true,
                     _ => !sign.said.is_empty(),
                 };
@@ -1448,8 +1446,8 @@ impl Town {
             return gone("another took its place");
         }
         let begin = self.change + Duration::seconds(30);
-        // Nobody knows when a value was changed first. What is told is of the first day.
-        let until = taken.map_or(now.min(day), |at| match self.values.is_empty() {
+        // Nobody knows when a value was changed first.
+        let until = taken.map_or(now, |at| match self.values.is_empty() {
             true => at,
             false => at.min(to),
         });
@@ -1457,7 +1455,7 @@ impl Town {
             let all = self.listed(now);
             let all = all
                 .iter()
-                .filter(|e| e.0 >= begin && e.0 < until && e.1.kind != "crashloop");
+                .filter(|e| e.0 >= begin && e.0 < until.min(day) && e.1.kind != "crashloop");
             for who in all.map(|e| e.1.worker.as_deref().unwrap_or("The engine")) {
                 if !has(Restarted, who) {
                     return gone(&format!("{who} restarted"));

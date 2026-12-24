@@ -793,6 +793,14 @@ pub(crate) fn sum<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u64, u64) {
     parts.into_iter().fold((0, 0), add)
 }
 
+/// The shortest period of iii cloud's that has all of the time since so long ago, how many seconds its parts are of, and
+/// how many it has. The last part goes on now, so the first began less than a whole period ago.
+pub(crate) fn period(age: chrono::Duration) -> (&'static str, i64, i64) {
+    let all = [("1h", 300, 12), ("24h", 900, 96), ("7d", 7200, 84)];
+    let has = |(_, step, parts): &(_, i64, i64)| age.num_seconds() < step * (parts - 1);
+    all.into_iter().find(has).unwrap_or(all[2])
+}
+
 /// The requests from `start` to `end`, in parts: one counts when any of it is inside.
 pub(crate) async fn counted(
     ctx: &Ctx,
@@ -800,14 +808,7 @@ pub(crate) async fn counted(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Res<Counted> {
-    let age = ctx.cloud_time() - start;
-    let period = if age <= chrono::Duration::hours(1) {
-        "1h"
-    } else if age <= chrono::Duration::hours(24) {
-        "24h"
-    } else {
-        "7d"
-    };
+    let (period, ..) = period(ctx.cloud_time() - start);
     let body = ctx
         .call(&Req::get(format!("{base}/traffic")).query("period", period))
         .await?;
@@ -1236,6 +1237,15 @@ fn fit(e: &mut Evidence) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// iii cloud's hour ends with the part that goes on now: at 12:04 it begins at 11:05.
+    #[test]
+    fn a_period_has_all_of_the_time_it_is_asked_for() {
+        let of = |seconds| period(chrono::Duration::seconds(seconds)).0;
+        assert_eq!([of(0), of(3299)], ["1h", "1h"]);
+        assert_eq!([of(3300), of(85_499)], ["24h", "24h"]);
+        assert_eq!([of(85_500), of(9_999_999)], ["7d", "7d"]);
+    }
 
     #[test]
     fn iii_cloud_is_not_blamed_for_a_log_that_waited() {
