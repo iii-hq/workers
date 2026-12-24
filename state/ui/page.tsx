@@ -20,7 +20,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { StateConfigForm } from './src/configuration'
-import { createStateCallRenderer } from './src/function-call-message'
+import { createStateCallRenderer, stateWordsRenderer } from './src/function-call-message'
 import { StateManagerPage } from './src/page'
 import { registerStatePalette } from './src/palette'
 
@@ -34,6 +34,7 @@ export default function setup(host: Host) {
   })
 
   host.functionCalls.register(createStateCallRenderer(host))
+  host.functionCalls.register(stateWordsRenderer)
 
   host.configForms.register('state', StateConfigForm)
 }
