@@ -32,7 +32,11 @@ const LOOKUP_TIMEOUT_MS: u64 = 2_000;
 /// One panel of the calling chat, as `ade::workspace::list` reports it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ChatPanelSummary {
+    /// The page in front.
     pub screen: String,
+    /// The panel's other pages, open as tabs behind `screen`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<String>,
     /// Share of the tab's width.
     pub size: f64,
 }
@@ -85,8 +89,17 @@ pub fn list(layout: &Value, chat: &str) -> Vec<ChatPanelSummary> {
         .iter()
         .filter(|panel| is_drawn(panel))
         .filter_map(|panel| {
+            let screen = panel["screen"].as_str()?;
             Some(ChatPanelSummary {
-                screen: panel["screen"].as_str()?.to_string(),
+                screen: screen.to_string(),
+                tabs: panel["tabs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tab| tab["screen"].as_str())
+                    .filter(|other| *other != screen)
+                    .map(str::to_string)
+                    .collect(),
                 size: panel["size"].as_f64().unwrap_or(DEFAULT_SIZE),
             })
         })
@@ -311,6 +324,11 @@ mod tests {
                 { "id": "pane-2", "screen": "ext:ide" }
             ])
         );
+        // Both are reported, the one in front first.
+        let listed = list(&layout, "c1");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].screen, "ext:ide");
+        assert_eq!(listed[0].tabs, ["ext:browser"]);
         // Back to the first: nothing new is made.
         assert!(opened(&mut layout, "c1", "ext:browser", &id));
         assert_eq!(

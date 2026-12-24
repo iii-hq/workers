@@ -47,6 +47,7 @@ pub const MAX_COLUMNS: usize = 64;
 const CODE_INVALID_SCREEN: &str = "WORKSPACE_INVALID_SCREEN";
 const CODE_INVALID_SIZES: &str = "WORKSPACE_INVALID_SIZES";
 const CODE_INVALID_LAYOUT: &str = "WORKSPACE_INVALID_LAYOUT";
+const CODE_INVALID_PLACEMENT: &str = "WORKSPACE_INVALID_PLACEMENT";
 const CODE_NO_CHAT: &str = "WORKSPACE_NO_CHAT";
 const CODE_UNAVAILABLE: &str = "WORKSPACE_UNAVAILABLE";
 const CODE_CONFLICT: &str = "WORKSPACE_CONFLICT";
@@ -811,7 +812,9 @@ pub struct OpenInput {
     /// conversation, `workspace` beside every one. `ext:browser` and
     /// `ext:ide` are the chat's by default, every other screen is shared. A
     /// page a tab already shares is reused there, and `traces` and `workers`
-    /// are always shared.
+    /// are always shared. An explicit `chat` is refused with `placement:
+    /// new-tab`, without a known conversation, and while `tabs.follow_chat` is
+    /// off.
     #[serde(default)]
     pub belongs_to: Option<BelongsTo>,
 }
@@ -971,12 +974,13 @@ fn calling_chat(input: Option<&str>) -> Option<String> {
 /// one shows, which a caller that asked for `belongs_to: "chat"` never gets
 /// by surprise.
 async fn chat_to_open_for(iii: &IIIClient, input: &OpenInput) -> Result<Option<String>, Error> {
-    if input.placement == Some(PlacementRequest::NewTab)
-        || !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to)
-    {
+    if !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to) {
         return Ok(None);
     }
-    if !chat_panels::follow_chat(iii).await {
+    let new_tab = input.placement == Some(PlacementRequest::NewTab);
+    let follows = !new_tab && chat_panels::follow_chat(iii).await;
+    check_chat_wish(input.belongs_to, new_tab, follows)?;
+    if !follows {
         return Ok(None);
     }
     let chat = match calling_chat(input.conversation_id.as_deref()) {
@@ -984,6 +988,23 @@ async fn chat_to_open_for(iii: &IIIClient, input: &OpenInput) -> Result<Option<S
         None => None,
     };
     known_chat(chat, input.belongs_to)
+}
+
+/// Refuse an explicit `belongs_to: "chat"` that something else rules out.
+fn check_chat_wish(asked: Option<BelongsTo>, new_tab: bool, follows: bool) -> Result<(), Error> {
+    if asked != Some(BelongsTo::Chat) || follows {
+        return Ok(());
+    }
+    let message = if new_tab {
+        "`belongs_to: \"chat\"` and `placement: \"new-tab\"` exclude each other: a \
+         conversation's own panel is in no tab. Leave out `placement` to open it beside the \
+         conversation, or `belongs_to` for a new tab every conversation shows."
+    } else {
+        "`belongs_to: \"chat\"` is not possible while conversations share their panels: \
+         `tabs.follow_chat` is off in the `console` configuration. Leave `belongs_to` out to \
+         show the page in every conversation."
+    };
+    Err(remote(CODE_INVALID_PLACEMENT, message))
 }
 
 fn known_chat(chat: Option<String>, asked: Option<BelongsTo>) -> Result<Option<String>, Error> {
@@ -999,32 +1020,32 @@ fn known_chat(chat: Option<String>, asked: Option<BelongsTo>) -> Result<Option<S
     Ok(chat)
 }
 
-/// The share of the tab `sizes` gives a chat's own panel. Either the widths of
-/// the chat and the panel alone, or one per column of the active tab with the
-/// panel in it, right where `open` always put a page: callers that count the
-/// tab's columns keep the width they asked for.
+/// The share of the tab `sizes` gives a chat's own panel. `placed` is where the
+/// page would be as a column of a tab: a caller that sends one width per
+/// column of that tab, as `list` tells it to, gets the width it meant for the
+/// page. The widths of the chat and the panel alone do as well.
 fn panel_size(
     sizes: Option<&[f64]>,
     direction: Direction,
-    tab: Option<&Tab>,
+    placed: &Opened,
 ) -> Result<Option<f64>, Error> {
     let Some(sizes) = sizes else { return Ok(None) };
-    let screens = tab.map(|tab| tab.normalized_screens(tab.column_count()));
-    let chat = screens
-        .as_deref()
-        .and_then(|screens| anchor_column(screens, CHAT_SCREEN))
-        .unwrap_or(0);
-    let columns = screens.map_or(1, |screens| screens.len()) + 1;
-    let (count, chat) = if sizes.len() == columns {
-        (columns, chat)
+    let columns = placed.screens.len();
+    let (count, at) = if sizes.len() == columns {
+        (columns, placed.column)
+    } else if sizes.len() == 2 {
+        (2, usize::from(direction == Direction::Right))
     } else {
-        (2, 0)
+        return Err(remote(
+            CODE_INVALID_SIZES,
+            format!(
+                "`sizes` must carry {columns} widths, one per column of the tab with this page \
+                 in it, or two, the conversation's and its panel's, in screen order: got {}",
+                sizes.len()
+            ),
+        ));
     };
-    let sizes = validated_sizes(sizes, count)?;
-    Ok(Some(match direction {
-        Direction::Right => sizes[chat + 1],
-        Direction::Left => sizes[chat],
-    }))
+    Ok(Some(validated_sizes(sizes, count)?[at]))
 }
 
 /// Open `screen` as `chat`'s own panel. `None` when every chat already shares
@@ -1033,6 +1054,7 @@ async fn open_for_chat(
     store: &WorkspaceStore,
     chat: &str,
     screen: &str,
+    relative_to: &str,
     input: &OpenInput,
 ) -> Result<Option<OpenOutput>, Error> {
     let _guard = store.lock().await;
@@ -1042,8 +1064,16 @@ async fn open_for_chat(
         return Ok(None);
     }
     let direction = input.direction.unwrap_or_default();
-    let active = resolve_active(&layout.tabs, Some(&layout.active_tab_id));
-    let size = panel_size(input.sizes.as_deref(), direction, active)?;
+    let placed = open_screen(
+        &layout.tabs,
+        &layout.active_tab_id,
+        screen,
+        relative_to,
+        direction,
+        new_tab_id,
+        new_pane_id,
+    );
+    let size = panel_size(input.sizes.as_deref(), direction, &placed)?;
     chat_panels::open(
         &mut layout.value,
         chat,
@@ -1079,7 +1109,7 @@ async fn open(
     let direction = input.direction.unwrap_or_default();
     let activate = input.activate.unwrap_or(true);
     if let Some(chat) = chat
-        && let Some(opened) = open_for_chat(store, chat, &screen, &input).await?
+        && let Some(opened) = open_for_chat(store, chat, &screen, &relative_to, &input).await?
     {
         return Ok(opened);
     }
@@ -1892,6 +1922,66 @@ mod tests {
         .unwrap();
         assert_eq!(store.load().await.unwrap(), before);
         let _ = std::fs::remove_dir_all(store.dir().await);
+    }
+
+    #[test]
+    fn an_explicit_wish_for_a_chat_is_refused_where_it_cannot_be_met() {
+        let chat = Some(BelongsTo::Chat);
+        let refused = |new_tab, follows| {
+            let error = check_chat_wish(chat, new_tab, follows).unwrap_err();
+            matches!(&error, Error::Remote { code, .. } if code == CODE_INVALID_PLACEMENT)
+        };
+        assert!(refused(true, false));
+        assert!(refused(false, false));
+        assert!(check_chat_wish(chat, false, true).is_ok());
+        // Nobody asked: a new tab, or the switch, wins as it always did.
+        assert!(check_chat_wish(None, true, false).is_ok());
+        assert!(check_chat_wish(Some(BelongsTo::Workspace), true, false).is_ok());
+    }
+
+    /// The width a page opened with `sizes` gets as chat `c1`'s own panel.
+    async fn panel_width(screens: Value, input: Value) -> Result<f64, Error> {
+        let columns = screens.as_array().unwrap().len();
+        let store = scratch_store("panel-width");
+        let tab = json!({ "id": "a", "columns": columns, "screens": screens });
+        store
+            .save(&json!({ "tabs": [tab], "activeTabId": "a" }))
+            .await
+            .unwrap();
+        let input = serde_json::from_value::<OpenInput>(input).unwrap();
+        let opened = open(&store, Some("c1"), input).await;
+        let _ = std::fs::remove_dir_all(store.dir().await);
+        opened.map(|out| out.sizes[0])
+    }
+
+    #[tokio::test]
+    async fn a_panel_takes_the_widths_that_counted_it_as_a_column() {
+        let browser = |sizes: Value| json!({ "screen": "ext:browser", "sizes": sizes });
+        // It would have filled the empty column, whose width is meant.
+        let empty = json!(["chat", "traces", null]);
+        let filled = panel_width(empty.clone(), browser(json!([1, 1, 2])));
+        assert_eq!(filled.await.unwrap(), 0.5);
+        // It would have been a new one, right of the chat.
+        let full = json!(["chat", "traces"]);
+        let added = panel_width(full.clone(), browser(json!([1, 2, 1])));
+        assert_eq!(added.await.unwrap(), 0.5);
+        // Left of the chat, and beside another screen.
+        let left = json!({ "screen": "ext:browser", "sizes": [2, 1, 1], "direction": "left" });
+        assert_eq!(panel_width(full.clone(), left).await.unwrap(), 0.5);
+        let beside =
+            json!({ "screen": "ext:browser", "sizes": [1, 1, 2], "relative_to": "traces" });
+        assert_eq!(panel_width(full, beside).await.unwrap(), 0.5);
+        // The chat's and the panel's alone.
+        let two = panel_width(empty.clone(), browser(json!([1, 3])));
+        assert_eq!(two.await.unwrap(), 0.75);
+
+        let Err(Error::Remote { code, message, .. }) =
+            panel_width(empty, browser(json!([1, 1, 1, 1]))).await
+        else {
+            panic!("four widths fit neither count");
+        };
+        assert_eq!(code, CODE_INVALID_SIZES);
+        assert!(message.contains("must carry 3 widths"), "{message}");
     }
 
     #[test]
