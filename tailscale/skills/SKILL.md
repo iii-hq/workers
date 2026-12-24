@@ -55,11 +55,8 @@ unless `serve::reset` is called with `confirm=true`.
 - Every `devices::*`, `dns::config::*`, `users::*` and `tailnet::settings::*`
   function goes to approval, reads included, unless an operator granted it: the
   admin API reads everything the credential sees.
-- An admin API write that answers `refreshed: null` has applied;
-  `refresh_error` says why the read back failed. Retry only the read
-  (`devices::get`, `users::get`, …), never the change.
-- `dns::config::set` replaces the whole configuration: start from
-  `dns::config::get` and keep what the person did not ask to change.
+- A device write that answers `refreshed: null` has applied; `refresh_error`
+  says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
   explicit yes in that conversation, and say that anyone with the link can
   open it.
