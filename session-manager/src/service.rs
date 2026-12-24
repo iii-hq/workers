@@ -490,12 +490,14 @@ impl SessionService {
             built |= rebuilt;
             let found = match &origin {
                 Some(want) => text_search::match_scoped(&query, &doc, want),
-                None => text_search::match_doc(&query, &meta.title, &doc),
+                None => text_search::match_session(&query, meta, &doc),
             };
             let Some(found) = found else {
                 continue;
             };
-            let matched_in = if found.snippet.is_some() {
+            let matched_in = if found.pull_request.is_some() {
+                MatchedIn::PullRequest
+            } else if found.snippet.is_some() {
                 MatchedIn::Content
             } else {
                 MatchedIn::Title
@@ -513,6 +515,7 @@ impl SessionService {
                     updated_at: meta.updated_at,
                     matched_in,
                     title_ranges: found.title_ranges,
+                    pull_request: found.pull_request,
                     snippet: found.snippet,
                     parent_session_id,
                     root_session_id,
@@ -3675,6 +3678,30 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_finds_its_chat_before_the_ones_that_only_name_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let link = "https://github.com/acme/shop/pull/2616";
+        let linked = stamped_session(&service, "till", &[("ship it", link, "a")]).await;
+        let named = stamped_session(&service, "notes", &[("after #2616", "ok", "b")]).await;
+        stamped_session(&service, "ports", &[("port 2616", "ok", "c")]).await;
+
+        let hits = search_in(&service, "#2616", None, None).await;
+        let ids: Vec<&str> = hits.iter().map(|h| h.session_id.as_str()).collect();
+        assert_eq!(ids, [&linked, &named], "the newer chat comes second");
+        let wire = serde_json::to_value(&hits).expect("serialize");
+        assert_eq!(wire[0]["matched_in"], "pull_request");
+        assert_eq!(
+            wire[0]["pull_request"],
+            serde_json::json!({
+                "repo": "acme/shop", "number": 2616, "url": link, "source": "mentioned"
+            })
+        );
+        assert_eq!(wire[1]["matched_in"], "content");
+        assert!(wire[1].get("pull_request").is_none(), "{wire}");
     }
 
     #[tokio::test]

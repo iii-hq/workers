@@ -1519,7 +1519,7 @@ impl App {
                     continue;
                 };
                 let detail = hit.snippet.as_ref().map_or_else(
-                    || "Title match".into(),
+                    || hit.reason(),
                     |snippet| {
                         self.browse
                             .search_entries

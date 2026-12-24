@@ -215,17 +215,33 @@ root.
 
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
-(function calls, their results and thinking are not indexed), as a whole
-word, a word's start, or a typo away (one edit from four letters, two from
-eight, first letter fixed). Hits rank title matches first, then a message
+(function calls, their results and thinking are not indexed, but for the pull
+request a `github::pr::create` made, see below), as a whole word, a word's
+start, or a typo away (one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
 holding the words as a phrase, then a message holding them all, then looser
 matches, newest first within each; each carries the title's matched ranges
 and, for a message match, a snippet of the best message with its matched
 words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
-leaves sub-agents out. A number never matches with a typo. A query is at most 256 characters and 16 words;
-longer is `session/invalid_request`. The per-session text is cached and
+leaves sub-agents out. A word of digits only never matches with a typo. A
+query is at most 256 characters and 16 words; longer is
+`session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
+
+A query that is only a pull request, as `#12`, `owner/repo#12` or its GitHub
+link, finds first the chats that created it with `github::pr::create`, then
+the ones whose messages link it. Such a hit has `matched_in: "pull_request"`,
+the `pull_request` it matched (`{ repo, number, url, source }`, `source` being
+`created` or `mentioned`) and, when a message links it, a snippet of the
+newest one that does. A fork or a side chat did not create what its source did:
+it mentions it. Chats that write the pull request another way follow as
+ordinary hits: `owner/repo#12`, the address without `https://` or a link in the
+title, and for the query `#12` also `#12`, `PR 12` and `pull request 12` of any
+repository. So does a chat whose pull request the person dismissed from the
+context pane, when its text names it. A bare `12` is a word like any other.
+With `origin`, only the words of the messages in scope count. The branch a chat
+works on is not stored on the session, so it is found only where a message
+names it.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,

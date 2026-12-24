@@ -101,7 +101,7 @@ export interface SessionSearchHit {
   session_id: string
   title: string
   updated_at: number
-  matched_in: 'title' | 'content'
+  matched_in: 'title' | 'content' | 'pull_request'
   title_ranges: TextRange[]
   /** The best-matching message, when the messages answered. */
   snippet?: {
