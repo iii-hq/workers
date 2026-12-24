@@ -675,7 +675,7 @@ pub async fn send(
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             // The Stop may have come while the row was written.
             if !arrives_held && expected_held(&session_id) {
-                Box::pin(crate::held_queue::hold_again(deps, vec![row.clone()])).await;
+                crate::held_queue::hold_again(deps, vec![row.clone()]).await;
             }
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
@@ -1679,7 +1679,7 @@ pub(crate) async fn resume_locked(
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
     if record.status == TurnStatus::Running {
-        let released = Box::pin(crate::held_queue::release(deps, &session_id, at)).await?;
+        let released = crate::held_queue::release(deps, &session_id, at).await?;
         return Ok(released.len());
     }
     // Before anything is released: a harness that is not there takes nothing.
@@ -1689,7 +1689,7 @@ pub(crate) async fn resume_locked(
             "session `{session_id}` is no longer run by another harness"
         )));
     };
-    let released = Box::pin(crate::held_queue::release(deps, &session_id, at)).await?;
+    let released = crate::held_queue::release(deps, &session_id, at).await?;
     let resumed = released.len();
     if resumed == 0 {
         return Ok(0);
@@ -1709,7 +1709,7 @@ pub(crate) async fn resume_locked(
     }
     .await;
     if let Err(error) = started {
-        Box::pin(crate::held_queue::hold_again(deps, released)).await;
+        crate::held_queue::hold_again(deps, released).await;
         return Err(error);
     }
     Ok(resumed)

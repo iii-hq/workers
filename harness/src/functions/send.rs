@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -603,8 +604,7 @@ async fn handle_with_delivery_lock(
             && response.deduplicated.is_none()
         {
             let session_id = &response.session_id;
-            let follows = crate::held_queue::follow(deps, session_id, &text, at);
-            if let Err(error) = Box::pin(follows).await {
+            if let Err(error) = crate::held_queue::follow(deps, session_id, &text, at).await {
                 tracing::warn!(session_id, %error, "could not release the held messages");
             }
         }
@@ -1882,14 +1882,14 @@ async fn try_enqueue(
     row.held = arrives_held;
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
-        Some(at) if !Box::pin(d.takes_along(deps, session_id)).await.is_empty() => {
-            Box::pin(crate::held_queue::release(deps, session_id, at)).await?
+        Some(at) if !d.takes_along(deps, session_id).await.is_empty() => {
+            crate::held_queue::release(deps, session_id, at).await?
         }
         _ => Vec::new(),
     };
     if let Err(error) = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await
     {
-        Box::pin(crate::held_queue::hold_again(deps, released)).await;
+        crate::held_queue::hold_again(deps, released).await;
         return Err(error);
     }
     drop(topology);
@@ -1899,7 +1899,7 @@ async fn try_enqueue(
     if held_late {
         let mut late = released.clone();
         late.push(row.clone());
-        Box::pin(crate::held_queue::hold_again(deps, late)).await;
+        crate::held_queue::hold_again(deps, late).await;
     }
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
     // `harness::status` → `queued` without polling.
@@ -1950,7 +1950,7 @@ async fn try_enqueue(
             // doesn't wait for it to read either.
             Err(refused @ HarnessError::InvalidRequest(_)) => {
                 if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
-                    Box::pin(crate::held_queue::hold_again(deps, released)).await;
+                    crate::held_queue::hold_again(deps, released).await;
                     return Err(refused);
                 }
                 // It has read the message already, in the folder it is held to.
@@ -2149,12 +2149,18 @@ impl Delivery<'_> {
     }
 
     /// The held messages that go on with it.
-    async fn takes_along(&self, deps: &Deps, session_id: &str) -> Vec<crate::state::QueuedMessage> {
-        let AgentMessage::User(user) = self.message else {
-            return Vec::new();
-        };
-        let text = ContentBlock::join_text(&user.content);
-        crate::held_queue::going_along(deps, session_id, &text).await
+    fn takes_along<'a>(
+        &'a self,
+        deps: &'a Deps,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Vec<crate::state::QueuedMessage>> {
+        Box::pin(async move {
+            let AgentMessage::User(user) = self.message else {
+                return Vec::new();
+            };
+            let text = ContentBlock::join_text(&user.content);
+            crate::held_queue::going_along(deps, session_id, &text).await
+        })
     }
 
     /// What the turn that takes this send in keeps of it, `None` without a key.
@@ -2253,14 +2259,11 @@ pub(crate) async fn deliver(
     };
     record_recall_delivery(deps, session_id, &d).await?;
     let (at, held) = match d.releases_held() {
-        Some(at) => (at, Box::pin(d.takes_along(deps, session_id)).await),
+        Some(at) => (at, d.takes_along(deps, session_id).await),
         None => (0, Vec::new()),
     };
     let held_first = (!held.is_empty()).then_some(at);
-    let delivered = Box::pin(append_and_seed(
-        deps, cfg, session_id, options, &d, held_first,
-    ))
-    .await;
+    let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
     if delivered.is_err() && !held.is_empty() {
         Box::pin(with_delivery_guard(
             &deps.locks,
@@ -2276,71 +2279,80 @@ pub(crate) async fn deliver(
 /// The tail of [`deliver`] for a message no running turn takes: append it,
 /// after the held ones it takes along (`held_first`: when it was written), and
 /// seed or merge its turn.
-async fn append_and_seed(
-    deps: &Deps,
-    cfg: &WorkerConfig,
-    session_id: &str,
+fn append_and_seed<'a>(
+    deps: &'a Deps,
+    cfg: &'a WorkerConfig,
+    session_id: &'a str,
     options: TurnOptions,
-    d: &Delivery<'_>,
+    d: &'a Delivery<'a>,
     held_first: Option<i64>,
-) -> Result<(StartOutcome, String), HarnessError> {
-    // These checks read the turn under the lock its seed or merge takes, so
-    // the message never lands on a turn they did not see.
-    let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
-    if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
-        return with_delivery_guard(
-            &deps.locks,
-            session_id,
-            d.caller_holds_session_lock,
-            || async move {
-                let topology = deps.topology.lock().await;
-                super::delete_session_tree::ensure_live(deps, session_id).await?;
-                let mut options = options;
-                let previous =
-                    crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-                if let Some(previous) = previous.as_ref() {
-                    refuse_other_ledger(previous, d.budget_ledger)?;
-                    check_hold(previous, &options)?;
-                }
-                if let Some(at) = held_first {
-                    Box::pin(crate::held_queue::deliver_first(deps, session_id, at)).await?;
-                }
-                let session = deps.session().await;
-                let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
-                let appended = if d.skills_explicit {
-                    append_explicit_after_terminal_rebase(&mut options, previous.as_ref(), append)
+) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
+    Box::pin(async move {
+        // These checks read the turn under the lock its seed or merge takes, so
+        // the message never lands on a turn they did not see.
+        let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
+        if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
+            return with_delivery_guard(
+                &deps.locks,
+                session_id,
+                d.caller_holds_session_lock,
+                || async move {
+                    let topology = deps.topology.lock().await;
+                    super::delete_session_tree::ensure_live(deps, session_id).await?;
+                    let mut options = options;
+                    let previous =
+                        crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+                            .await?;
+                    if let Some(previous) = previous.as_ref() {
+                        refuse_other_ledger(previous, d.budget_ledger)?;
+                        check_hold(previous, &options)?;
+                    }
+                    if let Some(at) = held_first {
+                        crate::held_queue::deliver_first(deps, session_id, at).await?;
+                    }
+                    let session = deps.session().await;
+                    let append =
+                        || session.append(session_id, d.message, d.entry_id, None, d.origin);
+                    let appended = if d.skills_explicit {
+                        append_explicit_after_terminal_rebase(
+                            &mut options,
+                            previous.as_ref(),
+                            append,
+                        )
                         .await?
-                } else {
-                    append().await?
-                };
-                // As in ordinary delivery: topology guards liveness and the
-                // append, not the seed's enqueue retries.
-                drop(topology);
-                let outcome = seed_or_merge(deps, cfg, session_id, options, d, false).await?;
-                Ok((outcome, appended))
-            },
-        )
-        .await;
-    }
-    let topology = deps.topology.lock().await;
-    super::delete_session_tree::ensure_live(deps, session_id).await?;
-    if let Some(at) = held_first {
-        Box::pin(crate::held_queue::deliver_first(deps, session_id, at)).await?;
-    }
-    let appended = deps
-        .session()
-        .await
-        .append(session_id, d.message, d.entry_id, None, d.origin)
-        .await?;
-    drop(topology);
-    // Every whole-record seed/merge writer uses the turn loop's session lock.
-    // An in-turn send targeting its own session already holds that
-    // non-reentrant lock; every other target acquires it here.
-    let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-        seed_or_merge(deps, cfg, session_id, options, d, false)
+                    } else {
+                        append().await?
+                    };
+                    // As in ordinary delivery: topology guards liveness and the
+                    // append, not the seed's enqueue retries.
+                    drop(topology);
+                    let outcome = seed_or_merge(deps, cfg, session_id, options, d, false).await?;
+                    Ok((outcome, appended))
+                },
+            )
+            .await;
+        }
+        let topology = deps.topology.lock().await;
+        super::delete_session_tree::ensure_live(deps, session_id).await?;
+        if let Some(at) = held_first {
+            crate::held_queue::deliver_first(deps, session_id, at).await?;
+        }
+        let appended = deps
+            .session()
+            .await
+            .append(session_id, d.message, d.entry_id, None, d.origin)
+            .await?;
+        drop(topology);
+        // Every whole-record seed/merge writer uses the turn loop's session lock.
+        // An in-turn send targeting its own session already holds that
+        // non-reentrant lock; every other target acquires it here.
+        let outcome =
+            with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
+                seed_or_merge(deps, cfg, session_id, options, d, false)
+            })
+            .await?;
+        Ok((outcome, appended))
     })
-    .await?;
-    Ok((outcome, appended))
 }
 
 pub(crate) fn normalize_message(input: MessageInput) -> Result<AgentMessage, HarnessError> {

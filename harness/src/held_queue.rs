@@ -20,7 +20,12 @@
 //!
 //! Holding is asked for per send because only a client that shows held
 //! messages can release them.
+//!
+//! What a send calls here hands out a box made in its own frame. A send runs deep
+//! in a turn's stack, and a debug build makes room in the caller's frame for a
+//! future it only boxes, also when nothing is held.
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -117,81 +122,91 @@ async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage
 /// it is their answer to an open card, which is about the card alone. An
 /// unreadable queue answers none: they stay held, and the send that asked goes
 /// on without them.
-pub(crate) async fn going_along(deps: &Deps, session_id: &str, text: &str) -> Vec<QueuedMessage> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let mut rows = match list_queued(&deps.iii, session_id, timeout).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(session_id, %error, "could not look for held messages");
-            return Vec::new();
+pub(crate) fn going_along<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    text: &'a str,
+) -> BoxFuture<'a, Vec<QueuedMessage>> {
+    Box::pin(async move {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let mut rows = match list_queued(&deps.iii, session_id, timeout).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(session_id, %error, "could not look for held messages");
+                return Vec::new();
+            }
+        };
+        rows.retain(|row| row.held);
+        if !rows.is_empty() && crate::ask_store::answers_open_card(deps, session_id, text).await {
+            rows.clear();
         }
-    };
-    rows.retain(|row| row.held);
-    if !rows.is_empty() && crate::ask_store::answers_open_card(deps, session_id, text).await {
-        rows.clear();
-    }
-    rows
+        rows
+    })
 }
 
 /// Let the turns of `session_id` read its held messages again. The caller
 /// makes sure that a turn does. `at` is when the person said so: a stop from
 /// before is not about them, so the turn it ends is followed by theirs
 /// ([`crate::types::turn::TurnRecord::written_after_stop`]).
-pub(crate) async fn release(
-    deps: &Deps,
-    session_id: &str,
+pub(crate) fn release<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
     at: i64,
-) -> Result<Vec<QueuedMessage>, HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let mut released = Vec::new();
-    for row in list_queued(&deps.iii, session_id, timeout).await? {
-        if !row.held {
-            continue;
-        }
-        let next = QueuedMessage {
-            held: false,
-            written_at: row.written_at.map(|_| at),
-            ..row.clone()
-        };
-        match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
-            Ok(true) => released.push(next),
-            Ok(false) => {}
-            Err(error) => {
-                // The write may have landed, and only its answer was lost.
-                released.push(next);
-                hold_again(deps, released).await;
-                return Err(error);
+) -> BoxFuture<'a, Result<Vec<QueuedMessage>, HarnessError>> {
+    Box::pin(async move {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let mut released = Vec::new();
+        for row in list_queued(&deps.iii, session_id, timeout).await? {
+            if !row.held {
+                continue;
+            }
+            let next = QueuedMessage {
+                held: false,
+                written_at: row.written_at.map(|_| at),
+                ..row.clone()
+            };
+            match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
+                Ok(true) => released.push(next),
+                Ok(false) => {}
+                Err(error) => {
+                    // The write may have landed, and only its answer was lost.
+                    released.push(next);
+                    hold_again(deps, released).await;
+                    return Err(error);
+                }
             }
         }
-    }
-    announce(deps, &released).await;
-    Ok(released)
+        announce(deps, &released).await;
+        Ok(released)
+    })
 }
 
 /// Hold `released` again when nothing followed the release: left as they are,
 /// they would wait for a turn that never comes. One a turn took is gone.
-pub(crate) async fn hold_again(deps: &Deps, released: Vec<QueuedMessage>) {
-    let Some(first) = released.first() else {
-        return;
-    };
-    let timeout = deps.cfg().await.session_timeout_ms;
-    // Read again: one may have been edited or moved since.
-    let rows = match list_queued(&deps.iii, &first.session_id, timeout).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(%error, "could not look for the released messages");
-            released.clone()
+pub(crate) fn hold_again<'a>(deps: &'a Deps, released: Vec<QueuedMessage>) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let Some(first) = released.first() else {
+            return;
+        };
+        let timeout = deps.cfg().await.session_timeout_ms;
+        // Read again: one may have been edited or moved since.
+        let rows = match list_queued(&deps.iii, &first.session_id, timeout).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error, "could not look for the released messages");
+                released.clone()
+            }
+        };
+        for row in rows {
+            if row.held || !released.iter().any(|r| r.entry_id == row.entry_id) {
+                continue;
+            }
+            match hold(deps, vec![row]).await {
+                Ok(rows) => announce(deps, &rows).await,
+                Err(error) => tracing::warn!(%error, "could not hold a released message again"),
+            }
         }
-    };
-    for row in rows {
-        if row.held || !released.iter().any(|r| r.entry_id == row.entry_id) {
-            continue;
-        }
-        match hold(deps, vec![row]).await {
-            Ok(rows) => announce(deps, &rows).await,
-            Err(error) => tracing::warn!(%error, "could not hold a released message again"),
-        }
-    }
+    })
 }
 
 /// Take out what is in the transcript already and only had to be deleted when
@@ -211,62 +226,71 @@ async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessErro
 /// The person wrote into an idle session: write its held messages to the
 /// transcript, ahead of the new one, so one turn answers them all and the
 /// newest has the last word.
-pub(crate) async fn deliver_first(
-    deps: &Deps,
-    session_id: &str,
+pub(crate) fn deliver_first<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
     at: i64,
-) -> Result<(), HarnessError> {
-    drop_delivered(deps, session_id).await?;
-    let released = release(deps, session_id, at).await?;
-    // The new message is the one that Stop was for.
-    if held_by_a_stop(deps, session_id, at).await? {
-        return Ok(());
-    }
-    let written = write(deps, session_id, &released).await;
-    if written.is_err() {
-        hold_again(deps, released).await;
-    }
-    written.map(|_| ())
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        drop_delivered(deps, session_id).await?;
+        let released = release(deps, session_id, at).await?;
+        // The new message is the one that Stop was for.
+        if held_by_a_stop(deps, session_id, at).await? {
+            return Ok(());
+        }
+        let written = write(deps, session_id, &released).await;
+        if written.is_err() {
+            hold_again(deps, released).await;
+        }
+        written.map(|_| ())
+    })
 }
 
 /// The message that took `rows` along ([`deliver_first`]) did not get its turn.
 /// Those already in the transcript are no longer in the queue, so Resume would
 /// not find them: they get a turn without it. The caller holds the session
 /// lock.
-pub(crate) async fn answer_without(deps: &Deps, session_id: &str, at: i64, rows: &[QueuedMessage]) {
-    if !any_written(deps, session_id, rows).await {
-        return;
-    }
-    let answered = async {
-        crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
-        let mut last = last_turn(deps, session_id).await?;
-        // One that goes on reads the transcript.
-        if goes_on(&last) {
-            return Ok(());
+pub(crate) fn answer_without<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    at: i64,
+    rows: &'a [QueuedMessage],
+) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        if !any_written(deps, session_id, rows).await {
+            return;
         }
-        let cfg = deps.cfg().await;
-        crate::state::hydrate(&deps.iii, &mut last, cfg.session_timeout_ms).await?;
-        let opening = Opening {
-            written_at: Some(deps.cancels.later_than(at, last.stopped_at)),
-            ..Default::default()
+        let answered = async {
+            crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
+            let mut last = last_turn(deps, session_id).await?;
+            // One that goes on reads the transcript.
+            if goes_on(&last) {
+                return Ok(());
+            }
+            let cfg = deps.cfg().await;
+            crate::state::hydrate(&deps.iii, &mut last, cfg.session_timeout_ms).await?;
+            let opening = Opening {
+                written_at: Some(deps.cancels.later_than(at, last.stopped_at)),
+                ..Default::default()
+            };
+            let lineage = TurnLineage::continuing(&last);
+            let options = last.options.clone();
+            seed_new(
+                deps,
+                &cfg,
+                session_id,
+                options,
+                Some(&last),
+                opening,
+                &lineage,
+            )
+            .await
+            .map(|_| ())
         };
-        let lineage = TurnLineage::continuing(&last);
-        let options = last.options.clone();
-        seed_new(
-            deps,
-            &cfg,
-            session_id,
-            options,
-            Some(&last),
-            opening,
-            &lineage,
-        )
-        .await
-        .map(|_| ())
-    };
-    if let Err(error) = answered.await {
-        tracing::warn!(session_id, %error, "messages that were held are in the chat without a turn");
-    }
+        if let Err(error) = answered.await {
+            tracing::warn!(session_id, %error, "messages that were held are in the chat without a turn");
+        }
+    })
 }
 
 /// Answers how many it wrote: one that somebody else took is not among them.
@@ -303,26 +327,28 @@ async fn write(
 /// message per turn: the held ones follow the turn the new one started. When
 /// a turn was running and the new one waits too, they keep their place before
 /// it. They stay held when it could not start.
-pub(crate) async fn follow(
-    deps: &Deps,
-    session_id: &str,
-    text: &str,
+pub(crate) fn follow<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    text: &'a str,
     at: i64,
-) -> Result<(), HarnessError> {
-    if going_along(deps, session_id, text).await.is_empty() {
-        return Ok(());
-    }
-    let _guard = deps.locks.guard(session_id).await;
-    // The person stopped after they wrote it: the held ones stay.
-    if stopped_since(deps, session_id, at) {
-        return Ok(());
-    }
-    match ext_turn::get_record(deps, session_id).await? {
-        Some(record) if record.status != TurnStatus::Failed => {
-            resume_foreign(deps, record, at).await.map(|_| ())
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        if going_along(deps, session_id, text).await.is_empty() {
+            return Ok(());
         }
-        _ => Ok(()),
-    }
+        let _guard = deps.locks.guard(session_id).await;
+        // The person stopped after they wrote it: the held ones stay.
+        if stopped_since(deps, session_id, at) {
+            return Ok(());
+        }
+        match ext_turn::get_record(deps, session_id).await? {
+            Some(record) if record.status != TurnStatus::Failed => {
+                resume_foreign(deps, record, at).await.map(|_| ())
+            }
+            _ => Ok(()),
+        }
+    })
 }
 
 /// Whether the person stopped the session with
