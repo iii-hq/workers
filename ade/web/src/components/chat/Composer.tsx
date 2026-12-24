@@ -1,11 +1,4 @@
-import {
-  Loader2,
-  Play,
-  Plus,
-  Square,
-  TriangleAlert,
-  X,
-} from '@iii-workers/icons'
+import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
 import {
   $createParagraphNode,
   $createTextNode,
@@ -103,7 +96,7 @@ import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
-import { SendGlyph } from './ChatGlyphs'
+import { ResumeGlyph, SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
@@ -1493,7 +1486,7 @@ export function Composer({
               {resuming && nothingWritten ? (
                 <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
               ) : showResume ? (
-                <Play aria-hidden className="size-4 shrink-0 fill-current" />
+                <ResumeGlyph />
               ) : (
                 <SendGlyph />
               )}
