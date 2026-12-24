@@ -59,6 +59,18 @@
   `supported: false`. It spends nothing unless `spend: true` asks to settle an
   `unknown` with the smallest real request.
 
+### Changed
+
+- **Default is the model's own effort** with `provider-anthropic`,
+  `provider-openai` and `provider-openai-codex`. They no longer declare
+  `default_thinking_level: minimal`, which the harness gave to every new chat
+  that named no level. Most Claude models then think at medium or high instead
+  of low, and GPT-5.5 and later at medium instead of low or not at all: better
+  answers, more tokens. Conversations that exist keep their level. To have the
+  old one, choose Low on a Claude model. On a GPT model choose Off where it can
+  be turned off, which is what `minimal` became there, else Minimal if it is
+  offered (GPT-5), else Low.
+
 ## 1.7.0
 
 ### Added
@@ -73,15 +85,6 @@
 
 ### Changed
 
-- **Default is the model's own effort** with `provider-anthropic`,
-  `provider-openai` and `provider-openai-codex`. They no longer declare
-  `default_thinking_level: minimal`, which the harness gave to every new chat
-  that named no level. Most Claude models then think at medium or high instead
-  of low, and GPT-5.5 and later at medium instead of low or not at all: better
-  answers, more tokens. Conversations that exist keep their level. To have the
-  old one, choose Low on a Claude model. On a GPT model choose Off where it can
-  be turned off, which is what `minimal` became there, else Minimal if it is
-  offered (GPT-5), else Low.
 - **No `max_tokens` default in the provider schema.** The default provider
   slice's `max_tokens` has no `default` (a settings form used to pre-fill the
   provider's 8192, and a saved value caps every request): empty means the
