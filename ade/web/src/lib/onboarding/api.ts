@@ -167,10 +167,21 @@ export async function scanMachine(): Promise<ToolScan[]> {
   return Array.isArray(result?.tools) ? result.tools : []
 }
 
-export async function installedWorkerNames(): Promise<Set<string>> {
-  const list = await fetchEngineWorkersList()
+/**
+ * The workers connected in this console's namespace. One engine can serve
+ * several projects, and another one's worker is not installed in this one.
+ */
+export async function installedWorkerNames(options?: {
+  timeoutMs?: number
+}): Promise<Set<string>> {
+  const [client, list] = await Promise.all([
+    getIiiClient(),
+    fetchEngineWorkersList(options),
+  ])
+  const own = client.connection?.namespace
   return new Set(
     list.workers
+      .filter((worker) => !own || !worker.namespace || worker.namespace === own)
       .map((worker) => worker.name)
       .filter((name): name is string => typeof name === 'string'),
   )
@@ -572,7 +583,7 @@ async function composeAdd(
  * once now and once per `engine::on-workers-changed` event (a worker
  * connected, updated or left).
  */
-async function waitForWorkers(
+export async function waitForWorkers(
   names: readonly string[],
   { report, signal }: Pick<RunContext, 'report' | 'signal'>,
 ): Promise<void> {

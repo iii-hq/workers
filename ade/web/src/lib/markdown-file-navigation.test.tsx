@@ -3,12 +3,54 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Message as MessageView } from '@/components/chat/Message'
 import { MessageList } from '@/components/chat/MessageList'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { Message } from '@/types/chat'
 import { ChatFileNavigation, openChatFile } from './file-navigation'
 import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
+import * as slots from './ui-slots'
 import { registerExtPage } from './ui-slots'
+
+const mocks = vi.hoisted(() => ({
+  connected: new Set<string>(),
+  containers: [] as { container: string; state: string }[],
+  call: vi.fn(),
+  add: vi.fn(),
+  composeFile: undefined as string | undefined,
+  namespace: undefined as string | undefined,
+  started: Promise.resolve(),
+}))
+vi.mock('@/lib/iii-client', async (original) => ({
+  ...(await original<typeof import('@/lib/iii-client')>()),
+  getIiiClient: async () => ({
+    call: mocks.call,
+    connection: {
+      composeFile: mocks.composeFile,
+      namespace: mocks.namespace,
+    },
+  }),
+}))
+vi.mock('@/lib/onboarding/functions', async (original) => ({
+  ...(await original<typeof import('@/lib/onboarding/functions')>()),
+  awaitFunctions: async () => {},
+}))
+vi.mock('@/lib/onboarding/api', async (original) => ({
+  ...(await original<typeof import('@/lib/onboarding/api')>()),
+  installedWorkerNames: async () => mocks.connected,
+  addWorkersWithProgress: mocks.add,
+  waitForWorkers: () => mocks.started,
+}))
+
+const registerIde = () =>
+  registerExtPage({
+    id: 'ide',
+    title: 'IDE',
+    scope: 'ide',
+    path: 'ide/page.js',
+    render: () => null,
+  })
 
 let container: HTMLDivElement
 let root: Root
@@ -19,13 +61,19 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   resetPanelContextForTests()
   opened.mockReset()
-  removePage = registerExtPage({
-    id: 'ide',
-    title: 'IDE',
-    scope: 'ide',
-    path: 'ide/page.js',
-    render: () => null,
-  })
+  mocks.connected = new Set()
+  mocks.containers = []
+  mocks.composeFile = undefined
+  mocks.namespace = undefined
+  mocks.started = Promise.resolve()
+  mocks.add.mockReset()
+  mocks.call.mockReset()
+  mocks.call.mockImplementation(async (id: string) =>
+    id === 'compose::list'
+      ? { projects: [{ file: '/p.yaml', containers: mocks.containers }] }
+      : { status: 'ok' },
+  )
+  removePage = registerIde()
   subscribePanelOpen(opened)
   container = document.createElement('div')
   document.body.append(container)
@@ -256,28 +304,280 @@ describe('chat file navigation', () => {
     expectFile('/repo/a.ts')
   })
 
-  it('reports an absent IDE and succeeds after it reconnects', async () => {
-    removePage()
-    await render(
+  describe('without the IDE', () => {
+    const link = (
       <ChatFileNavigation workingDir="/repo" enabled>
-        <Markdown>{'[file](a.ts)'}</Markdown>
-      </ChatFileNavigation>,
+        <Markdown>{'[file](a.ts) [other](b.ts)'}</Markdown>
+      </ChatFileNavigation>
     )
-    await click()
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'IDE is not available',
-    )
-    expect(opened).not.toHaveBeenCalled()
-    removePage = registerExtPage({
-      id: 'ide',
-      title: 'IDE',
-      scope: 'ide',
-      path: 'ide/page.js',
-      render: () => null,
+    const dialog = () => document.querySelector('[role="alertdialog"]')
+    const answer = (label: string) =>
+      act(async () => {
+        Array.from(dialog()?.querySelectorAll('button') ?? [])
+          .find((button) => button.textContent === label)
+          ?.click()
+      })
+    beforeEach(() => removePage())
+
+    it('offers to add it, and opens the file once it is there', async () => {
+      let added = () => {}
+      mocks.add.mockImplementation(
+        (_: string[], report: (progress: { note: string }) => void) => {
+          report({ note: 'Downloading ide' })
+          return new Promise<void>((resolve) => {
+            added = resolve
+          })
+        },
+      )
+      await render(link)
+      await click()
+      expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+      expect(mocks.add).not.toHaveBeenCalled()
+      await answer('Add the IDE')
+      expect(mocks.add).toHaveBeenCalledWith(['ide'], expect.anything())
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        'Downloading ide…',
+      )
+      expect(opened).not.toHaveBeenCalled()
+      await act(async () => {
+        added()
+        removePage = registerIde()
+      })
+      expectFile('/repo/a.ts')
+      expect(opened).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[role="status"]')).toBeNull()
     })
-    await click()
-    expectFile('/repo/a.ts')
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+
+    it('adds nothing when the offer is declined', async () => {
+      await render(link)
+      await click()
+      await answer('Cancel')
+      expect(mocks.add).not.toHaveBeenCalled()
+      expect(opened).not.toHaveBeenCalled()
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+    })
+
+    it('starts a stopped one instead of adding it again', async () => {
+      mocks.containers = [{ container: 'ide', state: 'stopped' }]
+      await render(link)
+      await click()
+      expect(dialog()?.textContent).toContain('Start the IDE to open files?')
+      await answer('Start the IDE')
+      expect(mocks.call).toHaveBeenCalledWith(
+        'compose::up',
+        { file: '/p.yaml', container: 'ide' },
+        expect.anything(),
+      )
+      await act(async () => {
+        removePage = registerIde()
+      })
+      expectFile('/repo/a.ts')
+      expect(mocks.add).not.toHaveBeenCalled()
+    })
+
+    it('waits without asking for one that is coming up', async () => {
+      mocks.connected = new Set(['ide'])
+      await render(link)
+      await click()
+      expect(dialog()).toBeNull()
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        'Loading the IDE…',
+      )
+      // A second file clicked meanwhile is the one that opens.
+      await act(async () => {
+        container.querySelectorAll<HTMLButtonElement>('button')[1].click()
+      })
+      await act(async () => {
+        removePage = registerIde()
+      })
+      expectFile('/repo/b.ts')
+      expect(opened).toHaveBeenCalledTimes(1)
+    })
+
+    it('says so when Compose does not answer, and offers nothing', async () => {
+      mocks.call.mockRejectedValue(new Error('timed out'))
+      await render(link)
+      await click()
+      expect(dialog()?.textContent).toContain('did not answer: timed out')
+      expect(container.querySelector('[role="status"]')).toBeNull()
+      expect(dialog()?.textContent).not.toContain('Add the IDE')
+      expect(mocks.add).not.toHaveBeenCalled()
+    })
+
+    it("leaves another project's IDE alone", async () => {
+      mocks.composeFile = '/mine.yaml'
+      mocks.containers = [{ container: 'ide', state: 'stopped' }]
+      await render(link)
+      await click()
+      expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+    })
+
+    it('tells projects apart by namespace where no file is known', async () => {
+      mocks.namespace = 'mine'
+      mocks.call.mockResolvedValue({
+        projects: [
+          {
+            file: '/p.yaml',
+            namespace: 'other',
+            containers: [{ container: 'ide', state: 'stopped' }],
+          },
+        ],
+      })
+      await render(link)
+      await click()
+      expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+    })
+
+    it('says what it does while it looks', async () => {
+      mocks.call.mockReturnValue(new Promise(() => {}))
+      await render(link)
+      await click()
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        'Checking the IDE…',
+      )
+      // A second file takes over: only beside it.
+      await act(async () => {
+        container.querySelectorAll<HTMLButtonElement>('button')[1].click()
+      })
+      const notes = container.querySelectorAll('[role="status"]')
+      expect(notes).toHaveLength(1)
+      expect(notes[0].previousElementSibling?.textContent).toBe('other')
+    })
+
+    it('stops waiting for an IDE that went down while it started', async () => {
+      vi.useFakeTimers()
+      try {
+        mocks.containers = [{ container: 'ide', state: 'starting' }]
+        mocks.started = new Promise(() => {})
+        await render(link)
+        await click()
+        mocks.containers = [{ container: 'ide', state: 'failed' }]
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000)
+        })
+        expect(dialog()?.textContent).toContain('stopped while it was starting')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows the status beside the file that will open, not the earlier one', async () => {
+      mocks.connected = new Set(['ide'])
+      await render(link)
+      await click()
+      await act(async () => {
+        container.querySelectorAll<HTMLButtonElement>('button')[1].click()
+      })
+      const notes = container.querySelectorAll('[role="status"]')
+      expect(notes).toHaveLength(1)
+      expect(notes[0].previousElementSibling?.textContent).toBe('other')
+      await act(async () => {
+        removePage = registerIde()
+      })
+    })
+
+    it('offers it for a file chip under a reply too, and says a failure there', async () => {
+      const reply = (path: string): ReactNode => (
+        <TooltipProvider>
+          <ChatFileNavigation workingDir={null} enabled>
+            <MessageView
+              message={{
+                id: 'm1',
+                role: 'assistant',
+                content: 'Done.',
+                createdAt: 1,
+              }}
+              turnDurationMs={1000}
+              changedFiles={[
+                {
+                  path,
+                  name: 'a.ts',
+                  additions: 1,
+                  deletions: 0,
+                  kind: 'write',
+                },
+              ]}
+            />
+          </ChatFileNavigation>
+        </TooltipProvider>
+      )
+      await render(reply('/repo/a.ts'))
+      await click('.chat-reply-chip')
+      expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+      await answer('Cancel')
+      await render(reply('a.ts'))
+      await click('.chat-reply-chip')
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'original folder',
+      )
+    })
+
+    it('refuses a reference it cannot place before it offers anything', async () => {
+      await render(
+        <ChatFileNavigation workingDir={null} enabled>
+          <Markdown>{'[file](a.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      await click()
+      expect(dialog()).toBeNull()
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'original folder',
+      )
+    })
+
+    it('asks before trying again adds what nobody agreed to', async () => {
+      mocks.containers = [{ container: 'ide', state: 'starting' }]
+      const timeout = vi.spyOn(slots, 'whenExtPage').mockResolvedValue(false)
+      await render(link)
+      await click()
+      expect(dialog()?.textContent).toContain('its page did not load')
+      mocks.containers = []
+      await answer('Try again')
+      expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+      expect(mocks.add).not.toHaveBeenCalled()
+      timeout.mockRestore()
+    })
+
+    it("opens the file although the chat's folder changed meanwhile", async () => {
+      mocks.connected = new Set(['ide'])
+      const chat = (dir: string) => (
+        <ChatFileNavigation workingDir={dir} enabled>
+          <Markdown>{'[file](a.ts)'}</Markdown>
+        </ChatFileNavigation>
+      )
+      await render(chat('/repo'))
+      await click()
+      await render(chat('/moved'))
+      await act(async () => {
+        removePage = registerIde()
+      })
+      expectFile('/repo/a.ts')
+    })
+
+    it('keeps the status after a double click', async () => {
+      mocks.connected = new Set(['ide'])
+      await render(link)
+      await click()
+      await click()
+      expect(container.querySelector('[role="status"]')).not.toBeNull()
+      await act(async () => {
+        removePage = registerIde()
+      })
+      expect(opened).toHaveBeenCalledTimes(1)
+    })
+
+    it('says why it failed, and tries again', async () => {
+      mocks.add.mockRejectedValueOnce(new Error('no space left'))
+      await render(link)
+      await click()
+      await answer('Add the IDE')
+      expect(dialog()?.textContent).toContain('no space left')
+      mocks.add.mockImplementationOnce(async () => {
+        removePage = registerIde()
+      })
+      await answer('Try again')
+      expectFile('/repo/a.ts')
+    })
   })
 
   it('routes invalid references to an actionable error, never web navigation', async () => {

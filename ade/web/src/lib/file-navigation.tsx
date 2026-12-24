@@ -10,11 +10,14 @@ import {
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
 import type { FileMentionRef } from './file-mention-token'
+import { bringIde, type IdeState, readIdeState } from './ide-setup'
 import { requestPanelOpen } from './panel-context'
 import { getExtPage } from './ui-slots'
 
 // A newer intent in ANY chat supersedes an older confirmation.
 let latestFileIntent = 0
+/** Lets the click before this one go, which still waits for the IDE. */
+let supersede = () => {}
 
 export const FileNavigationContext = createContext<
   | ((ref: FileMentionRef, messageId?: string) => void | Promise<void>)
@@ -116,6 +119,58 @@ export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
   })
 }
 
+/** Asked before the IDE is added or started for a clicked file. */
+const IDE_OFFER = {
+  absent: {
+    title: 'Add the IDE to open files?',
+    description:
+      'Files open in the IDE beside the chat. Its worker is not in this project yet. It is added to the project and stays there.',
+    confirmLabel: 'Add the IDE',
+  },
+  stopped: {
+    title: 'Start the IDE to open files?',
+    description:
+      'Files open in the IDE beside the chat. Its worker is in this project, but it is not running.',
+    confirmLabel: 'Start the IDE',
+  },
+}
+
+/**
+ * Whether the IDE is there to open in, after asking to add or start it where
+ * that is needed. `current` turns false when a newer click took over.
+ */
+async function ideReady(
+  confirm: ReturnType<typeof useConfirm>['confirm'],
+  current: () => boolean,
+  superseded: Promise<void>,
+): Promise<boolean> {
+  let agreed: IdeState | null = null
+  while (!getExtPage('ide')) {
+    let failure: string
+    try {
+      const state = await Promise.race([readIdeState(), superseded])
+      if (!state || !current()) return false
+      // Trying again asks too when it now takes something not agreed to yet.
+      if ((state === 'absent' || state === 'stopped') && state !== agreed) {
+        if (!(await confirm(IDE_OFFER[state])) || !current()) return false
+        agreed = state
+      }
+      await Promise.race([bringIde(state), superseded])
+      return current()
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error)
+    }
+    if (!current()) return false
+    const again = await confirm({
+      title: 'The IDE did not open',
+      description: failure,
+      confirmLabel: 'Try again',
+    })
+    if (!again || !current()) return false
+  }
+  return current()
+}
+
 /** Provide message-scoped opening with explicit provenance checks and cancellable confirmation. */
 export function ChatFileNavigation({
   workingDir,
@@ -133,6 +188,13 @@ export function ChatFileNavigation({
 }) {
   const { confirm, dialog } = useConfirm()
   const requestSeq = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a changed scope cancels the old confirmation
   useEffect(() => {
     requestSeq.current += 1
@@ -148,13 +210,12 @@ export function ChatFileNavigation({
     async (ref: FileMentionRef, messageId?: string) => {
       const sequence = ++requestSeq.current
       const intent = ++latestFileIntent
+      supersede()
+      const superseded = new Promise<void>((resolve) => {
+        supersede = resolve
+      })
       if (!enabled)
         throw new Error('File navigation is disabled for this conversation.')
-      if (!getExtPage('ide')) {
-        throw new Error(
-          'The IDE is not available. Enable or reconnect its worker, then click this reference again.',
-        )
-      }
       const directory =
         messageId && messages
           ? (directories.get(messageId) ?? { path: null, recorded: true })
@@ -172,12 +233,11 @@ export function ChatFileNavigation({
           intent !== latestFileIntent
         )
           return
-        if (!getExtPage('ide'))
-          throw new Error(
-            'The IDE disconnected. Reconnect its worker and try again.',
-          )
       }
-      openChatFile(ref, directory.path)
+      // The path is settled: the chat's folder may change while the IDE comes.
+      const current = () => mounted.current && intent === latestFileIntent
+      if (!(await ideReady(confirm, current, superseded))) return
+      openChatFile({ ...ref, path }, null)
     },
     [workingDir, enabled, directories, messages, confirm],
   )

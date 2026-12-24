@@ -63,6 +63,7 @@ import {
   type StorageLink,
   storageLinkLabel,
 } from '@/lib/storage-link'
+import { useFileOpening } from '@/lib/use-file-opening'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -243,9 +244,7 @@ function FileReferenceButton({
   children: ReactNode
   title: string
 }) {
-  const openFile = useOpenMessageFile()
-  const [error, setError] = useState<string | null>(null)
-  const id = useId()
+  const { open, feedback, errorId } = useFileOpening()
   return (
     <>
       <Pressable
@@ -258,32 +257,12 @@ function FileReferenceButton({
           className,
         )}
         title={title}
-        aria-describedby={error ? id : undefined}
-        onClick={async () => {
-          setError(null)
-          try {
-            if (problem) throw new Error(problem)
-            if (reference) await openFile?.(reference)
-          } catch (cause) {
-            setError(
-              cause instanceof Error
-                ? cause.message
-                : 'Could not open this file. Try again.',
-            )
-          }
-        }}
+        aria-describedby={errorId}
+        onClick={() => open?.(reference, problem)}
       >
         <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       </Pressable>
-      {error ? (
-        <span
-          id={id}
-          role="alert"
-          className="ml-2 break-words text-xs text-alert"
-        >
-          {error}
-        </span>
-      ) : null}
+      {feedback}
     </>
   )
 }
