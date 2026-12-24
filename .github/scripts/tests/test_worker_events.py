@@ -118,16 +118,51 @@ def test_the_repository_list_names_workers_that_exist() -> None:
     assert [worker for worker in exempt if not (REPO_ROOT / worker / "iii.worker.yaml").is_file()] == []
 
 
-def test_findings_are_warnings_and_never_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def write_interface(tmp_path: Path, *functions: dict) -> str:
     interface = tmp_path / "worker-interface.json"
-    interface.write_text(json.dumps({"functions": [function("notes::create")]}))
-    assert main(["--worker", "notes", "--interface", str(interface)]) == 0
+    interface.write_text(json.dumps({"functions": list(functions)}))
+    return str(interface)
+
+
+def test_a_finding_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    interface = write_interface(tmp_path, function("notes::create"))
+    assert main(["--worker", "notes", "--interface", interface]) == 1
+    assert capsys.readouterr().out.startswith("::error::notes changes data")
+
+
+def test_a_worker_with_its_event_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    interface = write_interface(tmp_path, function("notes::create"), function("notes::on-change", private=True))
+    assert main(["--worker", "notes", "--interface", interface]) == 0
+    assert capsys.readouterr().out == ""
+
+
+@pytest.fixture
+def notes_is_a_known_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker_events, "KNOWN_GAPS", frozenset({"notes"}))
+
+
+@pytest.mark.usefixtures("notes_is_a_known_gap")
+def test_a_known_gap_only_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    interface = write_interface(tmp_path, function("notes::create"))
+    assert main(["--worker", "notes", "--interface", interface]) == 0
     assert capsys.readouterr().out.startswith("::warning::notes changes data")
 
 
-def test_an_unreadable_interface_is_a_warning(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["--worker", "notes", "--interface", str(tmp_path / "missing.json")]) == 0
-    assert "::warning::notes: could not check its events" in capsys.readouterr().out
+@pytest.mark.usefixtures("notes_is_a_known_gap")
+def test_a_closed_gap_says_to_take_the_worker_out() -> None:
+    functions = [function("notes::create"), function("notes::on-changed", private=True)]
+    [finding] = event_findings("notes", functions, {})
+    assert "take it out of KNOWN_GAPS" in finding
+
+
+def test_an_unreadable_interface_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--worker", "notes", "--interface", str(tmp_path / "missing.json")]) == 1
+    assert "::error::notes: could not check its events" in capsys.readouterr().out
+
+
+def test_the_known_gaps_exist_and_are_not_exempt_too() -> None:
+    assert [w for w in worker_events.KNOWN_GAPS if not (REPO_ROOT / w / "iii.worker.yaml").is_file()] == []
+    assert worker_events.KNOWN_GAPS.isdisjoint(read_exempt())
 
 
 def test_the_smoke_runs_the_check() -> None:

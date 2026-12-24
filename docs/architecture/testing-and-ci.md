@@ -171,7 +171,7 @@ prove that this metadata is present or typed.
    (`engine::observers::list`); asserts a non-empty, typed interface and no
    observer in state `error` (a `pending` observer whose target is not
    registered is a warning)
-5. `worker_events.py` — warns when a worker changes data without an event, or
+5. `worker_events.py` — fails when a worker changes data without an event, or
    when a `watch` cannot be stopped or read
    ([events and watches](../sops/events-and-watches.md))
 

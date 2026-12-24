@@ -205,8 +205,8 @@ runs:
           --assert-non-empty --assert-typed-schemas --assert-file worker-interface.json \
           --assert-observers worker-observers.json
 
-    # Warnings only: a worker that changes data without an event, or a watch
-    # that cannot be stopped or read (docs/sops/events-and-watches.md).
+    # Fails on a worker that changes data without an event, or a watch that
+    # cannot be stopped or read (docs/sops/events-and-watches.md).
     - name: Check events and watches
       if: steps.catalog.outputs.skip != 'true'
       env:

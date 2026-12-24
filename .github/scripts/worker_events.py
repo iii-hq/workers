@@ -14,7 +14,8 @@ docs/sops/events-and-watches.md:
 write and it can be wrong. A worker with nothing to announce is listed with its
 reason in ``.github/workers-without-events.txt``.
 
-Findings are printed as ``::warning::`` and never fail the job.
+A finding fails the job. The workers in ``KNOWN_GAPS`` lacked an event when the
+rule became required: theirs stay warnings until the event is there.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ import re
 import sys
 
 EXEMPT_FILE = pathlib.Path(__file__).resolve().parents[1] / "workers-without-events.txt"
+# Only ever gets shorter. A new worker starts with its event.
+KNOWN_GAPS = frozenset({"sandbox-libkrun", "slack", "tailscale"})
 GUIDE = "docs/sops/events-and-watches.md"
 WRITE_VERB_RE = re.compile(
     r"(?:^|[-_])(?:add|append|archive|close|create|delete|edit|grant|import|insert|merge|move|post|put|remove"
@@ -86,6 +89,10 @@ def event_findings(worker: str, functions: list[dict], exempt: dict[str, str]) -
     findings = []
     events = [function["name"] for function in functions if _is_event(function)]
     writers = sorted(function["name"] for function in functions if _is_writer(function))
+    if worker in KNOWN_GAPS and events:
+        findings.append(
+            f"{worker} has the event {events[0]}: take it out of KNOWN_GAPS in {pathlib.Path(__file__).name}"
+        )
     if worker in exempt:
         if events:
             findings.append(f"{worker} has the event {events[0]}: take it off .github/{EXEMPT_FILE.name}")
@@ -110,18 +117,19 @@ def event_findings(worker: str, functions: list[dict], exempt: dict[str, str]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Warn about a worker whose changes nobody can observe.")
+    parser = argparse.ArgumentParser(description="Fail on a worker whose changes nobody can observe.")
     parser.add_argument("--worker", required=True)
     parser.add_argument("--interface", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
+    level = "warning" if args.worker in KNOWN_GAPS else "error"
     try:
         functions = json.loads(args.interface.read_text(encoding="utf-8")).get("functions") or []
         findings = event_findings(args.worker, functions, read_exempt())
-    except Exception as error:  # a bug here must not fail the job
-        findings = [f"{args.worker}: could not check its events: {error!r}"]
+    except (OSError, ValueError) as error:
+        findings = [f"{args.worker}: could not check its events: {error}"]
     for finding in findings:
-        print(f"::warning::{finding}")
-    return 0
+        print(f"::{level}::{finding}")
+    return 1 if findings and level == "error" else 0
 
 
 if __name__ == "__main__":
