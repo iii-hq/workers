@@ -220,6 +220,7 @@ impl Worker {
         if entry["isSidechain"] == true {
             return;
         }
+        self.with(id, |s| crate::cli::message::prompt_read(s, entry));
         // Sub-agents Claude Code says stopped without finishing.
         self.on_main_entry_for_children(id, entry).await;
         match entry["type"].as_str() {
@@ -450,7 +451,7 @@ impl Worker {
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {
-                s.stop_owed = false;
+                s.stop_owed = None;
                 crate::cli::steer::turn_ended(s);
                 s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
             });
@@ -666,7 +667,7 @@ impl Worker {
             // What a Stop was owed for ended (`Worker::gate`).
             let stopped = self.with(id, |s| {
                 let stopped =
-                    std::mem::take(&mut s.stop_owed) && s.turn.as_ref().is_some_and(|t| t.stopping);
+                    s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
                 if stopped {
                     crate::cli::steer::turn_ended(s);
                 }

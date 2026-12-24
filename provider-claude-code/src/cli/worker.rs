@@ -1111,7 +1111,7 @@ fn register_permissions(worker: &Arc<Worker>) {
         typed(
             RegisterFunction::new_async(move |_: Value| {
                 let w = w.clone();
-                async move { Ok::<Value, Error>(w.inbox_get().await) }
+                async move { w.inbox_get().await }
             }),
             surface::INBOX_GET_ID,
         )

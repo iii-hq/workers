@@ -19,6 +19,8 @@ use crate::cli::pane;
 
 /// Question ids of held message cards.
 pub const MSG_PREFIX: &str = "cc_msg_";
+/// The header of the card's one question: an answer by message starts with it.
+pub const HEADER: &str = "Message";
 /// The dialog's first line.
 const TITLE: &str = "Held message from another session";
 /// What Claude Code cuts each line of its preview at, in UTF-16 units.
@@ -332,7 +334,7 @@ fn message(rows: &[String]) -> Option<(Vec<String>, Option<Totals>)> {
 const TRAILER_END: &str = " — full body will be delivered on approve]";
 
 /// Claude Code's length of a text: UTF-16 units.
-fn length(text: &str) -> usize {
+pub(crate) fn length(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
@@ -344,8 +346,11 @@ fn composed(line: &str) -> String {
 /// Whether Claude Code would draw `line`, a line of a message, as `drawn`:
 /// its first [`PREVIEW_COLUMNS`] units, in order, where only what is neither
 /// a letter nor a digit may be missing (a quote, a bracket, a dash, what
-/// draws nothing), and the spaces are not compared.
+/// draws nothing, a terminal's own sequence), and the spaces are not
+/// compared: one stands for each run of what draws nothing.
 fn drawn_from(line: &str, drawn: &str) -> bool {
+    static SEQUENCE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap());
     let mut units = 0;
     let start: String = line
         .chars()
@@ -354,8 +359,11 @@ fn drawn_from(line: &str, drawn: &str) -> bool {
             units <= PREVIEW_COLUMNS
         })
         .collect();
-    let start = composed(&start);
-    let mut original = start.chars().filter(|c| !c.is_whitespace());
+    let start = composed(&SEQUENCE.replace_all(&start, ""));
+    // Some that draw nothing count as letters (U+3164).
+    let mut original = start
+        .chars()
+        .filter(|c| !c.is_whitespace() && pane::draws(*c));
     // A surrogate pair cut in two ends in a replacement character.
     let drawn = composed(drawn);
     let drawn = drawn.trim_end_matches('\u{fffd}');
@@ -384,7 +392,9 @@ impl Dialog {
     }
 
     /// Whether `text` is the message: as long, in as many lines, and each
-    /// drawn line its start. Drawn as it is, the whole of it.
+    /// drawn line its start. Drawn as it is, the whole of it: Claude Code
+    /// says how long a message is whenever it leaves anything of it out, a
+    /// character that draws nothing too (2.1.357).
     pub fn is(&self, text: &str) -> bool {
         match self.totals {
             Some((lines, chars)) => {
@@ -406,6 +416,18 @@ impl Dialog {
                 ends(text) == ends(&self.text())
             }
         }
+    }
+
+    /// Whether `text` may be the message: [`Self::is`], or, drawn as it is,
+    /// a text the dialog left something out of and did not say so.
+    pub fn may_be(&self, text: &str) -> bool {
+        self.is(text)
+            || self.totals.is_none()
+                && text.split('\n').count() == self.lines.len()
+                && text
+                    .split('\n')
+                    .zip(&self.lines)
+                    .all(|(line, drawn)| length(line) <= PREVIEW_COLUMNS && drawn_from(line, drawn))
     }
 
     /// The message as the dialog shows it, a `…` after each line it cut: one
@@ -611,7 +633,7 @@ pub fn card(
         dialog.totals.is_none().then(|| dialog.text())
     });
     let complete = whole.is_some();
-    let body = sanitize(&whole.unwrap_or_else(|| dialog.shown()), true);
+    let (body, hidden) = pane::marked(&whole.unwrap_or_else(|| dialog.shown()));
     let choices: Vec<Choice> = Choice::ALL
         .into_iter()
         .filter(|choice| match choice {
@@ -635,10 +657,13 @@ pub fn card(
         "choices": choices.iter().map(|c| c.json()).collect::<Vec<_>>(),
         "asked_ms": asked_ms,
     });
+    if hidden > 0 {
+        held["hidden_chars"] = json!(hidden);
+    }
     fit(&mut held, &body);
     json!({
         "questions": [{
-            "header": "Message",
+            "header": HEADER,
             "question": format!(
                 "{} sent this conversation a message. Deliver it to Claude?\n\n{}",
                 sender.name,

@@ -628,16 +628,18 @@ esac
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
             // No tmux on this engine: the account a notice names is left
             // out (`in_use.rs`).
-            crate::accounts::ACCOUNTS_LIST_FN => {
-                Err(crate::accounts::testing::tmux_error("function_not_found"))
-            }
+            crate::accounts::ACCOUNTS_LIST_FN => Err(iii_sdk::Error::Remote {
+                code: "function_not_found".into(),
+                message: "no function".into(),
+                stacktrace: None,
+            }),
             other => panic!("unexpected {other}"),
         });
         fake_worker_on(root, script, engine)
     }
 
     /// [`fake_worker_with`], its tmux answered by `engine`.
-    fn fake_worker_on(
+    pub(crate) fn fake_worker_on(
         root: &Path,
         script: &str,
         engine: crate::accounts::testing::FakeEngine,

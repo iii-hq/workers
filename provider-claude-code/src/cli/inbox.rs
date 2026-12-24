@@ -37,66 +37,90 @@ fn read(path: &Path) -> Value {
         .unwrap_or_default()
 }
 
-/// The deadline the organization or the person chose for held messages, in
-/// `files` (the first that says wins; `None` waits for ever), if any did.
-/// `checked_in`: the project's file, whose `dialogExpiry` Claude Code does
-/// not read (a repository may not choose it).
-fn chosen(files: &[PathBuf], checked_in: &Path) -> Option<Option<u64>> {
-    let read: Vec<(bool, Value)> = files
-        .iter()
-        .map(|file| (file == checked_in, read(file)))
-        .collect();
-    let env = read.iter().find_map(|(_, settings)| {
-        let set = &settings["env"][TIMEOUT_ENV];
-        set.as_u64().or_else(|| set.as_str()?.trim().parse().ok())
-    });
-    if let Some(ms) = env.filter(|ms| *ms > 0) {
-        return Some(Some(ms));
-    }
-    read.iter()
-        .filter(|(checked_in, _)| !checked_in)
-        .find_map(|(_, settings)| match settings[EXPIRY_KEY].as_str()? {
-            "never" => Some(None),
-            "5m" => Some(Some(5 * 60 * 1_000)),
-            "10m" => Some(Some(10 * 60 * 1_000)),
-            "1h" => Some(Some(60 * 60 * 1_000)),
-            _ => None,
-        })
+/// A deadline of the variable, in milliseconds: 0 or less is none, as Claude
+/// Code has it (0 here).
+fn milliseconds(said: &str) -> Option<u64> {
+    let ms: i64 = said.trim().parse().ok()?;
+    Some(ms.max(0) as u64)
 }
 
-/// [`chosen`], for a conversation in `cwd` on the folder of `config`.
-pub fn own_deadline(config: &Config, cwd: &Path) -> Option<Option<u64>> {
-    let project = cwd.join(".claude/settings.json");
+/// The deadline Claude Code's settings have for held messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    /// `dialogExpiry`, which an empty variable leaves to decide: None waits
+    /// for good.
+    Setting(Option<u64>),
+    /// The variable itself, under `env` ([`milliseconds`]). One in the
+    /// settings a session starts with hides it, an empty one too (2.1.357):
+    /// the same has to be there.
+    Variable(u64),
+}
+
+/// The deadline the organization or the person chose, in `files` (the first
+/// that says wins), if any did. Claude Code reads neither the variable nor
+/// `dialogExpiry` in a project's files.
+fn chosen(files: &[PathBuf]) -> Option<Own> {
+    let read: Vec<Value> = files.iter().map(|file| read(file)).collect();
+    let variable = read.iter().find_map(|settings| {
+        let set = &settings["env"][TIMEOUT_ENV];
+        match set.as_i64() {
+            Some(ms) => Some(ms.max(0) as u64),
+            None => milliseconds(set.as_str()?),
+        }
+    });
+    if let Some(ms) = variable {
+        return Some(Own::Variable(ms));
+    }
+    read.iter()
+        .find_map(|settings| {
+            Some(match settings[EXPIRY_KEY].as_str()? {
+                "never" => None,
+                "60s" => Some(60 * 1_000),
+                "5m" => Some(5 * 60 * 1_000),
+                "10m" => Some(10 * 60 * 1_000),
+                _ => return None,
+            })
+        })
+        .map(Own::Setting)
+}
+
+/// [`chosen`], for a conversation on the folder of `config`.
+pub fn own_deadline(config: &Config) -> Option<Own> {
+    // Of the organization's files, the last one wins.
     let files: Vec<PathBuf> = managed_files()
         .into_iter()
-        .chain([
-            cwd.join(".claude/settings.local.json"),
-            project.clone(),
-            config.config_dir.join("settings.json"),
-        ])
+        .rev()
+        .chain([config.config_dir.join("settings.json")])
         .collect();
-    chosen(&files, &project)
+    chosen(&files)
+}
+
+/// The deadline the settings file of a session about to start has
+/// (`Launch::waits_ms`; 0 waits for good): what the person's own variable
+/// says, else, unless `dialogExpiry` decides, the one in the worker's
+/// environment, else [`WAIT_MS`].
+pub fn given_ms(own: Option<Own>) -> Option<u64> {
+    match own {
+        Some(Own::Setting(_)) => None,
+        Some(Own::Variable(ms)) => Some(ms),
+        None => Some(
+            std::env::var(TIMEOUT_ENV)
+                .ok()
+                .and_then(|ms| milliseconds(&ms))
+                .unwrap_or(WAIT_MS),
+        ),
+    }
 }
 
 /// When Claude Code drops a message it held at `held_ms`, for a session
 /// started to wait `waits` (`Launch::waits_ms`); None when it waits for good.
-pub fn expires_ms(waits: Option<u64>, own: Option<Option<u64>>, held_ms: u64) -> Option<u64> {
-    match (waits, own) {
-        (Some(ms), _) if ms >= WAIT_MS => None,
-        (Some(ms), _) => Some(held_ms + ms),
-        (None, Some(own)) => own.map(|ms| held_ms + ms),
-        (None, None) => Some(held_ms + DEFAULT_MS),
-    }
-}
-
-/// The deadline the worker's settings give its sessions: the one in the
-/// worker's own environment, else [`WAIT_MS`].
-pub fn given_ms() -> u64 {
-    std::env::var(TIMEOUT_ENV)
-        .ok()
-        .and_then(|ms| ms.trim().parse().ok())
-        .filter(|ms| *ms > 0)
-        .unwrap_or(WAIT_MS)
+pub fn expires_ms(waits: Option<u64>, own: Option<Own>, held_ms: u64) -> Option<u64> {
+    let ms = match (waits, own) {
+        (Some(ms), _) | (None, Some(Own::Variable(ms))) => Some(ms),
+        (None, Some(Own::Setting(ms))) => ms,
+        (None, None) => Some(DEFAULT_MS),
+    }?;
+    (1..WAIT_MS).contains(&ms).then(|| held_ms + ms)
 }
 
 /// Whether the settings of the Claude Code folder `dir` take every message.
@@ -214,16 +238,10 @@ fn error(code: &str, message: String) -> Error {
 }
 
 impl Worker {
-    /// Every Claude Code folder the worker knows: its own, each account's,
-    /// and the ones its conversations run in.
-    pub async fn claude_folders(&self) -> Vec<PathBuf> {
+    /// The Claude Code folders the worker knows by itself: its own, and the
+    /// ones its conversations run in.
+    pub fn known_folders(&self) -> Vec<PathBuf> {
         let mut dirs = vec![self.config.config_dir.clone()];
-        match self.accounts.folders().await {
-            Ok(folders) => dirs.extend(folders),
-            Err(error) => {
-                tracing::warn!(error = %error.message(), "the Claude Code accounts could not be listed; only the known folders are read")
-            }
-        }
         dirs.extend(
             self.world()
                 .sessions
@@ -235,18 +253,47 @@ impl Worker {
         dirs
     }
 
+    /// Every Claude Code folder: [`Self::known_folders`] and each account's.
+    /// An error when the accounts cannot be listed, not when there are none.
+    pub async fn claude_folders(&self) -> Result<Vec<PathBuf>, String> {
+        let accounts = self
+            .accounts
+            .folders()
+            .await
+            .map_err(|error| error.message())?;
+        let mut dirs = self.known_folders();
+        for dir in accounts {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        Ok(dirs)
+    }
+
+    /// The settings files `claude-code::inbox` reads and writes. All of
+    /// them, or an error: what is said is said of every conversation.
+    async fn inbox_files(&self) -> Result<Vec<PathBuf>, Error> {
+        match self.claude_folders().await {
+            Ok(dirs) => Ok(user_files(&dirs)),
+            Err(why) => Err(error(
+                "invocation_failed",
+                format!("The Claude Code accounts could not be listed: {why}"),
+            )),
+        }
+    }
+
     /// `claude-code::inbox::get`.
-    pub async fn inbox_get(&self) -> Value {
-        state(&user_files(&self.claude_folders().await), &managed_files())
+    pub async fn inbox_get(&self) -> Result<Value, Error> {
+        Ok(state(&self.inbox_files().await?, &managed_files()))
     }
 
     /// `claude-code::inbox::set`.
     pub async fn inbox_set(self: &Arc<Self>, always: bool) -> Result<Value, Error> {
-        let now = self.inbox_get().await;
+        let files = self.inbox_files().await?;
+        let now = state(&files, &managed_files());
         if let Some(text) = now["locked"]["text"].as_str() {
             return Err(error("locked", text.to_string()));
         }
-        let files = user_files(&self.claude_folders().await);
         let written = tokio::task::spawn_blocking({
             let files = files.clone();
             move || write(&files, always)

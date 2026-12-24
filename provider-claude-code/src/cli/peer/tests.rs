@@ -91,33 +91,36 @@ fn a_session_file_counts_only_for_its_own_process() {
     assert_eq!(session_at(&folders, at), None);
 }
 
-/// A transcript of [`ID`] in `folder`, with a `SendMessage` for each text.
-fn sent(folder: &Path, texts: &[&str]) -> PathBuf {
-    let dir = folder.join("projects/-w-acme-api");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(format!("{ID}.jsonl"));
-    std::fs::write(&file, sends(texts)).unwrap();
-    file
+/// 21:22:`second`, plus `ms`, on the day of the captures.
+fn at(second: u64, ms: u64) -> String {
+    format!("2026-12-23T21:22:{second:02}.{ms:03}Z")
 }
 
-fn sends(texts: &[&str]) -> String {
-    texts
-        .iter()
-        .map(|text| {
-            format!(
-                "{}\n",
-                json!({ "type": "assistant", "message": { "role": "assistant", "content": [
-                    { "type": "tool_use", "id": "t1", "name": "SendMessage",
-                      "input": { "to": "Webhook retries", "summary": "x", "message": text } }
-                ] } })
-            )
-        })
-        .collect()
+fn ms(at: &str) -> u64 {
+    crate::cli::background::timestamp_ms(at).unwrap()
 }
 
-// Prevents: a card that calls whole a text which is not the one held.
+/// A `SendMessage` of `text` made at `made` and answered at `answered`.
+fn send(id: &str, text: &str, made: &str, answered: Option<&str>) -> String {
+    let call = json!({ "type": "assistant", "timestamp": made, "message": { "role": "assistant", "content": [
+        { "type": "tool_use", "id": id, "name": "SendMessage",
+          "input": { "to": "Webhook retries", "summary": "x", "message": text } }
+    ] } });
+    let answer = answered.map(|at| {
+        json!({ "type": "user", "timestamp": at, "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": id, "content": [{ "type": "text", "text": "{\"success\":true}" }] }
+        ] } })
+    });
+    format!(
+        "{call}\n{}",
+        answer.map(|a| format!("{a}\n")).unwrap_or_default()
+    )
+}
+
+// Prevents: a card that calls whole a text which is not the one held: one of
+// the same shape sent before, or one of two sent at once.
 #[test]
-fn the_whole_text_is_the_one_the_sender_sent() {
+fn the_whole_text_is_the_one_the_sender_sent_just_now() {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("main");
     let session = Session {
@@ -125,29 +128,108 @@ fn the_whole_text_is_the_one_the_sender_sent() {
         id: ID.into(),
         cwd: "/w/acme-api".into(),
     };
-    let held = held::read(LONG).unwrap();
-    assert_eq!(session.text_of(&held), None);
-    let file = sent(&folder, &["another", LONG_BODY, "…"]);
-    assert_eq!(session.text_of(&held).as_deref(), Some(LONG_BODY));
+    let dir = folder.join("projects/-w-acme-api");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{ID}.jsonl"));
+    let dialog = held::read(LONG).unwrap();
+    let held = |now: &[u64], said: &[u64]| HeldAt {
+        now: now.iter().map(|s| ms(&at(*s, 0))).collect(),
+        said: said.iter().map(|s| ms(&at(*s, 0))).collect(),
+    };
+    let whole = |sent: &[String], held: &HeldAt| {
+        std::fs::write(&file, sent.concat()).unwrap();
+        session.text_of(&dialog, held)
+    };
+    let one = held(&[30], &[30]);
+    let (body, twin) = (LONG_BODY, LONG_BODY.replace("parks it", "drops it"));
+    assert_eq!(session.text_of(&dialog, &one), None);
+    // As measured: made a moment before it was held, answered one after.
+    let now = send("t1", body, &at(29, 978), Some(&at(30, 14)));
+    let other = send("t0", "another", &at(29, 900), Some(&at(30, 0)));
+    let found = Some(body.to_string());
+    assert_eq!(whole(&[other.clone(), now.clone()], &one), found);
+    // Its answer not written yet; or the person asked first whether it may.
+    let early = send("t1", body, &at(29, 978), None);
+    assert_eq!(whole(&[early], &one), found);
+    let asked = send("t1", body, &at(2, 0), Some(&at(30, 14)));
+    assert_eq!(whole(&[asked], &one), found);
+    // Not one of before, nor of after, nor one that still waits.
+    for (made, answered) in [
+        (at(20, 0), Some(at(20, 40))),
+        (at(33, 0), Some(at(33, 40))),
+        (at(20, 0), None),
+    ] {
+        let old = send("t1", body, &made, answered.as_deref());
+        assert_eq!(whole(&[old], &one), None, "{made}");
+    }
+    assert_eq!(whole(std::slice::from_ref(&now), &held(&[], &[])), None);
     // Sent twice, it is the same; two that differ past what shows are not.
-    let twin = LONG_BODY.replace("parks it", "drops it");
-    sent(&folder, &[LONG_BODY, LONG_BODY]);
-    assert!(session.text_of(&held).is_some());
-    sent(&folder, &[LONG_BODY, &twin]);
-    assert_eq!(session.text_of(&held), None);
+    let again = send("t2", body, &at(29, 990), Some(&at(30, 20)));
+    let differs = send("t2", &twin, &at(29, 990), Some(&at(30, 20)));
+    let two = held(&[30, 31], &[30, 31]);
+    assert_eq!(whole(&[now.clone(), again.clone()], &two), found);
+    assert_eq!(whole(&[now.clone(), differs.clone()], &one), None);
+    // Held twice and sent once: one came some other way.
+    assert_eq!(whole(std::slice::from_ref(&now), &two), None);
+    assert_eq!(
+        whole(std::slice::from_ref(&now), &held(&[30], &[30, 31])),
+        None
+    );
+    // Two that wait, far apart: which of them shows is not known.
+    let later = held(&[30, 50], &[30, 50]);
+    let second = |text: &str| send("t2", text, &at(49, 990), Some(&at(50, 20)));
+    assert_eq!(whole(&[now.clone(), second(&twin)], &later), None);
+    assert_eq!(whole(std::slice::from_ref(&now), &later), None);
+    assert_eq!(whole(&[now.clone(), second(body)], &later), found);
+
     // A sub-agent of it sent it.
-    sent(&folder, &["another"]);
+    std::fs::write(&file, other).unwrap();
     let agents = file.with_extension("").join("subagents");
     std::fs::create_dir_all(&agents).unwrap();
-    std::fs::write(agents.join("agent-a1.jsonl"), sends(&[LONG_BODY])).unwrap();
-    assert_eq!(session.text_of(&held).as_deref(), Some(LONG_BODY));
+    std::fs::write(agents.join("agent-a1.jsonl"), &now).unwrap();
+    assert_eq!(session.text_of(&dialog, &one), found);
     // Not from outside its folder's projects.
     let outside = root.path().join("outside.jsonl");
-    std::fs::write(&outside, sends(&[LONG_BODY])).unwrap();
+    std::fs::write(&outside, &now).unwrap();
     std::fs::remove_dir_all(&agents).unwrap();
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(&outside, &file).unwrap();
-    assert_eq!(session.text_of(&held), None);
+    assert_eq!(session.text_of(&dialog, &one), None);
+}
+
+// Prevents: a version of Claude Code that leaves out a character without
+// saying so, and a card that shows it as whole.
+#[test]
+fn a_text_with_more_than_what_shows_is_the_one_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let session = Session {
+        folder: root.path().into(),
+        id: ID.into(),
+        cwd: "/w/acme-api".into(),
+    };
+    let dir = root.path().join("projects/-w-acme-api");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dialog = dialog(&[" Is CI green?"]);
+    let one = HeldAt {
+        now: vec![ms(&at(30, 0))],
+        said: vec![ms(&at(30, 0))],
+    };
+    let whole = |texts: &[&str]| {
+        let sent: String = texts
+            .iter()
+            .enumerate()
+            .map(|(i, text)| send(&format!("t{i}"), text, &at(29, 990), Some(&at(30, 9))))
+            .collect();
+        std::fs::write(dir.join(format!("{ID}.jsonl")), sent).unwrap();
+        session.text_of(&dialog, &one)
+    };
+    let more = "Is CI\u{e0061}\u{e0062} green?";
+    assert_eq!(whole(&[more]).as_deref(), Some(more));
+    assert_eq!(
+        whole(&[more, "Is CI green?"]).as_deref(),
+        Some("Is CI green?")
+    );
+    assert_eq!(whole(&["Is CI green now?"]), None);
 }
 
 #[test]
@@ -238,6 +320,8 @@ async fn a_message_claude_read_is_in_the_conversation() {
     assert_eq!(from["notification"], true);
     assert_eq!(from["peer_message"]["how"], "direct");
     assert_eq!(from["peer_message"]["v"], 1);
+    assert_eq!(from["peer_message"]["chars_total"], 346);
+    assert!(from["peer_message"].get("hidden_chars").is_none());
     assert_eq!(from["peer_message"]["msg_id"], read["origin"]["msg_id"]);
     assert_eq!(from["peer_message"]["sender"]["where"], "unknown");
     assert!(from["peer_message"].get("question_id").is_none());
@@ -343,14 +427,6 @@ async fn a_message_says_who_let_it_through() {
     same["permissionMode"] = json!("default");
     w.on_peer("c1", &same, true).await;
     assert_eq!(how(&w)["how"], "direct");
-    // One it held and let go of once the setting changed.
-    let mut released = line("released");
-    released["content"] = json!(
-        "Released 1 held cross-session message to Claude's queue (crossSessionInbound now accepts)."
-    );
-    assert!(w.on_told("c1", &released));
-    w.on_peer("c1", &same, true).await;
-    assert_eq!(how(&w)["how"], "setting");
 }
 
 // Prevents: a message Claude read while the worker was away lost, or one it
@@ -406,7 +482,7 @@ async fn the_messages_held_now_are_known_by_the_transcript() {
         std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
         w.holding("c1")
             .iter()
-            .map(|(at, _, _)| at % 60_000 / 1_000)
+            .map(|held| held.at % 60_000 / 1_000)
             .collect::<Vec<u64>>()
     };
     let content = line("held")["content"].as_str().unwrap().to_string();
@@ -425,4 +501,159 @@ async fn the_messages_held_now_are_known_by_the_transcript() {
         ),
         [5]
     );
+}
+
+// Prevents: a session that writes another conversation's id in its own file
+// shown with that one's name, folder and text, and let in by its rule.
+#[tokio::test]
+async fn a_session_cannot_pass_for_another() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    let folder = root.join("slot");
+    let (pid, mut other) = (
+        std::process::id(),
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap(),
+    );
+    let from = format!("uds:/run/{pid}.sock");
+    let at = Address {
+        from: Some(&from),
+        pid: Some(pid),
+        started: None,
+    };
+    session_file(&folder, pid, Value::Null);
+    assert_eq!(w.session_at(at).await.unwrap().id, ID);
+    // The process that has it is alive.
+    let theirs = session_file(
+        &folder,
+        other.id(),
+        json!({ "sessionId": ID.to_uppercase() }),
+    );
+    assert_eq!(w.session_at(at).await, None);
+    // One of another time does not count.
+    session_file(&folder, other.id(), json!({ "procStart": "1" }));
+    assert!(w.session_at(at).await.is_some());
+    std::fs::remove_file(&theirs).unwrap();
+
+    // The id of a conversation here: only from the process that is it.
+    let roster = |repl: u32| {
+        std::fs::create_dir_all(folder.join("daemon")).unwrap();
+        let said =
+            json!({ "workers": { "ab12cd34": { "pid": 1, "replPid": repl, "sessionId": ID } } });
+        std::fs::write(folder.join("daemon/roster.json"), said.to_string()).unwrap();
+    };
+    w.with("c1", |s| {
+        s.claude_session_id = Some(ID.into());
+        s.bg = Some("ab12cd34".into());
+    });
+    assert_eq!(w.session_at(at).await, None);
+    roster(other.id());
+    assert_eq!(w.session_at(at).await, None);
+    roster(pid);
+    let session = w.session_at(at).await.unwrap();
+    let sender = w.sender(Some(&session), Some("Release checklist")).await;
+    assert_eq!(sender.session_id.as_deref(), Some("c1"));
+    w.with("c1", |s| s.bg = None);
+    assert_eq!(w.session_at(at).await, None);
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+// Prevents: a message delivered as any other said to come of the setting,
+// because one was let go of by it before.
+#[tokio::test]
+async fn what_the_setting_let_go_of_is_only_that() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let file = root.path().join("t.jsonl");
+    let mut released = line("released");
+    released["content"] = json!(
+        "Released 1 held cross-session message to Claude's queue (crossSessionInbound now accepts)."
+    );
+    std::fs::write(&file, format!("{}\n{released}\n", line("held"))).unwrap();
+    w.with("c1", |s| {
+        s.turn = Some(Turn::new("t1", 1));
+        s.file = Some(file.clone());
+    });
+    let how = |w: &Worker| {
+        let last = calls_to(w, "session::append").pop().unwrap();
+        last["origin"]["peer_message"]["how"].clone()
+    };
+    let mut read = line("user");
+    read["permissionMode"] = json!("default");
+    // One on a card, released by the setting too: its entry says so.
+    assert!(w.on_told("c1", &released));
+    w.with("c1", |s| {
+        keep_given(
+            &mut s.let_through,
+            Given {
+                dialog: shown(&read),
+                sender: Sender::unknown(None),
+                how: How::Setting,
+                question: Some("cc_msg_1".into()),
+            },
+        )
+    });
+    w.on_peer("c1", &read, true).await;
+    assert_eq!(how(&w), "setting");
+    // The same words again, later, and asked of nobody.
+    w.on_peer("c1", &read, true).await;
+    assert_eq!(how(&w), "direct");
+    // Let go of with no card of its own; another comes before it.
+    assert!(w.on_told("c1", &released));
+    let mut other = read.clone();
+    other["origin"]["body"] = json!("Another one.");
+    w.on_peer("c1", &other, true).await;
+    assert_eq!(how(&w), "direct");
+    w.on_peer("c1", &read, true).await;
+    assert_eq!(how(&w), "setting");
+}
+
+// Prevents: every reply Claude Code starts by itself waiting for a message
+// from another session; or one to such a message opening a turn that does not
+// say why.
+#[tokio::test]
+async fn only_the_reply_to_a_message_waits_for_its_line() {
+    use crate::cli::hooks::Abort;
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    w.mark_resumed();
+    let file = root.path().join("t.jsonl");
+    std::fs::write(&file, "").unwrap();
+    w.with("c1", |s| {
+        s.file = Some(file.clone());
+        s.claude_session_id = Some(ID.into());
+    });
+    let submits = async |prompt: &str| {
+        let event = json!({ "hook_event_name": "UserPromptSubmit", "session_id": ID,
+                            "cwd": "/w/acme-web", "prompt_id": "p2", "prompt": prompt });
+        w.on_hook(event, Abort::default()).await
+    };
+    let began = std::time::Instant::now();
+    submits("Is CI green?").await;
+    w.wait_for_peer("c1").await;
+    assert!(began.elapsed().as_millis() < u128::from(LINE_LOOK_MS));
+    assert!(w.needs_wake("c1"));
+    submits("<cross-session-message from=\"uds:/run/1.sock\">\none\n</cross-session-message>")
+        .await;
+    let late = tokio::spawn(async move {
+        crate::cli::util::sleep_ms(LINE_LOOK_MS + 50).await;
+        std::fs::write(&file, format!("{}\n", line("user"))).unwrap();
+    });
+    w.wait_for_peer("c1").await;
+    late.await.unwrap();
+    assert!(!w.needs_wake("c1"));
+    let sent = calls_to(&w, "harness::send");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0]["idempotency_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("cc_peer_")
+    );
+    // Read: the next reply waits for nothing.
+    assert_eq!(w.with("c1", |s| s.peer_prompt), Some(false));
 }

@@ -1033,12 +1033,12 @@ impl Worker {
             let on = crate::cli::skip::in_flags(&flags);
             (on, Some(on), None)
         };
-        // The deadline of its held messages, unless Claude Code's settings
-        // choose one (`inbox.rs`). It reads its settings file anew at each
-        // start; the one all shared before says none.
-        let waits_ms = (own_settings
-            && crate::cli::inbox::own_deadline(&target, cwd_path).is_none())
-        .then(crate::cli::inbox::given_ms);
+        // The deadline of its held messages (`inbox.rs`). It reads its
+        // settings file anew at each start; the one all shared before says
+        // none.
+        let waits_ms = own_settings
+            .then(|| crate::cli::inbox::given_ms(crate::cli::inbox::own_deadline(&target)))
+            .flatten();
         // Claude Code takes `--dangerously-skip-permissions` and
         // `--permission-mode` only at its start, and its daemon resumes a
         // session it knows with its saved options (flags start a copy): the
@@ -2740,7 +2740,9 @@ impl Worker {
             if owed {
                 tracing::info!(session = %id, turn = %turn_id, "stopped while Claude Code asks about a held message: Claude stops at its next tool call");
             }
-            self.with(&id, |s| s.stop_owed = owed);
+            self.with(&id, |s| {
+                s.stop_owed = owed.then(crate::cli::message::Owed::now);
+            });
         }
         let me = self.clone();
         let dropped = self.forget_behind(&id, "stopped");

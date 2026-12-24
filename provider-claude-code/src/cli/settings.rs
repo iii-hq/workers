@@ -87,8 +87,8 @@ impl Worker {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
-        // Empty when Claude Code's own settings choose: a daemon started from
-        // another conversation's shell has that one's.
+        // Empty when `dialogExpiry` chooses: a daemon started from another
+        // conversation's shell has that one's.
         let waits = waits_ms.map(|ms| ms.to_string()).unwrap_or_default();
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
         if delegated {
@@ -903,6 +903,17 @@ esac
         say(&w, &root, "s_ana", "two", "opus").await;
         assert_eq!(shells(&root).len(), 2);
         assert_eq!((said(), recorded(&w)), (json!(""), None));
+        // By the variable itself, which an empty one here would hide.
+        for (chosen, written) in [("40000", 40_000), ("0", 0), ("-1", 0)] {
+            let env = json!({ "env": { "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": chosen } });
+            std::fs::write(&own, env.to_string()).unwrap();
+            end(&w, &root, "s_ana");
+            say(&w, &root, "s_ana", &format!("wait {chosen}"), "opus").await;
+            assert_eq!(
+                (said(), recorded(&w)),
+                (json!(written.to_string()), Some(written))
+            );
+        }
         w.stop();
     }
 

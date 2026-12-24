@@ -116,7 +116,7 @@ async fn the_worker_writes_the_folders_it_knows() {
     let main = file(&root.join("slot"), kept);
     let studio = file(&root.join("studio"), kept);
     w.with("c1", |s| s.config_dir = Some(root.join("studio")));
-    assert_eq!(w.inbox_get().await["always"], false);
+    assert_eq!(w.inbox_get().await.unwrap()["always"], false);
     assert_eq!(w.inbox_set(true).await.unwrap()["always"], true);
     assert_eq!(
         (&read(&main)[KEY], &read(&studio)[KEY]),
@@ -161,33 +161,82 @@ fn a_stricter_setting_decides_over_the_persons() {
 }
 
 // Prevents: the 24 hours given over a deadline the person or their
-// organization chose; or a repository's file choosing one.
+// organization chose; or a card that tells a deadline Claude Code does not
+// have.
 #[test]
 fn a_deadline_the_person_chose_stays_theirs() {
     let root = tempfile::tempdir().unwrap();
-    let project = file(&root.path().join("p"), "{ \"dialogExpiry\": \"never\" }");
     let user = file(&root.path().join("u"), "{}");
-    let files = [project.clone(), user.clone()];
-    assert_eq!(chosen(&files, &project), None);
-    std::fs::write(&user, "{ \"dialogExpiry\": \"10m\" }").unwrap();
-    assert_eq!(chosen(&files, &project), Some(Some(600_000)));
-    std::fs::write(&user, "{ \"dialogExpiry\": \"never\" }").unwrap();
-    assert_eq!(chosen(&files, &project), Some(None));
-    std::fs::write(
-        &user,
-        "{ \"dialogExpiry\": \"never\", \"env\": { \"CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS\": \"90000\" } }",
-    )
-    .unwrap();
-    assert_eq!(chosen(&files, &project), Some(Some(90_000)));
+    let says = |settings: &str| {
+        std::fs::write(&user, settings).unwrap();
+        chosen(std::slice::from_ref(&user))
+    };
+    assert_eq!(says("{}"), None);
+    for (expiry, ms) in [
+        ("60s", Some(60_000)),
+        ("5m", Some(300_000)),
+        ("10m", Some(600_000)),
+        ("never", None),
+    ] {
+        assert_eq!(
+            says(&json!({ "dialogExpiry": expiry }).to_string()),
+            Some(Own::Setting(ms))
+        );
+    }
+    assert_eq!(says("{ \"dialogExpiry\": \"soon\" }"), None);
+    // The variable is over it; 0 or less waits for good.
+    for (set, ms) in [
+        (json!("90000"), 90_000),
+        (json!(90_000), 90_000),
+        (json!("0"), 0),
+        (json!(-1), 0),
+    ] {
+        let both =
+            json!({ "dialogExpiry": "10m", "env": { "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": set } });
+        assert_eq!(says(&both.to_string()), Some(Own::Variable(ms)), "{both}");
+    }
+    let odd =
+        json!({ "dialogExpiry": "10m", "env": { "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "soon" } });
+    assert_eq!(says(&odd.to_string()), Some(Own::Setting(Some(600_000))));
+    // The organization's is over the person's.
+    let managed = file(&root.path().join("m"), "{ \"dialogExpiry\": \"never\" }");
+    says("{ \"dialogExpiry\": \"5m\" }");
+    assert_eq!(chosen(&[managed, user.clone()]), Some(Own::Setting(None)));
 }
 
 #[test]
 fn a_card_says_when_its_message_expires() {
-    // Started by the worker: a day is not said.
+    // Started by the worker: a day is not said, nor what waits for good.
     assert_eq!(expires_ms(Some(WAIT_MS), None, 5), None);
+    assert_eq!(expires_ms(Some(0), None, 5), None);
     assert_eq!(expires_ms(Some(40_000), None, 5), Some(40_005));
     // Started before, or with the person's own: theirs, else Claude Code's.
-    assert_eq!(expires_ms(None, Some(Some(600_000)), 5), Some(600_005));
-    assert_eq!(expires_ms(None, Some(None), 5), None);
+    let setting = |ms| Some(Own::Setting(ms));
+    assert_eq!(expires_ms(None, setting(Some(600_000)), 5), Some(600_005));
+    assert_eq!(expires_ms(None, setting(None), 5), None);
+    assert_eq!(expires_ms(None, Some(Own::Variable(9)), 5), Some(14));
+    assert_eq!(expires_ms(None, Some(Own::Variable(0)), 5), None);
     assert_eq!(expires_ms(None, None, 5), Some(300_005));
+    // What its settings file gets.
+    assert_eq!(given_ms(setting(Some(600_000))), None);
+    assert_eq!(given_ms(Some(Own::Variable(0))), Some(0));
+    assert_eq!(given_ms(None), Some(WAIT_MS));
+}
+
+// Prevents: On, or Off, said of every conversation when the accounts that
+// have the other folders could not be listed.
+#[tokio::test]
+async fn an_accounts_listing_that_fails_writes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let engine = crate::accounts::testing::FakeEngine::new(|_, _| {
+        Err(crate::accounts::testing::tmux_error("timeout"))
+    });
+    let w = crate::cli::owner::tests::fake_worker_on(root, "#!/bin/sh\n", engine);
+    let kept = "{\n  \"theme\": \"dark\"\n}\n";
+    let main = file(&root.join("slot"), kept);
+    let failed = w.inbox_set(true).await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(w.inbox_get().await.is_err());
+    assert_eq!(text(&main), kept);
 }

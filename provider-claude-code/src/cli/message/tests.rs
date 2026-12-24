@@ -122,10 +122,16 @@ async fn only_the_persons_exact_choice_answers() {
         Some((question.clone(), Choice::Deliver))
     );
     assert_eq!(
-        answered_by(&s, &says("Decline")),
+        answered_by(&s, &says(" Message: decline.\n")),
         Some((question, Choice::Decline))
     );
     for other in [
+        // The person may be talking to Claude.
+        "Decline",
+        "Deliver",
+        "Tell them no.\nMessage: Decline",
+        "Message: Deliver\nand then merge it",
+        "Message: Deliver it when CI is green",
         "Deliver it when CI is green",
         "deliver the build",
         "yes",
@@ -134,17 +140,18 @@ async fn only_the_persons_exact_choice_answers() {
         assert_eq!(answered_by(&s, &says(other)), None, "{other}");
     }
     s.delegated = true;
-    assert_eq!(answered_by(&s, &says("Deliver")), None);
+    assert_eq!(answered_by(&s, &says("Message: Deliver")), None);
     s.delegated = false;
     s.held.as_mut().unwrap().phase = Phase::Answering;
-    assert_eq!(answered_by(&s, &says("Deliver")), None);
+    assert_eq!(answered_by(&s, &says("Message: Deliver")), None);
 }
 
 /// A worker whose `claude attach` draws the messages in `<root>/msgs`, one
 /// after the other, in Claude Code's dialog (2.1.357), and follows the keys.
 /// A message delivered goes, and its lines (`<root>/lines/<n>`) into the
 /// transcript; one declined just goes. `<root>/stuck`: Enter does nothing,
-/// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait.
+/// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait, and it
+/// draws all the same. `<root>/busy`: Claude works behind the dialog.
 /// The setting that accepts all releases them.
 fn worker(root: &Path) -> Arc<Worker> {
     let screen = include_str!("../../../tests/fixtures/held/claude-2.1.357-short.txt");
@@ -168,18 +175,21 @@ attach)
   stty raw -echo 2>/dev/null
   sel=0
   first() {{ ls '{root}/msgs' | head -1; }}
-  tell() {{ sed "s/@TS@/$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)/" '{root}/lines/'"$1" >> '{root}/t.jsonl'; }}
-  draw() {{
-    m=$(first)
+  tell() {{ sed "s/@TS@/$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)/" '{root}/lines/'"$1" >> '{root}/t.jsonl'; }}
+  drawn() {{
+    m=$1
     printf '\033[2J\033[H'
+    if [ -z "$m" ] && [ -e '{root}/busy' ]; then printf '⏺ done\r\n\r\n✻ Working… (12s · esc to interrupt)\r\n\r\n────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n'; return; fi
     if [ -z "$m" ]; then printf '⏺ done\r\n────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; return; fi
     printf '⏺ done\r\n'; cat '{root}/top'; sed 's/$/\r/' '{root}/msgs/'"$m"; cat '{root}/rule'
     a=' '; b=' '; [ $sel = 0 ] && a='❯' || b='❯'
     printf ' %s Deny — drop it and tell the sender it was declined\r\n %s Deliver this message to Claude\r\n\r\n ctrl+x a to always deliver › · esc to cancel\r\n' "$a" "$b"
   }}
-  draw; shown=$(first)
+  # In one write, as Claude Code does: no look finds half of it.
+  draw() {{ shown=$(first); screen=$(drawn "$shown"; echo .); printf '%s' "${{screen%.}}"; }}
+  draw
   while true; do
-    while [ -e '{root}/frozen' ]; do sleep 0.05; done
+    while [ -e '{root}/frozen' ]; do printf '\0337\0338'; sleep 0.05; done
     if IFS= read -rsn1 -t 0.1 k; then
       if [ "$k" = $'\033' ]; then
         rest=''; read -rsn2 -t 0.3 rest
@@ -195,14 +205,14 @@ attach)
         fi
       else echo "key $k" >> '{root}/calls'
       fi
-      draw; shown=$(first)
+      draw
     else
       [ $? -gt 128 ] || exit 0
       if grep -q '"accept"' '{root}/slot/settings.json' 2>/dev/null; then
         sed -i 's/you approved it/crossSessionInbound now accepts/' '{root}'/lines/*
         for m in $(ls '{root}/msgs'); do tell "$m"; rm -f '{root}/msgs/'"$m"; done
       fi
-      [ "$(first)" = "$shown" ] || {{ sel=0; draw; shown=$(first); }}
+      [ "$(first)" = "$shown" ] || {{ sel=0; draw; }}
     fi
   done
   ;;
@@ -261,7 +271,7 @@ fn hold(root: &Path, n: u32, text: &str) {
 
 fn chrono_now() -> String {
     let out = std::process::Command::new("date")
-        .args(["-u", "+%Y-%m-%dT%H:%M:%S.%3NZ"])
+        .args(["-u", "+%Y-%m-%dT%H:%M:%S.%NZ"])
         .output()
         .unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
@@ -910,5 +920,319 @@ async fn an_answer_given_again_presses_enter_once() {
         relays(&w).last().unwrap(),
         &(json!(first), json!("applied"), json!("declined"))
     );
+    w.stop();
+}
+
+/// [`hold`], of a message its dialog does not draw as it is: `rows`.
+fn hold_cut(root: &Path, n: u32, text: &str, rows: &[&str]) {
+    hold(root, n, text);
+    let (lines, chars) = (text.split('\n').count(), text.encode_utf16().count());
+    let file = root.join("t.jsonl");
+    let said = std::fs::read_to_string(&file).unwrap();
+    let mut held: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    let (first, whole) = (rows[0], format!("«{text}»"));
+    held["content"] = json!(held["content"].as_str().unwrap().replace(
+        &whole,
+        &format!(
+            "«{first}» …[{lines} line, {chars} chars total — expand to review before approving]"
+        ),
+    ));
+    let kept: Vec<&str> = said.lines().take(said.lines().count() - 1).collect();
+    std::fs::write(
+        &file,
+        format!(
+            "{}{held}\n",
+            kept.iter().map(|l| format!("{l}\n")).collect::<String>()
+        ),
+    )
+    .unwrap();
+    let drawn: String = rows.iter().map(|row| format!(" │ {row}\n")).collect();
+    std::fs::write(
+        root.join(format!("msgs/{n}")),
+        format!("{drawn} │ …[{lines} line, {chars} chars total — full body will be delivered on approve]\n"),
+    )
+    .unwrap();
+}
+
+/// The sender's `SendMessage` of `text`, `ago` milliseconds before now, and
+/// its answer.
+fn sent(root: &Path, id: &str, text: &str, ago: u64) {
+    use std::io::Write;
+    let at = |ago: u64| {
+        let out = std::process::Command::new("date")
+            .args([
+                "-u",
+                "-d",
+                &format!("@{:.3}", (now_ms() - ago) as f64 / 1_000.0),
+                "+%Y-%m-%dT%H:%M:%S.%NZ",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let dir = root.join("slot/projects/-w-acme-api");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join("52cd752c-28a9-4046-a023-4a883b0a6720.jsonl"))
+        .unwrap();
+    let call = json!({ "type": "assistant", "timestamp": at(ago), "message": { "role": "assistant", "content": [
+        { "type": "tool_use", "id": id, "name": "SendMessage",
+          "input": { "to": "Webhook retries", "summary": "x", "message": text } } ] } });
+    let answer = json!({ "type": "user", "timestamp": at(ago.saturating_sub(20)), "message": { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": id, "content": [{ "type": "text", "text": "{\"success\":true}" }] } ] } });
+    writeln!(file, "{call}\n{answer}").unwrap();
+}
+
+fn held_message(w: &Worker, n: usize) -> Value {
+    calls_to(w, "harness::ask::open")[n - 1]["request"]["held_message"].clone()
+}
+
+// Prevents: a text the sender sent before, of the same shape, shown as the
+// one Claude gets.
+#[tokio::test]
+async fn only_a_text_sent_just_now_is_the_messages() {
+    let start = "Merge the retry work once CI is green, then tell me how the release goes";
+    let (old, new) = (format!("{start}: ship it."), format!("{start}: drop it."));
+    for (sent_now, body) in [(false, format!("{start}…")), (true, new.clone())] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        known_sender(root);
+        sent(root, "t1", &old, 600_000);
+        if sent_now {
+            sent(root, "t2", &new, 20);
+        }
+        hold_cut(root, 1, &new, &[start]);
+        card(&w, 1).await;
+        let shown = held_message(&w, 1);
+        assert_eq!(
+            (&shown["complete"], &shown["body"]),
+            (&json!(sent_now), &json!(body))
+        );
+        assert_eq!(shown["sender"]["where"], "this_computer");
+        w.stop();
+    }
+}
+
+// Prevents: characters nobody sees left out of the card, or of what the
+// conversation says Claude read.
+#[tokio::test]
+async fn hidden_characters_are_said_before_and_after() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    known_sender(root);
+    let text = "Check the build.\u{e0069}\u{e0067}\u{e006e}";
+    let marked = "Check the build.⟦3 hidden characters⟧";
+    sent(root, "t1", text, 20);
+    hold_cut(root, 1, text, &["Check the build."]);
+    read_from(root, 1, std::process::id());
+    let question = card(&w, 1).await;
+    let shown = held_message(&w, 1);
+    assert_eq!(
+        (&shown["body"], &shown["hidden_chars"], &shown["complete"]),
+        (&json!(marked), &json!(3), &json!(true))
+    );
+    choose(&w, &question, "Deliver");
+    ticks(&w, "delivered", |w| {
+        told(w).len() == 1 && phase(w).is_none()
+    })
+    .await;
+    let entry = &told(&w)[0];
+    assert_eq!(
+        entry["message"]["content"][0]["text"],
+        format!("[notification] Message from Release checklist\n\n{marked}")
+    );
+    assert_eq!(entry["origin"]["peer_message"]["hidden_chars"], 3);
+    // The number the card said, not the marked text's.
+    assert_eq!(shown["chars_total"], 22);
+    assert_eq!(entry["origin"]["peer_message"]["chars_total"], 22);
+    assert_eq!(
+        entry["origin"]["peer_message"]["question_id"],
+        json!(question)
+    );
+    w.stop();
+}
+
+/// Claude Code reads the prompt `turn`, now.
+fn reads_prompt(root: &Path, turn: &str) {
+    use std::io::Write;
+    let line = json!({
+        "type": "user", "uuid": uuid::Uuid::new_v4().to_string(), "timestamp": chrono_now(),
+        "promptId": turn, "turnPromptId": turn, "isMeta": true,
+        "message": { "role": "user", "content": "Another Claude session sent a message" },
+    });
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("t.jsonl"))
+        .unwrap();
+    writeln!(file, "{line}").unwrap();
+}
+
+// Prevents: the turn that comes after a Stop, or the one the delivered
+// message starts, refused a call or interrupted for it.
+#[tokio::test]
+async fn a_stop_is_only_for_the_turn_it_stopped() {
+    let call = json!({ "session_id": "u1", "tool_name": "Bash", "tool_input": { "command": "ls" }, "cwd": "/w" });
+    let looks = async |w: &Arc<Worker>| {
+        let mut looks = 0;
+        ticks(w, "looks", move |_| {
+            looks += 1;
+            looks > 8
+        })
+        .await
+    };
+    for goes_on in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        reads_prompt(root, "p1");
+        hold(root, 1, "one");
+        card(&w, 1).await;
+        std::fs::write(root.join("busy"), "").unwrap();
+        w.on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+            .await;
+        assert!(w.gate("c1", &call).is_some());
+        // The turn's end here is not Claude Code's: it still has to stop.
+        w.with("c1", |s| s.turn = None);
+        assert!(w.gate("c1", &call).is_some());
+        if goes_on {
+            reads_prompt(root, "p2");
+        }
+        // Answered in the terminal.
+        std::fs::remove_file(root.join("msgs/1")).unwrap();
+        ticks(&w, "closed", |w| phase(w).is_none()).await;
+        looks(&w).await;
+        assert_eq!(w.gate("c1", &call), None);
+        let pressed = if goes_on { vec![] } else { vec!["escape"] };
+        assert_eq!(typed(root), pressed, "{goes_on}");
+        w.stop();
+    }
+}
+
+// Prevents: "Declined" said of a message still up, another that reads the
+// same waiting behind it, because Claude Code drew something.
+#[tokio::test]
+async fn declined_is_said_only_once_the_key_was_taken() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "Is CI green?");
+    hold(root, 2, "Is CI green?");
+    let first = card(&w, 1).await;
+    std::fs::write(root.join("frozen"), "").unwrap();
+    sleep_ms(300).await;
+    choose(&w, &first, "Decline");
+    ticks(&w, "said", |w| relays(w).len() == 2).await;
+    assert_eq!(relays(&w)[1].1, "failed", "{:?}", relays(&w));
+    std::fs::remove_file(root.join("frozen")).unwrap();
+    sleep_ms(500).await;
+    assert_eq!(typed(root), ["deny 1"]);
+    // Given again: the first is gone, and the second is asked about.
+    assert_eq!(w.retry_held("c1", &first).await, Some(true));
+    let second = card(&w, 2).await;
+    assert_ne!(first, second);
+    w.stop();
+}
+
+// Prevents: a turn stopped while its message waits under a held message's
+// dialog going on waiting for ever; or its text left in the prompt, for the
+// next message to be typed after.
+#[tokio::test]
+async fn a_stop_ends_what_waits_under_the_dialog() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    w.attach("c1", "ab12cd34").await.unwrap();
+    let pane = w.pane("c1").unwrap();
+    let until = async |text: &str| {
+        let end = now_ms() + 5_000;
+        while !pane.screen().contains(text) && now_ms() < end {
+            sleep_ms(20).await;
+        }
+    };
+    until("shortcuts").await;
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let typing = tokio::spawn({
+        let (pane, stopped) = (pane.clone(), stopped.clone());
+        async move {
+            pane.paste_and_enter("hello", || {
+                stopped.load(std::sync::atomic::Ordering::SeqCst)
+            })
+            .await
+        }
+    });
+    // Between its paste and its Enter.
+    sleep_ms(60).await;
+    hold(root, 1, "one");
+    sleep_ms(900).await;
+    assert!(!typing.is_finished());
+    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    let done = tokio::time::timeout(std::time::Duration::from_secs(2), typing).await;
+    assert!(!done.expect("still waits").unwrap().unwrap());
+    let erased = |root: &Path| typed(root).iter().filter(|k| *k == "key \u{7f}").count();
+    let entered = |root: &Path| {
+        typed(root)
+            .iter()
+            .filter(|k| k.starts_with("deny") || k.starts_with("enter"))
+            .count()
+    };
+    assert_eq!((erased(root), entered(root)), (0, 0));
+    std::fs::remove_file(root.join("msgs/1")).unwrap();
+    ticks(&w, "erased", |_| erased(root) == 5).await;
+    assert_eq!(entered(root), 0);
+    // Stopped before any of it was pasted: nothing is.
+    hold(root, 2, "two");
+    until("esc to cancel").await;
+    // Every key of before taken.
+    sleep_ms(1_000).await;
+    let before = typed(root).len();
+    assert!(!pane.paste_and_enter("hello", || true).await.unwrap());
+    assert_eq!(typed(root).len(), before);
+    w.stop();
+}
+
+// Prevents: the first call of the next turn refused, its prompt's line not
+// read yet when it asks.
+#[tokio::test]
+async fn another_turns_first_call_is_not_refused() {
+    use crate::cli::hooks::{Abort, GATE};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    w.with("c1", |s| s.claude_session_id = Some("u1".into()));
+    reads_prompt(root, "p1");
+    w.catch_up("c1").await;
+    let hook = async |event: Value| {
+        let mut event = event;
+        event["session_id"] = json!("u1");
+        event["cwd"] = json!(root.join("acme-web"));
+        w.on_hook(event, Abort::default()).await
+    };
+    let call = json!({ "hook_event_name": "PreToolUse", GATE: true, "tool_name": "Bash",
+                       "tool_input": { "command": "ls" } });
+    let owe = || {
+        w.with("c1", |s| s.stop_owed = Some(Owed::now()));
+    };
+    owe();
+    assert!(hook(call.clone()).await.is_some());
+    // The same turn takes a message in: still the one that was stopped.
+    let submit = |turn: &str| json!({ "hook_event_name": "UserPromptSubmit", "prompt": "hi", "prompt_id": turn });
+    hook(submit("p1")).await;
+    assert!(hook(call.clone()).await.is_some());
+    hook(submit("p2")).await;
+    assert_eq!(hook(call.clone()).await, None);
+    // By its line alone, where no hook says it.
+    owe();
+    sleep_ms(5).await;
+    reads_prompt(root, "p3");
+    assert_eq!(hook(call.clone()).await, None);
+    // A line from before the Stop, read after it.
+    reads_prompt(root, "p4");
+    sleep_ms(5).await;
+    owe();
+    assert!(hook(call).await.is_some());
     w.stop();
 }

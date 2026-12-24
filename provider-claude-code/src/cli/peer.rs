@@ -5,9 +5,11 @@
 //!
 //! `sessions/<pid>.json` and the transcripts are data another session
 //! writes: a file counts only when it is that process's, and a transcript
-//! only inside its own folder's `projects/`.
+//! only inside its own folder's `projects/`. The session a file names is
+//! its process's word too, and `claude agents` repeats it (2.1.357), so it
+//! counts only when no other live process says the same and, for one of the
+//! conversations here, when its folder's daemon started that process for it.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,10 +26,24 @@ use crate::cli::worker::{Worker, transcript_file};
 const SESSION_FILE_BYTES: u64 = 64 * 1024;
 /// The most read of the end of a transcript, for the message it sent.
 const TRANSCRIPT_BYTES: u64 = 16 * 1024 * 1024;
+/// The most read of the daemon's list of what it runs.
+const ROSTER_BYTES: u64 = 4 * 1024 * 1024;
+/// How far a `SendMessage` may be from the line that says its message is
+/// held: its answer comes 3 to 124 ms after that line, the call itself 8 to
+/// 140 ms before when nobody was asked about it (110 of them, 2.1.357).
+const SENT_MS: u64 = 2_000;
 /// The sub-agents' transcripts looked at, the newest ones.
 const SUBAGENTS: usize = 8;
 /// Messages delivered here whose transcript line is still to come.
 const GIVEN_KEPT: usize = 16;
+/// How a prompt that is a message from another session begins, as Claude
+/// Code hands it to its hooks (2.1.357).
+const PROMPT: &str = "<cross-session-message ";
+/// How long a reply waits for the line of the message it answers, in looks.
+const LINE_LOOKS: u32 = 4;
+const LINE_LOOK_MS: u64 = 100;
+/// Messages the setting released whose transcript line is still to come.
+const RELEASED_KEPT: usize = 32;
 /// The marker of a turn a delivered message starts ([`Worker::on_turn`]
 /// follows it); the send's key and the entry's id come of it.
 const MARKER: &str = "peer_";
@@ -94,6 +110,63 @@ fn started(pid: u32) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether the process `pid` runs, the one that started at `at` (None where
+/// that is not known).
+fn runs(pid: u32, at: Option<&str>) -> bool {
+    match started(pid) {
+        Some(started) => at.is_none_or(|at| at == started),
+        None => {
+            !Path::new("/proc/self/stat").exists()
+                // SAFETY: signal 0 only asks whether the process is there.
+                && i32::try_from(pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
+        }
+    }
+}
+
+/// What the session file `file` says; None for a link, or one too large.
+fn session_file(file: &Path) -> Option<Value> {
+    let meta = std::fs::symlink_metadata(file).ok()?;
+    if !meta.is_file() || meta.len() > SESSION_FILE_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+/// The session `said`, a session file, names.
+fn session_id(said: &Value) -> Option<uuid::Uuid> {
+    uuid::Uuid::try_parse(said["sessionId"].as_str()?).ok()
+}
+
+/// Whether a live process other than `pid` says it is the session `id` too.
+fn claimed_by_another(folders: &[PathBuf], id: uuid::Uuid, pid: u32) -> bool {
+    folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder.join("sessions")).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| session_file(&entry.path()))
+        .any(|said| {
+            session_id(&said) == Some(id)
+                && said["pid"]
+                    .as_u64()
+                    .and_then(|other| u32::try_from(other).ok())
+                    .is_some_and(|other| other != pid && runs(other, said["procStart"].as_str()))
+        })
+}
+
+/// Whether the daemon of the Claude Code folder `folder` runs the background
+/// session `bg`, which is the session `id`, as the process `pid`.
+fn daemon_runs(folder: &Path, bg: &str, id: &str, pid: u32) -> bool {
+    let file = folder.join("daemon/roster.json");
+    let known = std::fs::metadata(&file)
+        .ok()
+        .filter(|m| m.is_file() && m.len() <= ROSTER_BYTES)
+        .and_then(|_| serde_json::from_slice::<Value>(&std::fs::read(&file).ok()?).ok())
+        .unwrap_or_default();
+    let row = &known["workers"][bg];
+    row["sessionId"] == id && row["replPid"] == pid
+}
+
 /// The end of `file`, at most `most` bytes, from a line's start.
 fn tail(file: &Path, most: u64) -> Option<String> {
     let size = std::fs::metadata(file).ok().filter(|m| m.is_file())?.len();
@@ -109,7 +182,8 @@ fn tail(file: &Path, most: u64) -> Option<String> {
 /// The session at `address`, looked for in the Claude Code folders
 /// `folders`: the one whose `sessions/<pid>.json` says it is that process,
 /// listens at that socket and started when that process did. None for an
-/// address that is not one of this computer's.
+/// address that is not one of this computer's, and for a session another
+/// live process says it is.
 pub fn session_at(folders: &[PathBuf], address: Address) -> Option<Session> {
     let pid = address.pid.filter(|pid| *pid > 1)?;
     let socket = address.from?.strip_prefix("uds:")?;
@@ -126,18 +200,17 @@ pub fn session_at(folders: &[PathBuf], address: Address) -> Option<Session> {
         }
     };
     folders.iter().find_map(|folder| {
-        let file = folder.join("sessions").join(format!("{pid}.json"));
-        let meta = std::fs::symlink_metadata(&file).ok()?;
-        if !meta.is_file() || meta.len() > SESSION_FILE_BYTES {
-            return None;
-        }
-        let said: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+        let said = session_file(&folder.join("sessions").join(format!("{pid}.json")))?;
         let same = said["pid"] == pid
             && said["messagingSocketPath"] == socket
             && started
                 .as_deref()
                 .is_none_or(|started| said["procStart"] == started);
-        let id = uuid::Uuid::try_parse(said["sessionId"].as_str().filter(|_| same)?).ok()?;
+        let id = session_id(&said).filter(|_| same)?;
+        if claimed_by_another(folders, id, pid) {
+            tracing::warn!(session = %id, pid, "two processes say they are this session: neither is taken for it");
+            return None;
+        }
         let cwd = said["cwd"].as_str().filter(|cwd| cwd.starts_with('/'))?;
         Some(Session {
             folder: folder.clone(),
@@ -182,35 +255,184 @@ impl Session {
     }
 
     /// The whole text of the message `dialog` shows, which this session sent
-    /// with `SendMessage`. None when no text it sent is the one held, or
-    /// when two different ones could be: what Claude will read is then not
+    /// with `SendMessage` just before Claude Code held it. None when no text
+    /// it sent then is the one held, when two different ones could be, or
+    /// when more were held than it sent: what Claude will read is then not
     /// known.
-    pub fn text_of(&self, dialog: &Dialog) -> Option<String> {
-        let mut found: BTreeSet<String> = BTreeSet::new();
+    pub(crate) fn text_of(&self, dialog: &Dialog, held: &HeldAt) -> Option<String> {
+        let calls = self.calls(dialog);
+        let mut texts = held.now.iter().map(|now| {
+            let near = |at: u64| at.abs_diff(*now) <= SENT_MS;
+            let mut sent: Vec<&str> = calls
+                .iter()
+                .filter(|call| near(call.at))
+                .map(|call| call.text.as_str())
+                .collect();
+            // The text as drawn, over one something may be left out of.
+            if sent.iter().any(|text| dialog.is(text)) {
+                sent.retain(|text| dialog.is(text));
+            }
+            let first = *sent.first()?;
+            let alone = sent.iter().all(|text| *text == first);
+            let all = held.said.iter().filter(|at| near(**at)).count() <= sent.len();
+            (alone && all).then_some(first)
+        });
+        // Any of those it holds may be the one that shows.
+        let first = texts.next()??;
+        texts
+            .all(|text| text == Some(first))
+            .then(|| first.to_string())
+    }
+
+    /// The calls of `SendMessage` whose text may be the message `dialog`
+    /// shows.
+    fn calls(&self, dialog: &Dialog) -> Vec<Sent> {
+        let mut calls: Vec<Sent> = Vec::new();
         for file in self.transcripts() {
             let Some(text) = tail(&file, TRANSCRIPT_BYTES) else {
                 continue;
             };
+            let first = calls.len();
             for line in text.lines() {
-                if !line.contains("\"SendMessage\"") {
+                let answers = || calls[first..].iter().any(|c| line.contains(&c.id));
+                if !line.contains("\"SendMessage\"") && !answers() {
                     continue;
                 }
                 let Ok(entry) = serde_json::from_str::<Value>(line) else {
                     continue;
                 };
+                let Some(at) = entry["timestamp"]
+                    .as_str()
+                    .and_then(crate::cli::background::timestamp_ms)
+                else {
+                    continue;
+                };
                 for block in entry["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_use"
                         && block["name"] == "SendMessage"
+                        && let Some(id) = block["id"].as_str()
                         && let Some(text) = block["input"]["message"].as_str()
-                        && dialog.is(text)
+                        && dialog.may_be(text)
                     {
-                        found.insert(text.to_string());
+                        calls.push(Sent {
+                            id: id.to_string(),
+                            text: text.to_string(),
+                            at,
+                        });
+                    } else if block["type"] == "tool_result"
+                        && let Some(call) = calls[first..]
+                            .iter_mut()
+                            .find(|call| block["tool_use_id"] == call.id)
+                    {
+                        call.at = at;
                     }
                 }
             }
         }
-        let first = found.pop_first()?;
-        found.is_empty().then_some(first)
+        calls
+    }
+}
+
+/// A `SendMessage` a session made.
+struct Sent {
+    id: String,
+    text: String,
+    /// When it was answered: the person may be asked first whether it may
+    /// send. When it was made, while it has no answer.
+    at: u64,
+}
+
+/// When Claude Code held what a dialog shows.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeldAt {
+    /// Each it holds now that reads the same, the oldest first: the one that
+    /// shows is one of them.
+    pub now: Vec<u64>,
+    /// Each it ever held that does.
+    said: Vec<u64>,
+}
+
+/// A message Claude Code's transcript says it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holding {
+    pub at: u64,
+    pub from: String,
+    /// Its first line as drawn, and how long it is when not all of it is.
+    first: String,
+    chars: Option<usize>,
+}
+
+impl Holding {
+    /// Whether it is the one `dialog` shows.
+    fn shows(&self, dialog: &Dialog) -> bool {
+        Some(&self.from) == dialog.from.as_ref()
+            && self.chars.is_none_or(|chars| chars == dialog.size().1)
+            && (self.chars.is_some() || dialog.may_be(&self.first))
+    }
+
+    /// Whether `body`, which came from `from`, may be it.
+    fn is(&self, from: Option<&str>, body: &str) -> bool {
+        from == Some(&self.from)
+            && held::length(body) == self.chars.unwrap_or_else(|| held::length(&self.first))
+    }
+}
+
+/// The messages the lines of a transcript say Claude Code holds.
+#[derive(Debug, Default)]
+struct Holds {
+    /// Every one it said, the oldest first.
+    said: Vec<Holding>,
+    /// The ones it holds now. A message the person declined is told by no
+    /// line: one may be here still, until the next is held.
+    now: Vec<Holding>,
+    /// The ones the last line about them let go of.
+    released: Vec<Holding>,
+}
+
+impl Holds {
+    /// What `text` says, up to the line `until` (a uuid) where one is given.
+    fn read(text: &str, until: Option<&str>) -> Self {
+        let mut holds = Self::default();
+        for line in text.lines().filter(|line| line.contains(" held")) {
+            let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            match held::told(&entry) {
+                Some(held::Told::Held {
+                    from,
+                    first,
+                    chars,
+                    waiting,
+                }) => {
+                    let at = entry["timestamp"]
+                        .as_str()
+                        .and_then(crate::cli::background::timestamp_ms)
+                        .unwrap_or_else(now_ms);
+                    let holding = Holding {
+                        at,
+                        from,
+                        first,
+                        chars,
+                    };
+                    holds.said.push(holding.clone());
+                    holds.now.push(holding);
+                    let extra = holds.now.len().saturating_sub(waiting);
+                    holds.now.drain(..extra);
+                }
+                Some(held::Told::Released { count, .. }) => {
+                    let count = count.min(holds.now.len());
+                    holds.released = holds.now.drain(..count).collect();
+                }
+                Some(held::Told::Expired | held::Told::Dropped) if !holds.now.is_empty() => {
+                    holds.now.remove(0);
+                }
+                _ => {}
+            }
+            if until.is_some() && entry["uuid"].as_str() == until {
+                break;
+            }
+        }
+        holds
     }
 }
 
@@ -243,9 +465,14 @@ fn modes_differ(entry: &Value, origin: &Value, bypass: bool) -> bool {
 
 impl Worker {
     /// The session at `address`, among every Claude Code folder known here.
+    /// One that says it is a conversation of this worker's has to be the
+    /// process its daemon runs for it.
     pub(crate) async fn session_at(&self, address: Address<'_>) -> Option<Session> {
-        address.pid?;
-        let folders = self.claude_folders().await;
+        let process = address.pid?;
+        let folders = self.claude_folders().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the Claude Code accounts could not be listed; a session is looked for in the other folders");
+            self.known_folders()
+        });
         let (from, pid, started) = (
             address.from.map(str::to_string),
             address.pid,
@@ -264,6 +491,27 @@ impl Worker {
         .await
         .ok()
         .flatten()
+        .filter(|session| {
+            let Some((conversation, bg)) = self.conversation_at(&session.id) else {
+                return true;
+            };
+            let folder = self.claude_config(&conversation).config_dir;
+            let known = bg.is_some_and(|bg| daemon_runs(&folder, &bg, &session.id, process));
+            if !known {
+                tracing::warn!(session = %conversation, pid = process, "a process says it is this conversation, and is not the one that runs for it");
+            }
+            known
+        })
+    }
+
+    /// The conversation whose Claude Code session is `id`, and its
+    /// background session.
+    fn conversation_at(&self, id: &str) -> Option<(String, Option<String>)> {
+        self.world()
+            .sessions
+            .values()
+            .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(id))
+            .map(|s| (s.session_id.clone(), s.bg.clone()))
     }
 
     /// Who `session` is, and `claimed` the name it says it has: its iii
@@ -272,12 +520,7 @@ impl Worker {
         let Some(session) = session else {
             return Sender::unknown(claimed);
         };
-        let conversation = self
-            .world()
-            .sessions
-            .values()
-            .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(&session.id))
-            .map(|s| s.session_id.clone());
+        let conversation = self.conversation_at(&session.id).map(|(id, _)| id);
         let title = match &conversation {
             None => None,
             Some(id) => self
@@ -306,9 +549,18 @@ impl Worker {
         let pid = origin["verifiedPeerPid"]
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok());
+        // Let go of by the setting: said of this message, and of no later one.
+        let released = self.with(id, |s| {
+            s.peer_prompt = false;
+            let at = s
+                .released
+                .iter()
+                .position(|h| h.is(origin["from"].as_str(), body))?;
+            Some(s.released.remove(at))
+        });
         let known = self
             .with(id, |s| {
-                let same = |dialog: &Dialog| dialog.pid == pid && dialog.is(body);
+                let same = |dialog: &Dialog| dialog.pid == pid && dialog.may_be(body);
                 // Delivered before the one that shows now, which may read
                 // the same.
                 if let Some(at) = s.let_through.iter().position(|g| same(&g.dialog)) {
@@ -336,14 +588,12 @@ impl Worker {
                     })
                     .await;
                 let sender = self.sender(session.as_ref(), origin["name"].as_str()).await;
-                let (released, bypass) = self
+                let bypass = self
                     .with(id, |s| {
-                        let launch = s.launch.as_ref();
-                        let bypass = crate::cli::skip::runs_skipping(launch, s.delegated);
-                        (s.released.take(), bypass)
+                        crate::cli::skip::runs_skipping(s.launch.as_ref(), s.delegated)
                     })
                     .unwrap_or_default();
-                let how = if released == Some(Release::Setting)
+                let how = if released.flatten().is_some()
                     || (modes_differ(entry, origin, bypass)
                         && crate::cli::inbox::accepts(&self.claude_config(id).config_dir))
                 {
@@ -357,7 +607,8 @@ impl Worker {
         tracing::info!(session = %id, ?how, question = question.as_deref(), "Claude read a message from another session");
         let marker = format!("{MARKER}{uuid}");
         let entry_id = crate::cli::turns::marker_entry_id(&marker);
-        let body = crate::cli::labels::sanitize(body, true);
+        let chars = held::length(body);
+        let (body, hidden) = crate::cli::pane::marked(body);
         let mut from = self.origin_of(id);
         if !from.is_object() {
             from = json!({});
@@ -365,9 +616,13 @@ impl Worker {
         from["notification"] = json!(true);
         from["peer_message"] = json!({
             "v": 1, "sender": sender.json(), "how": how, "msg_id": origin["msg_id"],
+            "chars_total": chars,
         });
         if let Some(question) = question {
             from["peer_message"]["question_id"] = json!(question);
+        }
+        if hidden > 0 {
+            from["peer_message"]["hidden_chars"] = json!(hidden);
         }
         self.write(
             "session::append",
@@ -386,6 +641,26 @@ impl Worker {
         self.save_state();
         if live {
             self.follow_peer(id, marker, &sender).await;
+        }
+    }
+
+    /// Claude Code is about to answer `prompt` (its `UserPromptSubmit`
+    /// hook, before the request).
+    pub(crate) fn prompt_submitted(&self, id: &str, prompt: &str) {
+        self.with(id, |s| s.peer_prompt = prompt.starts_with(PROMPT));
+    }
+
+    /// Claude answers with no turn here: when it is a message from another
+    /// session it answers, whose line may reach the transcript a moment
+    /// after the reply began, waits for it. That line opens the turn
+    /// ([`Self::on_peer`]) and says why. Any other reply waits for nothing.
+    pub(crate) async fn wait_for_peer(self: &Arc<Self>, id: &str) {
+        for _ in 0..LINE_LOOKS {
+            if self.with(id, |s| s.peer_prompt) != Some(true) || !self.needs_wake(id) {
+                break;
+            }
+            crate::cli::util::sleep_ms(LINE_LOOK_MS).await;
+            self.catch_up(id).await;
         }
     }
 
@@ -452,15 +727,21 @@ impl Worker {
             held::Told::Expired => Some(Fate::Expired),
             held::Told::Dropped => Some(Fate::Dropped),
         };
+        let released = match fate {
+            Some(Fate::Delivered(Release::Setting)) => {
+                self.holds(id, entry["uuid"].as_str()).released
+            }
+            _ => Vec::new(),
+        };
         let blind = self.with(id, |s| {
             if let Some(fate) = fate {
                 // Said before the card's dialog showed: another message's.
                 if let Some(held) = s.held.as_mut().filter(|h| at >= h.asked_ms) {
                     held.fate.get_or_insert(fate);
                 }
-                if let Fate::Delivered(by) = fate {
-                    s.released = Some(by);
-                }
+                s.released.extend(released);
+                let extra = s.released.len().saturating_sub(RELEASED_KEPT);
+                s.released.drain(..extra);
                 return None;
             }
             s.bg.clone()
@@ -526,47 +807,34 @@ impl Worker {
         }
     }
 
-    /// The lines of the transcript that say the messages Claude Code holds
-    /// now, the oldest first, as (when, from, characters). A message the
-    /// person declined is told by no line: one may be here still, until the
-    /// next is held.
-    pub(crate) fn holding(&self, id: &str) -> Vec<(u64, String, Option<usize>)> {
-        let Some(text) = self
-            .jsonl_path(id)
+    /// What the conversation's transcript says of the messages Claude Code
+    /// holds, up to its line `until` where one is given.
+    fn holds(&self, id: &str, until: Option<&str>) -> Holds {
+        self.jsonl_path(id)
             .and_then(|file| tail(&file, TRANSCRIPT_BYTES))
-        else {
-            return Vec::new();
+            .map(|text| Holds::read(&text, until))
+            .unwrap_or_default()
+    }
+
+    /// The messages Claude Code holds now, the oldest first ([`Holds::now`]).
+    pub(crate) fn holding(&self, id: &str) -> Vec<Holding> {
+        self.holds(id, None).now
+    }
+
+    /// When Claude Code held the message `dialog` shows; nothing when its
+    /// transcript does not say.
+    pub(crate) fn held_at(&self, id: &str, dialog: &Dialog) -> HeldAt {
+        let holds = self.holds(id, None);
+        let shown = |list: Vec<Holding>| {
+            list.into_iter()
+                .filter(|h| h.shows(dialog))
+                .map(|h| h.at)
+                .collect()
         };
-        let mut holding: Vec<(u64, String, Option<usize>)> = Vec::new();
-        for line in text.lines().filter(|line| line.contains(" held")) {
-            let Ok(entry) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            match held::told(&entry) {
-                Some(held::Told::Held {
-                    from,
-                    chars,
-                    waiting,
-                    ..
-                }) => {
-                    let at = entry["timestamp"]
-                        .as_str()
-                        .and_then(crate::cli::background::timestamp_ms)
-                        .unwrap_or_else(now_ms);
-                    holding.push((at, from, chars));
-                    let extra = holding.len().saturating_sub(waiting);
-                    holding.drain(..extra);
-                }
-                Some(held::Told::Released { count, .. }) => {
-                    holding.drain(..count.min(holding.len()));
-                }
-                Some(held::Told::Expired | held::Told::Dropped) if !holding.is_empty() => {
-                    holding.remove(0);
-                }
-                _ => {}
-            }
+        HeldAt {
+            now: shown(holds.now),
+            said: shown(holds.said),
         }
-        holding
     }
 }
 

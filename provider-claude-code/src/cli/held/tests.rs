@@ -360,3 +360,116 @@ fn the_transcript_says_what_became_of_a_message() {
         None
     );
 }
+
+/// Text and what 2.1.357 drew of it, for each kind of character nobody sees.
+const HIDDEN: [(&str, &[&str], &str, usize); 9] = [
+    // Tag characters: a whole order in what reads as three words.
+    (
+        "Check the build.\u{e0069}\u{e0067}\u{e006e}\u{e006f}\u{e0072}\u{e0065}",
+        &[
+            " │ Check the build.",
+            " │ …[1 line, 28 chars total — full body will be delivered on approve]",
+        ],
+        "Check the build.⟦6 hidden characters⟧",
+        6,
+    ),
+    (
+        "Hel\u{200b}lo wo\u{200d}rld\u{2060}.",
+        &[
+            " │ Hel lo wo rld .",
+            " │ …[1 line, 15 chars total — full body will be delivered on approve]",
+        ],
+        "Hel⟦1 hidden character⟧lo wo⟦1 hidden character⟧rld⟦1 hidden character⟧.",
+        3,
+    ),
+    (
+        "abc \u{202e}def\u{202c} ghi\u{2066}x\u{2069}",
+        &[
+            " │ abc  def  ghi x",
+            " │ …[1 line, 16 chars total — full body will be delivered on approve]",
+        ],
+        "abc ⟦1 hidden character⟧def⟦1 hidden character⟧ ghi⟦1 hidden character⟧x⟦1 hidden character⟧",
+        4,
+    ),
+    (
+        "Family 👨\u{200d}👩\u{200d}👧 heart ❤\u{fe0f} flag 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} ok",
+        &[
+            " │ Family 👨 👩 👧 heart ❤  flag 🏴  ok",
+            " │ …[1 line, 47 chars total — full body will be delivered on approve]",
+        ],
+        "Family 👨\u{200d}👩\u{200d}👧 heart ❤\u{fe0f} flag 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} ok",
+        0,
+    ),
+    (
+        "One\u{200b} line\nTwo \u{e0078}lines\nThree",
+        &[
+            " │ One  line",
+            " │ Two  lines",
+            " │ Three",
+            " │ …[3 lines, 27 chars total — full body will be delivered on approve]",
+        ],
+        "One⟦1 hidden character⟧ line\nTwo ⟦1 hidden character⟧lines\nThree",
+        2,
+    ),
+    (
+        "bell\u{7} esc\u{1b}[31mred\u{1b}[0m tab\there cr\rover",
+        &[
+            " │ bell  escred tab here cr over",
+            " │ …[1 line, 38 chars total — full body will be delivered on approve]",
+        ],
+        "bell⟦1 hidden character⟧ esc⟦1 hidden character⟧[31mred⟦1 hidden character⟧[0m tab here cr⟦1 hidden character⟧over",
+        4,
+    ),
+    (
+        "می\u{200c}خواهم",
+        &[
+            " │ می خواهم",
+            " │ …[1 line, 8 chars total — full body will be delivered on approve]",
+        ],
+        "می\u{200c}خواهم",
+        0,
+    ),
+    (
+        "a\u{a0}b\u{3164}c\u{2800}d\u{ad}e\u{115f}f",
+        &[
+            " │ a\u{a0}b c d e f",
+            " │ …[1 line, 11 chars total — full body will be delivered on approve]",
+        ],
+        "a\u{a0}b⟦1 hidden character⟧c\u{2800}d⟦1 hidden character⟧e⟦1 hidden character⟧f",
+        3,
+    ),
+    (
+        "pay\u{fe00}load\u{e0100}\u{e0101}\u{e0102}\u{e0103}\u{e0104}",
+        &[
+            " │ pay load",
+            " │ …[1 line, 18 chars total — full body will be delivered on approve]",
+        ],
+        "pay⟦1 hidden character⟧load⟦5 hidden characters⟧",
+        6,
+    ),
+];
+
+// Prevents: a message approved for what it shows while Claude reads more in
+// it: an order in tag characters, a word turned around.
+#[test]
+fn what_cannot_be_seen_is_marked_and_counted() {
+    for (text, rows, body, hidden) in HIDDEN {
+        let dialog = dialog(rows);
+        assert!(dialog.is(text), "{text:?} {:?}", dialog.lines);
+        let card = card(&dialog, &here(), Some(text), true, 5, None);
+        let held = &card["held_message"];
+        assert_eq!(held["body"], body);
+        assert_eq!(held["complete"], true);
+        assert_eq!(
+            held.get("hidden_chars"),
+            (hidden > 0).then(|| json!(hidden)).as_ref(),
+            "{text:?}"
+        );
+        let question = card["questions"][0]["question"].as_str().unwrap();
+        assert!(question.ends_with(&format!("\n\n{body}")), "{question}");
+        // Its text not found, only the dialog's own lines are known: not
+        // called whole.
+        let card = super::card(&dialog, &here(), None, true, 5, None);
+        assert_eq!(card["held_message"]["complete"], false);
+    }
+}

@@ -54,8 +54,8 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_reset: bool,
     /// How long its held messages wait for the person, as its settings file
-    /// says (`settings.rs`). None: Claude Code's own settings choose the
-    /// deadline, or the file said none yet when it started.
+    /// says (`settings.rs`); 0 waits for good. None: Claude Code's own
+    /// `dialogExpiry` decides, or the file said none yet when it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_ms: Option<u64>,
     /// It was started on the conversation's own settings file, which says
@@ -459,14 +459,21 @@ pub struct Sess {
     pub held_look: Option<(crate::cli::held::Dialog, u64)>,
     /// Messages delivered here whose transcript line is still to come.
     pub let_through: Vec<crate::cli::peer::Given>,
-    /// Why Claude Code last let messages through, until one is read.
-    pub released: Option<crate::cli::held::Release>,
+    /// Messages Claude Code let go of because its setting accepts all, whose
+    /// transcript line is still to come.
+    pub released: Vec<crate::cli::peer::Holding>,
+    /// The prompt Claude Code answers is a message from another session,
+    /// whose line has not been read yet.
+    pub peer_prompt: bool,
     /// Transcript lines about such messages, from while the worker was away.
     pub away: Vec<Value>,
+    /// The last prompt Claude Code read, by the id it gives each turn of its
+    /// own (`turnPromptId`).
+    pub prompt: Option<String>,
     /// A Stop came while a held message's dialog was up, where Escape would
     /// decline the message: Claude stops at its next tool call, or once the
-    /// dialog went.
-    pub stop_owed: bool,
+    /// dialog went. Only in the turn of its own it ran then.
+    pub stop_owed: Option<crate::cli::message::Owed>,
     /// Since when the pane shows a dialog no card is about.
     pub dialog_since: Option<(u64, String)>,
     /// When the person last stopped a turn (`<ns>::harness::cancel`): a hook
@@ -625,9 +632,11 @@ impl Sess {
             held: None,
             held_look: None,
             let_through: Vec::new(),
-            released: None,
+            released: Vec::new(),
+            peer_prompt: false,
             away: Vec::new(),
-            stop_owed: false,
+            prompt: None,
+            stop_owed: None,
             term_by_hand: None,
             term_missed: 0,
             dialog_since: None,

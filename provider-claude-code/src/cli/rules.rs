@@ -1028,7 +1028,7 @@ impl Worker {
     pub fn gate(&self, id: &str, event: &Value) -> Option<Value> {
         let tool = event["tool_name"].as_str()?;
         // Stopped while a held message's dialog kept Escape from it.
-        if self.with(id, |s| s.stop_owed) == Some(true) {
+        if self.with(id, |s| s.stop_owed.is_some()) == Some(true) {
             tracing::info!(session = %id, %tool, "Claude stops at this call: the turn was stopped");
             // The turn ends after this call, which would run first.
             let why = "Stopped from the Chat.";

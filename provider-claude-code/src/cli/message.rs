@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::cli::bg;
 use crate::cli::cards::{WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL};
-use crate::cli::held::{self, Choice, Dialog, MSG_PREFIX, Release, Sender};
+use crate::cli::held::{self, Choice, Dialog, HEADER, MSG_PREFIX, Release, Sender};
 use crate::cli::owner::{DOWN, DRAW_MS, UP};
 use crate::cli::pane::{self, Pane};
 use crate::cli::peer::{Address, Given, How, keep_given};
@@ -37,7 +37,8 @@ const SAID_MS: u64 = if cfg!(test) { 400 } else { 2_500 };
 /// How long Claude Code may take to close the dialog it got an answer in.
 const TAKEN_MS: u64 = if cfg!(test) { 1_500 } else { 6_000 };
 /// How long an answered dialog that reads the same may still be the one
-/// answered: past it, with the terminal drawn anew, it is the next message.
+/// answered: past it, Claude Code is asked which it is ([`taken`]). A new
+/// dialog takes no key in its first 100 to 150 ms (2.1.357).
 const SAME_MS: u64 = if cfg!(test) { 300 } else { 1_200 };
 /// How often a conversation whose terminal went asks whether its session
 /// still runs, in looks.
@@ -100,6 +101,9 @@ pub struct Held {
     /// Keys were pressed for it, which may not all be taken yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyed: bool,
+    /// An Enter was, and what came of it is not known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entered: bool,
     /// Looks in a row that did not find its dialog.
     #[serde(skip)]
     pub missed: u32,
@@ -127,6 +131,7 @@ impl Held {
             choice: None,
             by_rule: false,
             keyed: false,
+            entered: false,
             missed: 0,
             fate: None,
             told: false,
@@ -156,6 +161,8 @@ impl Held {
     }
 
     /// The choice of the card the words of `message` name, and nothing else.
+    /// Under the card's header: a label alone may be the person's word to
+    /// Claude.
     fn named(&self, message: &Value) -> Option<Choice> {
         if self.phase != Phase::Open {
             return None;
@@ -164,10 +171,46 @@ impl Held {
             Value::Object(o) => o.get("content").unwrap_or(message),
             _ => message,
         });
-        let answers = crate::cli::ask::answers_from_message(&self.request, &words);
-        let answer = json!({ "answers": answers });
-        Choice::of(&self.request, crate::cli::ask::chosen(&answer)?)
+        let label = words.trim().strip_prefix(HEADER)?.strip_prefix(':')?;
+        let label = crate::cli::ask::option_named(&self.request["questions"][0], label)?;
+        Choice::of(&self.request, &label)
     }
+}
+
+/// A Stop Claude Code has not got ([`Sess::stop_owed`]): for the turn of its
+/// own that ran when it came. A turn's end in the Chat is not that one's:
+/// Claude goes on behind it until its next tool call.
+#[derive(Debug, Clone, Copy)]
+pub struct Owed {
+    at: u64,
+    /// Looks in a row that found the dialog gone and Claude at work.
+    looks: u32,
+}
+
+impl Owed {
+    pub fn now() -> Self {
+        Self {
+            at: now_ms(),
+            looks: 0,
+        }
+    }
+}
+
+/// `entry`, a line of the main transcript: a prompt Claude Code read starts
+/// a turn of its own, which no Stop before it is for.
+pub fn prompt_read(s: &mut Sess, entry: &Value) {
+    let Some(prompt) = entry["turnPromptId"]
+        .as_str()
+        .filter(|prompt| entry["type"] == "user" && s.prompt.as_deref() != Some(*prompt))
+    else {
+        return;
+    };
+    s.prompt = Some(prompt.to_string());
+    let at = entry["timestamp"]
+        .as_str()
+        .and_then(crate::cli::background::timestamp_ms);
+    s.stop_owed
+        .take_if(|owed| at.is_none_or(|at| at >= owed.at));
 }
 
 /// Whether a held message's dialog is up in `s`: what is typed waits behind
@@ -280,7 +323,7 @@ impl Worker {
     pub(crate) async fn held_tick(self: &Arc<Self>, id: &str, pane: &Arc<Pane>) -> bool {
         let screen = pane.screen();
         let (shown, any) = (held::read(&screen), held::shows(&screen));
-        self.stop_owed(id, pane, &screen, any);
+        self.stop_owed(id, pane, &screen, any).await;
         let at = Arc::as_ptr(pane) as usize;
         let next = self
             .with(id, |s| next(s, shown, any, at, now_ms()))
@@ -369,10 +412,11 @@ impl Worker {
         held.sender = self
             .sender(session.as_ref(), held.dialog.claimed.as_deref())
             .await;
-        let whole = match session.filter(|_| held.dialog.totals.is_some()) {
+        let held_at = self.held_at(id, &held.dialog);
+        let whole = match session {
             Some(session) => {
-                let dialog = held.dialog.clone();
-                tokio::task::spawn_blocking(move || session.text_of(&dialog))
+                let (dialog, held_at) = (held.dialog.clone(), held_at.clone());
+                tokio::task::spawn_blocking(move || session.text_of(&dialog, &held_at))
                     .await
                     .ok()
                     .flatten()
@@ -412,15 +456,8 @@ impl Worker {
         let waits = self
             .with(id, |s| s.launch.as_ref().and_then(|l| l.waits_ms))
             .flatten();
-        // The oldest one held of that sender and length.
-        let holding = self.holding(id);
-        let (_, chars) = held.dialog.size();
-        let from = held.dialog.from.as_deref().unwrap_or_default();
-        let held_ms = holding
-            .iter()
-            .find(|(_, f, c)| f == from && c.is_none_or(|c| c == chars))
-            .map_or(held.asked_ms, |(at, _, _)| *at);
-        let own = crate::cli::inbox::own_deadline(&config, std::path::Path::new(&cwd));
+        let held_ms = held_at.now.first().copied().unwrap_or(held.asked_ms);
+        let own = crate::cli::inbox::own_deadline(&config);
         held.request = held::card(
             &held.dialog,
             &held.sender,
@@ -686,7 +723,7 @@ impl Worker {
         question: &str,
         choice: Choice,
     ) {
-        let answers = json!([{ "header": "Message", "choice": choice.label() }]);
+        let answers = json!([{ "header": HEADER, "choice": choice.label() }]);
         let sent = self
             .call(
                 "harness::ask::answer",
@@ -850,6 +887,23 @@ impl Worker {
         } else {
             &card.dialog.deliver
         };
+        // Another that reads the same may take its place at once.
+        let twins = || {
+            let holding = self.holding(id);
+            let same = holding
+                .iter()
+                .filter(|h| Some(&h.from) == card.dialog.from.as_ref());
+            same.count() > 1
+        };
+        // The Enter of an answer given before, taken since: this dialog is
+        // the next one's, which nobody answered.
+        if card.entered && twins() && taken(&pane, &card.dialog).await {
+            return if choice == Choice::Decline {
+                Outcome::Done
+            } else {
+                went(self).await
+            };
+        }
         self.with(id, |s| {
             if let Some(h) = s.held.as_mut().filter(|h| h.question == question) {
                 h.keyed = true;
@@ -862,15 +916,15 @@ impl Worker {
             Pressed::Gone => return went(self).await,
             Pressed::Failed(why) => return Outcome::Failed(why),
         }
-        // Another that reads the same may take its place at once.
         let entered = now_ms();
-        let twins = self
-            .holding(id)
-            .iter()
-            .filter(|(_, from, _)| Some(from) == card.dialog.from.as_ref())
-            .count()
-            > 1;
+        self.with(id, |s| {
+            if let Some(h) = s.held.as_mut().filter(|h| h.question == question) {
+                h.entered = true;
+            }
+        });
+        let twins = twins();
         let mut gone = 0;
+        let mut asked = false;
         loop {
             sleep_ms(100).await;
             self.catch_up(id).await;
@@ -896,9 +950,13 @@ impl Worker {
                 // Claude reads it.
                 return Outcome::Went(crate::cli::permit::CLOSED_IN_TERMINAL);
             }
-            let next = twins && since >= SAME_MS && pane.last_output_ms() > entered;
-            if same && next && choice == Choice::Decline {
-                return Outcome::Done;
+            // The next one, which reads the same? Claude Code draws at any
+            // time, and that says nothing.
+            if same && twins && since >= SAME_MS && choice == Choice::Decline && !asked {
+                asked = true;
+                if taken(&pane, &card.dialog).await {
+                    return Outcome::Done;
+                }
             }
             if since >= TAKEN_MS && same {
                 return Outcome::Failed("Claude Code's dialog did not close".into());
@@ -956,13 +1014,34 @@ impl Worker {
 
     /// A Stop that came while a held message's dialog was up pressed nothing
     /// (Escape would have declined it): pressed once the dialog went, while
-    /// Claude still works.
-    fn stop_owed(&self, id: &str, pane: &Pane, screen: &str, any: bool) {
-        if any || self.with(id, |s| s.stop_owed) != Some(true) {
+    /// Claude still works in the turn that was stopped. The draft of a
+    /// message stopped under the dialog goes too.
+    async fn stop_owed(self: &Arc<Self>, id: &str, pane: &Pane, screen: &str, any: bool) {
+        if any {
             return;
         }
-        self.with(id, |s| s.stop_owed = false);
-        if pane::quiet_for_restart(screen) != Some(true) {
+        if pane::open_dialog(screen).is_none() {
+            let _ = pane.erase_left();
+        }
+        if self.with(id, |s| s.stop_owed.is_some()) != Some(true) {
+            return;
+        }
+        // A prompt read since then starts another turn (`prompt_read`).
+        self.catch_up(id).await;
+        let quiet = pane::quiet_for_restart(screen) == Some(true);
+        let due = self.with(id, |s| {
+            // What was just let through is read next, in a turn of its own.
+            let coming = s.held.is_some() || !s.let_through.is_empty();
+            let owed = s.stop_owed.as_mut()?;
+            // On two looks: the line of that prompt may be on its way.
+            owed.looks += u32::from(!coming);
+            let due = owed.looks >= 2;
+            if quiet || due {
+                s.stop_owed = None;
+            }
+            (due && !quiet).then_some(())
+        });
+        if due.flatten().is_some() {
             tracing::info!(session = %id, "stopping what Claude Code went on with behind a held message");
             let _ = pane.escape();
         }
@@ -974,6 +1053,38 @@ enum Pressed {
     /// Another dialog, or none, or the message went another way.
     Gone,
     Failed(String),
+}
+
+/// Whether Claude Code took the Enter pressed before, with a dialog up that
+/// reads as the one it was for: it takes keys in order, so another pressed
+/// now that moves the selection comes after it. The selection goes back.
+async fn taken(pane: &Pane, dialog: &Dialog) -> bool {
+    let selection = || {
+        held::look(&pane.screen())
+            .filter(|look| look.dialog == *dialog)
+            .map(|look| (look.way_to(&dialog.decline), look.aside()))
+    };
+    let mut moved = false;
+    let Some((_, aside)) = selection() else {
+        return false;
+    };
+    for way in [aside, -aside] {
+        let Some((from, _)) = selection() else {
+            break;
+        };
+        if pane.write(if way > 0 { DOWN } else { UP }).is_err() {
+            break;
+        }
+        let until = now_ms() + DRAW_MS;
+        while selection().is_none_or(|(now, _)| now == from) {
+            if now_ms() >= until {
+                return moved;
+            }
+            sleep_ms(80).await;
+        }
+        moved = true;
+    }
+    moved
 }
 
 /// Moves the selection of `dialog` to its option `wanted` and presses Enter:

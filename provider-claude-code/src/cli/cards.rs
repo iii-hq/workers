@@ -739,6 +739,11 @@ impl Worker {
         }
         let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
         if gate {
+            // The prompt of the turn that calls: a Stop before it is not for
+            // this one.
+            if self.with(&id, |s| s.stop_owed.is_some()) == Some(true) {
+                self.catch_up(&id).await;
+            }
             return self.gate(&id, &event);
         }
         // In flight from its arrival: a resumed worker does not withdraw the
@@ -752,7 +757,16 @@ impl Worker {
         let tool = event["tool_name"].as_str();
         match (hook, tool) {
             (Some("UserPromptSubmit"), _) => {
-                self.bg_prompt_context(&id, event["prompt"].as_str().unwrap_or_default())
+                // Another turn of Claude Code's own begins.
+                let turn = event["prompt_id"].as_str();
+                self.with(&id, |s| {
+                    if turn.is_none() || turn != s.prompt.as_deref() {
+                        s.stop_owed = None;
+                    }
+                });
+                let prompt = event["prompt"].as_str().unwrap_or_default();
+                self.prompt_submitted(&id, prompt);
+                self.bg_prompt_context(&id, prompt)
             }
             (Some("PreToolUse"), Some("AskUserQuestion")) => {
                 self.ask_questions(&id, &event, abort).await

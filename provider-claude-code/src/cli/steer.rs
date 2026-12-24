@@ -166,20 +166,28 @@ impl Worker {
         self.save_state();
         // Typed even when the turn is being stopped: Claude Code then runs it
         // after the interruption, as the terminal does with a queued message.
+        // Not while a held message's dialog is over the prompt: the Stop
+        // ends its wait, as that of a message not typed yet (`behind.rs`).
+        let given_up = || {
+            self.with(id, |s| {
+                !s.steers.iter().any(|p| p.entry_id == entry_id)
+                    || s.stop_owed.is_some() && s.turn.as_ref().is_none_or(|t| t.stopping)
+            }) != Some(false)
+        };
         let typed = match self.pane(id).filter(|p| p.alive()) {
             Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             Some(p) => p
-                .paste_and_enter(&text, || false)
+                .paste_and_enter(&text, given_up)
                 .await
-                .map(|_| ())
                 .map_err(|e| e.to_string()),
             None => Err("no terminal is attached to Claude Code".to_string()),
         };
         let error = match typed {
-            Ok(()) => {
+            Ok(true) => {
                 tracing::info!(session = %id, entry = %entry_id, "the message is typed into Claude Code");
                 return;
             }
+            Ok(false) => "it was stopped under a held message's dialog".to_string(),
             Err(error) => error,
         };
         tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
