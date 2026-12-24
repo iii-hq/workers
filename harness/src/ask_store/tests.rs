@@ -742,6 +742,41 @@ async fn a_question_without_an_entry_is_not_reserved_while_its_harness_is_gone()
     server.abort();
 }
 
+// Prevents: entries, kept as long as their chat and listed all at once,
+// growing by every preview anybody was ever shown.
+#[tokio::test]
+async fn a_closed_question_keeps_no_previews_and_is_still_known_as_the_same_card() {
+    let (deps, _db, server) = fixture().await;
+    let mut asked = request(json!({}));
+    asked.questions[0].options[0].preview = Some("```sh\nmake\n```".into());
+    let card = CardObjects::default();
+    for question in ["answered", "dismissed", "withdrawn"] {
+        accept(&deps, "s", "t", question, &asked).await.unwrap();
+        let open = get(&deps, "s", question).await.unwrap();
+        assert_eq!(open.questions, asked.questions);
+        assert!(same_card(&open, "t", &asked, &card, None));
+    }
+    answer(&deps, response("s", "answered")).await.unwrap();
+    let dismissal = json!({"session_id":"s","question_id":"dismissed","by":{"channel":"chat"}});
+    dismiss(&deps, serde_json::from_value(dismissal).unwrap())
+        .await
+        .unwrap();
+    let withdrawal = json!({"session_id":"s","question_id":"withdrawn"});
+    withdraw(&deps, serde_json::from_value(withdrawal).unwrap())
+        .await
+        .unwrap();
+    for question in ["answered", "dismissed", "withdrawn"] {
+        let closed = get(&deps, "s", question).await.unwrap();
+        assert_eq!(
+            closed.questions,
+            request(json!({})).questions,
+            "{question} keeps its question, not its previews"
+        );
+        assert!(same_card(&closed, "t", &asked, &card, None), "{question}");
+    }
+    server.abort();
+}
+
 #[tokio::test]
 async fn recovery_replays_a_sent_reservation_with_the_same_key() {
     let (deps, db, server) = fixture().await;

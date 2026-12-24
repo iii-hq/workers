@@ -225,6 +225,15 @@
             "minLength": 1,
             "type": "string"
           },
+          "preview": {
+            "description": "Optional markdown, up to 4000 characters, that a client may show under the option: what choosing it looks like, such as a code snippet or a text mockup. Not every client shows it: label and description must be enough to choose by.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
             "type": "boolean"
