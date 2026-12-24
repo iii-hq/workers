@@ -64,13 +64,15 @@ the live list.
   minutes, whatever still comes.
 - Sound that its caller gives up is not sent any more, and no text is asked
   for, also while the connection still opens: the call ends with
-  `provider/cancelled`. While the sound comes, that is an abort of `audio`. With
-  more than 20 seconds poured in at once, some goes before it is heard.
+  `provider/cancelled`. While the sound comes, that is an abort of `audio`. Up to
+  20 seconds are kept until they begin; with that much waiting, some goes before
+  the abort is heard.
 - **Keep `partials` open until the reply**: once `audio` ended, a reader that
   closes it in the first minute of the call, with sound still to go, gives the
   rest up, and the call ends with `provider/cancelled`. A reader that is slow, or
-  that never opened it, gives nothing up. The bus has no other way to take back a
-  sentence that has ended.
+  that never opened it, gives nothing up. It is looked at before each piece, so a
+  close at the end of that minute, while a piece still leaves, may go unheard. The
+  bus has no other way to take back a sentence that has ended.
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
 - `voices` lists the account's voices, the person's own and cloned ones

@@ -14,4 +14,4 @@
 - **Sound that is given up while the connection to ElevenLabs opens stays
   here.** An aborted `audio` was noticed only once the connection was open, after
   what had been said was sent. Now nothing of it is sent, and the connection is
-  dropped.
+  dropped. That holds for the 20 seconds that are kept until they begin.
