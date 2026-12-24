@@ -2,7 +2,7 @@
 //! restart is `hold_at_boot` on the stored queue: that is all a new process
 //! has of it.
 use super::*;
-use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, hold_session, resume};
+use crate::held_queue::{HeldFor, ResumeQueuedRequest, hold_at_boot, hold_session, resume};
 use crate::state::{QueuedMessage, list_queued};
 
 /// The person writes in a client that shows held messages.
@@ -736,4 +736,54 @@ async fn a_message_leaves_them_held_while_the_cards_cannot_be_read() {
         write(&stack, "And the gate?", "k4").await;
         assert!(held(&stack).await.is_empty(), "{after:?}");
     }
+}
+
+/// Its answer ended at a usage limit: `first` and `second` wait for it.
+async fn at_the_limit() -> Stack {
+    let stack = waiting().await;
+    for mut row in rows(&stack).await {
+        (row.held, row.held_for) = (true, Some(HeldFor::Limit));
+        crate::state::enqueue_message(&stack.deps.iii, &row, 1000)
+            .await
+            .unwrap();
+    }
+    stack.reset("s", TurnStatus::Failed).await;
+    stack
+}
+
+async fn reasons(stack: &Stack) -> Vec<Option<HeldFor>> {
+    let held = rows(stack).await.into_iter().filter(|row| row.held);
+    held.map(|row| row.held_for).collect()
+}
+
+// Prevents: a message typed at a usage limit sending the whole queue into it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_next_message_leaves_what_waits_for_a_limit() {
+    let stack = at_the_limit().await;
+
+    write(&stack, "try again now", "k3").await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    assert_ne!(turn(&stack).await.turn_id, "t-s", "tried at once");
+    // Resume is about all of them.
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+}
+
+// Prevents: what the person stopped, or a restart cut, going on by itself once
+// the limit is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_and_a_restart_replace_the_limit() {
+    let stack = at_the_limit().await;
+    hold_session(&stack.deps, "s").await.unwrap();
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Stop); 2]);
+    // The first reason stays otherwise.
+    hold_at_boot(&stack.deps).await.unwrap();
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Stop); 2]);
+
+    let stack = at_the_limit().await;
+    hold_at_boot(&stack.deps).await.unwrap();
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
+    // As ever: the next message takes those along.
+    write(&stack, "third", "k3").await;
+    assert!(held(&stack).await.is_empty());
 }

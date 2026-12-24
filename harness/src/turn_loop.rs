@@ -9123,6 +9123,7 @@ mod tests {
             queued_at: 0,
             hold_on_restart: false,
             held: false,
+            held_for: None,
         }
     }
 

@@ -1149,6 +1149,10 @@ pub struct QueuedMessage {
     /// `harness::resume_queued` or the person's next message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// What it is held for, or was before it was released. Absent on a message
+    /// that never was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_for: Option<crate::held_queue::HeldFor>,
     pub queued_at: i64,
 }
 
@@ -1892,6 +1896,7 @@ mod tests {
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
+                held_for: None,
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];
