@@ -2,10 +2,12 @@
 //! `LocalInput`, so each rule is unit-tested without a network or a process.
 //! Also the compose manifest reader and the install table the run reuses.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::bounded;
 use crate::check::problem_id;
 use crate::types::*;
 
@@ -21,6 +23,56 @@ pub struct Manifest {
     pub yaml: Value,
 }
 
+/// Containers, names they read and env files that a compose file has at most: each is looked for in the whole file, or
+/// in git.
+const CONTAINERS: usize = 1_000;
+const NAMES: usize = 10_000;
+const ENV_FILES: usize = 300;
+
+/// A compose file as a value, or why it isn't read.
+fn parts(bytes: &[u8]) -> Result<Value, &'static str> {
+    fn names(value: &Value) -> usize {
+        match value {
+            Value::String(text) => text.matches("${").count() + text.matches("://").count(),
+            Value::Array(items) => items.iter().map(names).sum(),
+            Value::Object(fields) => fields.values().map(names).sum(),
+            _ => 0,
+        }
+    }
+    let yaml = crate::yaml::read(bytes)?;
+    let containers = yaml.get("containers").and_then(Value::as_object);
+    let env_files = containers.into_iter().flatten().map(|(_, c)| {
+        c.get("env_file")
+            .map_or(0, |files| files.as_array().map_or(1, Vec::len))
+    });
+    if containers.is_some_and(|c| c.len() > CONTAINERS)
+        || env_files.sum::<usize>() > ENV_FILES
+        || names(&yaml) > NAMES
+    {
+        return Err("has too many containers, variables or env files to be read.");
+    }
+    Ok(yaml)
+}
+
+/// The first line of `text`, but for its comments, that has each of the references in it: what starts with `begins`
+/// and goes on to where `ends` says.
+fn first_lines<'t>(
+    text: &'t str,
+    begins: &str,
+    ends: impl Fn(&str) -> Option<usize>,
+) -> HashMap<&'t str, u32> {
+    let mut found = HashMap::new();
+    let lines = (1u32..).zip(text.lines());
+    for (n, line) in lines.filter(|(_, l)| !l.trim_start().starts_with('#')) {
+        for (at, _) in line.match_indices(begins) {
+            if let Some(end) = ends(&line[at + begins.len()..]) {
+                found.entry(&line[at..at + begins.len() + end]).or_insert(n);
+            }
+        }
+    }
+    found
+}
+
 impl Manifest {
     /// `manifest` is relative to the repository root (the environment's
     /// `manifest`); default `worker-compose.yaml` at the root.
@@ -29,8 +81,8 @@ impl Manifest {
             return None;
         }
         let file = workspace.join(manifest.unwrap_or("worker-compose.yaml"));
-        let text = std::fs::read_to_string(&file).ok()?;
-        let yaml: Value = serde_yaml_ng::from_str(&text).ok()?;
+        let text = bounded::text(&file, bounded::WRITTEN).ok()?;
+        let yaml = parts(text.as_bytes()).ok()?;
         Some(Manifest {
             dir: file.parent()?.to_path_buf(),
             root: workspace.to_path_buf(),
@@ -38,6 +90,22 @@ impl Manifest {
             text,
             yaml,
         })
+    }
+
+    /// Why `load` left out a file that is there, when it is for what it may do and not for what it says: a pipe, a
+    /// device, or more than is read.
+    pub fn left_out(workspace: &Path, manifest: &str) -> Option<String> {
+        let file = workspace.join(confined(manifest)?);
+        let why = match bounded::plain(&file, bounded::WRITTEN) {
+            Err(e) if e.kind() == std::io::ErrorKind::Other => format!("can't be read: {e}"),
+            Err(_) => return None,
+            Ok(bytes) => parts(&bytes)
+                .err()
+                .filter(|why| why.ends_with("to be read."))?
+                .trim_end_matches('.')
+                .to_string(),
+        };
+        Some(format!("{manifest} {why}."))
     }
 
     pub fn containers(&self) -> Vec<(String, &Value)> {
@@ -110,8 +178,7 @@ impl Manifest {
         name == "http"
             || self
                 .path_worker_dir(container)
-                .and_then(|dir| std::fs::read_to_string(dir.join("iii.worker.yaml")).ok())
-                .and_then(|text| serde_yaml_ng::from_str::<Value>(&text).ok())
+                .and_then(|dir| own_file(&dir))
                 .and_then(|own| own.get("name").and_then(Value::as_str).map(str::to_owned))
                 .is_some_and(|n| n == "http")
     }
@@ -449,12 +516,8 @@ impl Manifest {
                 None => walk(container, name, false, &mut out, &mut bad),
             }
         }
-        let line_of = |written: &str| {
-            self.text
-                .lines()
-                .position(|l| !l.trim_start().starts_with('#') && l.contains(written))
-                .map(|i| i as u32 + 1)
-        };
+        let lines = first_lines(&self.text, "${", |rest| Some(rest.find('}')? + 1));
+        let line_of = |written: &str| lines.get(written).copied();
         (
             out.into_iter()
                 .map(|(name, default, written, container)| VarUse {
@@ -491,7 +554,7 @@ const RESERVED_ENV: [&str; 6] = [
 ];
 const RESERVED_ENV_PREFIX: &str = "III_CLOUD_";
 const TELEMETRY_ENV: &str = "III_TELEMETRY_ENABLED";
-/// An example larger than this is not read.
+/// An example larger than this is not read, nor one of more lines than there may be names.
 const MAX_EXAMPLE: u64 = 1 << 20;
 
 /// An `env_file` of a container that the repository does not commit (a gitignored `.env`), with
@@ -599,8 +662,8 @@ impl Manifest {
                     // Only a committed example is the cloud's: an ignored one beside it is not.
                     committed(&self.root, &example).then_some(())?;
                     let path = crate::values::inside(&self.root, Path::new(&example))?;
-                    (std::fs::metadata(&path).ok()?.len() <= MAX_EXAMPLE).then_some(())?;
-                    let text = String::from_utf8(std::fs::read(&path).ok()?).ok()?;
+                    let text = bounded::text(&path, MAX_EXAMPLE).ok()?;
+                    (text.lines().count() <= NAMES).then_some(())?;
                     Some((example, example_keys(&text)))
                 });
                 let Some((example, names)) = found else {
@@ -720,22 +783,19 @@ impl Manifest {
                 }
             }
         }
+        // The scheme may be written in any case: the line is the first with `://NAME`.
+        let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let lines = first_lines(&self.text, "://", |rest| {
+            Some(rest.find(|c| !named(c)).unwrap_or(rest.len()))
+        });
         found
             .into_iter()
-            .map(|(name, reference, container)| {
-                // The scheme may be written in any case: the line is the first with `://NAME`.
-                let written = format!("://{name}");
-                VarUse {
-                    line: self
-                        .text
-                        .lines()
-                        .position(|l| !l.trim_start().starts_with('#') && l.contains(&written))
-                        .map(|i| i as u32 + 1),
-                    name,
-                    default: None,
-                    container,
-                    vault: Some(reference),
-                }
+            .map(|(name, reference, container)| VarUse {
+                line: lines.get(format!("://{name}").as_str()).copied(),
+                name,
+                default: None,
+                container,
+                vault: Some(reference),
             })
             .collect()
     }
@@ -806,11 +866,11 @@ fn vault_reference(text: &str) -> Option<(&'static str, &str)> {
 pub fn worktree_env(workspace: &Path, m: &Manifest) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
     for dir in [workspace, m.dir.as_path()] {
-        if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
-            for (k, v) in parse_env(&text) {
-                out.retain(|(n, _)| *n != k);
-                out.push((k, v));
-            }
+        if let Ok(text) = bounded::text(&dir.join(".env"), bounded::WRITTEN) {
+            let own = parse_env(&text);
+            let names: HashSet<&str> = own.iter().map(|(n, _)| n.as_str()).collect();
+            out.retain(|(n, _)| !names.contains(n.as_str()));
+            out.extend(own);
         }
     }
     out
@@ -1128,6 +1188,12 @@ pub fn declared_runtime(
         .map(str::to_owned)
 }
 
+/// A worker's own `iii.worker.yaml`.
+fn own_file(dir: &Path) -> Option<Value> {
+    let bytes = bounded::plain(&dir.join("iii.worker.yaml"), bounded::WRITTEN).ok()?;
+    crate::yaml::read(&bytes).ok()
+}
+
 pub fn worker_runtime(
     manifest: &Manifest,
     name: &str,
@@ -1137,9 +1203,7 @@ pub fn worker_runtime(
     if let Some(r) = declared_runtime(manifest, name, plan) {
         return Some(r);
     }
-    let own: Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(dir.join("iii.worker.yaml")).ok()?)
-            .ok()?;
+    let own = own_file(dir)?;
     let r = own
         .get("runtime")
         .or_else(|| own.get("language"))?
@@ -1258,7 +1322,7 @@ pub fn sdk_version(dir: &Path, root: &Path) -> Option<String> {
 }
 
 fn lock_version(dir: &Path) -> Option<String> {
-    if let Ok(text) = std::fs::read_to_string(dir.join("package-lock.json")) {
+    if let Ok(text) = bounded::text(&dir.join("package-lock.json"), bounded::LONG) {
         let lock: Value = serde_json::from_str(&text).ok()?;
         let v = lock
             .pointer("/packages/node_modules~1iii-sdk/version")
@@ -1274,7 +1338,7 @@ fn lock_version(dir: &Path) -> Option<String> {
         }
     }
     for file in ["Cargo.lock", "uv.lock"] {
-        let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
+        let Ok(text) = bounded::text(&dir.join(file), bounded::LONG) else {
             continue;
         };
         let mut lines = text.lines();
@@ -1301,7 +1365,7 @@ fn lowest(range: &str) -> Option<String> {
 }
 
 fn declared_version(dir: &Path) -> Option<String> {
-    if let Ok(text) = std::fs::read_to_string(dir.join("package.json")) {
+    if let Ok(text) = bounded::text(&dir.join("package.json"), bounded::WRITTEN) {
         let pkg: Value = serde_json::from_str(&text).ok()?;
         for section in ["dependencies", "devDependencies", "peerDependencies"] {
             if let Some(r) = pkg
@@ -1314,7 +1378,7 @@ fn declared_version(dir: &Path) -> Option<String> {
         }
     }
     for file in ["pyproject.toml", "requirements.txt", "Cargo.toml"] {
-        let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
+        let Ok(text) = bounded::text(&dir.join(file), bounded::WRITTEN) else {
             continue;
         };
         for line in text.lines() {
@@ -1356,7 +1420,7 @@ pub fn migration_in_ci(workspace: &Path) -> Option<(String, String)> {
         ) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Ok(text) = bounded::text(&file, bounded::WRITTEN) else {
             continue;
         };
         for line in text.lines() {
@@ -1985,5 +2049,131 @@ mod tests {
                 .collect();
             assert_eq!(parse_env(text), expected, "{text:?}");
         }
+    }
+
+    /// A repository that somebody else wrote: its files lead to a pipe, to a device that never ends, or say more than
+    /// they are.
+    #[test]
+    fn a_repository_that_would_hold_this_up_or_fill_the_memory_is_left_out() {
+        const FILES: [&str; 10] = [
+            "worker-compose.yaml",
+            "iii.worker.yaml",
+            ".env",
+            "package.json",
+            "package-lock.json",
+            "Cargo.lock",
+            "uv.lock",
+            "pyproject.toml",
+            "requirements.txt",
+            ".github/workflows/ci.yml",
+        ];
+        for device in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+            let pipe = root.join("pipe");
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            assert!(made.unwrap().success());
+            for file in FILES {
+                let to = if device {
+                    Path::new("/dev/zero")
+                } else {
+                    &pipe
+                };
+                std::os::unix::fs::symlink(to, root.join(file)).unwrap();
+            }
+            for args in [&["init", "-q"][..], &["add", "."]] {
+                let mut git = std::process::Command::new("git");
+                let done = git.args(args).current_dir(&root).status();
+                assert!(done.unwrap().success());
+            }
+            let (done, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let m = Manifest {
+                    file: root.join("worker-compose.yaml"),
+                    dir: root.clone(),
+                    root: root.clone(),
+                    text: String::new(),
+                    yaml: Value::Null,
+                };
+                assert!(Manifest::load(&root, None).is_none());
+                let why = Manifest::left_out(&root, "worker-compose.yaml").unwrap();
+                assert_eq!(
+                    why,
+                    "worker-compose.yaml can't be read: it is not a plain file."
+                );
+                assert!(own_file(&root).is_none());
+                assert!(worktree_env(&root, &m).is_empty());
+                assert_eq!(sdk_version(&root, &root), None);
+                assert_eq!(migration_in_ci(&root), None);
+                assert!(crate::handoff::compose_files(&root).is_empty());
+                done.send(()).unwrap();
+            });
+            let ended = wait.recv_timeout(std::time::Duration::from_secs(20));
+            assert_eq!(ended, Ok(()), "device: {device}");
+        }
+    }
+
+    #[test]
+    fn a_compose_file_that_stands_for_a_huge_one_is_left_out_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |text: &str| std::fs::write(dir.path().join("worker-compose.yaml"), text);
+        let names = vec!["*a"; 20_000].join(",");
+        let text = "A".repeat(400_000);
+        for (file, why) in [
+            (format!("x: &a {text}\ny: [{names}]\n"), Some("too large")),
+            (
+                format!("a: {}{}\n", "[".repeat(5_000), "]".repeat(5_000)),
+                Some("one inside the other"),
+            ),
+            (format!("# {}", "x".repeat(5 << 20)), Some("too large")),
+            ("containers: [".into(), None),
+        ] {
+            write(&file).unwrap();
+            assert!(Manifest::load(dir.path(), None).is_none());
+            let told = Manifest::left_out(dir.path(), "worker-compose.yaml");
+            assert_eq!(told.is_some(), why.is_some(), "{told:?}");
+            assert!(told.is_none_or(|told| told.contains(why.unwrap())));
+        }
+        // As many parts as are looked for, and one more.
+        let started = std::time::Instant::now();
+        let refs = |n: usize| (0..n).map(|i| format!("${{A{i}}}")).collect::<String>();
+        let each = |n: usize, of: &str| {
+            let one = |i| format!("  c{i}:\n    {of}\n");
+            format!("containers:\n{}", (0..n).map(one).collect::<String>())
+        };
+        let list = |n: usize| format!("env_file: [{}]", vec!["none"; n].join(","));
+        for (file, most) in [
+            (
+                &(|n| each(1, &format!("args: \"{}\"", refs(n)))) as &dyn Fn(usize) -> String,
+                NAMES,
+            ),
+            (&|n| each(n, "scale: 1"), CONTAINERS),
+            (&|n| each(1, &list(n)), ENV_FILES),
+            (&|n| each(n, "env_file: none"), ENV_FILES),
+        ] {
+            write(&file(most)).unwrap();
+            let m = Manifest::load(dir.path(), None).unwrap();
+            assert!(m.reads().len() <= NAMES && required_variables(&m).len() <= NAMES);
+            write(&file(most + 1)).unwrap();
+            assert!(Manifest::load(dir.path(), None).is_none(), "{most}");
+            let why = Manifest::left_out(dir.path(), "worker-compose.yaml").unwrap();
+            assert!(why.contains("too many"), "{why}");
+        }
+        // And a `.env` with a name on each of its lines.
+        write("containers: {}\n").unwrap();
+        let m = Manifest::load(dir.path(), None).unwrap();
+        let env: String = (0..100_000).map(|i| format!("A{i}={i}\n")).collect();
+        std::fs::write(dir.path().join(".env"), env).unwrap();
+        assert_eq!(worktree_env(dir.path(), &m).len(), 100_000);
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+        // Parts that are named again, as people do.
+        write(
+            "x: &a {CITY: Natal}\ncontainers: {shop: {environment: *a}, van: {environment: *a}}\n",
+        )
+        .unwrap();
+        let m = Manifest::load(dir.path(), None).unwrap();
+        assert_eq!(m.containers().len(), 2);
+        assert_eq!(Manifest::left_out(dir.path(), "worker-compose.yaml"), None);
     }
 }

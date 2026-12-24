@@ -5,7 +5,7 @@
 //! A line of a log is told in the same way, but for what is a word there: `token expired`, `auth.ts:57`.
 
 use crate::fold::sentence;
-use crate::redact::HIDDEN;
+use crate::redact::{HIDDEN, Veiled};
 
 /// Bytes of a value that are judged; one longer under the name of a secret is hidden unread.
 const VALUE: usize = 1 << 10;
@@ -700,14 +700,19 @@ fn kind(path: &str) -> Kind {
     }
 }
 
-/// `text`, the file at `path`, with each secret in it hidden; `hide` is told each of them.
+/// `text`, the file at `path`, with each secret in it hidden.
 pub fn veil(path: &str, text: &str) -> String {
+    veiled(path, text).text
+}
+
+/// The same, and where they were.
+pub fn veiled(path: &str, text: &str) -> Veiled {
     let how = How {
         kind: kind(path),
         shell: shell(path),
         quotes: quotes(path) || kind(path) == Kind::Code,
     };
-    masked(text, (0, text.len()), &spans(how, text))
+    Veiled::new(text, &spans(how, text))
 }
 
 /// The part of `text` that is `(from, to)`, with what of it is in `spans` hidden.
@@ -2692,6 +2697,10 @@ mod tests {
             "a=",
             "a=Zq8",
             "a: \"",
+            "${CITY:-",
+            "${DB_PASSWORD:-",
+            "password: ${A:-",
+            "a=${B:-c}",
         ] {
             for path in ["a.ts", "a.yaml", "a.md", "a.properties"] {
                 let started = std::time::Instant::now();
@@ -2705,6 +2714,7 @@ mod tests {
             let text = unit.repeat((64 << 10) / unit.len());
             let _ = logged(&text);
             let _ = logged(&format!("{text}-----END PRIVATE KEY-----"));
+            let _ = tells(&text);
             let took = started.elapsed();
             assert!(took.as_secs() < most, "a log {unit:?} {took:?}");
         }

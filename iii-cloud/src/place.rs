@@ -234,12 +234,17 @@ pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
         .filter(|p| plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| folder(ctx, p));
-    let workspace = match &folder {
-        Some(folder) => run_of(ctx, named, env.manifest.as_deref(), folder)
-            .await
-            .unwrap_or_default(),
-        None => PathBuf::new(),
-    };
+    // One value goes beside the environment's compose file, and those saved together beside the one its last check named.
+    let file = env.manifest.as_deref();
+    let work = ctx.store.read(|s| s.work_file(named, file));
+    let mut run = None;
+    if let Some(folder) = &folder {
+        run = run_of(ctx, named, file, folder).await;
+        if let (None, Some(_)) = (&run, &work) {
+            run = run_of(ctx, named, work.as_deref(), folder).await;
+        }
+    }
+    let workspace = run.unwrap_or_default();
     Ok(Chosen {
         sel: Selected {
             workspace,
@@ -306,58 +311,88 @@ fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The environments `dir` was used for, the last one first: the one in use there, then the ones the person chose to
-/// work in it for. One folder may have been used for several: another project's of the same repository, or before a
-/// key's.
-fn used_for<'a>(s: &'a State, dir: &'a Path) -> impl Iterator<Item = &'a str> {
-    let here = s.project.as_ref().and_then(|p| {
-        let workspace = p.workspace.as_ref()?;
-        Some((&workspace.path, &p.environment.as_ref()?.id))
-    });
-    let recent = s.recent_projects.iter();
-    let recent = recent.filter(|r| r.mode == WorkspaceMode::Checkout);
-    let recent = recent.filter_map(|r| Some((&r.path, r.environment_id.as_ref()?)));
-    let used = here.into_iter().chain(recent);
-    used.filter(move |(path, _)| real(Path::new(path)) == real(dir))
-        .map(|(_, id)| id.as_str())
+/// What whose a `.env` is rests on, as the records have it: the folders here that were used for an environment, the last
+/// one first. The one in use, then the ones the person chose to work in. One folder may have been used for several:
+/// another project's of the same repository, or before a key's. Taken out of the records, to be asked about without
+/// holding them: that reads the disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Used(Vec<Use>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Use {
+    folder: String,
+    environment: String,
+    /// The compose files beside which its values are written, each alone or several together ([`chosen`]): the one iii
+    /// cloud said it has, and the one its last check named. None when neither is known.
+    files: Option<[String; 2]>,
 }
 
-/// Whose the `.env` is that `environment` has in `dir`: the last one that was used there and has the same file. One
-/// whose compose file isn't known counts as having it.
-fn owner_in<'a>(
-    s: &'a State,
-    environment: &str,
-    manifest: Option<&str>,
-    dir: &'a Path,
-) -> Option<&'a str> {
-    let file = real(&env_file(&real(dir), manifest));
-    used_for(s, dir).find(|id| {
-        let other = s.compose_files.get(*id);
-        let same = |other: &String| real(&env_file(&real(dir), Some(other))) == file;
-        *id == environment || other.is_none_or(same)
-    })
+impl Used {
+    pub fn of(s: &State) -> Used {
+        let here = s.project.as_ref().and_then(|p| {
+            let workspace = p.workspace.as_ref()?;
+            Some((&workspace.path, &p.environment.as_ref()?.id))
+        });
+        let recent = s.recent_projects.iter();
+        let recent = recent.filter(|r| r.mode == WorkspaceMode::Checkout);
+        let recent = recent.filter_map(|r| Some((&r.path, r.environment_id.as_ref()?)));
+        let used = here.into_iter().chain(recent);
+        let used = used.map(|(folder, environment)| Use {
+            folder: folder.clone(),
+            environment: environment.clone(),
+            files: s.compose_files.get(environment).map(|file| {
+                let now = Some(file.as_str()).filter(|f| !f.is_empty());
+                let written = s.work_file(environment, now);
+                [file.clone(), written.unwrap_or_else(|| file.clone())]
+            }),
+        });
+        Used(used.collect())
+    }
+
+    /// Those of `dir`.
+    fn in_folder(&self, dir: &Path) -> impl Iterator<Item = &Use> {
+        let dir = real(dir);
+        let here = move |u: &&Use| real(Path::new(&u.folder)) == dir;
+        self.0.iter().filter(here)
+    }
+
+    /// Whose the `.env` is that `environment` has in `dir`: the last one that was used there and has the same file. One
+    /// whose compose file isn't known counts as having it.
+    fn owner(&self, environment: &str, manifest: Option<&str>, dir: &Path) -> Option<&str> {
+        let file = |manifest: Option<&str>| real(&env_file(&real(dir), manifest));
+        let own = file(manifest);
+        let has = |files: &[String; 2]| files.iter().any(|other| file(Some(other)) == own);
+        let mut here = self.in_folder(dir);
+        here.find(|u| u.environment == environment || u.files.as_ref().is_none_or(has))
+            .map(|u| u.environment.as_str())
+    }
+
+    /// The `.env` that `environment` has in `dir` is another one's.
+    pub fn is_anothers(&self, environment: &str, manifest: Option<&str>, dir: &Path) -> bool {
+        self.owner(environment, manifest, dir)
+            .is_some_and(|id| id != environment)
+    }
 }
 
-/// [`owner_in`], once iii cloud was asked for the compose files this machine doesn't know: it never kept them before.
+/// [`Used::owner`], once iii cloud was asked for the compose files of those that were used later: they may have another
+/// one by now.
 async fn owner_of(
     ctx: &Ctx,
     environment: &str,
     manifest: Option<&str>,
     dir: &Path,
 ) -> Option<String> {
-    let unknown: Vec<String> = ctx.store.read(|s| {
-        let before = used_for(s, dir).take_while(|id| *id != environment);
-        let unknown = before.filter(|id| !s.compose_files.contains_key(*id));
-        unknown.map(str::to_owned).collect()
-    });
-    for id in unknown {
-        // One that isn't answered stays unknown.
-        if let Ok(place) = find(ctx, &id).await {
+    let used = ctx.store.read(Used::of);
+    let before = used.in_folder(dir);
+    let before = before.take_while(|u| u.environment != environment);
+    for other in before {
+        // Of one that isn't answered, what was known stays.
+        if let Ok(place) = find(ctx, &other.environment).await {
             let _ = self::environment(ctx, &place).await;
         }
     }
-    ctx.store
-        .read(|s| owner_in(s, environment, manifest, dir).map(str::to_owned))
+    let used = ctx.store.read(Used::of);
+    used.owner(environment, manifest, dir).map(str::to_owned)
 }
 
 /// The `.env` in `dir` is another environment's by now: what is given for `environment` stays out of it.
@@ -369,11 +404,6 @@ pub async fn runs_another(
 ) -> bool {
     let owner = owner_of(ctx, environment, manifest, dir).await;
     owner.is_some_and(|id| id != environment)
-}
-
-/// The same with what is known, while `s` can't change: for the moment of the write itself.
-pub fn is_anothers(s: &State, environment: &str, manifest: Option<&str>, dir: &Path) -> bool {
-    owner_in(s, environment, manifest, dir).is_some_and(|id| id != environment)
 }
 
 /// The folder of a cloud project on this machine: the one in use, else the last one used that is

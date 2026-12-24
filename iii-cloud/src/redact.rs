@@ -45,39 +45,51 @@ fn hide(text: &str, spans: Vec<(usize, usize)>) -> String {
     out
 }
 
-/// How many secrets of `text` are hidden in `told`, its beginning: what it says already as a hidden one isn't.
-pub fn hidden(text: &str, told: &str) -> usize {
-    // It may end in the middle of a marker.
-    let half = (1..HIDDEN.len())
-        .rev()
-        .find(|n| told.ends_with(&HIDDEN[..*n]));
-    let mut parts = told[..told.len() - half.unwrap_or(0)]
-        .split(HIDDEN)
-        .peekable();
-    let first = parts.next().unwrap_or("");
-    let mut rest = text.strip_prefix(first).unwrap_or("");
-    let (mut count, mut markers) = (0, 0);
-    while let Some(part) = parts.next() {
-        markers += 1;
-        // Those that touch stand for one stretch of the text: `abc[redacted]`, with `abc` a secret.
-        if part.is_empty() && parts.peek().is_some() {
-            continue;
-        }
-        let same = rest.strip_prefix(&HIDDEN.repeat(markers));
-        rest = match same.and_then(|r| r.strip_prefix(part)) {
-            Some(after) => after,
-            None => {
-                let (gone, after) = match part {
-                    "" => (rest, ""),
-                    _ => rest.split_once(part).unwrap_or((rest, "")),
-                };
-                count += markers - gone.matches(HIDDEN).count().min(markers - 1);
-                after
-            }
+/// A text with its secrets hidden, and where each of them was: it may say of itself that something is hidden, which is
+/// no secret of it.
+pub struct Veiled {
+    pub text: String,
+    /// Where each secret's marker begins, in order.
+    marks: Vec<usize>,
+}
+
+impl Veiled {
+    /// `text` with each of `spans` (in order, apart from each other) hidden.
+    pub fn new(text: &str, spans: &[(usize, usize)]) -> Self {
+        let plain = Veiled {
+            text: text.into(),
+            marks: Vec::new(),
         };
-        markers = 0;
+        plain.and(spans)
     }
-    count
+
+    /// With more of it hidden. A marker inside one of `spans` goes with it.
+    pub fn and(self, spans: &[(usize, usize)]) -> Self {
+        let mut marks = Vec::with_capacity(self.marks.len() + spans.len());
+        let mut before = self.marks.into_iter().peekable();
+        // What was taken out so far, and what stands there.
+        let (mut out, mut put) = (0, 0);
+        for &(start, end) in spans {
+            while let Some(mark) = before.next_if(|mark| *mark < start) {
+                marks.push(mark - out + put);
+            }
+            while before.next_if(|mark| *mark < end).is_some() {}
+            marks.push(start - out + put);
+            out += end - start;
+            put += HIDDEN.len();
+        }
+        marks.extend(before.map(|mark| mark - out + put));
+        Veiled {
+            text: hide(&self.text, spans.to_vec()),
+            marks,
+        }
+    }
+
+    /// How many secrets are hidden in its first `len` bytes. One whose marker is cut there isn't told.
+    pub fn hidden(&self, len: usize) -> usize {
+        let whole = |mark: &&usize| **mark + HIDDEN.len() <= len;
+        self.marks.iter().take_while(whole).count()
+    }
 }
 
 /// The secrets of a call, looked for in one pass however many they are: each line of a log is read
@@ -112,18 +124,23 @@ impl Hider {
 
     /// `text` with no secret, and no password of an address.
     pub fn hide(&self, text: &str) -> String {
-        let mut spans = passwords(text);
-        match &self.search {
-            Search::Nothing => {}
-            Search::For(search) => {
-                let secrets = found(search, text.as_bytes());
-                if !secrets.is_empty() {
-                    spans = joined(spans, secrets);
-                }
-            }
-            Search::TooMany => return HIDDEN.into(),
+        match self.search {
+            Search::TooMany => HIDDEN.into(),
+            _ => hide(text, self.spans(text)),
         }
-        hide(text, spans)
+    }
+
+    /// Where the secrets of `text` are, and the passwords of its addresses.
+    pub fn spans(&self, text: &str) -> Vec<(usize, usize)> {
+        let spans = passwords(text);
+        match &self.search {
+            Search::Nothing => spans,
+            Search::For(search) => match found(search, text.as_bytes()) {
+                secrets if secrets.is_empty() => spans,
+                secrets => joined(spans, secrets),
+            },
+            Search::TooMany => vec![(0, text.len())],
+        }
     }
 }
 
@@ -239,8 +256,9 @@ pub fn redact_named(text: &str, secrets: &[(Option<&str>, &str)]) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Hider, hidden, redact, redact_named};
+    use super::{Hider, Veiled, redact, redact_named};
 
+    /// Hidden by its look first, then by its value, as a file is; and cut where the answer ends.
     #[test]
     fn a_marker_the_text_has_already_is_no_secret_of_it() {
         for (text, told, count) in [
@@ -262,8 +280,25 @@ mod tests {
                 1,
             ),
             ("[] abc", "[] [redacted]", 1),
+            // One further on than the answer goes.
+            ("abcabc more [redacted]", "[redacted][redacted]", 2),
+            ("abc[redacted]abc", "[redacted][redacted]", 1),
+            // Hidden by its look, alone or in more that is hidden by its value.
+            ("xyz abc [redacted]", "[redacted] [redacted] [redacted]", 2),
+            ("wxyz abc", "[redacted] [redacted]", 2),
+            ("xyzabc", "[redacted][redacted]", 2),
         ] {
-            assert_eq!(hidden(text, told), count, "{text}");
+            let looks: Vec<_> = text
+                .find("xyz")
+                .map(|at| (at, at + 3))
+                .into_iter()
+                .collect();
+            let first = Veiled::new(text, &looks);
+            let values = ["abc", "a[redacted]c", "w[redacted]"].map(str::to_string);
+            let spans = Hider::new(&values).spans(&first.text);
+            let all = first.and(&spans);
+            assert!(all.text.starts_with(told), "{text}: {}", all.text);
+            assert_eq!(all.hidden(told.len()), count, "{text}");
         }
     }
 

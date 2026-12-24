@@ -392,6 +392,10 @@ async fn a_folder_that_runs_another_environment_keeps_its_own_values() {
 async fn web(w: &World, manifest: &str) {
     let body = json!({"id": WEB, "project_id": "courier-web-id", "name": "web", "production": false, "branch": "main", "manifest": manifest, "url": null, "status": "ready", "delete_after": null});
     get(&w.server, &env_route(WEB), 200, body).await;
+    used_too(w);
+}
+
+fn used_too(w: &World) {
     let mut other = w.h.ctx.store.read(|s| s.recent_projects[0].clone());
     other.cloud_project_id = "courier-web-id".into();
     other.environment_id = Some(WEB.into());
@@ -433,18 +437,97 @@ async fn two_projects_of_one_repository_each_keep_their_own_values() {
 /// iii cloud moved the other one's compose file next to this one's: from then on the file is the other's.
 #[tokio::test]
 async fn a_compose_file_that_moved_moves_its_values_with_it() {
-    let w = world().await;
-    w.used(TEST, WorkspaceMode::Checkout);
-    web(&w, "worker-compose.yaml").await;
-    let before = |s: &mut iii_cloud::store::State| s.note_compose_file(WEB, Some("web/a.yaml"));
-    w.h.ctx.store.update(before);
-    let told = w.give(TEST, "STRIPE_KEY", "for-the-test").await.unwrap();
-    assert_eq!(told.local, Some(LocalOutcome::Set));
-    // Any read of it says where it is now.
-    values(&w.h.ctx, of(WEB)).await.unwrap();
-    let told = w.give(TEST, "STRIPE_KEY", VALUE).await.unwrap();
-    assert_eq!(told.local_skipped, Some(LocalSkip::NoRunHere));
-    assert_eq!(read(&w.folder), "STRIPE_KEY=for-the-test\n");
+    for answers in [true, false] {
+        let w = world().await;
+        w.used(TEST, WorkspaceMode::Checkout);
+        if answers {
+            web(&w, "worker-compose.yaml").await;
+        } else {
+            used_too(&w);
+        }
+        let before = |s: &mut iii_cloud::store::State| s.note_compose_file(WEB, Some("web/a.yaml"));
+        w.h.ctx.store.update(before);
+        let told = w.give(TEST, "STRIPE_KEY", VALUE).await.unwrap();
+        // iii cloud is asked where it is now; when it doesn't answer, what was known counts.
+        let (skipped, kept) = match answers {
+            true => (Some(LocalSkip::NoRunHere), "the-persons-own"),
+            false => (None, VALUE),
+        };
+        assert_eq!(told.local_skipped, skipped, "{answers}");
+        assert_eq!(read(&w.folder), format!("STRIPE_KEY={kept}\n"), "{answers}");
+    }
+}
+
+/// `env`'s last check was of `file`, another one than the environment's: its runs and its values are beside that one.
+fn checked(w: &World, env: &str, file: &str) {
+    let plan = json!({"can_deploy": true, "plan": {}});
+    let check = Check {
+        id: format!("check-{env}"),
+        environment_id: env.into(),
+        commit: "c".into(),
+        base: String::new(),
+        checked_at: "2026-12-23T00:00:00Z".into(),
+        duration_ms: 0,
+        plan: iii_cloud::check::plan_part(&plan).0,
+        here: HerePart {
+            problems: 0,
+            iii_version: None,
+            accepts_cloud_block: true,
+        },
+        problems: vec![],
+        run: None,
+        ready: false,
+        deployable: false,
+        report: String::new(),
+        manifest: Some(file.into()),
+        handoff_id: None,
+        commits: vec![],
+    };
+    w.h.ctx.store.update(|s| s.checks.insert(0, check));
+}
+
+/// Whose a `.env` is goes by the file a value would be written to: one value goes beside the environment's compose file,
+/// those that are saved together beside the one its last check named.
+#[tokio::test]
+async fn a_folder_of_two_projects_goes_by_the_files_each_writes_its_values_beside() {
+    let (root, inner) = ("worker-compose.yaml", "web/worker-compose.yaml");
+    // The compose file of the project used last, the one its check named, and the one this one's did (its own is the
+    // root's); then where one value goes, and where one goes that is saved.
+    for (other, others_check, own_check, given, saved) in [
+        (inner, None, None, Some(""), Some("")),
+        (inner, Some(root), None, None, None),
+        (root, Some(inner), None, None, None),
+        (root, None, Some(inner), None, Some("web")),
+        (inner, None, Some(inner), Some(""), None),
+        (root, Some(inner), Some(inner), None, None),
+    ] {
+        let what = format!("{other} {others_check:?} {own_check:?}");
+        let w = world().await;
+        let web_folder = w.folder.join("web");
+        std::fs::create_dir(&web_folder).unwrap();
+        std::fs::write(web_folder.join("worker-compose.yaml"), COMPOSE).unwrap();
+        std::fs::write(web_folder.join(".env"), "STRIPE_KEY=webs-own\n").unwrap();
+        w.used(TEST, WorkspaceMode::Checkout);
+        web(&w, other).await;
+        for (env, file) in [(WEB, others_check), (TEST, own_check)] {
+            if let Some(file) = file {
+                checked(&w, env, file);
+            }
+        }
+        let has = |value: &str| {
+            let line = format!("STRIPE_KEY={value}\n");
+            let all = [("", read(&w.folder)), ("web", read(&web_folder))];
+            let mut has = all.into_iter().filter(|(_, text)| *text == line);
+            has.next().map(|(at, _)| at)
+        };
+        w.give(TEST, "STRIPE_KEY", "one-value").await.unwrap();
+        assert_eq!(has("one-value"), given, "{what}");
+        let item = json!({"name": "STRIPE_KEY", "from": "typed", "type": "secret", "value": VALUE});
+        let request = json!({"environment_id": TEST, "items": [item]});
+        let out = save(&w.h.ctx, serde_json::from_value(request).unwrap());
+        assert!(out.await.unwrap().results[0].ok, "{what}");
+        assert_eq!(has(VALUE), saved, "{what}");
+    }
 }
 
 /// One folder, two projects of iii cloud with one compose file: it runs the one the person used last.
@@ -554,35 +637,43 @@ async fn a_folder_put_to_another_environment_meanwhile_keeps_its_values() {
     assert_eq!(read(&w.folder), "STRIPE_KEY=the-persons-own\n");
 }
 
-/// Nor between the last look at the folder and the write: who puts it to another environment waits for the write.
+/// A `.env` that is no plain file is neither waited for nor read, and everything else here goes on.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_isnt_put_to_another_environment_in_the_middle_of_a_write() {
+async fn a_pipe_in_place_of_the_env_file_holds_nothing_up() {
     let w = Arc::new(world().await);
     w.used(TEST, WorkspaceMode::Checkout);
-    // Reading what the `.env` has waits here for as long as the test wants.
     let file = w.folder.join(".env");
     std::fs::remove_file(&file).unwrap();
     let made = std::process::Command::new("mkfifo").arg(&file).status();
     assert!(made.unwrap().success());
+    let (done, wait) = std::sync::mpsc::channel();
     let giving = tokio::spawn({
         let w = w.clone();
-        async move { w.give(TEST, "STRIPE_KEY", VALUE).await }
+        async move {
+            let told = w.give(TEST, "STRIPE_KEY", VALUE).await;
+            w.used(PROD, WorkspaceMode::Checkout);
+            done.send(told).unwrap();
+        }
     });
-    let open = std::fs::OpenOptions::new().write(true).open(&file);
-    let mut open = tokio::task::spawn_blocking(move || open.unwrap());
-    let mut open = (&mut open).await.unwrap();
-    let switching = std::thread::spawn({
-        let w = w.clone();
-        move || w.used(PROD, WorkspaceMode::Checkout)
-    });
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(!switching.is_finished(), "it waits for the write");
-    std::io::Write::write_all(&mut open, b"OTHER=1\n").unwrap();
-    drop(open);
-    let told = giving.await.unwrap().unwrap();
-    assert_eq!(told.local, Some(LocalOutcome::Set));
-    switching.join().unwrap();
-    assert_eq!(read(&w.folder), format!("OTHER=1\nSTRIPE_KEY={VALUE}\n"));
+    let told = tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(20)));
+    let Ok(told) = told.await.unwrap() else {
+        // Lets go of what waits for it, or the test never ends.
+        drop(std::fs::OpenOptions::new().write(true).open(&file));
+        panic!("it waits for the pipe");
+    };
+    giving.await.unwrap();
+    let told = told.unwrap();
+    assert_eq!(
+        (told.cloud, told.local, told.local_skipped),
+        (
+            Some(CloudOutcome::Set),
+            Some(LocalOutcome::Skipped),
+            Some(LocalSkip::WriteFailed)
+        )
+    );
+    let why = told.error.unwrap().message;
+    assert!(why.contains("not a plain file"), "{why}");
+    assert!(!w.folder.join(".env.tmp").exists());
 }
 
 /// An agent asked for it when nothing here ran the environment; by now the person works in it.
@@ -716,6 +807,52 @@ async fn a_value_given_while_one_is_made_up_is_the_one_that_stays() {
         let e = generate(&w.h.ctx, random(PROD, "SIGNING_KEY")).await;
         assert_eq!(e.unwrap_err().code, "ALREADY_SET");
     }
+}
+
+/// An agent asks again while it is looked up whose the folder is that the first request was for: nobody looked whether
+/// what runs where the new one was asked has the value, so it waits on.
+#[tokio::test]
+async fn a_request_made_while_a_random_value_is_told_is_not_answered_by_it() {
+    let w = world().await;
+    variables(&w, TEST, vec![]).await;
+    w.used(TEST, WorkspaceMode::Checkout);
+    used_too(&w);
+    // Asked first where the environment runs, and then for the request.
+    let asked = Arc::new(Mutex::new(0));
+    let seen = asked.clone();
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1{}", env_route(WEB))))
+        .respond_with(move |_: &Request| {
+            *seen.lock().unwrap() += 1;
+            ResponseTemplate::new(503).set_delay(Duration::from_millis(300))
+        })
+        .mount(&w.server)
+        .await;
+    waiting(&w);
+    w.h.ctx.store.update(|s| {
+        let ask = &mut s.secrets[0];
+        (ask.environment_id, ask.name) = (TEST.into(), "SIGNING_KEY".into());
+        ask.state = SecretState::Failed;
+        let target = ask.target.as_mut().unwrap();
+        target.env.id = TEST.into();
+        target.workspace = w.folder.clone();
+    });
+    let again = async {
+        while *asked.lock().unwrap() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        w.h.ctx.store.update(|s| {
+            let ask = &mut s.secrets[0];
+            (ask.id, ask.state) = ("ask-2".into(), SecretState::Waiting);
+        });
+    };
+    let (made, ()) = tokio::join!(generate(&w.h.ctx, random(TEST, "SIGNING_KEY")), again);
+    made.unwrap();
+    let ask = w.requests().remove(0);
+    assert_eq!(
+        (ask.id.as_str(), ask.state, ask.cloud),
+        ("ask-2", SecretState::Waiting, None)
+    );
 }
 
 /// Two calls with the same names in another order end, both.

@@ -1042,7 +1042,8 @@ async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<S
     for p in &mine {
         // A copy is a file both sides can read, with the same bytes: a deletion
         // on both sides, or a directory, is not.
-        let same = match (std::fs::read(ws.join(p)), std::fs::read(folder.join(p))) {
+        let read = |of: &Path| crate::bounded::plain(&of.join(p), crate::bounded::LONG);
+        let same = match (read(ws), read(folder)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };

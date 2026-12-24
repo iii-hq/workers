@@ -47,6 +47,7 @@ pub mod values;
 pub mod veil;
 pub mod version;
 pub mod watch;
+pub mod yaml;
 
 /// The name this worker registers under; the vault's consumer lists match on it.
 pub const WORKER_NAME: &str = "iii-cloud";
