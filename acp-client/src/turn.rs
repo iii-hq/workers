@@ -63,11 +63,9 @@ pub const NOTE_TAIL_BEFORE_CONTEXT: &str =
 /// note before the person's words would be what the agent names its session
 /// after (Codex reads the first 4,000 characters of the first prompt).
 pub fn iii_cli_system_prompt(turn_idle: Duration) -> Value {
-    let rule =
-        "Use these only when the person's request is about iii or needs one of its functions.";
     json!({
         "mode": "append",
-        "content": [{"type": "text", "text": note_with_tail(turn_idle, rule)}],
+        "content": [{"type": "text", "text": note_with_tail(turn_idle, "", "")}],
     })
 }
 
@@ -76,12 +74,7 @@ pub fn iii_cli_system_prompt(turn_idle: Duration) -> Value {
 /// and the agent takes no [`iii_cli_system_prompt`]. `turn_idle` is how long a silent agent keeps its
 /// turn, which an `iii observe` must stay under.
 pub fn iii_cli_note(turn_idle: Duration) -> String {
-    note_with_tail(
-        turn_idle,
-        &format!(
-            "Use these only when the person's request is about iii or needs one of its functions. {NOTE_TAIL}"
-        ),
-    )
+    note_with_tail(turn_idle, "", &format!("\n{NOTE_TAIL}"))
 }
 
 /// [`iii_cli_note`] for a prompt that carries the earlier part of the
@@ -89,15 +82,12 @@ pub fn iii_cli_note(turn_idle: Duration) -> String {
 /// left out.
 pub fn iii_cli_note_before_context(turn_idle: Duration, omitted: Option<&Omitted>) -> String {
     let hint = omitted.map(|o| range_hint(o) + "\n").unwrap_or_default();
-    note_with_tail(
-        turn_idle,
-        &format!(
-            "{hint}Use these only when the person's request is about iii or needs one of its functions. {NOTE_TAIL_BEFORE_CONTEXT}"
-        ),
-    )
+    note_with_tail(turn_idle, &hint, &format!("\n{NOTE_TAIL_BEFORE_CONTEXT}"))
 }
 
-fn note_with_tail(turn_idle: Duration, tail: &str) -> String {
+/// The file rule is for every reply, so it comes after the sentence that
+/// limits what is above it to iii.
+fn note_with_tail(turn_idle: Duration, hint: &str, tail: &str) -> String {
     let limit = turn_idle.as_millis();
     let bound = limit / 2;
     format!(
@@ -114,7 +104,8 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
-{tail}"#
+{hint}Use these only when the person's request is about iii or needs one of its functions.
+In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.{tail}"#
     )
 }
 

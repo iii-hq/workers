@@ -123,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(assets::index_handler))
         .route("/manifest.webmanifest", get(assets::manifest_handler))
         .route("/sw.js", get(assets::service_worker_handler))
+        .route("/NOTICE.txt", get(assets::notice_handler))
         .route("/icons/{*path}", get(assets::icon_handler))
         .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
@@ -635,6 +636,22 @@ mod tests {
         assert_eq!(v["disabled"], serde_json::json!(false));
         assert_eq!(v["assets"][0]["path"], "state/page.js");
         assert_eq!(v["assets"][0]["kind"], "script");
+    }
+
+    #[tokio::test]
+    async fn the_third_party_notices_are_served() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
+        let notice = get_response(router(state), "/NOTICE.txt", &[]).await;
+        assert_eq!(notice.status(), StatusCode::OK);
+        assert!(
+            notice
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/plain")
+        );
     }
 
     #[tokio::test]

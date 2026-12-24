@@ -542,6 +542,12 @@ jobs:
           worker: ${{ matrix.worker }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # The smoke action installed the pinned CLI. Use a fresh engine for
+      # the handoff so only the test's workers can answer its calls.
+      - name: Test Web page reader on a dedicated engine
+        if: github.event_name == 'pull_request' && matrix.worker == 'web'
+        run: bash tests/run-page-reader-engine.sh
+
       # Opens the console the smoke just booted, with 129 worker page files, and
       # fails when a visit asks for more files or bytes than the limits in
       # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
