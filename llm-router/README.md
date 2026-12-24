@@ -621,7 +621,8 @@ asks for one with a neutral `speed` in the provider's options slice,
 `provider_options: {"<provider>": {"speed": "fast"}}` — the same channel as
 `reasoning_effort` — and the provider maps it onto its own wire field
 (Anthropic and Claude Code `speed: "fast"`; OpenAI, Codex, Gemini, xAI and
-OpenRouter `service_tier: "priority"`).
+OpenRouter `service_tier: "priority"`; Codex sends its other tiers, such as
+`ultrafast`, by their own name).
 Absent, blank or `standard` sends the request unchanged. A provider sends a
 tier only for a model whose descriptor lists it; otherwise it runs at
 standard speed and reports a warning. A fast request the upstream refuses
