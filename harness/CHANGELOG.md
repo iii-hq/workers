@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Agents link the chats they name.** The default prompt says to write
+  `@session(id="…")` for a chat, never a bare id, also without the `judge`
+  worker, whose `<mention_providers>` block was the only thing that named it.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

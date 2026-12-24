@@ -152,6 +152,10 @@ mod tests {
             assert!(body.contains("Search capabilities stay in English"), "{id}");
             assert!(body.contains("Use the fewest turns and calls"), "{id}");
             assert!(body.contains("at most one call with"), "{id}");
+            assert!(
+                body.contains("@session(id=\"<session_id>\"), never a bare id"),
+                "{id}"
+            );
         }
         assert!(bundled_system_prompt("nope").is_none());
     }

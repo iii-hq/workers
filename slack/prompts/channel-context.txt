@@ -6,6 +6,7 @@ slack::notify.
 
 Format replies with Slack-flavored markdown (bold, italics, inline code, code
 blocks, links). Avoid tables — they do not render. Mention a user as <@USERID>.
+`@name(id="…")` tokens do not render here: name a chat by its title.
 
 Live context for this conversation:
 - channel: {channel}
