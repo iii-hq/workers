@@ -1415,6 +1415,10 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
             "{what}"
         );
     }
+    // More of them than an answer has.
+    let told = text(&settings((0..300).map(|n| city(n, "Natal")).collect())).await;
+    let changes = told.compose.unwrap().changes;
+    assert_eq!((changes.len(), told.cut), (200, true));
     // A link in its place, and none at all: the first can't be told, the second has no settings.
     let link = |root: &Path| {
         std::os::unix::fs::symlink("other.yaml", root.join("worker-compose.yaml")).unwrap()
