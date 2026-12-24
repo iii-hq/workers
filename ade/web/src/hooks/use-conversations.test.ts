@@ -1412,6 +1412,18 @@ describe('mergeHydratedTranscript', () => {
     expect(merged.some((m) => m.role === 'function-call' && m.unloaded)).toBe(
       false,
     )
+
+    // The call ended while nobody looked: the page knows, the window does not.
+    const running = toMessages([callItem(false)]).map((m) =>
+      m.role === 'function-call' ? { ...m, running: true } : m,
+    )
+    const ended = mergeHydratedTranscript(fetched, running, [], opts)[2]
+    expect(ended).toMatchObject({
+      input: { cmd: 'ls' },
+      running: false,
+      unloaded: true,
+      resultEntryId: 'e_r1',
+    })
   })
 
   it('lets the page stand for an entry it holds whole', () => {
