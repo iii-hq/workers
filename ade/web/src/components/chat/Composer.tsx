@@ -18,10 +18,8 @@ import {
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
-  createContext,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useMemo,
@@ -32,7 +30,6 @@ import {
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
@@ -87,10 +84,6 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
-import type {
-  ComposerControlProps,
-  ComposerControlRegistration,
-} from '@/types/injectable-ui'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
@@ -98,6 +91,8 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { ComposerModelPicker } from './ComposerModelPicker'
+import type { ComposerSubmitPayload } from './composer/host'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -125,9 +120,10 @@ import {
 } from './lexical/composer-markdown'
 import {
   $attachmentIdsInDraft,
+  $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
-import { effortOptionsFor, ModelPicker } from './ModelPicker'
+import { effortOptionsFor } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
   type HistoryTarget,
@@ -184,76 +180,6 @@ function ComposerActionsSlot({
   if (!children) return null
   const visible = wide ? layout === 'wide' : layout === 'narrow'
   return visible ? <>{children}</> : null
-}
-
-/**
- * Injected composer controls (`host.chat.registerComposerControl`) rendered
- * for one session and split by where they sit: `project` ones go to the
- * working-directory strip, `agent` ones beside the agent picker (in the
- * Options list when the chat has none), the rest (and a placement this
- * console does not know) beside the model picker.
- */
-export function composerControlNodes(
-  controls: readonly ComposerControlRegistration[],
-  props: ComposerControlProps,
-  hasAgentPicker = true,
-): { footer: ReactNode[]; project: ReactNode[]; agent: ReactNode[] } {
-  const nodes = {
-    footer: [] as ReactNode[],
-    project: [] as ReactNode[],
-    agent: [] as ReactNode[],
-  }
-  for (const { id, placement, label, render: Control } of controls) {
-    if (placement === 'project') {
-      nodes.project.push(<Control key={id} {...props} />)
-    } else if (placement === 'agent' && hasAgentPicker) {
-      nodes.agent.push(<Control key={id} {...props} />)
-    } else {
-      nodes.footer.push(
-        <ComposerPickerRow key={id} label={label}>
-          <Control {...props} />
-        </ComposerPickerRow>,
-      )
-    }
-  }
-  return nodes
-}
-
-/**
- * Where the pickers after the model are rendered: on their own (the phone
- * sheet) they are bare pills; in the Options popover's list each sits
- * beside its name.
- */
-export const ComposerPickerListContext = createContext(false)
-
-function ComposerPickerRow({
-  label,
-  children,
-}: {
-  label?: string
-  children: ReactNode
-}) {
-  const listed = useContext(ComposerPickerListContext)
-  if (!listed) return <>{children}</>
-  if (!label) {
-    // A control that renders null leaves its display:contents wrapper empty: no row.
-    return (
-      <span className="col-span-2 flex min-h-9 min-w-0 items-center has-[>[data-iii-ui]:empty]:hidden">
-        {children}
-      </span>
-    )
-  }
-  return (
-    <>
-      <span className="text-sm text-ink-faint">{label}</span>
-      <span className="flex min-h-9 min-w-0 items-center">{children}</span>
-    </>
-  )
-}
-
-export interface ComposerSubmitPayload {
-  text: string
-  attachments: Attachment[]
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -676,13 +602,13 @@ export function Composer({
   onBrowseChange,
   editQueuedRequest,
 }: ComposerProps) {
-  const [attachments, setAttachmentsState] = useState<Attachment[]>(
-    initialAttachments ?? [],
+  const [attachments, setAttachmentsState] = useState<Attachment[]>(() =>
+    (initialAttachments ?? []).map(withoutOffset),
   )
   // Ref mirror so handlers compute the next list synchronously (and report it
   // once) instead of reporting from inside a state updater, which StrictMode
   // runs twice.
-  const attachmentsRef = useRef<Attachment[]>(initialAttachments ?? [])
+  const attachmentsRef = useRef<Attachment[]>(attachments)
   const setAttachments = useCallback((next: Attachment[]) => {
     attachmentsRef.current = next
     setAttachmentsState(next)
@@ -720,12 +646,23 @@ export function Composer({
           () => $fillComposerMarkdown(initialText)
         : undefined
     if (chips.length === 0) return seedText
+    // A message that could not be sent knows where its chips sat.
+    if (initialText && chips.some((a) => a.offset !== undefined)) {
+      return () => $fillPromptWithChips(initialText, chips)
+    }
     // Restored chips lead the draft: where they sat in the text is not
     // kept, and the head is where the eye looks for them.
     return (editor: LexicalEditor) => {
       seedText?.(editor)
       $insertAttachmentNodes(chips, 'start')
     }
+  }, [])
+
+  // The places were for this mount only: the text can change from here on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
+  useEffect(() => {
+    if (!initialAttachments?.some((a) => a.offset !== undefined)) return
+    onAttachmentsChange?.(attachmentsRef.current, { reason: 'hydrate' })
   }, [])
 
   // ↑/↓ browse the queued messages for editing. `browseId` is the message the
@@ -1431,6 +1368,26 @@ export function Composer({
       </Tooltip>
     )
 
+  const renderModelPicker = (layout: 'narrow' | 'wide') => (
+    <ComposerModelPicker
+      layout={layout}
+      capabilities={harnessControls}
+      disabled={optionsDisabled}
+      selected={model}
+      options={modelOptions}
+      loading={catalogLoading}
+      providers={modelProviders}
+      openRequest={modelPickerOpenRequest}
+      locked={!!modelLocked}
+      fixed={lockedModel}
+      onSelect={onModelChange}
+      thinkingLevel={thinkingLevel}
+      onThinkingLevelChange={onThinkingLevelChange}
+      speed={speed}
+      onSpeedChange={onSpeedChange}
+    />
+  )
+
   const editor = (
     <ComposerAttachmentsContext.Provider value={attachmentsContext}>
       <LexicalShell
@@ -1616,36 +1573,7 @@ export function Composer({
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
-                {!harnessControls.model ? null : lockedModel ? (
-                  // The narrowest panes shed it like the picker (the
-                  // `composer-mobile-model` rule).
-                  <span className="composer-mobile-model flex min-w-0 shrink">
-                    <LockedModelLabel
-                      label={lockedModel.label}
-                      hint={lockedModel.hint}
-                      className="min-w-0"
-                    />
-                  </span>
-                ) : (
-                  <ModelPicker
-                    value={model}
-                    options={modelOptions}
-                    openRequest={modelPickerOpenRequest}
-                    thinkingLevel={thinkingLevel}
-                    onChange={onModelChange}
-                    onThinkingLevelChange={onThinkingLevelChange}
-                    speed={speed}
-                    onSpeedChange={onSpeedChange}
-                    disabled={optionsDisabled || modelLocked}
-                    loading={catalogLoading}
-                    showRefresh={false}
-                    showReasoningEffort={harnessControls.effort}
-                    providers={modelProviders}
-                    showProviderConfiguration={modelProviders === undefined}
-                    triggerAppearance="subtle"
-                    className="composer-mobile-model min-w-0 shrink"
-                  />
-                )}
+                {renderModelPicker('narrow')}
                 <span aria-hidden className="min-w-2 flex-1" />
                 {composerActions ? (
                   <div className="flex shrink-0 items-center">
@@ -1749,32 +1677,7 @@ export function Composer({
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
               {showTray ? null : harnessPicker}
-              {!harnessControls.model ? null : lockedModel ? (
-                <LockedModelLabel
-                  label={lockedModel.label}
-                  hint={lockedModel.hint}
-                  className="max-w-[20rem]"
-                />
-              ) : (
-                <ModelPicker
-                  value={model}
-                  options={modelOptions}
-                  openRequest={modelPickerOpenRequest}
-                  thinkingLevel={thinkingLevel}
-                  onChange={onModelChange}
-                  onThinkingLevelChange={onThinkingLevelChange}
-                  speed={speed}
-                  onSpeedChange={onSpeedChange}
-                  disabled={optionsDisabled || modelLocked}
-                  loading={catalogLoading}
-                  showRefresh={false}
-                  showReasoningEffort={harnessControls.effort}
-                  providers={modelProviders}
-                  showProviderConfiguration={modelProviders === undefined}
-                  triggerAppearance="subtle"
-                  className="min-w-0 max-w-[20rem]"
-                />
-              )}
+              {renderModelPicker('wide')}
               <ComposerActionsSlot layout="wide">
                 {composerActions}
               </ComposerActionsSlot>

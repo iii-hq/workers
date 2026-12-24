@@ -127,6 +127,8 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The send was refused after `signal` aborted, when the stream is over. */
+  onSendFailed?: (error: Error) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
@@ -381,9 +383,17 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle.
+   * tab's sends. Empty when idle; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /** Resolves once the engine can be reached: at once while it is. */
+  connected?(): Promise<void>
+  /**
+   * Whether the harness has this message, queued or in the transcript:
+   * asked when a send failed, since the message can arrive and only the
+   * answer be lost. `undefined` when it cannot be told.
+   */
+  hasMessage?(sessionId: string, entryId: string): Promise<boolean | undefined>
   /**
    * The harness's own context accounting for the session's last generate
    * step (`harness::status` → `context`, provider-exact once usage lands).
