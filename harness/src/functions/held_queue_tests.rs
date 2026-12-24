@@ -789,3 +789,26 @@ async fn a_stop_and_a_restart_replace_the_limit() {
     write(&stack, "third", "k3").await;
     assert!(held(&stack).await.is_empty());
 }
+
+// Prevents: what waited for a limit starting by itself, or going into the chat, after
+// the person ended the wait with a fresh session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waited_for_a_limit_stays_held_when_the_wait_ends() {
+    let stack = at_the_limit().await;
+    let mut other = rows(&stack).await.remove(0);
+    // Of a client that shows no held messages.
+    (other.id, other.entry_id) = ("other".into(), "e_other".into());
+    other.hold_on_restart = false;
+    crate::state::enqueue_message(&stack.deps.iii, &other, 1000)
+        .await
+        .unwrap();
+    // The caller has the session's lock.
+    let _guard = stack.deps.locks.guard("s").await;
+
+    let kept = crate::held_queue::keep_after_limit(&stack.deps, "s");
+    let kept = tokio::time::timeout(std::time::Duration::from_secs(5), kept).await;
+
+    kept.expect("waits for no lock").unwrap();
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Stop); 3]);
+    assert_eq!(held(&stack).await.len(), 3);
+}

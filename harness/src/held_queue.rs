@@ -144,7 +144,10 @@ pub(crate) fn hold_at_end<'a>(deps: &'a Deps, record: &'a TurnRecord) -> BoxFutu
 /// what was held for it stays held as after a Stop, so nothing starts by itself. Takes
 /// no session lock, so the caller can hold it.
 pub async fn keep_after_limit(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| row.held_for == Some(HeldFor::Limit)).await
+    hold_those(deps, session_id, |row| {
+        row.held && row.held_for == Some(HeldFor::Limit)
+    })
+    .await
 }
 
 /// Nothing says when a notification came: it counts as before. So does a message with
