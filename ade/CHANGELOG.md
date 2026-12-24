@@ -17,6 +17,8 @@
 
 ### Added
 
+- **A chat an agent started names the chat it came from.** "Started by Fix login bug", where it
+  begins: the name is that chat's title of now, and opens it.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
