@@ -900,15 +900,6 @@ describe('pull request actions', () => {
   const pr = { repo: 'o/r', number: 7, url: 'https://github.com/o/r/pull/7' }
 
   it('spells each action as gh does', () => {
-    expect(pullRequestCommand(pr, 'merge-when-ready')).toEqual([
-      'pr',
-      'merge',
-      '7',
-      '-R',
-      'o/r',
-      '--auto',
-      '--squash',
-    ])
     expect(pullRequestCommand(pr, 'cancel-merge-when-ready')).toEqual([
       'pr',
       'merge',
@@ -942,7 +933,7 @@ describe('pull request actions', () => {
       stderr: 'Pull request is in clean status\n',
     })
     expect(await runPullRequestAction(ok, pr, 'ready')).toBeNull()
-    expect(await runPullRequestAction(refused, pr, 'merge-when-ready')).toBe(
+    expect(await runPullRequestAction(refused, pr, 'ready')).toBe(
       'Pull request is in clean status',
     )
     expect(await runPullRequestAction(async () => null, pr, 'draft')).toBe(

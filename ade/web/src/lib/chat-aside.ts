@@ -1235,24 +1235,16 @@ export function ghSource(gh: GhRunner): PullRequestSource {
   }
 }
 
-export type PullRequestAction =
-  | 'merge-when-ready'
-  | 'cancel-merge-when-ready'
-  | 'draft'
-  | 'ready'
+/** Actions that ask nothing first. Merging does: `lib/merge-when-ready`. */
+export type PullRequestAction = 'cancel-merge-when-ready' | 'draft' | 'ready'
 
-/**
- * The `gh` argv of an action on a PR. ponytail: merge when ready squashes,
- * as these repositories do; one that forbids squash says so in the error.
- */
+/** The `gh` argv of an action on a PR. */
 export function pullRequestCommand(
   pr: PullRequestRef,
   action: PullRequestAction,
 ): string[] {
   const target = [String(pr.number), '-R', pr.repo]
   switch (action) {
-    case 'merge-when-ready':
-      return ['pr', 'merge', ...target, '--auto', '--squash']
     case 'cancel-merge-when-ready':
       return ['pr', 'merge', ...target, '--disable-auto']
     case 'draft':
@@ -1263,12 +1255,18 @@ export function pullRequestCommand(
 }
 
 /** Run an action on a PR; its error text, or null when it went through. */
-export async function runPullRequestAction(
+export const runPullRequestAction = (
   gh: GhRunner,
   pr: PullRequestRef,
   action: PullRequestAction,
+): Promise<string | null> => runGh(gh, pullRequestCommand(pr, action))
+
+/** Run `gh` for its effect; its error text, or null when it went through. */
+export async function runGh(
+  gh: GhRunner,
+  args: string[],
 ): Promise<string | null> {
-  const out = await gh(pullRequestCommand(pr, action))
+  const out = await gh(args)
   if (!out) return 'gh could not run.'
   if (out.exitCode === 0) return null
   return out.stderr.trim() || out.stdout.trim() || 'gh failed.'

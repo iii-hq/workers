@@ -727,14 +727,133 @@ describe('ChatContextPanel', () => {
       }
     })
 
-    it('turns merge when ready on with gh and reads the PR again', async () => {
-      await open()
-      await act(async () => item('Merge when ready')?.click())
-      await act(async () => {
+    /** GitHub's answer when "Merge when ready" is clicked. */
+    const mergeAnswers = (now: object) =>
+      mocks.call.mockImplementation((fn: string, payload) =>
+        fn === 'github::exec' && payload.args?.at(-1)?.includes('headRefOid')
+          ? Promise.resolve({
+              value: { exit_code: 0, stdout: JSON.stringify(now) },
+            })
+          : respond(fn, payload),
+      )
+    const subject = {
+      number: 9,
+      title: 'Retry deliveries',
+      url: 'https://github.com/o/r/pull/9',
+      state: 'OPEN',
+      isDraft: false,
+      headRefName: 'feature',
+      headRefOid: 'c0ffee1234567890',
+      baseRefName: 'main',
+    }
+    const settle = () =>
+      act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
-      expect(ghCalls()).toContain('pr merge 9 -R o/r --auto --squash')
+    const merges = () => ghCalls().filter((c) => c.startsWith('pr merge'))
+    const question = () =>
+      document.querySelector<HTMLElement>('[role="alertdialog"]')
+    const answer = (name: string) =>
+      act(async () => {
+        const button = [...(question()?.querySelectorAll('button') ?? [])].find(
+          (el) => el.textContent === name,
+        )
+        expect(button, name).toBeDefined()
+        button?.click()
+      })
+
+    it('asks before it merges, and merges the commit it named', async () => {
+      mergeAnswers(subject)
+      await open()
+      await act(async () => item('Merge when ready')?.click())
+      await settle()
+      expect(merges()).toEqual([])
+      for (const part of [
+        'o/r#9',
+        'Retry deliveries',
+        'c0ffee1',
+        'from feature into main',
+        'squashed',
+        '1 failed',
+      ]) {
+        expect(question()?.textContent).toContain(part)
+      }
+      await answer('Merge when ready')
+      await settle()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
+      ])
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+    })
+
+    it('never changes the question while it is open', async () => {
+      // A push lands between two clicks, and the first answer comes last.
+      const heads = ['1111111aaa', '2222222bbb']
+      const waiting: (() => void)[] = []
+      mocks.call.mockImplementation((fn: string, payload) =>
+        fn === 'github::exec' && payload.args?.at(-1)?.includes('headRefOid')
+          ? new Promise((resolve) => {
+              const headRefOid = heads.shift()
+              const stdout = JSON.stringify({ ...subject, headRefOid })
+              waiting.push(() => resolve({ value: { exit_code: 0, stdout } }))
+            })
+          : respond(fn, payload),
+      )
+      await open()
+      await act(async () => item('Merge when ready')?.click())
+      await act(async () => item('Merge when ready')?.click())
+      await settle()
+      expect(waiting).toHaveLength(1)
+      await act(async () => waiting[0]())
+      await settle()
+      expect(question()?.textContent).toContain('1111111')
+      await act(async () => item('Merge when ready')?.click())
+      await settle()
+      expect(waiting).toHaveLength(1)
+      await answer('Merge when ready')
+      await settle()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --auto --squash --match-head-commit 1111111aaa',
+      ])
+    })
+
+    it('keeps the question open with the reason when GitHub refuses', async () => {
+      mergeAnswers(subject)
+      const answers = mocks.call.getMockImplementation()
+      mocks.call.mockImplementation((fn: string, payload) =>
+        payload?.args?.[1] === 'merge'
+          ? Promise.resolve({
+              value: { exit_code: 1, stdout: '', stderr: 'Head moved.' },
+            })
+          : answers?.(fn, payload),
+      )
+      await open()
+      await act(async () => item('Merge when ready')?.click())
+      await settle()
+      await answer('Merge when ready')
+      await settle()
+      expect(question()?.querySelector('[role="alert"]')?.textContent).toBe(
+        'Head moved.',
+      )
+    })
+
+    it('merges nothing on Cancel, or when GitHub does not say what', async () => {
+      mergeAnswers(subject)
+      await open()
+      await act(async () => item('Merge when ready')?.click())
+      await settle()
+      await answer('Cancel')
+      await settle()
+      expect(merges()).toEqual([])
+      act(() => root?.unmount())
+      container?.remove()
+      mergeAnswers({})
+      const view = await open()
+      await act(async () => item('Merge when ready')?.click())
+      await settle()
+      expect(question()).toBeNull()
+      expect(merges()).toEqual([])
+      expect(view.textContent).toContain('Nothing was merged.')
     })
 
     it('dismisses a PR', async () => {

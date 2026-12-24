@@ -184,6 +184,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { useMergeWhenReady } from './use-merge-when-ready'
 import { WorktreeOf } from './WorktreeOf'
 
 /**
@@ -700,15 +701,20 @@ export function ChatContextPanel({
   const busy = (pr: PullRequestRow, on: boolean) =>
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
   const [prError, setPrError] = useState<string | null>(null)
-  const actOnPr = async (pr: PullRequestRow, action: PullRequestAction) => {
+  const rereadPrs = () => setPrTick((tick) => tick + 1)
+  const { ask: askToMerge, dialog: mergeDialog } = useMergeWhenReady(rereadPrs)
+  const actOnPr = async (pr: PullRequestRow, action: MenuAction) => {
     const gh = await withGh()
     if (!gh) return
     busy(pr, true)
     setPrError(null)
     try {
-      const error = await runPullRequestAction(gh, pr, action)
+      const asks = action === 'merge-when-ready'
+      const error = asks
+        ? await askToMerge(gh, pr)
+        : await runPullRequestAction(gh, pr, action)
       if (error) setPrError(`#${pr.number}: ${error}`)
-      else setPrTick((tick) => tick + 1)
+      else if (!asks) rereadPrs()
     } finally {
       busy(pr, false)
     }
@@ -2076,6 +2082,7 @@ export function ChatContextPanel({
             setConfirmObserver(null)
           }}
         />
+        {mergeDialog}
         <LiveRegion announcement={announcement} />
       </div>
     </SectionMover.Provider>
@@ -2248,6 +2255,8 @@ function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
   )
 }
 
+type MenuAction = PullRequestAction | 'merge-when-ready'
+
 /**
  * A pull request's actions. Auto-fix and merge when ready show their state
  * as a check; one that cannot run says why beside it.
@@ -2272,7 +2281,7 @@ function PullRequestMenu({
   autoFix: boolean
   autoFixAvailable: boolean
   onViewChanges: () => void
-  onAction: (action: PullRequestAction) => void
+  onAction: (action: MenuAction) => void
   onAutoFix: (on: boolean) => void
   onDismiss?: () => void
 }) {
@@ -2344,7 +2353,7 @@ function PullRequestMenu({
             <DropdownMenuCheckboxItem
               box
               checked={pr.autoMerge}
-              disabled={!canWrite || draft}
+              disabled={!canWrite || draft || busy}
               aria-label="Merge when ready"
               aria-describedby={mergeReason ? `${ids}-merge` : undefined}
               onCheckedChange={(on) =>
