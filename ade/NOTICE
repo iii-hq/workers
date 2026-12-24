@@ -19,8 +19,12 @@ iii. They come from:
 
 - apps/web/src/components/chat: ThreadRelationshipsControl.tsx,
   ThreadRelationshipIcon.tsx, threadDetailsPanelStyles.ts
+- apps/web/src/components/chat/SubagentTooltipContent.tsx
+- apps/web/src/components/ThreadHoverCard.tsx
 - packages/client-runtime/src/state: threadRelationships.ts and
   threadRelationships.test.ts
+- packages/client-runtime/src/state: subagentDisplay.ts and
+  subagentDisplay.test.ts
 
 T3 Code is under this license:
 

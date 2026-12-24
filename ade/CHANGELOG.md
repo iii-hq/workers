@@ -37,6 +37,9 @@
   moves while the pointer or the keyboard is in the list; a chat that arrives meanwhile waits
   under "Show 1 new".
 - **A sub-agent's row says which harness runs it.** The harness's logo carries the state as a dot.
+- **Look at a related chat without opening it.** Hover or keyboard focus shows its title, model,
+  effort and speed, its state, its branch or folder if it is another one, and the last thing it
+  said, read only then. "Details" in the row's menu shows the same on a touch screen.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

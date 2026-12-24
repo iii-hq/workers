@@ -28,6 +28,7 @@ export interface LineageRowProps {
   thread: ThreadShell | null
   status: string | null
   catalog: HarnessCatalog
+  parentWorkingDir: string | null
   current: boolean
   actions: LineageActions
 }
@@ -44,6 +45,7 @@ export const LineageRow = memo(function LineageRow({
   thread,
   status,
   catalog,
+  parentWorkingDir,
   current,
   actions,
 }: LineageRowProps) {
@@ -58,6 +60,7 @@ export const LineageRow = memo(function LineageRow({
       thread={thread}
       status={status}
       harness={harness}
+      parentWorkingDir={parentWorkingDir}
       current={current}
       onOpen={open}
       menu={() => [

@@ -72,6 +72,7 @@ export const EveryState: StoryObj<typeof ThreadRelationshipRow> = {
             id: `row-${index}`,
             status: status ?? 'idle',
             createdAt: null,
+            updatedAt: null,
             lineage: {
               parentThreadId: 'main',
               relationshipToParent: kind === 'subagent' ? 'subagent' : 'fork',

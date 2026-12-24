@@ -24,6 +24,7 @@ function shell(
     title: id,
     status: 'completed',
     createdAt: 1,
+    updatedAt: null,
     lineage: {
       parentThreadId,
       relationshipToParent: parentThreadId ? relationshipToParent : null,

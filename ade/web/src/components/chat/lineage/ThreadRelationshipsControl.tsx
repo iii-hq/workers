@@ -252,6 +252,10 @@ export function ThreadRelationshipsPanel({
           thread={thread}
           status={threadRelationshipRowStatus(graph, row)}
           catalog={catalog}
+          parentWorkingDir={
+            graph.nodes.get(row.fromThreadId)?.thread?.conversation
+              ?.workingDir ?? null
+          }
           current={openId === threadId}
           actions={actions}
         />

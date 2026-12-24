@@ -15,10 +15,13 @@ import {
   CornerLeftUp,
   EllipsisVertical,
   GitFork,
+  Info,
   MessagesSquare,
 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { DialogContent } from '@/components/shadcn/dialog'
+import { Dialog, DialogTitle } from '@/components/ui/Dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,12 +32,17 @@ import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
 import type { LineageRowKind } from './lineage-tree'
+import { SubagentTooltipContent } from './SubagentTooltipContent'
+import { ThreadHoverCard, ThreadHoverCardTrigger } from './ThreadHoverCard'
 import {
   type LineageHarness,
   ThreadRelationshipIcon,
   threadRelationshipStatusLabel,
 } from './ThreadRelationshipIcon'
-import { THREAD_DETAILS_PANEL_ROW_CLASS } from './threadDetailsPanelStyles'
+import {
+  THREAD_DETAILS_PANEL_ICON_CLASS,
+  THREAD_DETAILS_PANEL_ROW_CLASS,
+} from './threadDetailsPanelStyles'
 import type { ThreadShell } from './threadRelationships'
 import { useThreadTitle } from './use-thread-title'
 
@@ -60,10 +68,12 @@ export interface ThreadRelationshipRowProps {
   status: string | null
   /** Who runs it (`harnessEntry`): a sub-agent's logo, and in its card. */
   harness?: LineageHarness
+  /** The folder of the chat it belongs to; its card names another one. */
+  parentWorkingDir?: string | null
   /** Its chat is the one opened last from here. */
   current?: boolean
   onOpen: () => void
-  /** The entries of its menu, asked for when it opens. */
+  /** Entries before the row's own "Details", asked for when the menu opens. */
   menu?: () => readonly ItemMenuEntry[]
 }
 
@@ -74,12 +84,14 @@ export function ThreadRelationshipRow({
   thread,
   status,
   harness,
+  parentWorkingDir,
   current,
   onOpen,
   menu,
 }: ThreadRelationshipRowProps) {
   const { title, gone } = useThreadTitle(threadId, thread)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const failed = status === 'failed'
   const statusLabel = gone
     ? 'Deleted'
@@ -87,10 +99,18 @@ export function ThreadRelationshipRow({
       ? null
       : threadRelationshipStatusLabel(status)
   const count = thread?.messageCount
+  const facts = (
+    <SubagentTooltipContent
+      threadId={threadId}
+      thread={thread}
+      status={status}
+      harness={harness}
+      parentWorkingDir={parentWorkingDir}
+    />
+  )
   const row = (
     <Pressable
       className={THREAD_DETAILS_PANEL_ROW_CLASS}
-      title={title}
       aria-label={[
         `${gone ? '' : 'Open '}${thread?.name ? `${thread.name}: ` : ''}${title}`,
         KIND_WORD[kind],
@@ -151,7 +171,15 @@ export function ThreadRelationshipRow({
       data-lineage-row={threadId}
       data-lineage-kind={kind}
     >
-      {row}
+      {gone ? (
+        row
+      ) : (
+        <ThreadHoverCardTrigger
+          card={<ThreadHoverCard title={title}>{facts}</ThreadHoverCard>}
+        >
+          {row}
+        </ThreadHoverCardTrigger>
+      )}
       {gone ? null : (
         <span className="absolute right-1 flex items-center opacity-0 group-hover/lineage:opacity-100 group-focus-within/lineage:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:static pointer-coarse:opacity-100">
           <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -172,10 +200,23 @@ export function ThreadRelationshipRow({
                   {entry.label}
                 </DropdownMenuItem>
               ))}
+              {/* The card's facts, where nothing can hover. */}
+              <DropdownMenuItem onSelect={() => setDetailsOpen(true)}>
+                <Info aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                Details
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </span>
       )}
+      <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto [--dialog-max-width:28rem]">
+          <DialogTitle className="mr-6 break-words" dir="auto">
+            {title}
+          </DialogTitle>
+          {facts}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

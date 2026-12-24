@@ -92,6 +92,7 @@ export function lineageThreads({
         : {
             id: row.id,
             status: row.running ? 'running' : 'idle',
+            updatedAt: row.updatedAt,
           }),
       title: row.title,
       createdAt: row.createdAt,
@@ -142,6 +143,7 @@ function conversationThread(
     title,
     status,
     createdAt: conversation.createdAt,
+    updatedAt: conversation.updatedAt,
     lineage,
     ...(name && name !== title ? { name } : {}),
     conversation,
@@ -154,6 +156,7 @@ function engineThread(item: EngineSubagent, parentId: string): ThreadShell {
     title: item.title,
     status: engineStatus(item.status),
     createdAt: item.started_at_ms || null,
+    updatedAt: item.ended_at_ms ?? null,
     lineage: { parentThreadId: parentId, relationshipToParent: 'subagent' },
     ...(item.display && item.display !== item.title
       ? { name: item.display }

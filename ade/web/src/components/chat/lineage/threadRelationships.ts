@@ -17,6 +17,8 @@ export interface ThreadShell {
   /** T3's words: `running`, `pending`, `waiting`, `completed`, `failed`, … */
   readonly status: string
   readonly createdAt: number | null
+  /** When it last changed, where that is known. */
+  readonly updatedAt: number | null
   readonly lineage: {
     readonly parentThreadId: string | null
     readonly relationshipToParent: ThreadRelationshipKind | null
