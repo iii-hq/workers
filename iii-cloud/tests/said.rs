@@ -2804,6 +2804,10 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
     ] {
         w.h.ctx.unlink();
         *w.search.texts.lock().unwrap() = Some((status, long, 0.0));
+        // Of two that are asked for at once, either may be refused first, and the other is told as slow: one at a time
+        // here, so that it is the first.
+        let refused = reason == CapReason::Failed;
+        let _one = refused.then(|| w.h.ctx.searches.try_acquire().unwrap());
         let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), limit)
             .await
             .unwrap();
