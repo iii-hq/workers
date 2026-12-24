@@ -137,9 +137,10 @@ async fn sweep_one_run(
     }
 
     // Fetch the workflow definition — skip if missing (orphaned record).
-    let Some(def) = state::get_def(&deps.iii, &record.run_id).await? else {
+    let Some(mut def) = state::get_def(&deps.iii, &record.run_id).await? else {
         return Ok(false);
     };
+    deps.accepted.restore(run_id, &mut def, &mut record.input);
 
     // Poll running nodes for completion.
     reconcile::reconcile_run(deps, &def, &mut record).await?;

@@ -176,6 +176,8 @@ const MAX_JSON_CORRECTIONS: u32 = 2;
 fn correction_payload(session_id: &str, n: u32, reason: &str) -> Value {
     json!({
         "session_id": session_id,
+        // Only iii's nodes are corrected: the harness refuses another session.
+        "harness": "iii",
         "idempotency_key": format!("{session_id}#correction{n}"),
         "message": crate::functions::validate_result::RETRY_PROMPT.replace("{reason}", reason),
     })
@@ -357,6 +359,7 @@ fn still_due(cp: &mut NodeCheckpoint, resp: &Value, timeout_ms: u64, now: i64) -
 fn continue_payload(session_id: &str) -> Value {
     json!({
         "session_id": session_id,
+        "harness": "iii",
         "idempotency_key": format!("{session_id}#transient-retry"),
         "message": CONTINUE_PROMPT,
     })
@@ -623,14 +626,20 @@ pub async fn reconcile_run(
 
     let cfg = deps.cfg().await;
     let timeout_ms = cfg.dispatch_timeout_ms;
-    let (iii, run_id) = (&deps.iii, &record.run_id);
+    let (iii, run_id, abort) = (&deps.iii, &record.run_id, record.abort);
     // A transient/timeout error polling ONE node must NOT abort reconciliation of
     // the rest of the run (which previously bubbled up, failed the whole tick, and
     // dead-lettered). Log and move on — the node stays Running and is re-polled
     // next tick; the timeout sweep is the backstop.
     let poll = move |uid: &str, session_id: &str| {
         let (uid, session_id) = (uid.to_string(), session_id.to_string());
+        let foreign = crate::foreign::runs(def, &uid);
         async move {
+            // Only a node's own session is read.
+            if !crate::functions::advance::is_workflow_session(&session_id) {
+                tracing::warn!(run_id = %run_id, node = %uid, "reconcile: not a node's session; not read");
+                return None;
+            }
             let request = iii_sdk::CallRequest {
                 function_id: "harness::status".into(),
                 payload: json!({ "session_id": session_id, "verbose": true }),
@@ -649,10 +658,14 @@ pub async fn reconcile_run(
                     )
                 })
                 .ok()
+                .map(|reply| match foreign {
+                    true => crate::foreign::as_iii(reply, abort),
+                    false => reply,
+                })
         }
     };
     let confirm = || tokio::time::sleep(std::time::Duration::from_millis(SETTLE_CONFIRM_MS));
-    let outcomes = settle_outcomes(running, record.abort, confirm, poll).await;
+    let outcomes = settle_outcomes(running, abort, confirm, poll).await;
     // Read after the confirm, so node durations include it.
     let now = deps.now_ms();
     let mut cancelled = Vec::new();
@@ -1072,6 +1085,7 @@ mod tests {
             events: std::sync::Arc::new(crate::events::test_support::RecordingDeliverer::new(
                 false,
             )),
+            accepted: Default::default(),
         };
         let mut record: WorkflowRunRecord = serde_json::from_value(json!({
             "run_id": "r", "step": 0, "status": "awaiting_nodes", "def_ref": "r",
@@ -1121,6 +1135,7 @@ mod tests {
         let payload = correction_payload("wf_r_a@r0", 1, "bad");
         assert_eq!(payload["session_id"], "wf_r_a@r0");
         assert_eq!(payload["idempotency_key"], "wf_r_a@r0#correction1");
+        assert_eq!(payload["harness"], "iii");
         let message = payload["message"].as_str().unwrap();
         assert!(
             message.contains(": bad.") && !message.contains("{reason}"),
@@ -1825,6 +1840,7 @@ mod tests {
             payload,
             json!({
                 "session_id": "wf_r_ro#2@r0",
+                "harness": "iii",
                 "idempotency_key": "wf_r_ro#2@r0#transient-retry",
                 "message": CONTINUE_PROMPT
             })

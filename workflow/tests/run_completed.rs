@@ -202,6 +202,7 @@ async fn run_completed_is_private_returns_the_event_and_reaches_matching_observe
         ))),
         locks: workflow::locks::WorkflowLocks::default(),
         events: host.clone(),
+        accepted: Default::default(),
     };
     functions::register_all(&host, &deps);
 
@@ -393,6 +394,7 @@ fn workflow_host(url: &str) -> (Arc<IIIClient>, Deps) {
         ))),
         locks: workflow::locks::WorkflowLocks::default(),
         events: host.clone(),
+        accepted: Default::default(),
     };
     functions::register_all(&host, &deps);
     (host, deps)

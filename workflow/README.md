@@ -153,6 +153,7 @@ for each moved key.
 | `model` | the caller's model | A model id from `router::models::list`; an unregistered id is refused at start. |
 | `provider` | the routed provider | Only with `model` or `profile`. |
 | `profile` | none | Agent profile id (lowercase letters, digits, `-` and `_`, at most 64 characters) sent as the harness `options.agent`. It excludes `system_prompt`, and a model it pins wins over `model`. |
+| `harness` | `iii` | The harness that runs the node's agent, an id of `harness::harnesses::list` such as `claude-code`. Refused on a call from an agent turn; see [A node in another harness](#a-node-in-another-harness). |
 | `system_prompt` | none | Appended to the child's built-in identity prompt. |
 | `functions` | `default_functions` | The node session's dispatch policy: an allow-list array or `{ "allow", "deny" }`. List a denied id to give it back; a node that starts a sub-run lists both `workflow::start` and `workflow::on-run-completed`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `filesystem_root` | the caller's folder | Absolute folder the node's session runs in. It must lie inside the caller's folder with symlinks resolved, checked once at start on the worker's host; a run without a caller folder cannot set it. Fanout copies and loop passes share it. |
@@ -190,6 +191,50 @@ Entries that overlap without one containing the other (`shell::ex*` and
 a start whose caller denies it, while the run has a JSON node, is refused.
 When that policy cannot be read the start is refused. A worker or CLI caller
 has no session policy, so its nodes are not narrowed.
+
+### A node in another harness
+
+`"harness": "claude-code"` runs the node's agent in Claude Code, Codex or any
+other harness of `harness::harnesses::list`, instead of iii's own agent loop:
+
+```jsonc
+{"nodes": {
+  "find": {"task": "Find the flaky tests."},
+  "fix":  {"reads": "find", "harness": "claude-code", "task": "Fix these tests."}}}
+```
+
+- **Who may start it.** That agent works with the person's own permissions
+  there, and its permission questions come to the person as Chat cards. An agent
+  that hands work to another harness needs the person's approval each time
+  (`harness::spawn`), so `workflow::start` refuses `harness` whenever an agent
+  may be behind the call: a call from a turn, one a turn caused (its session in
+  the call's metadata or baggage), an observer's, one through a worker that
+  calls for others (`code-runner`, `sandbox-code-runner`, `mcp-server`, `mesh`,
+  `bridge`, `queue`, the harness), and one the engine names no caller for. An app, the CLI, a cron
+  schedule and any other worker may start it: like `harness::send`, they are
+  trusted to act for the person.
+- **What it takes.** `task`, `reads`, `fanout`, `model`, `provider`, `effort`,
+  `filesystem_root`, `timeout_ms`, `retries`, `on_error`, `when`,
+  `skip_if_read_skipped`, `label` and `phase`; it may be in a loop's `body`.
+  Refused, since that harness would ignore them: `functions`, `profile`,
+  `system_prompt`, `schema`, `read_only`, a provider-native `effort`, and on the
+  run `default_functions` and a [budget](#run-budget).
+- **The model** is one of `harness::harnesses::models { harness }`. Without
+  `model` the node runs on that harness's default, never on the caller's model.
+  A harness that is not listed or not `ready`, or an `effort` it has no control
+  for, refuses the start, and so does a catalogue that cannot be read.
+- **The opening message** starts with "Task from a workflow run:", and control
+  characters in it are escaped: a terminal agent reads a leading `!` as a shell
+  command and a control character as a key.
+- **The result** is the text of the agent's last reply (`harness::status`
+  `result`). A turn that ends without one fails the node, as every turn does with
+  a harness worker that does not report it. A failed turn's reason is the node's
+  error. A turn that waits on a card is not finished, but the wait counts toward
+  `timeout_ms`: give such a node a long one, and `"retries": 0` if its work must
+  not be repeated.
+- **A worker restart.** The definition and the input accepted at start are kept
+  in memory only. After a restart a node that was sent goes on; one not sent yet
+  fails: start again with `from_run`.
 
 **Who started the chat.** Every node session carries
 `metadata.started_by: { name, id }`: the run's `title`, else the node's
@@ -403,8 +448,9 @@ between agents: drop nulls, dedupe, flatten, count votes.
   that fails `schema`, or one over the 1 MiB result cap fails the node.
 - **Keys.** Beside `call`: `reads`, `fanout`, `schema`, `loop`, `on_error`,
   `when`, `skip_if_read_skipped`, `label`, `phase`. `task`, `model`,
-  `profile`, `provider`, `system_prompt`, `functions`, `filesystem_root`,
-  `timeout_ms`, `retries`, `read_only` and `effort` are refused.
+  `profile`, `provider`, `harness`, `system_prompt`, `functions`,
+  `filesystem_root`, `timeout_ms`, `retries`, `read_only` and `effort` are
+  refused.
 - **Skips.** A function node is skipped when a node it reads or gates on was
   skipped, as if it set `skip_if_read_skipped: true`, since a transform cannot
   take the `null` that node delivers; `skip_if_read_skipped: false` does not
@@ -926,7 +972,7 @@ the worker decides per node. A node is reused when all of these hold:
 
 - the earlier run has a `done` node with the same id;
 - the node is unchanged, as the worker stores it: `task`, `reads`, `schema`,
-  `model`, `provider`, `profile`, `system_prompt`, `functions` (with
+  `model`, `provider`, `harness`, `profile`, `system_prompt`, `functions` (with
   `default_functions` for a node without its own), the folder
   (`filesystem_root`, else the caller's), `effort`, `fanout`, `when`,
   `skip_if_read_skipped` and `call`. `label`, `phase`, `timeout_ms`,
