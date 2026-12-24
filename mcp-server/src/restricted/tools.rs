@@ -359,8 +359,13 @@ impl<B: Bus> Reader<'_, B> {
                 add(id);
             }
         }
+        // With a namespace everything this client may read of that worker is
+        // listed by now, whatever became of the ranking.
+        if ns.is_some() {
+            ranking = Ranking::NotAsked;
+        }
         if ids.is_empty() && ranking == Ranking::Failed {
-            return Err(SEARCH_FAILED);
+            return Err(SEARCH_FAILED.into());
         }
         let page = ids.iter().skip(offset).take(10).collect::<Vec<_>>();
         let next = (offset.saturating_add(10) < ids.len()).then(|| offset + 10);
