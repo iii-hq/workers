@@ -189,8 +189,10 @@ export async function handOff(
   // A retry is the person's click: never the automatic one.
   const retry = () => void handOff(host, status, kind, deploy, choice, text, { ...more, auto: false })
   try {
-    const ok = await launchChat(host, status, marked, sentence, !!more.auto, id, answerBack)
-    setLaunch(ok ? { kind: 'started' } : { kind: 'error', retry })
+    const placed = await launchChat(host, status, marked, sentence, !!more.auto, id, answerBack)
+    // Nobody pressed anything, so a message that only waits must not read as an agent at work.
+    if (!placed) setLaunch({ kind: 'error', retry })
+    else setLaunch(more.auto && placed === 'waits' ? { kind: 'unsent' } : { kind: 'started' })
   } catch {
     setLaunch({ kind: 'error', retry })
   }
@@ -261,7 +263,8 @@ const drafts = new Map<string, string>()
 
 /**
  * Starts the chat; false when the console could not take it (never silent). A click only puts the message in the
- * chat, for the person to send once they have chosen the model; the automatic hand-off sends it.
+ * chat, for the person to send once they have chosen the model; the automatic hand-off sends it where the chat is its
+ * own and in the project. Answers whether the message was sent or waits there.
  */
 async function launchChat(
   host: Host,
@@ -272,7 +275,7 @@ async function launchChat(
   handoffId?: string,
   /** Told once the chat has its name, with what `bind` answered. */
   named: (confirm?: string) => Promise<unknown> = async () => undefined,
-): Promise<boolean> {
+): Promise<'sent' | 'waits' | false> {
   const compose = host.chat?.compose
   if (!compose) return false
   const folder = workFolder(status)
@@ -318,22 +321,25 @@ async function launchChat(
         (r) => r === true,
       )
       if (!moved && status.check) markFolderNote(status.check.id)
-      if (!auto) return true
+      if (!auto) return 'waits'
       // Not moved: the message waits in the chat beside the page, never sent from the console's folder, where the
       // agent cannot reach the project. The person moves the chat (the folder note says so) and sends it.
       const sent = await again(
         () => compose({ sessionId: id, text, submit: moved }),
         (r) => r !== 'unavailable',
       )
-      return !refused(sent)
+      if (refused(sent)) return false
+      return moved ? 'sent' : 'waits'
     }
   }
-  // (b) the chat in front of the person, wherever it is
+  // (b) the chat in front of the person, wherever it is: about anything, so it is never sent there by itself. Whether
+  // the console would is its own matter (an older one does), and the page couldn't tell.
   void named()
-  const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
+  const left = await compose({ text, beside: 'ext:iii-cloud' })
   restore()
-  if (auto && !refused(sent)) markChatBeside()
-  return !refused(sent)
+  if (refused(left)) return false
+  if (auto) markChatBeside()
+  return 'waits'
 }
 
 /** Where the agent works: the worktree, or the checkout when there is none. */

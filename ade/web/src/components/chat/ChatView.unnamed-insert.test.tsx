@@ -108,17 +108,23 @@ const settle = () =>
   })
 const noop = () => {}
 /** The chats on screen, side by side. */
-async function show(...chats: [id: string, status: Conversation['status']][]) {
+async function show(
+  ...chats: [
+    id: string,
+    status: Conversation['status'],
+    model?: string | null,
+  ][]
+) {
   await act(async () =>
     root.render(
       <TooltipProvider>
-        {chats.map(([id, status]) => (
+        {chats.map(([id, status, model = MODEL]) => (
           <div key={id} data-chat={id}>
             <ChatView
               conversation={{
                 id,
                 title: id,
-                model: MODEL,
+                model,
                 started: true,
                 hydrated: true,
                 status,
@@ -145,7 +151,11 @@ async function show(...chats: [id: string, status: Conversation['status']][]) {
   )
   await settle()
 }
-const open = (id: string, status: Conversation['status']) => show([id, status])
+const open = (
+  id: string,
+  status: Conversation['status'],
+  model?: string | null,
+) => show([id, status, model])
 const box = (chat = '') =>
   document.querySelector<HTMLElement>(
     `${chat && `[data-chat="${chat}"] `}[contenteditable="true"]`,
@@ -209,6 +219,26 @@ it('a card answers in its own chat after a refused message there, though the oth
   )
   expect(stream).not.toHaveBeenCalled()
   expect(box('second')?.textContent).toBe('')
+})
+
+// Prevents: a send a page named its chat for, taking text along that nobody
+// decided to send.
+it('unnamed text that joins a send still waiting stops it, and both texts stay', async () => {
+  // It has no model yet, so the send waits.
+  await open('second', 'idle', null)
+  act(() => {
+    page.chat.compose({ text: 'Pear', submit: true, sessionId: 'second' })
+  })
+  await settle()
+  expect(stream).not.toHaveBeenCalled()
+  act(() => {
+    page.chat.compose({ text: 'Delete the old ones' })
+  })
+  await settle()
+  await open('second', 'idle')
+  expect(stream).not.toHaveBeenCalled()
+  expect(box()?.textContent).toContain('Pear')
+  expect(box()?.textContent).toContain('Delete the old ones')
 })
 
 it('a page sends in its own chat while another one is on screen', async () => {

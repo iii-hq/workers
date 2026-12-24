@@ -1,6 +1,7 @@
 // The page keeps working when one panel throws, and an automatic hand-off never takes the person's place.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { LaunchNote } from '../AgentRow'
 import { agent, base } from '../fixtures/base'
 import { chatOf, handOff } from '../handoff'
 import { WorkersTable } from '../OverviewPanels'
@@ -134,6 +135,42 @@ describe('the hand-off chat', () => {
     expect(chat.openDraft).toHaveBeenCalledWith(expect.anything(), { show: false })
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:d1', relativeTo: 'ext:iii-cloud' })
     expect(chat.startChat).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a page that says an agent is at work while its message waits unsent, or one sent into whatever chat was
+  // used last.
+  it('automatic: without a chat of its own the message waits, and the page says so', async () => {
+    for (const missing of ['openDraft', 'requestWorkingDirectoryChange']) {
+      const { h, chat, calls } = draftHost(() => 'composed')
+      delete chat[missing]
+      await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })
+      expect(calls.compose).toEqual([{ text: expect.stringContaining('[m]'), beside: 'ext:iii-cloud' }])
+      await act(async () => root.render(<LaunchNote host={h.host} />))
+      expect(text()).toContain('Send the message to your agent')
+    }
+  })
+
+  it('automatic: a chat that stays outside the project gets the message unsent, and the page says so', async () => {
+    vi.useFakeTimers()
+    try {
+      const { h, chat, calls } = draftHost(() => 'composed')
+      chat.requestWorkingDirectoryChange = vi.fn(() => false)
+      const done = handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })
+      await vi.advanceTimersByTimeAsync(6_000)
+      await done
+      expect(calls.compose).toEqual([expect.objectContaining({ sessionId: 'd1', submit: false })])
+      await act(async () => root.render(<LaunchNote host={h.host} />))
+      expect(text()).toContain('Send the message to your agent')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('automatic: one that was sent says nothing of the kind', async () => {
+    const { h } = draftHost(() => 'composed')
+    await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })
+    await act(async () => root.render(<LaunchNote host={h.host} />))
+    expect(text()).not.toContain('Send the message to your agent')
   })
 
   it('a click shows the draft and places nothing beside the page', async () => {

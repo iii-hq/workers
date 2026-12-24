@@ -159,6 +159,17 @@ export function LaunchNote({ host, check }: { host: Host; check?: string | null 
       </div>
     )
   }
+  if (launch?.kind === 'unsent') {
+    return (
+      <div className="iii-cloud-body">
+        <Notice
+          variant="info"
+          headline="Send the message to your agent"
+          detail="It waits in the chat. Your agent starts once you send it."
+        />
+      </div>
+    )
+  }
   if (launch?.kind === 'refused') {
     return (
       <div className="iii-cloud-body">
