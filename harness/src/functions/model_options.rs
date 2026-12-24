@@ -216,6 +216,26 @@ mod tests {
         json!([{ "id": "effort", "value": level }])
     }
 
+    // Prevents: what a client leaves out going on from an older field or the
+    // turn before. A client sends only what somebody picked.
+    #[test]
+    fn what_a_list_leaves_out_is_at_the_models_default() {
+        let before = json!({ "p": { "reasoning_effort": "max", "speed": "fast", "kept": 1 } });
+        let fast = json!([{ "id": "fastMode", "value": true }]);
+        for (picks, level, left) in [
+            (json!([]), json!(null), json!({ "kept": 1 })),
+            (fast, json!(null), json!({ "kept": 1, "speed": "fast" })),
+            (
+                effort("low"),
+                json!("low"),
+                json!({ "kept": 1, "reasoning_effort": "low" }),
+            ),
+        ] {
+            let sent = json!({ "model_options": picks, "thinking_level": "high", "provider_options": before });
+            assert_eq!(applied(sent), (level, json!({ "p": left })), "{picks}");
+        }
+    }
+
     #[test]
     fn picks_become_what_the_loop_runs_on() {
         let fast =

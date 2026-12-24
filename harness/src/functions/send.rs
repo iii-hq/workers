@@ -1040,14 +1040,7 @@ async fn start_with_delivery_lock(
     // A new session that names no reasoning field and no picks starts on the
     // provider's declared default level (`None` keeps today's "provider
     // decides"). An existing session inherits its prior turn's instead.
-    if prev.is_none()
-        && options.thinking_level.is_none()
-        && !names_native_reasoning(options.provider_options.as_ref())
-        && req
-            .options
-            .as_ref()
-            .is_none_or(|o| o.model_options.is_none())
-    {
+    if prev.is_none() && takes_declared_level(&options, req.options.as_ref()) {
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
@@ -2329,6 +2322,15 @@ async fn provider_default_thinking(
         .provider_defaults(&provider)
         .await?
         .default_thinking_level
+}
+
+/// Whether a new session on `options` starts on its provider's declared level:
+/// nothing in `sent` says anything about how it reasons. A list of picks does,
+/// also an empty one: what it leaves out is at the model's own default.
+fn takes_declared_level(options: &TurnOptions, sent: Option<&SendOptions>) -> bool {
+    options.thinking_level.is_none()
+        && !names_native_reasoning(options.provider_options.as_ref())
+        && sent.is_none_or(|sent| sent.model_options.is_none())
 }
 
 fn build_options(
@@ -5719,6 +5721,60 @@ mod tests {
             let got = profile_send_reasoning("high", options);
             assert_eq!(serde_json::to_value(got).unwrap(), expected, "{picks}");
         }
+    }
+
+    // Prevents: a chat whose client says "nothing picked" starting at the level
+    // its provider declares, while the picker shows the model's default.
+    #[test]
+    fn only_a_send_that_says_nothing_starts_at_the_declared_level() {
+        let options = |sent: &serde_json::Value| -> SendOptions {
+            serde_json::from_value(sent.clone()).unwrap()
+        };
+        for (sent, takes) in [
+            (serde_json::json!({}), true),
+            (
+                serde_json::json!({ "provider_options": { "p": { "speed": "fast" } } }),
+                true,
+            ),
+            (serde_json::json!({ "thinking_level": "low" }), false),
+            (
+                serde_json::json!({ "provider_options": { "p": { "reasoning_effort": "max" } } }),
+                false,
+            ),
+            (serde_json::json!({ "model_options": [] }), false),
+            (
+                serde_json::json!({ "model_options": [{ "id": "fastMode", "value": true }] }),
+                false,
+            ),
+        ] {
+            let mut req = agent_send_request(options(&sent));
+            crate::functions::model_options::apply(req.options.as_mut().unwrap(), Some("p"))
+                .unwrap();
+            let built = build_options(
+                &WorkerConfig::default(),
+                &req,
+                "m".into(),
+                Some("p".into()),
+                None,
+                crate::prompt::DEFAULT,
+            );
+            assert_eq!(
+                takes_declared_level(&built, req.options.as_ref()),
+                takes,
+                "{sent}"
+            );
+        }
+        assert!(takes_declared_level(
+            &build_options(
+                &WorkerConfig::default(),
+                &agent_send_request(SendOptions::default()),
+                "m".into(),
+                None,
+                None,
+                crate::prompt::DEFAULT,
+            ),
+            None
+        ));
     }
 
     #[test]

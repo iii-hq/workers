@@ -12,7 +12,8 @@
   `model_options`, or from a client without it the exact effort as
   `reasoning_effort`, so one `thinking_level` has no word for (`max`) arrives
   too; a worker that does not know the fields ignores them. In a side chat the
-  picks must say what its conversation runs at.
+  picks must say what its conversation runs at. A chat that moves to another
+  harness leaves them behind.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
