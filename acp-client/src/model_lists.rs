@@ -180,6 +180,15 @@ impl AgentCache {
         self.in_model(model).effort().and_then(|e| e.current)
     }
 
+    /// Whether any of the agent's models has the effort `level`.
+    pub(crate) fn knows_effort(&self, level: &str) -> bool {
+        let has = |cache: &AgentCache| {
+            let levels = cache.effort().map(|effort| effort.values);
+            levels.is_some_and(|levels| levels.iter().any(|(value, _)| value == level))
+        };
+        has(self) || (self.model_lists.keys()).any(|model| has(&self.in_model(model)))
+    }
+
     /// The listed options that hold for any model.
     fn shared_options(&self) -> Vec<Value> {
         let effort = self.effort_index();

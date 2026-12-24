@@ -66,6 +66,9 @@ struct Offer {
     agent: String,
     options: Vec<AgentOption>,
     effort: Option<AgentOption>,
+    /// The effort picked is not one of this model, but of another the agent
+    /// has: a chat that changed its model still names it.
+    effort_elsewhere: bool,
     /// The ids that decide what the agent asks.
     modes: BTreeSet<String>,
     /// What each option is without a pick, where that is known.
@@ -108,6 +111,17 @@ fn set_since(record: &ChatRecord, before: &ChatRecord, id: &str) -> bool {
         && (!before.waiting.contains(id) || record.values.get(id) != before.values.get(id))
 }
 
+/// What a chat reads whose model has not the effort it goes on with. It stays
+/// refused where no model has it: that is a typo, which must not run.
+pub(crate) fn level_gone(agent: &str, effort: &OptionValue, at_default: bool) -> String {
+    let now = match at_default {
+        true => "it runs at its default",
+        false => "it was ignored",
+    };
+    let effort = json!(effort);
+    format!("{agent} has no effort level {effort} for this model, so {now}.")
+}
+
 /// Refuses a value the model does not have; changes nothing.
 fn plan(picks: &Picks, record: &ChatRecord, offer: &Offer) -> Result<Plan, String> {
     let agent = &offer.agent;
@@ -124,12 +138,21 @@ fn plan(picks: &Picks, record: &ChatRecord, offer: &Offer) -> Result<Plan, Strin
             continue;
         }
         if let Some(effort) = offer.effort.as_ref().filter(|_| id == EFFORT) {
-            if !effort.offers(value) {
+            if effort.offers(value) {
+                continue;
+            }
+            if !offer.effort_elsewhere {
                 return Err(format!(
                     "{agent} has no effort level {}. It offers: {}.",
                     json!(value),
                     effort.offered().join(", ")
                 ));
+            }
+            plan.ignored.insert(id.clone());
+            if fresh(id) || !record.ignored.contains(id) {
+                let default = offer.defaults.contains_key(EFFORT);
+                plan.notices.push(level_gone(agent, value, default));
+                plan.reset_effort = default.then(|| effort.id.clone());
             }
             continue;
         }
@@ -261,10 +284,15 @@ impl Manager {
         if let Some(effort) = shared.default_effort(&model) {
             defaults.insert(EFFORT.into(), OptionValue::Text(effort));
         }
+        let effort_elsewhere = match named_effort(picks, effort.as_ref()) {
+            Some(OptionValue::Text(level)) => shared.knows_effort(level),
+            _ => false,
+        };
         let offer = Offer {
             agent: entry.name.clone(),
             options,
             effort,
+            effort_elsewhere,
             modes,
             defaults,
         };
@@ -334,8 +362,11 @@ impl Manager {
         live: &AgentCache,
         asked: Option<&str>,
     ) -> Option<String> {
-        if let Some(OptionValue::Text(effort)) = named_effort(picks, live.effort_option().as_ref())
-        {
+        let listed = live.effort_option();
+        let picked = named_effort(picks, listed.as_ref());
+        // One the model does not have was told, and is at its default.
+        let has = |value: &&OptionValue| listed.as_ref().is_none_or(|l| l.offers(value));
+        if let Some(OptionValue::Text(effort)) = picked.filter(has) {
             return Some(effort.clone());
         }
         let option = live.effort()?;
@@ -384,7 +415,7 @@ pub(crate) fn untaken(
 ) -> Vec<String> {
     let reported = |id: &str, value: &OptionValue| {
         if let Some(effort) = live.effort_option().filter(|_| id == EFFORT) {
-            named_effort(picks, Some(&effort))?;
+            named_effort(picks, Some(&effort)).filter(|value| effort.offers(value))?;
             return Some((effort.name, effort.current?));
         }
         // Only what the record still says: a newer pick is not the list's.

@@ -1072,8 +1072,9 @@ impl Turn {
     }
 
     /// The effort of a turn with no `model_options`: its own, else what the
-    /// chat's last list picked, where the model has it.
-    async fn own_effort(&self, live: &mut Live) -> Option<String> {
+    /// chat's last list picked, where the model has it. One that only another
+    /// model has is this model's default.
+    async fn own_effort(&mut self, live: &mut Live) -> Option<String> {
         let exact = self.req.reasoning_effort.as_deref().map(str::trim);
         let exact = exact.filter(|effort| !effort.is_empty());
         let Some(named) = exact.or(self.req.thinking_level.as_deref()) else {
@@ -1092,11 +1093,21 @@ impl Turn {
         if none || offers(&named) {
             self.keep_effort(&named).await;
         }
-        if none {
-            let (key, asked) = (&self.entry.key, self.req.model.as_deref());
-            return self.manager.start_effort(key, &live.values, asked).await;
+        let gone = option.is_some() && !none && !offers(&named) && {
+            let shared = self.manager.cache(&self.entry.key).await;
+            shared.is_some_and(|shared| shared.knows_effort(&named))
+        };
+        if !none && !gone {
+            return Some(named);
         }
-        Some(named)
+        let (key, asked) = (&self.entry.key, self.req.model.as_deref());
+        let start = self.manager.start_effort(key, &live.values, asked).await;
+        if gone {
+            let named = OptionValue::Text(named);
+            let told = model_options::level_gone(&self.entry.name, &named, start.is_some());
+            self.option_notices.push(told);
+        }
+        start
     }
 
     fn kept_effort(&self, live: &Live) -> Option<String> {
@@ -1543,6 +1554,7 @@ impl Turn {
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
         let mut last_inbound = Instant::now();
+        let silent_for = turn_idle + sleep_of(&live.values);
         // The messages after an update being prepared wait for it, so the
         // transcript keeps their order.
         let mut preparing: Option<Preparing> = None;
@@ -1558,7 +1570,7 @@ impl Turn {
             }
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
-            let quiet = sleep_until(last_inbound + turn_idle);
+            let quiet = sleep_until(last_inbound + silent_for);
             tokio::select! {
                 Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
@@ -1772,7 +1784,7 @@ impl Turn {
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
                     self.entry.name,
-                    turn_idle.as_secs_f32()
+                    silent_for.as_secs_f32()
                 );
                 return Err(Failure::Agent {
                     reason: message.clone(),
@@ -2565,6 +2577,18 @@ fn option(values: &AgentCache, kind: OptionKind) -> Option<SelectOption> {
         OptionKind::Model => values.model(),
         OptionKind::Effort => values.effort(),
         OptionKind::Mode => values.mode(),
+    }
+}
+
+/// How long the agent may sleep in a turn without a word, by the effort it is
+/// at. Codex at `persistent` has a tool that waits up to 12 hours (its
+/// `clock.sleep`), and its adapter tells nobody of it. One that exits meanwhile
+/// is seen at once all the same.
+fn sleep_of(values: &AgentCache) -> Duration {
+    let effort = values.effort().and_then(|effort| effort.current);
+    match effort.as_deref() {
+        Some("persistent") => Duration::from_secs(12 * 60 * 60),
+        _ => Duration::ZERO,
     }
 }
 

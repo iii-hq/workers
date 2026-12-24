@@ -173,6 +173,42 @@ async fn an_unknown_option_is_told_once_and_a_wrong_value_fails_the_turn() {
     assert!(sets(&s).is_empty());
 }
 
+// `warp` is a level nobody knows: it is sent because the model lists it.
+// Prevents: a chat that fails after it moved to a model without its level.
+#[tokio::test]
+async fn a_level_nobody_knows_is_sent_and_left_behind_with_its_model() {
+    let warp = json!([{"id": "effort", "value": "warp"}]);
+    for (older, list) in [
+        (false, picked(warp)),
+        (true, json!({"reasoning_effort": "warp"})),
+    ] {
+        let mut script = script();
+        script["answers"]["session/new"]["result"]["configOptions"] =
+            options("big", "low", &["low", "warp"]);
+        let s = boot(script.clone(), json!({}), fast_run()).await;
+        assert_eq!(run(&s, "t1", list.clone()).await["status"], "completed");
+        assert_eq!(sets(&s), [(json!("level"), json!("warp"))]);
+
+        script["answers"]["session/set_config_option"] =
+            json!({"result": {"configOptions": options("small", "low", &["low"])}});
+        let s = boot(script, json!({}), fast_run()).await;
+        let mut moved = list;
+        moved["model"] = json!("small");
+        for turn in ["t1", "t2"] {
+            let done = run(&s, turn, moved.clone()).await;
+            assert_eq!(done["status"], "completed", "{done}");
+        }
+        assert_eq!(sets(&s), [(json!("model"), json!("small"))]);
+        let told = notices(&s);
+        // An older client names it anew with each message.
+        assert_eq!(told.len(), if older { 2 } else { 1 }, "{told:?}");
+        assert!(
+            told[0].starts_with("Fake has no effort level \"warp\" for this model"),
+            "{told:?}"
+        );
+    }
+}
+
 // Prevents: a send that loosens what the agent may do, or a list that turns
 // the cards of a chat off by leaving its mode out.
 #[tokio::test]

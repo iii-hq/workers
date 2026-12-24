@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::describe::EFFORTS;
 use crate::options::{AgentOption, Choice, Kind, OptionValue};
 use crate::permission::single_line;
 
@@ -69,6 +68,10 @@ pub struct SelectOption {
     /// `(value, name)` pairs, groups flattened in order.
     pub values: Vec<(String, String)>,
 }
+
+/// Names that tell an effort from another option where the agent does not say
+/// which it is. Never what an agent may offer: that is its own list.
+const LEVEL_NAMES: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// The options a turn sets on the agent's session.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -458,8 +461,7 @@ impl AgentCache {
             return;
         };
         let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
-        // `max` is pi's highest level, which the harness has no name for.
-        let level = |id: &str| id == "max" || EFFORTS.contains(&id);
+        let level = |id: &str| LEVEL_NAMES.contains(&id);
         let named =
             self.effort().is_some() && !ids.is_empty() && ids.iter().all(|c| level(&c.value));
         if named || self.thinking_levels(modes) {
@@ -796,7 +798,7 @@ impl AgentCache {
                     && o.get("type").and_then(Value::as_str) == Some("select")
                     && option_choices(o)
                         .iter()
-                        .any(|c| c.value != "off" && EFFORTS.contains(&c.value.as_str()))
+                        .any(|c| c.value != "off" && LEVEL_NAMES.contains(&c.value.as_str()))
             })
         })
     }

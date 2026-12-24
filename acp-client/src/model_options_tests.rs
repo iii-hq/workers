@@ -39,6 +39,7 @@ fn offer() -> Offer {
         agent: "Fake".into(),
         options: vec![select("mode", &["default", "auto"]), fast()],
         effort: Some(select("thought_level", &["low", "max"])),
+        effort_elsewhere: false,
         modes: ["mode".to_string()].into(),
         defaults: list(&[(EFFORT, text("low")), ("fast", OFF)]),
     }
@@ -173,6 +174,47 @@ fn a_wrong_value_is_refused_with_the_choices() {
     assert!(refused(EFFORT, ON).starts_with("Fake has no effort level true."));
     let switch = "Fake's FAST is on or off: send true or false.";
     assert_eq!(refused("fast", text("on")), switch);
+}
+
+// `warp` is a level nobody knows. Prevents: a chat that cannot go on after it
+// moved to a model without its level, or that is told at every message.
+#[test]
+fn a_level_only_another_model_has_is_the_default_and_told_once() {
+    let warp = list(&[(EFFORT, text("warp"))]);
+    let moved = Offer {
+        effort_elsewhere: true,
+        ..offer()
+    };
+    let gone = plan(&warp, &chat(Some(warp.clone()), list(&[])), &moved).unwrap();
+    assert_eq!(gone.reset_effort.as_deref(), Some("thought_level"));
+    assert_eq!(gone.ignored, BTreeSet::from([EFFORT.to_string()]));
+    assert_eq!(
+        gone.notices,
+        ["Fake has no effort level \"warp\" for this model, so it runs at its default."]
+    );
+    let told = ChatRecord {
+        ignored: gone.ignored,
+        ..chat(Some(warp.clone()), list(&[]))
+    };
+    let again = plan(&warp, &told, &moved).unwrap();
+    assert_eq!((again.reset_effort, again.notices.len()), (None, 0));
+    // Back in a model that has it.
+    let has = Offer {
+        effort: Some(select("thought_level", &["low", "warp"])),
+        ..offer()
+    };
+    assert_eq!(plan(&warp, &told, &has).unwrap(), Plan::default());
+    // Where the agent does not say its default, nothing is claimed about it.
+    let silent = Offer {
+        defaults: list(&[]),
+        ..moved
+    };
+    let gone = plan(&warp, &chat(None, list(&[])), &silent).unwrap();
+    assert_eq!(gone.reset_effort, None);
+    assert_eq!(
+        gone.notices,
+        ["Fake has no effort level \"warp\" for this model, so it was ignored."]
+    );
 }
 
 #[test]
