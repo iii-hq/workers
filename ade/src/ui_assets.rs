@@ -5,13 +5,15 @@
 //! private functions this worker hosts:
 //!
 //! - **`ade::ui::asset`**: a worker ships one asset by observing it with
-//!   args `{ kind: "script" | "style" | "module", path }` and its *content
+//!   args `{ kind: "script" | "style" | "module" | "form", path }` and its *content
 //!   function* as the target. Once the observer is active, the ADE worker calls
 //!   the function with `{ path }` for that observer alone (metadata
 //!   `for_observer`); the function's deliver hook calls the content function
 //!   through the observer and answers with what it returns, which the ADE worker
 //!   stores. Modules are served like scripts but the SPA loader never imports
-//!   them at mount — pages pull them on demand via `host.importModule`.
+//!   them at mount — pages pull them on demand via `host.importModule`. A
+//!   form is a script the SPA loader imports when someone opens the settings
+//!   of the worker its path names.
 //! - **`ade::ui::on-assets-changed`**: console tabs observe it. Each new
 //!   observer gets one call of its own once it is active,
 //!   `{ op: "sync", assets }` (metadata `for_observer`), and every later
@@ -87,8 +89,9 @@ const SYNC_TIMEOUT_MS: u64 = 5_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AssetArgs {
-    /// `script` (imported at mount), `style` (mounted as a `<link>`) or
-    /// `module` (served, imported on demand with `host.importModule`).
+    /// `script` (imported at mount), `style` (mounted as a `<link>`),
+    /// `module` (served, imported on demand with `host.importModule`) or
+    /// `form` (a script imported when the worker's settings are opened).
     pub kind: AssetKind,
     /// Asset identity. Convention: `<worker>/<name>.<ext>`. A later observer
     /// of the same path supersedes this one.
@@ -103,19 +106,22 @@ pub enum AssetKind {
     Script,
     Style,
     Module,
+    Form,
 }
 
 impl AssetKind {
     pub fn content_type(self) -> &'static str {
         match self {
-            AssetKind::Script | AssetKind::Module => "text/javascript; charset=utf-8",
+            AssetKind::Script | AssetKind::Module | AssetKind::Form => {
+                "text/javascript; charset=utf-8"
+            }
             AssetKind::Style => "text/css; charset=utf-8",
         }
     }
 
     fn extension(self) -> &'static str {
         match self {
-            AssetKind::Script | AssetKind::Module => ".js",
+            AssetKind::Script | AssetKind::Module | AssetKind::Form => ".js",
             AssetKind::Style => ".css",
         }
     }
@@ -125,6 +131,7 @@ impl AssetKind {
             AssetKind::Script => "script",
             AssetKind::Style => "style",
             AssetKind::Module => "module",
+            AssetKind::Form => "form",
         }
     }
 }
@@ -161,8 +168,8 @@ pub struct Asset {
     pub hash: String,
     pub content: String,
     pub content_type: String,
-    /// Style-lint findings (warn-only). Empty for scripts, modules, and clean
-    /// styles.
+    /// Style-lint findings (warn-only). Empty for everything but styles, and
+    /// for clean ones.
     pub warnings: Vec<String>,
 }
 
@@ -644,7 +651,7 @@ impl Processor {
         let hash = content_hash(&fetched.content);
         let warnings = match kind {
             AssetKind::Style => lint_style(&fetched.content),
-            AssetKind::Script | AssetKind::Module => Vec::new(),
+            AssetKind::Script | AssetKind::Module | AssetKind::Form => Vec::new(),
         };
         for w in &warnings {
             tracing::warn!(path = %path, "style lint: {w}");
@@ -839,7 +846,7 @@ pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
         RegisterFunction::new(|request: ContentRequest| Ok::<_, Error>(request))
             .description(
                 "A worker's injected console UI asset. Observe it once per asset with args \
-                 { kind: 'script' | 'style' | 'module', path } and the worker's content \
+                 { kind: 'script' | 'style' | 'module' | 'form', path } and the worker's content \
                  function as the target. Once the observer is active, the ADE worker calls this \
                  function with { path } for that observer alone, and the target receives \
                  { path } and answers { content, content_type? }, which the ADE worker serves. \
@@ -1344,28 +1351,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn module_is_listed_synced_and_served_as_javascript() {
-        let bus = MockBus::new();
-        bus.set_content("ide/xterm.js", "export const x = 1");
-        let (p, registry) = processor(bus.clone());
-        p.commit_asset(
-            "o1",
-            AssetArgs {
-                kind: AssetKind::Module,
-                path: "ide/xterm.js".to_string(),
-            },
-        )
-        .await;
-        p.sync_tab("tab1").await;
+    async fn modules_and_forms_are_listed_synced_and_served_as_javascript() {
+        for (kind, name) in [(AssetKind::Module, "module"), (AssetKind::Form, "form")] {
+            let bus = MockBus::new();
+            bus.set_content("ide/later.js", "export const x = 1");
+            let (p, registry) = processor(bus.clone());
+            p.commit_asset(
+                "o1",
+                AssetArgs {
+                    kind,
+                    path: "ide/later.js".to_string(),
+                },
+            )
+            .await;
+            p.sync_tab("tab1").await;
 
-        let manifest = serde_json::to_value(registry.manifest()).unwrap();
-        assert_eq!(manifest[0]["kind"], "module");
-        let UiAssetsEvent::Sync { assets } = &bus.sent()[0].1 else {
-            panic!("expected a sync");
-        };
-        assert_eq!(assets[0].kind, AssetKind::Module);
-        let (_, ctype, _) = registry.serve("ide/xterm.js").unwrap();
-        assert!(ctype.starts_with("text/javascript"));
+            let manifest = serde_json::to_value(registry.manifest()).unwrap();
+            assert_eq!(manifest[0]["kind"], name);
+            let UiAssetsEvent::Sync { assets } = &bus.sent()[0].1 else {
+                panic!("expected a sync");
+            };
+            assert_eq!(assets[0].kind, kind);
+            let (_, ctype, _) = registry.serve("ide/later.js").unwrap();
+            assert!(ctype.starts_with("text/javascript"));
+        }
     }
 
     #[tokio::test]

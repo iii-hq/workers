@@ -20,7 +20,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { type BrowserContext, expect, test } from '@playwright/test'
-import { FIXTURE_SCRIPTS } from './cold-start-fixture'
+import { FIXTURE_FORMS, FIXTURE_SCRIPTS } from './cold-start-fixture'
 import {
   type ColdStartStack,
   LATENCY_MS,
@@ -167,6 +167,10 @@ async function visit(
   const failed = files.filter(({ status }) => status !== 200 && status !== 304)
   expect(failed, 'every file is served').toEqual([])
   const workerFiles = files.filter((file) => file.path.startsWith('/ui/'))
+  expect(
+    workerFiles.filter(({ path }) => stack.forms.includes(path.slice(4))),
+    'no settings form is downloaded before someone opens it',
+  ).toEqual([])
   const appFiles = files.filter((file) => !file.path.startsWith('/ui/'))
   return {
     files: files.length,
@@ -223,6 +227,9 @@ test('opening the console stays within the startup limit', async ({
         }),
       )
     }
+    expect(stacks.at(-1)?.forms, 'the ADE offers every form').toHaveLength(
+      FIXTURE_FORMS,
+    )
     for (let round = 0; round < ROUNDS; round++) {
       const order = builds.map((_, i) => i)
       if (round % 2 === 1) order.reverse()
