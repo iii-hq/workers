@@ -3817,12 +3817,15 @@ export function ChatView({
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
-    const stopServer = () =>
-      void backend.abortRun?.(sessionId).catch(() => {
+    const stopServer = () => {
+      const stopped = backend.abortRun?.(sessionId).catch(() => {
         stopRequestedRef.current = false
         setStopping(false)
         setStopRequested(false)
       })
+      // A reload before the harness has it would let the reply run on.
+      if (stopped) holdReload(stopped)
+    }
     // Stop means stop: what the person queued is not sent on its own after
     // it, so it comes back to the composer (`stop-queued`). It has to leave
     // the queue BEFORE the stop lands, or the cancelled turn drains it into

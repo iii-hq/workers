@@ -317,6 +317,29 @@ it('a reload waits until the draft is saved, however often that takes', async ()
   expect(saved).toEqual([])
 })
 
+it.each([
+  ['a message waits', () => [PLUMS]],
+  ['nothing waits', () => []],
+])('a reload waits until the harness has the Stop: %s', async (_what, rows) => {
+  let stopped = () => {}
+  abortRun.mockReturnValue(
+    new Promise<void>((resolve) => {
+      stopped = resolve
+    }),
+  )
+  await open()
+  await read(rows())
+  await pressStop()
+  await pass()
+  expect(abortRun).toHaveBeenCalledOnce()
+  const reload = vi.fn()
+  await act(async () => void reloadReady().then(reload))
+  await pass(1_000)
+  expect(reload).not.toHaveBeenCalled()
+  await act(async () => stopped())
+  expect(reload).toHaveBeenCalledOnce()
+})
+
 it('Stop does not read a queue it knows', async () => {
   await open()
   await read([PLUMS])
