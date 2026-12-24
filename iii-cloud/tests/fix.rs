@@ -268,7 +268,8 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
         a.at.push(now_ms());
         a.result = Value::Null;
         match a.turns {
-            Turns::Go => a.status = "running".into(),
+            // It writes while it goes: one that looked quiet since its last turn would be given up on.
+            Turns::Go => (a.status, a.ended_at) = ("running".into(), None),
             Turns::AreShort => a.ended_at = Some(now_ms()),
             Turns::Wait => {}
         }
