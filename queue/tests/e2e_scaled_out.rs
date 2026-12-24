@@ -117,14 +117,20 @@ async fn start_instance(
 }
 
 /// Subscribe `function_id` to `topic` in the instance's consumer group named for the function:
-/// observe the instance's `queue::on-message` with the topic and the group as args.
-fn subscribe(instance: &Instance, function_id: &str, topic: &str) -> ObserverHandle {
-    instance.iii.observe(
+/// observe the instance's `queue::on-message` with the topic and the group as args. Returns when
+/// the observer is active: an event published before that has no queue to go to.
+async fn subscribe(instance: &Instance, function_id: &str, topic: &str) -> ObserverHandle {
+    let observer = instance.iii.observe(
         Source::function(ON_MESSAGE_FN).args(
             json!({ "topic": topic, "group": function_id, "max_retries": 1, "backoff_ms": 5 }),
         ),
         function_id,
-    )
+    );
+    tokio::time::timeout(Duration::from_secs(30), observer.ready())
+        .await
+        .expect("the observer should be active in time")
+        .expect("the observer should be active");
+    observer
 }
 
 async fn publish(instance: &Instance, topic: &str, value: &str) {
@@ -212,9 +218,10 @@ async fn an_event_is_handled_once_by_a_consumer_group_across_namespaces() {
     else {
         return;
     };
-    let _ = subscribe(&a, &function_id, &topic);
-    let _ = subscribe(&b, &function_id, &topic);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::join!(
+        subscribe(&a, &function_id, &topic),
+        subscribe(&b, &function_id, &topic),
+    );
 
     publish(&a, &topic, "one").await;
     let handled = settled_total(&[&a, &b], 1, Duration::from_secs(2)).await;
@@ -242,8 +249,7 @@ async fn a_replaced_instance_leaves_no_queue_collecting_events() {
     let Some(old) = instance(&old_ns, config(&url, None), Some(&function_id)).await else {
         return;
     };
-    let old_observer = subscribe(&old, &function_id, &topic);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let old_observer = subscribe(&old, &function_id, &topic).await;
     old.stop().await;
 
     // Its replacement: the same function, in an instance with a new namespace.
@@ -256,8 +262,7 @@ async fn a_replaced_instance_leaves_no_queue_collecting_events() {
     else {
         return;
     };
-    let _ = subscribe(&new, &function_id, &topic);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = subscribe(&new, &function_id, &topic).await;
 
     publish(&new, &topic, "after-deploy").await;
     let handled = settled_total(&[&new], 1, Duration::from_secs(1)).await;
@@ -513,8 +518,7 @@ async fn delivery_resumes_after_the_broker_drops_every_connection() {
             }),
         );
     }
-    let _ = subscribe(&app, &on_order, &topic);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = subscribe(&app, &on_order, &topic).await;
     publish(&app, &topic, "before").await;
     enqueue(&app, &send_mail, &queue).await;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -627,8 +631,7 @@ async fn a_channel_error_does_not_deliver_a_running_job_again() {
 /// Subscribes and waits for one delivery, so the topic is known to the adapter
 /// and `dlq_topics` probes its `<topic>.dlq`, which is never declared.
 async fn subscribe_and_deliver_once(app: &Instance, function_id: &str, topic: &str) {
-    let _ = subscribe(app, function_id, topic);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = subscribe(app, function_id, topic).await;
     publish(app, topic, "probe").await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.fires.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
@@ -766,8 +769,7 @@ async fn a_conflicting_subscription_does_not_run_a_running_job_again() {
         }),
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let _busy = subscribe(&app, &busy, &busy_topic);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _busy = subscribe(&app, &busy, &busy_topic).await;
     publish(&app, &busy_topic, "one").await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while runs.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
@@ -813,8 +815,7 @@ async fn a_subscription_survives_a_refused_operations_connection() {
         return;
     };
 
-    let _ = subscribe(&app, &on_order, &topic);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = subscribe(&app, &on_order, &topic).await;
     publish(&app, &topic, "one").await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.fires.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {

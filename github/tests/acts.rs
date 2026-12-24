@@ -315,6 +315,57 @@ async fn a_repository_that_is_not_there_is_said_in_its_place() {
     assert_eq!(code, "not_found");
 }
 
+/// GitHub gives a query ten seconds, and answers `HTTP 502` to one that takes
+/// more: a read is asked once again, and a write never is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_that_github_gave_up_on_is_asked_again() {
+    let day = Day::new(json!({})).await;
+    let gives_up = |times: u64| {
+        let mut state = read(&day.state());
+        state["gives_up"] = json!(times);
+        std::fs::write(day.state(), state.to_string()).unwrap();
+    };
+    day.item(482).await;
+    gives_up(1);
+    let got = day.call("github::pending", json!({})).await;
+    assert_eq!((&got["late"], &got["next"]), (&Value::Null, &Value::Null));
+    assert!(!got["order"].as_array().unwrap().is_empty());
+    gives_up(1);
+    let viewed = json!({ "repo": "acme/shop", "number": 482, "path": "inventory/src/sync.ts", "viewed": true });
+    day.call("github::pr::viewed", viewed).await;
+    gives_up(12);
+    let (code, words) = day
+        .refused("github::pending", json!({ "fresh": true, "limit": 9 }))
+        .await;
+    assert_eq!(code, "github_error");
+    assert!(words.contains("HTTP 502"), "{words}");
+}
+
+/// The page after another begins where that one ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pages_of_what_waits_have_each_thing_once() {
+    let day = Day::new(json!({})).await;
+    let keys = |got: &Value| -> Vec<String> {
+        let refs = got["order"].as_array().unwrap().iter();
+        refs.map(|r| format!("{}#{}", r["repo"], r["number"]))
+            .collect()
+    };
+    let mut whole = keys(&day.call("github::pending", json!({})).await);
+    let mut paged = Vec::new();
+    let mut ask = json!({ "limit": 2 });
+    for _ in 0..12 {
+        let got = day.call("github::pending", ask.clone()).await;
+        paged.extend(keys(&got));
+        if got["next"].is_null() {
+            break;
+        }
+        ask["before"] = got["next"].clone();
+    }
+    whole.sort();
+    paged.sort();
+    assert_eq!(paged, whole);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_what_writes_makes_the_lists_old() {
     let day = Day::new(json!({})).await;
@@ -545,4 +596,183 @@ async fn an_answer_read_during_a_switch_is_not_kept_for_the_one_before() {
     std::fs::write(&active, ana.to_str().unwrap()).unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     assert_eq!(day.item(482).await["viewer"]["login"], "ana");
+}
+
+/// From nothing to a pull request's branch without a checkout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_branch_and_its_commits_need_no_checkout() {
+    let day = Day::new(json!({})).await;
+    let new = |more: Value| on_shop(json!({ "branch": "fix/cart" }), more);
+    let made = day.call("github::branch::create", new(json!({}))).await;
+    let start = "1".repeat(40);
+    assert_eq!(made, json!({ "head_sha": start }));
+    let (code, words) = day.refused("github::branch::create", new(json!({}))).await;
+    assert_eq!(code, "branch_exists", "{words}");
+    // From another branch, from a commit, and from what is not there.
+    for (branch, from) in [("two", "fix/cart"), ("three", start.as_str())] {
+        let made = day
+            .call(
+                "github::branch::create",
+                new(json!({ "branch": branch, "from": from })),
+            )
+            .await;
+        assert_eq!(made["head_sha"], json!(start));
+    }
+    for from in ["no/such", &"2".repeat(40)] {
+        let from = new(json!({ "branch": "four", "from": from }));
+        let (code, words) = day.refused("github::branch::create", from).await;
+        assert_eq!(code, "not_found", "{words}");
+    }
+
+    let commit = |head: &str, more: Value| {
+        let call = json!({
+            "branch": "fix/cart", "head_sha": head, "message": "Fix the cart\n\nIt was empty.",
+            "files": [{ "path": "cart.ts", "content": "ok\n" }], "delete": ["old.ts"]
+        });
+        on_shop(call, more)
+    };
+    let first = day
+        .call("github::commit::create", commit(&start, json!({})))
+        .await;
+    let head = first["head_sha"].as_str().unwrap().to_string();
+    assert!(first["url"].as_str().unwrap().ends_with(&head), "{first}");
+    // The next one builds on it, and not on what was there before.
+    day.call("github::commit::create", commit(&head, json!({})))
+        .await;
+    let (code, words) = day
+        .refused("github::commit::create", commit(&head, json!({})))
+        .await;
+    assert_eq!(code, "head_moved", "{words}");
+
+    let kept = read(&day.state())["commits"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(
+        (&kept[0]["message"], &kept[0]["fileChanges"]),
+        (
+            &json!({ "headline": "Fix the cart", "body": "It was empty." }),
+            &json!({
+                "additions": [{ "path": "cart.ts", "contents": "b2sK" }],
+                "deletions": [{ "path": "old.ts" }]
+            })
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_never_goes_where_it_was_not_meant_to() {
+    let day = Day::new(json!({})).await;
+    let start = "1".repeat(40);
+    let commit = |more: Value| {
+        let call = json!({
+            "branch": "fix/cart", "head_sha": start, "message": "m",
+            "files": [{ "path": "a", "content": "" }]
+        });
+        on_shop(call, more)
+    };
+    day.call(
+        "github::branch::create",
+        on_shop(json!({ "branch": "fix/cart" }), json!({})),
+    )
+    .await;
+    for (more, wants) in [
+        (json!({ "branch": "main" }), "default_branch"),
+        (json!({ "branch": "no/such" }), "not_found"),
+        // Never read as main, by GitHub either.
+        (json!({ "branch": "refs/heads/main" }), "not_found"),
+        (json!({ "branch": "Main" }), "not_found"),
+        (json!({ "head_sha": "2".repeat(40) }), "head_moved"),
+        (json!({ "head_sha": "1111111" }), "invalid_commit"),
+        (json!({ "files": [] }), "no_changes"),
+    ] {
+        let (code, words) = day.refused("github::commit::create", commit(more)).await;
+        assert_eq!(code, wants, "{words}");
+    }
+    // GitHub does not say which branch is the default one.
+    day.change(|s| s["headless"] = json!(true));
+    let (code, words) = day
+        .refused("github::commit::create", commit(json!({})))
+        .await;
+    assert_eq!(code, "default_branch", "{words}");
+    assert!(words.contains("did not say"), "{words}");
+    day.change(|s| s["headless"] = json!(false));
+    // Somebody pushes after the look and before the write: GitHub sees it.
+    day.change(|s| s["pushes"] = json!({ "fix/cart": "3".repeat(40) }));
+    let (code, words) = day
+        .refused("github::commit::create", commit(json!({})))
+        .await;
+    assert_eq!(code, "head_moved", "{words}");
+    let state = read(&day.state());
+    assert_eq!(state["commits"], Value::Null);
+    assert_eq!(state["branches"]["shop"]["fix/cart"], "3".repeat(40));
+}
+
+/// At the look and at the write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_github_keeps_back_is_said_as_what_it_is() {
+    let day = Day::new(json!({})).await;
+    let new = |branch: &str| on_shop(json!({ "branch": branch }), json!({}));
+    let made = day.call("github::branch::create", new("fix/cart")).await;
+    let commit = json!({ "branch": "fix/cart", "head_sha": made["head_sha"], "message": "m", "delete": ["a"] });
+    let commit = on_shop(commit, json!({}));
+    for (kind, said, wants) in [
+        (
+            "FORBIDDEN",
+            "Resource protected by organization SAML enforcement.",
+            "saml",
+        ),
+        (
+            "INSUFFICIENT_SCOPES",
+            "Your token needs the workflow scope",
+            "missing_scope",
+        ),
+        (
+            "FORBIDDEN",
+            "Resource not accessible by personal access token",
+            "forbidden",
+        ),
+    ] {
+        for (field, function, call) in [
+            ("repository", "github::branch::create", new("two")),
+            ("repository", "github::commit::create", commit.clone()),
+            ("createRef", "github::branch::create", new("two")),
+            (
+                "createCommitOnBranch",
+                "github::commit::create",
+                commit.clone(),
+            ),
+        ] {
+            day.change(|s| s["withheld"] = json!({ field: [kind, said] }));
+            let (code, words) = day.refused(function, call).await;
+            assert_eq!((code.as_str(), words.as_str()), (wants, said), "{field}");
+        }
+    }
+    let state = read(&day.state());
+    assert_eq!(state["commits"], Value::Null);
+    assert_eq!(state["branches"]["shop"]["two"], Value::Null);
+}
+
+/// What was kept of a pull request is read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_shows_in_the_pull_request_of_its_branch() {
+    let day = Day::new(json!({})).await;
+    let before = day.item(482).await["card"]["pr"]["head_sha"].clone();
+    assert_eq!(before, HEAD);
+    let branch = the(&mut read(&day.state()), 482)["head"].clone();
+    let commit =
+        json!({ "branch": branch, "head_sha": HEAD, "message": "m", "delete": ["old.ts"] });
+    let made = day
+        .call("github::commit::create", on_shop(commit, json!({})))
+        .await;
+    assert_eq!(
+        day.item(482).await["card"]["pr"]["head_sha"],
+        made["head_sha"]
+    );
+}
+
+/// A call about acme/shop, with `more` over it.
+fn on_shop(mut call: Value, more: Value) -> Value {
+    let own = call.as_object_mut().unwrap();
+    own.insert("repo".into(), json!("acme/shop"));
+    own.extend(more.as_object().unwrap().clone());
+    call
 }

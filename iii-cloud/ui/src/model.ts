@@ -243,7 +243,7 @@ const PLAIN: Record<string, string> = {
   NOT_CONNECTED: 'You are not signed in to iii cloud. Sign in again.',
   KEY_REJECTED: 'iii cloud rejected the API key. Check the key and try again.',
   NOT_FOUND: "iii cloud can't find that: it may have been deleted, or you can't see it.",
-  ENVIRONMENT_CHANGED: 'Another environment was selected while you chose. Nothing was saved: check the values again.',
+  ENVIRONMENT_CHANGED: 'Another environment is selected now. Nothing was changed: look at it again.',
   ROLE_REQUIRED: "Changing this environment's values takes Owner or Admin. Nothing was saved.",
   INVALID_REQUEST: "That request can't be taken.",
   NO_PROJECT: 'No project is open here yet. Open one from Home, or add one.',
@@ -301,6 +301,8 @@ const OWN_WORDS = new Set([
   'RUN_BUSY',
   'DOCKER_FAILED',
   'PROJECT_DELETED',
+  'CHAT_CANT_ACT',
+  'CONFIRM_AGAIN',
   'MERGE_IN_PROGRESS',
   'NO_ACCESS',
   'OWN_BRANCH_TAKEN',
@@ -309,6 +311,7 @@ const OWN_WORDS = new Set([
   'PROJECT_EXISTS',
   'NO_GITHUB_REMOTE',
   'FOLDER_MISSING',
+  'GIVEN_ELSEWHERE',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:

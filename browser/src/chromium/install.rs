@@ -247,7 +247,7 @@ async fn run(mut rep: Reporter, dir: PathBuf, platform: &'static str, force: boo
 
 /// Removes what a failed job leaves behind (the partial download, the
 /// staging folder) unless disarmed.
-struct Cleanup(Vec<PathBuf>);
+pub(crate) struct Cleanup(pub(crate) Vec<PathBuf>);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -554,7 +554,11 @@ pub fn extract_zip(
         .filter_map(|i| archive.by_index_raw(i).ok().map(|f| f.size()))
         .sum();
     std::fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    let root = dest
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", dest.display()))?;
     let mut done = 0u64;
+    let mut links = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -564,22 +568,27 @@ pub fn extract_zip(
             .ok_or_else(|| format!("refusing an unsafe path in the zip: entry {i}"))?;
         let out = dest.join(&rel);
         if entry.is_dir() {
-            std::fs::create_dir_all(&out)
-                .map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+            create_inside(&out, &root, &rel)?;
             continue;
         }
         if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            // An earlier link in the archive must not carry this entry out.
+            create_inside(parent, &root, &rel)?;
         }
         if entry.is_symlink() {
             let mut target = String::new();
             std::io::Read::read_to_string(&mut entry, &mut target)
                 .map_err(|e| format!("cannot read a link in the zip: {e}"))?;
             write_symlink(&target, &out, &rel)?;
+            links.push((out, rel));
             continue;
         }
-        let mut writer = std::fs::File::create(&out)
+        // A new file: never one an earlier entry made, nor through a link
+        // under this name (on a case-insensitive disk, `L` and `l` are one).
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out)
             .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
         std::io::copy(&mut entry, &mut writer)
             .map_err(|e| format!("cannot unpack {}: {e}", rel.display()))?;
@@ -592,28 +601,64 @@ pub fn extract_zip(
         done += entry.size();
         progress(done, total);
     }
+    // Each link again from where it really is, now that every entry is out:
+    // an earlier link can move a later one's folder, and a chain of links can
+    // climb out though each looks inside from its archive path. Followed to
+    // its end, it must lead to something inside.
+    for (out, rel) in links {
+        let target = std::fs::read_link(&out)
+            .map_err(|e| format!("cannot read link {}: {e}", out.display()))?;
+        let from_real = out
+            .parent()
+            .and_then(|folder| folder.canonicalize().ok())
+            .is_some_and(|folder| resolves_inside(&folder, &target, &root));
+        let leads_inside = out.canonicalize().is_ok_and(|real| real.starts_with(&root));
+        if !from_real || !leads_inside {
+            return Err(format!(
+                "refusing a link that leaves the archive or leads nowhere: {} -> {}",
+                rel.display(),
+                target.display()
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Create `folder` only once the deepest part of it that exists already is
+/// really under `root` (followed through any link an earlier entry made), so
+/// nothing is made outside, empty folders included.
+fn create_inside(folder: &Path, root: &Path, rel: &Path) -> Result<(), String> {
+    let existing = folder
+        .ancestors()
+        .find(|at| std::fs::symlink_metadata(at).is_ok())
+        .unwrap_or(folder);
+    inside(existing, root, rel)?;
+    std::fs::create_dir_all(folder)
+        .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    inside(folder, root, rel)
+}
+
+/// `folder` is really under `root` (the unpack folder, resolved), followed
+/// through any link an earlier entry made.
+fn inside(folder: &Path, root: &Path, rel: &Path) -> Result<(), String> {
+    let real = folder
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+    if real.starts_with(root) {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing an archive path that leaves its folder through a link: {}",
+            rel.display()
+        ))
+    }
 }
 
 /// A symlink from the zip, only when it is relative and stays inside the
 /// archive's root (`rel` is the link's own path inside it).
 fn write_symlink(target: &str, out: &Path, rel: &Path) -> Result<(), String> {
     let target_path = Path::new(target);
-    let depth = rel.components().count().saturating_sub(1) as isize;
-    let mut level = depth;
-    let mut escapes = target_path.is_absolute();
-    for component in target_path.components() {
-        match component {
-            std::path::Component::ParentDir => level -= 1,
-            std::path::Component::Normal(_) => level += 1,
-            std::path::Component::CurDir => {}
-            _ => escapes = true,
-        }
-        if level < 0 {
-            escapes = true;
-        }
-    }
-    if escapes {
+    if link_escapes(rel, target_path) {
         return Err(format!(
             "refusing a link that leaves the archive: {} -> {target}",
             rel.display()
@@ -632,6 +677,52 @@ fn write_symlink(target: &str, out: &Path, rel: &Path) -> Result<(), String> {
             rel.display()
         ))
     }
+}
+
+/// Whether `target`, a link in the real folder `folder`, names a place under
+/// `base` (both real paths), read without touching the filesystem.
+pub(crate) fn resolves_inside(folder: &Path, target: &Path, base: &Path) -> bool {
+    if target.is_absolute() {
+        return false;
+    }
+    let mut at = folder.to_path_buf();
+    for component in target.components() {
+        match component {
+            std::path::Component::Normal(part) => at.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !at.pop() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    at.starts_with(base)
+}
+
+/// Whether a link at `rel` (inside an archive) pointing at `target` leaves
+/// the archive's root.
+pub(crate) fn link_escapes(rel: &Path, target: &Path) -> bool {
+    // Only named parts are levels: a leading `./` or `/` is none.
+    let named = rel
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .count();
+    let mut level = named.saturating_sub(1) as isize;
+    let mut escapes = target.is_absolute();
+    for component in target.components() {
+        match component {
+            std::path::Component::ParentDir => level -= 1,
+            std::path::Component::Normal(_) => level += 1,
+            std::path::Component::CurDir => {}
+            _ => escapes = true,
+        }
+        if level < 0 {
+            escapes = true;
+        }
+    }
+    escapes
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,6 +1101,53 @@ mod tests {
         let err = extract_zip(&zip_path, &dir.join("out"), |_, _| {}).unwrap_err();
         assert!(err.contains("unsafe path"), "{err}");
         assert!(!dir.join("evil").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zip_link_is_checked_from_where_it_really_is() {
+        use std::io::Write;
+        let dir = tmp_dir("linkplace");
+        let opts = zip::write::SimpleFileOptions::default();
+        let zip_of = |name: &str, build: &dyn Fn(&mut zip::ZipWriter<std::fs::File>)| {
+            let path = dir.join(name);
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            build(&mut w);
+            w.finish().unwrap();
+            path
+        };
+        std::fs::write(dir.join("q"), b"outside").unwrap();
+        // `x` is the root, so `x/y/l` is really `y/l`, and two levels up
+        // from there is outside, though not from its archive path.
+        let moved = zip_of("moved.zip", &|w| {
+            w.add_symlink("x", ".", opts).unwrap();
+            w.add_symlink("x/y/l", "../../q", opts).unwrap();
+        });
+        let err = extract_zip(&moved, &dir.join("out-moved"), |_, _| {}).unwrap_err();
+        assert!(err.contains("leaves the archive"), "{err}");
+        // `d/x` is the root, so `x/..` from `d` is the root's parent: out,
+        // whether or not anything is there.
+        for (name, target) in [("chain.zip", "x/../q"), ("nowhere.zip", "x/../missing")] {
+            let chain = zip_of(name, &|w| {
+                w.add_symlink("d/x", "..", opts).unwrap();
+                w.add_symlink("d/l", target, opts).unwrap();
+            });
+            let out = dir.join(format!("out-{name}"));
+            let err = extract_zip(&chain, &out, |_, _| {}).unwrap_err();
+            assert!(err.contains("leaves the archive"), "{err}");
+        }
+        // A link to a sibling, before or after its target, stays.
+        let fine = zip_of("fine.zip", &|w| {
+            w.add_symlink("v/current", "1", opts).unwrap();
+            w.start_file("v/1/f", opts).unwrap();
+            w.write_all(b"in").unwrap();
+        });
+        extract_zip(&fine, &dir.join("out-fine"), |_, _| {}).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("out-fine/v/current/f")).unwrap(),
+            b"in"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

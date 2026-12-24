@@ -715,8 +715,8 @@ describe('somebody else is signed in', () => {
     one.hold()
     await host.slide('versions', 1)
     await host.settle()
-    // An artifact doesn't say who reads it; the list does.
-    await host.mount('root', {})
+    // An artifact doesn't say who reads it; the list does, which a widget reads meanwhile.
+    await host.mountWidget('waiting', {}, { size: 'M', w: 358, h: 170 })
     await host.settle()
     expect(called(host, 'github::pending')).toHaveLength(1)
     expect(shown(host, 'version')).toBe(true)
@@ -1075,7 +1075,7 @@ describe('a repository on another host', () => {
     }
     await open('item', { repo: SHOP, number: 478 }, w, { storage: { settings: { repos: [far] } } })
     await host.type('comment', 'On github.com')
-    await host.mount('root', {})
+    await host.mountWidget('waiting', {}, { size: 'M', w: 358, h: 170 })
     await host.settle()
     expect(called(host, 'github::pending').at(-1)?.repos).toEqual([far])
     expect(host.prop('comment', 'value')).toBe('On github.com')

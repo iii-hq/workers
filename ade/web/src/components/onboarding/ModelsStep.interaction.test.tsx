@@ -11,8 +11,13 @@ import type {
   OnboardingController,
 } from './use-onboarding'
 
+const fetchProviders = vi.hoisted(() => vi.fn(async () => []))
+const readSetting = vi.hoisted(() => vi.fn(async () => 'disabled'))
+vi.mock('@/lib/registry-search', () => ({
+  readRegistrySearch: readSetting,
+}))
 vi.mock('@/lib/workers-registry', () => ({
-  fetchRegistryProviders: () => Promise.resolve([]),
+  fetchRegistryProviders: fetchProviders,
 }))
 // The sign-in talks to the engine; here it only has to stand in its place.
 vi.mock('@/components/chat/DeviceSignIn', () => ({
@@ -119,6 +124,91 @@ const button = (label: RegExp) => {
 }
 
 describe('ModelsStep choices', () => {
+  it('keeps local choices while the public directory waits for a click', async () => {
+    const noop = () => undefined
+    await act(async () =>
+      root.render(
+        <ModelsStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+      ),
+    )
+    expect(checkbox('Claude Code')).toBeDefined()
+    expect(container.textContent).toContain('Registry search is off')
+    expect(fetchProviders).not.toHaveBeenCalled()
+    await act(async () => button(/Search registry once/).click())
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+  })
+  it('keeps Enter away from Connect during and after an explicit search', async () => {
+    let reject!: (reason: Error) => void
+    fetchProviders.mockClear().mockReturnValueOnce(
+      new Promise<never>((_, fail) => {
+        reject = fail
+      }),
+    )
+    const noop = () => undefined
+    await act(async () =>
+      root.render(
+        <ModelsStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+      ),
+    )
+    const once = button(/Search registry once/)
+    once.focus()
+    await act(async () => once.click())
+    expect(document.activeElement).toBe(once)
+    expect(once.getAttribute('aria-busy')).toBe('true')
+    await act(async () => once.click())
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+    await act(async () => reject(new Error('offline')))
+    expect(document.activeElement).toBe(once)
+    await act(async () => once.click())
+    expect(document.activeElement?.textContent).toBe(
+      'No providers in the registry.',
+    )
+    const enter = vi.fn()
+    document.addEventListener('keydown', enter)
+    try {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      )
+      expect(enter).not.toHaveBeenCalled()
+      // Pointer down moves focus before the click. Keep the tile in place.
+      const result = document.activeElement
+      act(() => checkbox('Claude Code').focus())
+      expect(result?.isConnected).toBe(true)
+    } finally {
+      document.removeEventListener('keydown', enter)
+    }
+  })
+
+  it('checks again when the Directory comes up after the first scan', async () => {
+    fetchProviders.mockClear()
+    const noop = () => undefined
+    const scan = () =>
+      act(async () =>
+        root.render(
+          <ModelsStep
+            onboarding={controller({})}
+            onBack={noop}
+            onNext={noop}
+          />,
+        ),
+      )
+    await scan()
+    expect(container.textContent).toContain('Registry search is off')
+    const once = button(/Search registry once/)
+    once.focus()
+    let finish!: (setting: 'automatic') => void
+    readSetting.mockReturnValueOnce(
+      new Promise<'automatic'>((resolve) => {
+        finish = resolve
+      }),
+    )
+    await scan()
+    expect(document.activeElement).toBe(once)
+    await act(async () => finish('automatic'))
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+    expect(container.textContent).not.toContain('Registry search is off')
+  })
+
   it('keeps every checked provider checked when another one connects from here', () => {
     const noop = () => undefined
     act(() =>

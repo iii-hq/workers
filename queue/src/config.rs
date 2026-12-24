@@ -23,6 +23,50 @@ pub struct AdapterEntry {
     pub config: Option<Value>,
 }
 
+/// `host:port` of a broker URL, for a log or an error: never the user or the
+/// password.
+pub(crate) fn broker_address(url: &str) -> String {
+    use redis::IntoConnectionInfo;
+    let address = url
+        .into_connection_info()
+        .ok()
+        .map(|info| match info.addr() {
+            redis::ConnectionAddr::Tcp(host, port) if host.contains(':') => {
+                format!("[{host}]:{port}")
+            }
+            address => address.to_string(),
+        });
+    #[cfg(feature = "rabbitmq")]
+    let address = address.or_else(|| {
+        let uri = url.parse::<lapin::uri::AMQPUri>().ok()?;
+        Some(format!("{}:{}", uri.authority.host, uri.authority.port))
+    });
+    address.unwrap_or_else(|| "the configured address".to_string())
+}
+
+/// The warning for a `--config` adapter that loses to the stored one. It names
+/// each adapter and its broker, and nothing else of their settings.
+pub fn seed_adapter_ignored(seed: Option<&AdapterEntry>, stored: Option<&AdapterEntry>) -> String {
+    let name = |entry: Option<&AdapterEntry>| {
+        let Some(entry) = entry else {
+            return "none".to_string();
+        };
+        let settings = entry.config.as_ref();
+        let url = ["amqp_url", "redis_url"]
+            .iter()
+            .find_map(|key| settings?.get(key)?.as_str());
+        match url {
+            Some(url) => format!("{} at {}", entry.name, broker_address(url)),
+            None => entry.name.clone(),
+        }
+    };
+    format!(
+        "--config seed adapter ({}) ignored; the stored configuration is authoritative ({})",
+        name(seed),
+        name(stored)
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueueConfig {
@@ -163,6 +207,39 @@ pub fn adapter_config_value(config: &QueueConfig) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ignored_seed_warning_has_no_user_and_no_password() {
+        let entry = |name: &str, key: &str, url: &str| AdapterEntry {
+            name: name.to_string(),
+            config: Some(serde_json::json!({ key: url })),
+        };
+        let seed = entry("redis", "redis_url", "redis://user:made-up@one:6380/2");
+        let stored = entry("rabbitmq", "amqp_url", "amqp://user:made-up@two/%2f");
+        let stored_at = if cfg!(feature = "rabbitmq") {
+            "two:5672"
+        } else {
+            "the configured address"
+        };
+        assert_eq!(
+            seed_adapter_ignored(Some(&seed), Some(&stored)),
+            format!(
+                "--config seed adapter (redis at one:6380) ignored; the stored configuration \
+                 is authoritative (rabbitmq at {stored_at})"
+            )
+        );
+        assert_eq!(
+            seed_adapter_ignored(None, Some(&entry("builtin", "store_method", "file_based"))),
+            "--config seed adapter (none) ignored; the stored configuration is authoritative \
+             (builtin)"
+        );
+    }
+
+    #[test]
+    fn an_ipv6_host_is_in_brackets() {
+        let url = "redis://user:made-up@[::1]:6380/2";
+        assert_eq!(broker_address(url), "[::1]:6380");
+    }
 
     #[test]
     fn default_config_uses_builtin_adapter() {

@@ -28,7 +28,8 @@ import {
   TableRow,
   TableViewport,
 } from '@iii-dev/console-ui'
-import { formatRelative } from '@iii-dev/console-ui/format'
+import { formatDateTime, formatRelative } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ChevronRight, RotateCcw } from '@iii-workers/icons'
 import { Fragment, useCallback, useState } from 'react'
 import { type CallRecord, listCalls, useLiveSignals, useResource } from './engine'
@@ -36,7 +37,7 @@ import { pretty } from './schema'
 import { ErrorNote, Note } from './widgets'
 
 function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour12: false })
+  return formatDateTime(ms, { date: false, time: { hour12: false } })
 }
 
 /**
@@ -205,6 +206,7 @@ function CallRow({
   onToggle: () => void
   onReplay: (input: unknown) => void
 }) {
+  useDateTimeFormat()
   return (
     <Fragment>
       <TableRow

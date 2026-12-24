@@ -255,13 +255,15 @@ impl McpMock {
 
     /// Waits until the session's GET stream was asked for (and refused with
     /// 405), so a later change to what the server takes cannot catch it.
+    /// Sign-in discovery may GET the same URL first, without a session id.
     pub async fn wait_for_get_stream(&self) {
         let deadline = tokio::time::Instant::now() + super::WAIT;
         loop {
             let requests = self.server.received_requests().await.unwrap_or_default();
             if requests
                 .iter()
-                .any(|r| r.method.as_str() == "GET" && r.url.path() == "/mcp")
+                .filter(|r| r.method.as_str() == "GET" && r.url.path() == "/mcp")
+                .any(|r| r.headers.contains_key("mcp-session-id"))
             {
                 return;
             }

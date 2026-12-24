@@ -3,9 +3,10 @@
 #
 # Read-only queries (list/view/diff/checks/attention/search) are safe reads and
 # allowed without approval. Mutations (create/edit/merge/comment/reply/review/
-# close/rerun/cancel/workflow run/release create) and both escape hatches
-# (github::exec runs arbitrary gh commands; github::api reaches any REST
-# endpoint including writes) deliberately stay at the needs_approval default.
+# close/rerun/cancel/workflow run/release create/branch create/commit create)
+# and both escape hatches (github::exec runs arbitrary gh commands; github::api
+# reaches any REST endpoint including writes) deliberately stay at the
+# needs_approval default.
 # github::on-config-change and github::on-secret-change are internal hooks
 # (configuration reload, a rotated token secret) and are denied.
 # github::on-called and github::pr::on-event are private (only this worker

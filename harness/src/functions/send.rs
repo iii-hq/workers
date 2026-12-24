@@ -427,11 +427,13 @@ pub(crate) async fn send_and_settle(
 /// dropped), `harness-tui` (a person's terminal client) and
 /// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
 /// own sessions, which hold no card of the iii model).
-pub(crate) const AUTOMATED_SENDERS: [&str; 10] = [
+pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     // A surface action, as a custom row (never text).
     "a2ui",
     // Another agent's task (`<ns>::task`).
     "acp-client",
+    // Notes that wait on a canvas: its reminder, and a hand-off.
+    "canvas",
     // Guest code: an agent could answer its own card.
     "code-runner",
     // The writer's summaries and the controller's status prompts.

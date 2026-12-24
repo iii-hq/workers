@@ -1306,6 +1306,30 @@ export function ChatView({
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
   }, [conversation.id])
+  // Answers waiting until the chat can send (`Composer`). One that still
+  // waits when the chat closes stays in its draft.
+  const heldSendsRef = useRef<string[]>([])
+  const draftsRef = useRef(conversationsCtx)
+  draftsRef.current = conversationsCtx
+  useEffect(
+    () => () => {
+      const held = heldSendsRef.current.splice(0)
+      if (held.length === 0) return
+      const typed = draftsRef.current?.getDraftText(conversation.id)?.trim()
+      draftsRef.current?.setDraftText(
+        conversation.id,
+        [...(typed ? [typed] : []), ...held].join('\n\n'),
+      )
+      // Another view of the chat shows it too, or its next letter would save
+      // over it. One that opens in this same moment is there a turn later.
+      queueMicrotask(() => {
+        for (const refill of composerRefills.get(conversation.id) ?? []) {
+          refill()
+        }
+      })
+    },
+    [conversation.id],
+  )
   const queuedDraftsRef = useRef(queuedDrafts)
   queuedDraftsRef.current = queuedDrafts
   // The send path is defined further down (it needs the turn machinery);
@@ -1395,6 +1419,10 @@ export function ChatView({
     ),
   })
   const heldQueued = queuedEdits.held
+  // Rows taken out by the strip's Remove, hidden while the harness answers.
+  const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
 
   // Safety flush: the turn ended (the harness's finalize drain already
   // appended any leftovers server-side), so surviving drafts become
@@ -1403,14 +1431,15 @@ export function ChatView({
   // taken out of the queue and never drained: its row stays until the edit
   // settles, and it is not shown as sent. A draft whose `queueMessage` has
   // not answered yet waits too: a rejected enqueue removes it, an accepted
-  // one flushes here once the answer lands. One the harness holds since a
-  // restart stays too (`useHeldQueue`).
+  // one flushes here once the answer lands. So does one being removed, and
+  // one the harness holds since a restart stays (`useHeldQueue`).
   useEffect(() => {
     if (!heldQueue.settled) return
     const leaving = queuedDrafts.filter(
       (d) =>
         !heldQueued.has(d.id) &&
         !pendingQueueIds.has(d.id) &&
+        !removingQueued.has(d.id),
         !serverQueued.some((row) => row.id === d.id),
     )
     if (leaving.length === 0) return
@@ -1423,6 +1452,7 @@ export function ChatView({
     queuedDrafts,
     heldQueued,
     pendingQueueIds,
+    removingQueued,
     conversation.id,
     onAppendMessage,
   ])
@@ -1623,10 +1653,6 @@ export function ChatView({
     [queuedDrafts, serverQueued, conversation.messages, heldQueue.order],
   )
 
-  // Rows taken out by the strip's Remove, hidden while the harness answers.
-  const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  )
   // The order the person last arranged (drag, send next), by id; rows it
   // does not name keep their place after the ones it does.
   const [queueOrder, setQueueOrder] = useState<readonly string[]>([])
@@ -5575,6 +5601,7 @@ export function ChatView({
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
                 holdSubmit={sessionHydrating || stopGoingOut}
+                heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={
                   (caret === 'box' ||

@@ -1,5 +1,5 @@
 {
-  "description": "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.",
+  "description": "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. What a resource holds (its rows, values, messages, files) and the link to its export are PERSONS_DATA: the person opens them. In /variables and /config what is or looks like a secret reads [redacted], and `hidden` counts those values: never save one back. So do the log routes (/logs, a deployment's /events and /diagnoses), with every line hidden when a `.env` of the project can't be read. `q` works in /logs alone: a page then has only its lines with those words as you read them, so go on with `next_cursor` also when it has none; /logs/histogram and /logs/facets refuse it (PERSON_ONLY). Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body, hidden?}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.",
   "function_id": "iii-cloud::api",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -58,6 +58,15 @@
     "description": "`iii-cloud::api` output: the cloud's answer, passed through.",
     "properties": {
       "body": true,
+      "hidden": {
+        "description": "Of an environment's variables, configuration or log, read by an agent: how many of the values or the lines are hidden, whole or in part. Each says `[redacted]` where the secret was, and is not to be saved like that. Every line is, whole, when a `.env` of the project couldn't be read: `iii-cloud::logs::said` says which (`unhidden`). With `q`, of the lines that are left.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "status": {
         "format": "uint16",
         "minimum": 0.0,

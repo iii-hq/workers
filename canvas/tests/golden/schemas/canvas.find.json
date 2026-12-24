@@ -1,0 +1,205 @@
+{
+  "description": "The screens of every canvas on which these words can be read, with the words around them.",
+  "function_id": "canvas::find",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "default": null,
+        "description": "Look only in this canvas.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "default": null,
+        "description": "Screens in the answer: 100, 500 at most.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "text": {
+        "description": "Words as they stand on a screen. Capitals and accents don't matter.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "title": "FindRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FileOf": {
+        "description": "Which bytes of a canvas.",
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "export": {
+            "description": "A file `canvas::export` made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "A screen as it was at one moment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Pixels. Missing: the page itself, or the picture that a still screen is.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "canvas_id"
+        ],
+        "type": "object"
+      },
+      "FoundIn": {
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "boards": {
+            "items": {
+              "$ref": "#/definitions/FoundOn"
+            },
+            "type": "array"
+          },
+          "canvas_id": {
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "boards",
+          "canvas_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "FoundOn": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "excerpt": {
+            "description": "The words with a few around them.",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/definitions/PictureRef"
+            },
+            "type": "array"
+          },
+          "h": {
+            "default": 0,
+            "format": "int32",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "w": {
+            "default": 0,
+            "description": "Its size, in points.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "board",
+          "excerpt",
+          "title"
+        ],
+        "type": "object"
+      },
+      "PictureRef": {
+        "description": "One of a picture's sizes, for `Canvas.boards[].files` and `Image`.",
+        "properties": {
+          "fn": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/definitions/FileOf"
+          },
+          "w": {
+            "description": "How many pixels wide it is.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fn",
+          "key",
+          "payload",
+          "w"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "canvases": {
+        "items": {
+          "$ref": "#/definitions/FoundIn"
+        },
+        "type": "array"
+      },
+      "found": {
+        "description": "How many screens show them, in this answer.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "more": {
+        "description": "There are more than `limit`.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "canvases",
+      "found",
+      "more"
+    ],
+    "title": "FindResponse",
+    "type": "object"
+  }
+}

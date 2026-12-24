@@ -11,6 +11,9 @@
 //! Resume button), and the person's next message. An agent's message, a
 //! notification or the answer to a card leaves them held.
 //!
+//! Not to be confused with the `held_message` card of `harness::ask::open`: a
+//! message another session sent, which waits for the person's approval.
+//!
 //! Holding is asked for per send because only a client that shows held
 //! messages can release them.
 

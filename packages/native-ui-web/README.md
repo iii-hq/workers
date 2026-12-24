@@ -1,6 +1,6 @@
 # @iii-dev/native-ui-web
 
-A browser host for [native-ui](../native-ui) bundles, and React components for every catalogue type. It runs the
+A browser host for [native-ui](../native-ui) bundles, and React components for the catalogue's types. It runs the
 exact output of `buildNativeUi` in a Web Worker, speaks the host's side of the json-v0 protocol, and draws the tree
 in the iii app's look (dark and light). The docs site at `iii.dev/components` uses it for its live examples.
 
@@ -44,7 +44,7 @@ app.unmount()
 | `calls` | Fake engine functions by id. Return a value or a promise; throw `new HostError(code, message)` to fail. |
 | `observers` | Fake observed functions by id: `(emit, { args, filters }) => cleanup`. |
 | `storage` | The storage's initial content (kept in memory). |
-| `onLog`, `onHost` | The VM's console and the host's notes; the running `WebHost` (a wire log, a restart). |
+| `onLog`, `onHost` | The VM's console and the host's notes (a Row that a phone would give all the height, for one); the running `WebHost` (a wire log, a restart). |
 | `hostOptions` | Anything else of `WebHostOptions` (a custom `vm`, `watchdogMs`, `openUrl`). |
 
 The preview fills its box: give it a height. A change of `bundle`, `ns`, `page`, `params` or `storage` restarts the
@@ -57,10 +57,15 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   `eval` and every function constructor, `importScripts` the bundle, then removes what a VM lacks (`fetch`,
   `XMLHttpRequest`, `WebSocket`, `URL`, `TextEncoder`, `atob`, `Intl`, …). A ping that goes unanswered for 4 s
   stops it (the watchdog), unless the tab is hidden.
-- **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 4, its
+- **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 7, its
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
-  to load with "Needs a newer iii app", as on an older iii app: what catalogues 5 and 6 added has no renderer here
-  yet. It applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged,
+  to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, an Image's
+  `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys` and a held button
+  (`onHold`), and nothing else: another of their types is a box with its name ("Slider: only in the iii app"), and
+  what else they added to an older type (a ListRow's `time`, an Image's `region`) is logged once and not drawn. Look
+  at the log before a picture of the preview goes anywhere. A Button's `keys` are drawn as on the desktop app: with a
+  mouse and `windowClass: 'wide'`, or with `env: { platform: 'macos' }`, which also writes them as a Mac does (⇧C).
+  It applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged,
   never thrown; a List's and a DataGrid's rows come by `listSplice`), resolves `$item` bindings per List row,
   and sends events and item events only when the node's `events` mask has them. A TextField's text follows the
   handshake: the person's edits count up, a script write lands only at the host's count and not while an IME
@@ -70,8 +75,13 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   `function_not_found`, a call times out after `timeoutMs`); `nav.push`/`pop`/`replace`/`popToRoot` move a deck of
   cards inside the preview; `toast` (its action answers whether it was tapped), `actionMenu`, `confirm` and
   `prompt` are small web dialogs; `openUrl` asks first and opens the address from that click; `clipboardWrite`,
-  `share` and `saveFile` use the browser's; storage lives in memory with the catalogue's quotas; a fatal
+  `share` and `saveFile` use the browser's, with a file of the worker too, and answer what it did: `denied` when it
+  refused, `cancelled` when the person closed the share sheet (nothing happened, so say nothing: the iii app answers as soon as
+  its sheet is shown, whatever is done there), `unsupported` where it has none (no share sheet in most
+  browsers of a computer, no clipboard on a page that isn't https); storage lives in memory with the catalogue's quotas; a fatal
   `reportError` stops the app.
+- **A widget** is mounted in the cell it is given (`WIDGET_BOX`, or `w` and `h`) and hears of its body, what the app's
+  frame leaves: 32 less across, 58 less down.
 
 ## Rendering
 
@@ -80,6 +90,22 @@ Lucide, limited to `catalog.json › icons.names` (an unknown name draws a neutr
 small CommonMark + GFM parser with no raw HTML; links send `link [href]` and never navigate. CodeView uses
 highlight.js with the Apple host's class → colour map, and draws `diff` itself. Charts, gauges, meters, steps and
 waveforms are SVG, with the readout and `select` of `design.md`. Timestamps use `Intl` and refresh themselves.
+
+### Files, and the surface (catalogue 7)
+
+A file of the worker (`{fn, payload, key}`) is read part by part through `calls`, with the limits and the codes of
+`catalog.json › media` (`src/host/files.ts`); one with a key is asked for once. A Canvas, and the size of an HtmlView's
+page, are worked out with `@iii-dev/native-ui/surface`, the arithmetic of `vectors/surface.json`. What is simpler here
+than in the iii app: a drag has no fling, a walk that is interrupted ends at once, a page that stops answering is not noticed, and a page is told the browser's light or dark, not the
+preview's `theme`.
+
+A page (an HtmlView's, a Canvas's `playing`) is a document in a sandboxed frame inside another sandboxed frame, which
+has the sealed page's Content-Security-Policy and `frame-src 'none'`. So the page asks nothing of the network, sees
+nothing of the preview, and goes nowhere: a `location` or a `<meta http-equiv="refresh">` puts the browser's own error
+in its box (`test/sealed.test.ts`, which runs where there is a Chrome). It is less sealed than in the iii app: Chrome
+opens a bare connection to where such a navigation would go before it refuses it, as `<link rel="preconnect">` does,
+with nothing in it but the host's name, and a page has no means to stop that. It was measured in Chromium alone. Show
+here only pages you wrote.
 
 Three pieces are exported on their own, for a page that shows code or Markdown the way the host does (the docs
 site renders its pages with them on the server):

@@ -7,6 +7,7 @@ use iii_cloud::project::use_project;
 use iii_cloud::types::*;
 use serde_json::json;
 use support::Harness;
+use support::pipe::*;
 use support::repo::*;
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -877,6 +878,77 @@ async fn only_a_name_with_no_source_here_is_local_variable_unset() {
     }
 }
 
+/// What isn't read here is said as that: a compose file over the limits is no file without problems, and a name isn't told
+/// as missing from a `.env` that can't be read.
+#[tokio::test]
+async fn a_file_that_is_not_read_here_is_told() {
+    let server = MockServer::start().await;
+    let (h, repo, ws) = ready(&server, 200).await;
+    let file = ws.join("worker-compose.yaml");
+    let many: String = (0..301).map(|n| format!("  c{n}: {{}}\n")).collect();
+    std::fs::write(&file, format!("containers:\n{many}")).unwrap();
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let unread = c
+        .problems
+        .iter()
+        .find(|p| p.code == "COMPOSE_FILE_NOT_READ");
+    let unread = unread.unwrap_or_else(|| panic!("{:?}", codes(&c)));
+    // iii cloud reads it by itself: it keeps no deploy back.
+    assert_eq!(unread.severity, Severity::Warn);
+    let detail = unread.detail.as_deref().unwrap();
+    assert!(detail.contains("too many containers"), "{detail}");
+    assert!(unread.fix.is_some());
+
+    std::fs::write(
+        &file,
+        "containers:\n  api:\n    worker: package://http\n    environment:\n      TOKEN: ${TOKEN}\n",
+    )
+    .unwrap();
+    let unset = |c: &Check| {
+        let p = c
+            .problems
+            .iter()
+            .find(|p| p.code == "LOCAL_VARIABLE_UNSET")?;
+        assert_eq!(p.variable.as_deref(), Some("TOKEN"));
+        Some((p.title.clone(), p.detail.clone().unwrap()))
+    };
+    let checked = || iii_cloud::pipe::call(check(&h.ctx, CheckRequest::default()));
+    std::os::unix::fs::symlink("/dev/zero", ws.join(".env")).unwrap();
+    let c = checked().await.unwrap();
+    assert!(!codes(&c).contains(&"COMPOSE_FILE_NOT_READ"));
+    let (title, detail) = unset(&c).unwrap();
+    assert_eq!(title, "TOKEN can't be read here");
+    assert!(detail.contains("it is not a plain file"), "{detail}");
+    std::fs::remove_file(ws.join(".env")).unwrap();
+    // 1Password's is a pipe, in the folder of the person or in the copy: a check asks for it, and once.
+    for (dir, of) in [
+        (&ws, "its `.env` can't"),
+        (&repo.checkout, "`.env` of your folder can't"),
+    ] {
+        let file = dir.join(".env");
+        let pipe = Pipe::giving(&file, "TOKEN=copper-lantern\n");
+        let c = checked().await.unwrap();
+        assert_eq!(unset(&c), None, "{of}");
+        assert_eq!(pipe.asked(), 1, "{of}");
+        assert!(!json!(c).to_string().contains("copper-lantern"));
+        drop(pipe);
+        iii_cloud::pipe::forget();
+        // One that gives nothing. What nobody asked for doesn't open it at all.
+        make(&file);
+        let mut opens = Opens::of(&file);
+        let c = iii_cloud::pipe::unasked(check(&h.ctx, CheckRequest::default())).await;
+        assert_eq!(unset(&c.unwrap()).unwrap().0, "TOKEN can't be read here");
+        assert_eq!(opens.count(), 0, "{of}");
+        let (title, detail) = unset(&checked().await.unwrap()).unwrap();
+        assert_eq!(opens.count(), 1, "{of}");
+        assert_eq!(title, "TOKEN can't be read here");
+        assert!(detail.contains(of), "{detail}");
+        assert!(detail.contains("gave nothing in 2 seconds"), "{detail}");
+        assert!(is_pipe(&file));
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
 /// "Skip for now": the run here gives the name `""`, so it is no
 /// `LOCAL_VARIABLE_UNSET` and the check can be ready; undo brings it back.
 #[tokio::test]
@@ -961,7 +1033,7 @@ async fn a_skipped_name_is_no_local_problem_and_the_check_can_be_ready_until_und
         ..skip(&["GH_TOKEN"], true)
     };
     let err = iii_cloud::values::skip(&h.ctx, other).await.unwrap_err();
-    assert_eq!(err.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(err.code, "NO_ENVIRONMENT");
     let err = iii_cloud::values::skip(&h.ctx, skip(&["lower"], true))
         .await
         .unwrap_err();
@@ -1500,9 +1572,11 @@ async fn a_slow_plan_read_takes_its_time_from_the_calls_deadline() {
     let begun = std::time::Instant::now();
     let c = check(&h.ctx, run_req()).await.unwrap();
     // The run says who it waits on 0.6 s after it starts (about 2.8 s in), after the
-    // deadline: the call ends at the deadline with the run still going.
+    // deadline (2.4 s): the call ends at the deadline with the run still going, so it says
+    // nothing of that yet. A wait of its own after the read would hear it, or end at 4.6 s:
+    // the limit leaves room for a slow machine.
     assert!(
-        begun.elapsed() < std::time::Duration::from_millis(2650),
+        begun.elapsed() < std::time::Duration::from_millis(4000),
         "{:?}",
         begun.elapsed()
     );
@@ -1619,6 +1693,10 @@ async fn a_hand_offs_check_of_another_environment_still_records_its_compose_file
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await

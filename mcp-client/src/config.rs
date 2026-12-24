@@ -73,7 +73,45 @@ pub enum Auth {
         client_id: Option<String>,
         client_secret: Option<Ref>,
         client_metadata_url: Option<String>,
+        /// Parameters added to the authorize request, from [`AUTHORIZE_PARAMS`] only.
+        authorize_params: BTreeMap<String, String>,
     },
+}
+
+/// The parameters an `oauth` entry may add to the authorize request, and the words each value
+/// may be made of. Kept short on purpose: `access_type=offline` is how Google's authorization
+/// server is asked for a refresh token (it does not list `offline_access`), and `prompt` with
+/// `consent` makes it issue one again on a later sign-in. Nothing here can change where the code
+/// goes, for whom, or how it is checked.
+pub const AUTHORIZE_PARAMS: &[(&str, &[&str])] = &[
+    ("access_type", &["offline"]),
+    ("prompt", &["consent", "select_account"]),
+];
+
+/// Why `value` cannot be `authorize_params`, if it cannot: an object whose keys are in
+/// [`AUTHORIZE_PARAMS`], each value a string of that key's words, space-separated, each once.
+pub fn authorize_params_issue(value: &Value) -> Option<String> {
+    let Some(params) = value.as_object() else {
+        return Some("must be an object of strings".into());
+    };
+    for (key, v) in params {
+        let Some((_, words)) = AUTHORIZE_PARAMS.iter().find(|(k, _)| k == key) else {
+            let known: Vec<&str> = AUTHORIZE_PARAMS.iter().map(|(k, _)| *k).collect();
+            return Some(format!("`{key}` is not one of {}", known.join(", ")));
+        };
+        let Some(text) = v.as_str() else {
+            return Some(format!("`{key}` must be a string"));
+        };
+        let given: Vec<&str> = text.split(' ').collect();
+        let mut seen = std::collections::BTreeSet::new();
+        if given.iter().any(|w| !words.contains(w) || !seen.insert(*w)) {
+            return Some(format!(
+                "`{key}` takes {}, space-separated, each once",
+                words.join(", ")
+            ));
+        }
+    }
+    None
 }
 
 fn text_str(t: &Text) -> String {
@@ -324,6 +362,7 @@ fn auth_known(a: &serde_json::Map<String, Value>) -> Option<&'static [&'static s
             "client_id",
             "client_secret",
             "client_metadata_url",
+            "authorize_params",
         ],
         _ => return None,
     })
@@ -382,6 +421,9 @@ fn check_auth(sink: &mut Sink, auth: &Value) {
             }
             if present(a, "scopes").is_some_and(|v| string_array(v).is_none()) {
                 sink.err("/auth/scopes", "must be an array of strings");
+            }
+            if let Some(issue) = present(a, "authorize_params").and_then(authorize_params_issue) {
+                sink.err("/auth/authorize_params", &issue);
             }
         }
         _ => sink.err(
@@ -524,6 +566,14 @@ fn build_auth(v: Option<&Value>) -> Option<Auth> {
             client_id: s("client_id"),
             client_secret: r("client_secret"),
             client_metadata_url: s("client_metadata_url"),
+            authorize_params: present(a, "authorize_params")
+                .and_then(Value::as_object)
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
     })
 }
@@ -841,6 +891,7 @@ mod tests {
                     client_id: None,
                     client_secret: Some(r("env://OAUTH_SECRET")),
                     client_metadata_url: None,
+                    authorize_params: BTreeMap::new(),
                 },
                 "oauth",
                 vec![r("env://OAUTH_SECRET")],

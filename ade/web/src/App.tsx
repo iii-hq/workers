@@ -19,7 +19,9 @@ import {
   useDecisionChatBinding,
 } from '@/components/chat/decision/host'
 import { EmailPrompt } from '@/components/EmailPrompt'
+import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
+import { EngineHost } from '@/components/engine/EngineHost'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
@@ -666,6 +668,8 @@ export function App({
           }}
         />
         <ExtOverlays />
+        <EngineDisconnectOverlay />
+        <EngineHost />
         <ConfirmDialog
           open={discardPrompt !== null}
           onOpenChange={(open) => {

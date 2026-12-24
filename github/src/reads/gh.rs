@@ -3,6 +3,8 @@
 //! The older wrappers hand gh's stderr on as text. These say what happened
 //! with a `code` (see [`classify`]), so a screen can offer what helps.
 
+use std::time::Duration;
+
 use iii_sdk::errors::Error;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -87,13 +89,30 @@ pub(crate) async fn graphql(
     let mut args = args(["api", "graphql", "--input", "-"]);
     push_host(&mut args, host);
     let body = json!({ "query": query, "variables": variables }).to_string();
-    let out = run(cfg, &args, Some(body)).await?;
+    let mut out = run(cfg, &args, Some(body.clone())).await?;
+    // What only reads can be asked twice; what writes may have written.
+    if gave_up(&out) && !query.trim_start().starts_with("mutation") {
+        tokio::time::sleep(AGAIN_AFTER).await;
+        out = run(cfg, &args, Some(body)).await?;
+    }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
     match body {
         Some(body) => read_answer(body),
         None => Err(classify(&out)),
     }
+}
+
+/// Before a read that GitHub gave up on is asked again.
+const AGAIN_AFTER: Duration = Duration::from_millis(500);
+
+/// GitHub's own side failed, or took more than the ten seconds it gives a
+/// query: it goes through as often as not when asked again.
+fn gave_up(out: &GhOutcome) -> bool {
+    out.exit_code != Some(0)
+        && ["HTTP 502", "HTTP 503", "HTTP 504"]
+            .iter()
+            .any(|code| out.stderr.contains(code))
 }
 
 /// A GraphQL answer with `errors` is still one when every error only keeps a
@@ -296,7 +315,7 @@ impl Rate {
     }
 
     /// How long a list may stand before it is read again. By GitHub's formula
-    /// a read of `github::pending` takes 25 of the hour's 5,000 points and one
+    /// a page of `github::pending` takes 12 of the hour's 5,000 points and one
     /// of `github::repo::overview` 15: two minutes while most of them are
     /// there, and longer as they go. A screen reads at most twice as often
     /// after a write, and no more often than this once it is over two minutes.

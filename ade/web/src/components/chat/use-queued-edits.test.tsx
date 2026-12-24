@@ -434,4 +434,39 @@ describe('useQueuedEdits', () => {
     )
     expect(hook.result.current.edits.held.size).toBe(0)
   })
+
+  it('an edit whose Enter came before a Stop goes to the draft, not out', async () => {
+    const reservation = deferred<boolean>()
+    const { hook, send, keepAsDraft } = setup({
+      removeQueued: () => reservation.promise,
+    })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    act(() =>
+      hook.result.current.edits.edit('q1', { text: 'edited', attachments: [] }),
+    )
+    act(() => hook.result.current.edits.stopped())
+    reservation.resolve(true)
+    await flush()
+    expect(send).not.toHaveBeenCalled()
+    expect(keepAsDraft).toHaveBeenCalledWith(
+      'c1',
+      { text: 'edited', attachments: [] },
+      'edit',
+    )
+  })
+
+  it('an edit sent after a Stop goes out', async () => {
+    const { hook, send } = setup({ removeQueued: async () => true })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    await flush()
+    act(() => hook.result.current.edits.stopped())
+    act(() =>
+      hook.result.current.edits.edit('q1', { text: 'edited', attachments: [] }),
+    )
+    await flush()
+    expect(send).toHaveBeenCalledWith(
+      { text: 'edited', attachments: [] },
+      'edit',
+    )
+  })
 })

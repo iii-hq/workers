@@ -9,6 +9,13 @@
   harness starts again is held (`harness::status` → `queued[].held`): no turn
   reads it until `harness::resume_queued { session_id }`, new and internal, or
   the person's next message. Without the option nothing changes.
+- **A held message is a card** (held-messages §1). `harness::ask::open` takes
+  a fourth object, `held_message`: a message another session sent that an
+  agent holds until the person delivers or declines it. The Needs-you index
+  lists it as kind `message` (`Message from ‹name›`), always high risk and
+  with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
+  for an agent whose own deadline ran out; an earlier harness keeps it as
+  `other`.
 - **A conversation in another harness gets the name its agent gives it.**
   `harness::agent-named {session_id, title?, description?}`, internal, for
   the worker that runs the agent: the title replaces a client's provisional
@@ -34,6 +41,14 @@
   then names. A multi-account family's `used_by.conversations` counts each
   account's conversations; a single-account family's counts those its
   turns named too.
+
+### Fixed
+
+- **A worker's card opens while another of its cards waits.** `harness::ask::open`
+  took only the session's running turn, and a card ends the turn it opens in, so
+  an agent whose sub-agents asked for two permissions at once had the second one
+  refused with `stale_turn`: the person saw it only in the agent's terminal. While
+  a card of the same worker waits in the session, its last turn takes the next one.
 
 ### Changed
 
