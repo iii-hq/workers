@@ -145,6 +145,91 @@ describe.each(TOUCH)('beside a canvas on %s', (_, env, seen) => {
   })
 })
 
+/** Lower pages, and what their keyboards leave of them: the iPads' as they were measured, with the row over the keys. */
+const LOWER: Place[] = [
+  ['an iPad mini that lies down', { windowClass: 'wide', width: 1049, height: 712, platform: 'ipados' } as never, 284],
+  ['an 11-inch iPad that lies down', { windowClass: 'wide', width: 1126, height: 802, platform: 'ipados' } as never, 373],
+  ['a narrower window on an iPad mini', { windowClass: 'wide', width: 900, height: 712, platform: 'ipados' } as never, 284],
+  ['a low window on an iPad', { windowClass: 'wide', width: 1049, height: 520, platform: 'ipados' } as never, 240],
+  ['a fold that lies down', { ...FOLD, width: 832, height: 700, platform: 'android' } as never, 390],
+  ['a fold', { ...FOLD, height: 826, platform: 'android' } as never, 506],
+  ['a tablet of 7 inches', { windowClass: 'wide', width: 1024, height: 576, platform: 'android' } as never, 290],
+  ['a lower window on a tablet', { windowClass: 'wide', width: 1280, height: 520, platform: 'android' } as never, 250],
+]
+describe.each(LOWER)('on %s Cancel and Add are in sight, and the field gives way first', (_, env, seen) => {
+  const isApple = (env as { platform?: string }).platform === 'ipados'
+  const looks = [
+    ['the panel put away', { side: 'away' }],
+    ['the panel beside it', {}],
+  ] as const
+  describe.each(looks)('with %s', (look, storage) => {
+    it.each([
+      ['a note', undefined],
+      ['an answer', 'Keep them last?'],
+      ['an answer to a long question', LONG.trim()],
+    ])('for %s', async (_, asks) => {
+      host = await app(noted(1, asks), { env, storage } as never)
+      await host.mount('canvas', { id: 'checkout' } as never)
+      await host.tick(300)
+      if (asks) {
+        if (has('told')) await host.press('told')
+        await host.press('answer-it')
+        if (look === 'the panel put away' && !has('over')) await host.press('put-away')
+      } else await host.shortcut('n')
+      if (!asks) await host.press('surface', 'pay', 0.6, 0.6)
+      await host.tick(300)
+      expect(has('over')).toBe(look === 'the panel put away')
+      for (const said of ['', 'Closed', 'Closed days should look closed, and say when they open. '.repeat(20)]) {
+        await host.type('words', said)
+        // An iPad's page is as tall as what is seen of it, a moment after the keyboard came.
+        for (const height of isApple ? [env.height, seen] : [env.height]) {
+          await host.env({ height } as never)
+          await host.tick(300)
+          for (const times of isApple ? [1] : [1, 1.3, 1.6, 2]) {
+            const all = heights(host.tree() as Node, env.width, seen, times)
+            const at = [said.length, height, times]
+            expect([...at, ...[...all.keys()].filter((tag) => tag.startsWith('cut '))]).toEqual(at)
+            expect([...at, all.get('cancel'), all.get('add')]).toEqual([...at, 44, 44])
+            // A line of the field, whole: alone beside the buttons it has no edge over it and under it.
+            const line = has('writing-low') ? 20 * times + 24 : 44
+            if (!isApple || height === seen)
+              expect([...at, (all.get('words') ?? 0) >= Math.floor(line)]).toEqual([...at, true])
+            // What is asked is over it, a line of it at least, or it is what the field says.
+            const asked = asks ?? 'What should change here?'
+            if (has('asked')) expect(text('asked')).toBe(asked)
+            else expect(host.prop('words', 'placeholder')).toBe(asked)
+            // Of a long question there are two before the field has more than its own line. How large Android's letters are
+            // isn't known: in a low window they are taken for the largest, and the field may have more than it needs.
+            const [over, field] = [(all.get('low-asked') ?? 99) - 10, ((all.get('words') ?? 0) - 24) / 20 / times]
+            const isTwo = over >= Math.min(40 * times, 80) || field < 2 || (isApple ? height !== seen : env.height < 600)
+            expect([...at, over >= 20, asks !== LONG.trim() || isTwo]).toEqual([...at, true, true])
+          }
+        }
+        await host.env({ height: env.height } as never)
+      }
+      await host.type('words', 'Closed')
+      await host.press('add')
+      await host.settle()
+      expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'Closed' })
+    })
+  })
+})
+
+it('the buttons are beside the field only where a line of it may have no room over them', async () => {
+  const beside: string[] = []
+  for (const [where, env] of LOWER) {
+    host = await app(noted(1), { env, storage: { side: 'away' } } as never)
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    await host.shortcut('n')
+    await host.press('surface', 'pay', 0.6, 0.6)
+    if (!has('writing-low')) beside.push(where)
+    host.dispose()
+  }
+  expect(beside).toEqual(['a lower window on a tablet'])
+  await open(noted(1), PHONE)
+})
+
 it.each([
   ['a phone', { ...PHONE, height: 788, platform: 'android' }, 480],
   ['a small phone', { ...PHONE, width: 360, height: 640, platform: 'android' }, 360],

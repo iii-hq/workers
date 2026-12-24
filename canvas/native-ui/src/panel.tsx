@@ -27,6 +27,7 @@ import {
   grows,
   isLying,
   largest,
+  letters,
   linesIn,
   linesTall,
   noSide,
@@ -174,7 +175,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
   const low = createMemo(
     on(
       () => desk.writing()?.begun,
-      () => typing() && hasRoomLow(desk),
+      () => typing() && hasRoomLow(),
     ),
   )
   return (
@@ -265,13 +266,17 @@ const LOW: readonly Low[] = [
   { lines: 2, begins: true },
   { lines: 2, begins: false },
 ]
+/** The field gives way before what is asked and the buttons do: a host leaves it a line, and the rest scrolls in it. */
+const LEAST: Low = { lines: 1, begins: false }
 const lowTall =
   (low: Low): Tall =>
   (times) =>
     1 + 10 + 8 + fieldTall(low, isTight())(times) + 14 + (noSide() ? 2 * MARGIN : 0)
-/** Whether what one writes with has its place at the end of the panel. A low window has none: there it scrolls. */
-const hasRoomLow = (desk: Desk): boolean =>
-  overKeys(lowTall(LOW[LOW.length - 1])) >= Math.min(askedTall(desk, sideRoom())(largest()), 2 * 20 * largest())
+/**
+ * Whether the buttons have their place at the end of all that one writes with, over the keyboard, with a line of what is
+ * asked and one of the field. More than that only says what else is there. A lower window has no such place.
+ */
+const hasRoomLow = (): boolean => overKeys(lowTall(LEAST), letters()) >= 20
 
 /**
  * What one writes with on a touch screen, beside a canvas: over the keyboard, in the place of the agent and of what
@@ -281,7 +286,13 @@ function WriteLow(props: { desk: Desk; over?: boolean }) {
   const { desk } = props
   const asked = createMemo(() => askedTall(desk, sideRoom()))
   const low = createMemo(() => LOW.find((one) => overKeys(lowTall(one)) >= asked()(largest())) ?? LOW[LOW.length - 1])
-  const place = createMemo(() => placeOf(asked(), lowTall(low()), { typing: true, alone: true }))
+  const place = createMemo(() => {
+    const [all, rest] = [asked(), lowTall(low())]
+    return overKeys(rest) >= Math.min(all(largest()), 2 * 20 * largest())
+      ? placeOf(all, rest, { typing: true, alone: true })
+      : // Two lines of it, where the field can give that much.
+        placeOf(all, lowTall(LEAST), { typing: true, alone: true, cap: 2 * 20 * letters(), times: letters() })
+  })
   return (
     <>
       <Divider visible={!noSide()} />
@@ -368,10 +379,12 @@ function WriteOver(props: { desk: Desk }) {
   const low = createMemo(
     on(
       () => desk.writing()?.begun,
-      () => hasRoomLow(desk),
+      hasRoomLow,
     ),
   )
-  const isTall = () => low() || isLying()
+  /** On a phone that lies down, and in a window that is as low: the buttons are beside the field. */
+  const isLine = () => isLying() || (grows() && !low())
+  const isTall = () => low() || isLine()
   return (
     <Column
       testTag="over"
@@ -381,7 +394,7 @@ function WriteOver(props: { desk: Desk }) {
     >
       <Card padding={[1, 0]} gap={0} height={isTall() ? undefined : -1}>
         <Show
-          when={!isLying()}
+          when={!isLine()}
           fallback={
             <Upto height={undefined} padding={[5, 6, 5, 6]} over={overWidth()}>
               <WriteNote desk={desk} line />

@@ -13,6 +13,8 @@ import { isRoomy, isTight, isWide } from './ui'
 /** The desktop has no setting for the size of the letters. */
 export const grows = (): boolean => iii.env.platform !== 'macos' && iii.env.platform !== 'web'
 export const largest = (): number => (grows() ? 2 : 1)
+/** The same where it is known: an iPhone's and an iPad's app has them as large as usual, whatever the person set. */
+export const letters = (): number => (iii.env.platform === 'ios' || iii.env.platform === 'ipados' ? 1 : largest())
 
 /** The table of widths is measured, and no phone draws exactly by it. */
 const SPARE = 4
@@ -123,8 +125,8 @@ export const noKeys = (): void => {
 /** Whether it is open over a surface that is `high` by now, with what is over and under it. */
 export const keysAreOpen = (high: number): boolean =>
   (took.get(iii.env.width)?.of ?? pageTall()) - high > keysTake() / 2
-/** What is left for words with the largest letters, over `rest` and the keyboard. */
-export const overKeys = (rest: Tall): number => typingRoom() - bar(largest()) - rest(largest())
+/** What is left for words over `rest` and the keyboard, with the largest letters or those that are `times` as large. */
+export const overKeys = (rest: Tall, times = largest()): number => typingRoom() - bar(times) - rest(times)
 
 /** Longer than any phone: from there on nobody counts. */
 const ENDLESS = 60
@@ -142,22 +144,27 @@ export const linesTall =
  * are. A share, too, is no taller than the words with the usual letters: nothing is empty under them.
  *
  * `rest`: all that stands there with them; `cap`: as tall as a list gets; `alone`: in a place of its own, which has
- * nothing to share.
+ * nothing to share; `times`: how large the letters may be there.
  */
 export function placeOf(
   words: Tall,
   rest: Tall,
-  { typing = false, cap, alone = false }: { typing?: boolean; cap?: number; alone?: boolean } = {},
+  {
+    typing = false,
+    cap,
+    alone = false,
+    times = largest(),
+  }: { typing?: boolean; cap?: number; alone?: boolean; times?: number } = {},
 ): Place {
   const window = iii.env.height || 844
-  const left = typing ? overKeys(rest) : window * (1 - SCREENS) - bar(largest()) - rest(largest())
+  const left = typing ? overKeys(rest, times) : window * (1 - SCREENS) - bar(times) - rest(times)
   const most = Math.min(window * MOST, left)
   const upTo = Math.min(most, cap ?? most)
-  if (words(largest()) <= upTo) return {}
+  if (words(times) <= upTo) return {}
   const usual = Math.ceil(words(1))
   if (usual <= upTo) return { height: usual }
-  // No line of the usual size is seen in half.
-  if (alone) return { height: Math.floor(upTo / 20) * 20 }
+  // No line of the usual size is seen in half, and one is always there.
+  if (alone) return { height: Math.max(1, Math.floor(upTo / 20)) * 20 }
   if (cap && cap <= most) return { height: cap }
   const shared = window - bar(1) - rest(1)
   return { weight: usual * 2 < shared ? Math.ceil((usual / (shared - usual)) * 100) / 100 : 1 }
