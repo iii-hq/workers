@@ -320,6 +320,36 @@ async fn one_file_in_both_versions() {
     );
 }
 
+/// git says how long a file is, then stops: what came of it is not the file.
+#[tokio::test]
+async fn a_file_that_git_reads_in_part_is_refused() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    let a = commit(root, "First version");
+    // Of a hash each, so that git can't make it small.
+    let line = |n: u64| {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(n.to_be_bytes())) + "\n"
+    };
+    write(
+        root,
+        "docs/ids.txt",
+        (0..2000).map(line).collect::<String>(),
+    );
+    let b = commit(root, "Say which orders");
+    w.versions(&a, &b).await;
+    assert!(w.file("docs/ids.txt").await.unwrap().to.text.is_some());
+
+    let sha = git(root, &["rev-parse", "HEAD:docs/ids.txt"]);
+    let kept = root.join(".git/objects").join(&sha[..2]).join(&sha[2..]);
+    let whole = std::fs::read(&kept).unwrap();
+    std::fs::remove_file(&kept).unwrap();
+    std::fs::write(&kept, &whole[..whole.len() / 2]).unwrap();
+    let e = w.file("docs/ids.txt").await.unwrap_err();
+    assert_eq!(e.code, "GIT_FAILED", "{e}");
+    assert!(e.message.contains("docs/ids.txt"), "{e}");
+}
+
 #[tokio::test]
 async fn a_file_that_holds_secrets_is_named_and_never_opened_and_a_path_stays_inside() {
     let w = world().await;

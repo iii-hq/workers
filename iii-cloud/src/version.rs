@@ -1223,12 +1223,22 @@ fn differences(
         .collect()
 }
 
-/// A value that is a secret by its name or its shape; `${NAME}` and `secret://NAME` only name one.
+/// A value that is a secret by its name or its shape; `${NAME}` and `secret://NAME` only name one, and
+/// `${NAME:-natal57}` says one too.
 fn secret_value(key: &str, value: &Value) -> bool {
+    let fallback = value.as_str().and_then(crate::veil::fallback);
+    if let Some((name, given)) = fallback {
+        return [key, name]
+            .iter()
+            .any(|name| secret_value(name, &Value::from(given)));
+    }
     let named = |s: &str| {
         s.starts_with("secret://")
             || s.starts_with("env://")
-            || s.starts_with("${") && s.ends_with('}') && !s[2..].contains("${")
+            || s.starts_with("${")
+                && s.ends_with('}')
+                && !s[2..].contains("${")
+                && crate::veil::fallback(s).is_none()
     };
     if value.as_str().is_some_and(named) {
         return false;
@@ -1399,8 +1409,18 @@ async fn folder_blob(folder: &Path, commit: &str, path: &str, max: usize) -> Res
         ));
     };
     let text = &done.stdout[end + 1..];
-    let text = text[..text.len().min(size).min(max)].to_vec();
-    Ok(Blob::Bytes(text, size > max))
+    // Its first line says how long it is before the file is read: git may have stopped there.
+    let Some(text) = text.get(..size.min(max)).filter(|_| done.ok() || done.cut) else {
+        return Err(CloudError::new(
+            "GIT_FAILED",
+            format!(
+                "git couldn't read {}: {}",
+                cut(path, 300),
+                cut(done.why(), 300)
+            ),
+        ));
+    };
+    Ok(Blob::Bytes(text.to_vec(), size > max))
 }
 
 /// GitHub answers a link with the text of the file it names, and a repository `gh` may not read as
@@ -1768,6 +1788,18 @@ mod tests {
             (env("VAULT_PIN"), json!(482913)),
             (env("DOOR_PIN"), json!(4829)),
             (env("DB_PASSWORD"), json!("4829")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:-natal57}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD-natal}")),
+            (env("LOGIN_TO"), json!("${DB_PASSWORD:-natal57}")),
+            (env("STRIPE"), json!("${STRIPE:-Zx81qmLeRcPa57Vb}")),
+            (
+                "containers.db.config_override.password".into(),
+                json!("${DB_PASSWORD:natal57}"),
+            ),
+            (
+                "containers.db.command".into(),
+                json!("serve --token=${TOKEN:-natal}"),
+            ),
             (
                 "containers.db.environment".into(),
                 json!(["PORT=5432", "DOOR_PIN=4829"]),
@@ -1793,6 +1825,11 @@ mod tests {
         }
         for (key, value) in [
             (env("CITY"), json!("Natal")),
+            (env("CITY"), json!("${CITY:-Natal}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:-}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:?give it one}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:-${OTHER}}")),
             (env("AUTHOR"), json!("ana")),
             (env("AUTH_ENABLED"), json!(true)),
             (env("SESSION_DRIVER"), json!("redis")),

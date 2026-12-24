@@ -28,7 +28,8 @@ pub enum Says {
     Nothing,
 }
 
-/// The words of a name, in small letters: `dbPassword`, `DB_PASSWORD`, `db.password`.
+/// The words of a name, in small letters: `dbPassword`, `DB_PASSWORD`, `db.password`. Without the number of one of
+/// several, `password2`.
 fn words(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut last = ' ';
@@ -44,6 +45,11 @@ fn words(name: &str) -> Vec<String> {
             word.extend(c.to_lowercase());
         }
         last = c;
+    }
+    for word in out.iter_mut().filter(|w| !has(IDS, w)) {
+        let bare = word.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        // `id-2` has a word of its own there.
+        word.truncate(if bare == 0 { word.len() } else { bare });
     }
     out
 }
@@ -288,27 +294,35 @@ fn how_many(name: &str) -> bool {
         || matches!(last, "secrets" | "creds" | "credentials")
 }
 
+/// The same, or what became of so many: `tokens_in`, `secrets_loaded`, `otp_sent`, `password_expires_on`.
+fn counted(name: &str) -> bool {
+    let words = words(name);
+    let last = words.last().map_or("", String::as_str);
+    how_many(name) || matches!(last, "in" | "on" | "loaded" | "sent" | "total")
+}
+
+const IDS: &[&str] = &[
+    "checksum",
+    "commit",
+    "cursor",
+    "digest",
+    "etag",
+    "fingerprint",
+    "h1",
+    "hash",
+    "id",
+    "integrity",
+    "md5",
+    "revision",
+    "sha",
+    "sha1",
+    "sha256",
+    "sha512",
+    "uuid",
+];
+
 /// The name of what is to be read as it is, however it looks: which one, or of what bytes.
 fn an_id(name: &str) -> bool {
-    const IDS: &[&str] = &[
-        "checksum",
-        "commit",
-        "cursor",
-        "digest",
-        "etag",
-        "fingerprint",
-        "h1",
-        "hash",
-        "id",
-        "integrity",
-        "md5",
-        "revision",
-        "sha",
-        "sha1",
-        "sha256",
-        "sha512",
-        "uuid",
-    ];
     words(name).iter().any(|w| has(IDS, w))
 }
 
@@ -582,6 +596,23 @@ fn stands_for_one(value: &str, quoted: bool) -> bool {
     named && !hashed || HOLDS.iter().any(|h| low.contains(h))
 }
 
+/// `${DB_PASSWORD:-natal57}`: the name, and what it is where nobody gave it a value. Also as `config_override` and
+/// Spring write it, `${DB_PASSWORD:natal57}`.
+pub fn fallback(text: &str) -> Option<(&str, &str)> {
+    let inside = text.strip_prefix("${")?;
+    let inside = inside.strip_suffix('}').unwrap_or(inside);
+    let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+    let (name, rest) = inside.split_at(inside.find(|c| !named(c))?);
+    let colon = rest.strip_prefix(':');
+    let given = match colon.unwrap_or(rest).strip_prefix(['-', '+', '=']) {
+        Some(given) => given,
+        // `${NAME:?give it one}` says what is wrong, and `${self:custom.city}` where it is.
+        None => colon
+            .filter(|c| !c.starts_with('?') && !name.bytes().any(|c| c.is_ascii_lowercase()))?,
+    };
+    (!given.is_empty()).then_some((name, given))
+}
+
 // ── A file ──────────────────────────────────────────────────────────────────────────────────────
 
 /// What isn't in quotes is no value there: `password = var.db_password`.
@@ -728,6 +759,7 @@ fn spans(how: How, text: &str) -> Vec<Span> {
         found: Vec::new(),
         list: None,
         named: false,
+        many: false,
         block: None,
         next: None,
         // Set again for each document of the file.
@@ -1145,15 +1177,25 @@ fn above(text: &str, start: usize, end: usize) -> Option<Span> {
 fn document(text: &str) -> bool {
     text.split("\n---").next().is_some_and(|d| {
         d.lines().any(|l| {
-            let l = l.trim().trim_start_matches("- ").trim_end_matches(',');
-            matches!(
-                l,
-                "kind: Secret" | "kind: \"Secret\"" | "kind: 'Secret'" | "\"kind\": \"Secret\""
-            ) || l.starts_with('{')
-                && ["\"kind\":\"Secret\"", "\"kind\": \"Secret\""]
-                    .iter()
-                    .any(|kind| l.contains(kind))
+            let l = l.trim().trim_start_matches("- ");
+            match l.starts_with('{') {
+                true => l.split(['{', '}', ',']).any(is_secrets),
+                false => is_secrets(l.trim_end_matches(',')),
+            }
         })
+    })
+}
+
+/// `kind: Secret`, with quotes, spaces, a type and a comment wherever YAML takes them.
+fn is_secrets(line: &str) -> bool {
+    let bare = |s: &str| s.trim().trim_matches(['"', '\'']) == "Secret";
+    line.split_once(':').is_some_and(|(name, value)| {
+        let comment = value
+            .match_indices('#')
+            .find(|(n, _)| value[..*n].ends_with([' ', '\t']));
+        let value = comment.map_or(value, |(n, _)| &value[..n]).trim();
+        let value = value.trim_start_matches("!!str ").trim_end_matches(',');
+        name.trim().trim_matches(['"', '\'']) == "kind" && bare(value)
     })
 }
 
@@ -1169,8 +1211,9 @@ struct Veil {
     shell: bool,
     quotes: bool,
     found: Vec<Span>,
-    /// The last `name:` was a secret's: its `value:` is one.
+    /// The last `name:` was a secret's: its `value:` is one. And a number there is how many there are.
     named: bool,
+    many: bool,
     /// The lines deeper than this are a secret's: `password: |`.
     block: Option<usize>,
     /// The last line ended with a name and its separator, so its value is on this one: what the name says, the
@@ -1206,7 +1249,12 @@ struct Of {
 
 /// What comes after the name of a secret, in brackets or deeper than it.
 struct Held {
-    of: Of,
+    /// None: what is in it is told by its own names.
+    of: Option<Of>,
+    /// `containers:`: the names right in it are those of the containers, and say nothing of what is in them.
+    things: bool,
+    /// How deep the first line in it is.
+    first: Option<usize>,
     /// How deep the line of the name is.
     deep: usize,
     /// Where its bracket is, and how many were open before it. Without one it is by how deep the lines are.
@@ -1293,10 +1341,14 @@ impl Veil {
             let ends = held.deeper || held.bracket.is_none() && !item;
             if deep > held.deep || deep == held.deep && !ends {
                 held.deeper |= deep > held.deep;
+                held.first.get_or_insert(deep);
+                // A Pod's are a list.
+                held.things &= !bare.starts_with("- ");
                 break;
             }
             if let Some((_, open)) = held.bracket {
-                self.brackets = open;
+                // The one that closes it may be on this line, to be read yet.
+                self.brackets = open + usize::from(bare.starts_with(['}', ']']));
             }
             self.held.pop();
         }
@@ -1354,12 +1406,28 @@ impl Veil {
         }
         let own = self.of(pair.name);
         let above = self.around(pair);
+        let things = self.kind == Kind::Settings
+            && above.is_none()
+            && matches!(pair.name, "containers" | "services");
+        // A container may be called `secrets`: that is the name of the worker in it.
+        let thing = self.held.last().is_some_and(|held| {
+            let right_in = match (held.first, held.bracket) {
+                (Some(first), _) => first == deep,
+                (None, Some((_, open))) => self.brackets == open + 1,
+                (None, None) => false,
+            };
+            held.things && right_in
+        });
         // `apiKeys: { support: { value: … } }`.
-        let Some(of) = own.filter(|own| own.many).or(above).or(own) else {
+        let of = own.filter(|own| own.many).or(above).or(own);
+        let of = of.filter(|_| !thing);
+        if of.is_none() && !things && !thing {
             return;
-        };
+        }
         self.held.push(Held {
             of,
+            things,
+            first: None,
             deep,
             bracket: start.map(|n| (at + line.len() - rest.len() + n, self.brackets)),
             deeper: false,
@@ -1370,7 +1438,7 @@ impl Veil {
     fn around(&self, pair: &Pair<'_>) -> Option<Of> {
         let outer = (!pair.of.is_empty()).then(|| self.of(pair.of)).flatten();
         outer
-            .or_else(|| self.held.last().map(|held| held.of))
+            .or_else(|| self.held.last().and_then(|held| held.of))
             .or(self.section)
     }
 
@@ -1802,6 +1870,8 @@ impl Veil {
             b'=' if last == b':' => to = i - 1,
             b'=' => {}
             b':' if matches!(next, b':' | b'=') || last == b':' => return None,
+            // `${DB_PASSWORD:?give it one}`: what is said when there is none.
+            b':' if next == b'?' && line[..i].contains("${") => return None,
             b':' => {}
             b'>' if last == b'=' => return None,
             _ => {}
@@ -1863,7 +1933,7 @@ impl Veil {
         };
         let mut says = self.told(pair.name);
         // `tokens: { input: 8000 }`.
-        let counts = says != Says::Secret && of.is_some_and(|of| of.count);
+        let mut counts = says != Says::Secret && of.is_some_and(|of| of.count);
         if let Some(of) = of
             && says != Says::Secret
             && !an_id(pair.name)
@@ -1923,8 +1993,24 @@ impl Veil {
                 start = from;
                 (&line[from..close], close)
             }
-            // A program's own words.
-            None if self.quotes && inside.is_none() => ("", start),
+            // A program's own words, but for a number: it has no quotes in TOML either.
+            None if self.quotes && inside.is_none() => {
+                let rest = &line[start..];
+                let end = rest.find(|c: char| !c.is_ascii_digit());
+                let text = &rest[..end.unwrap_or(rest.len())];
+                let alone = matches!(
+                    rest[text.len()..].trim_start().bytes().next(),
+                    None | Some(b'#')
+                );
+                if self.kind == Kind::Settings
+                    && says == Says::Secret
+                    && alone
+                    && numbered(name, text)
+                {
+                    self.hide(at + start, at + start + text.len());
+                }
+                ("", start)
+            }
             None => {
                 let (before, rest) = line.split_at(start);
                 let len = self.bare(before, rest, inside, VALUE).or_else(|| {
@@ -1942,7 +2028,8 @@ impl Veil {
             }
         };
         if key {
-            self.named = text.len() <= NAME && self::says(text) == Says::Secret && !how_many(text);
+            self.named = text.len() <= NAME && self::says(text) == Says::Secret;
+            self.many = self.named && counted(text);
             // `"Jwt": {"Key": "Zx81qmLeRcPa57Vb"}`. A log's is the name of a pod, or what a thing is kept under.
             if self.kind != Kind::Log
                 && text.len() <= VALUE
@@ -1954,6 +2041,7 @@ impl Veil {
             return None;
         }
         if value {
+            counts |= std::mem::take(&mut self.many);
             if !std::mem::take(&mut self.named) && of.is_none() {
                 return None;
             }
@@ -2012,12 +2100,7 @@ impl Veil {
             // Of a call, only what no word is: `t("password", "Password")`.
             let word = pair.call && text.bytes().all(|c| c.is_ascii_alphabetic());
             // `${DB_PASSWORD:-natal}`.
-            let default = text
-                .strip_prefix("${")
-                .and_then(|t| t.strip_suffix('}').unwrap_or(t).split_once('-'))
-                .map(|(_, default)| default)
-                .filter(|d| !d.is_empty());
-            let judged = default.unwrap_or(text);
+            let judged = fallback(text).map_or(text, |(_, given)| given);
             self.said = self.kind == Kind::Log && !quoted && b[from - 1] == b':';
             // Said in a text of a program: `"password: missing"`.
             let said = (self.kind == Kind::Code || inside.is_some() && how_many(pair.name))
@@ -2029,14 +2112,14 @@ impl Veil {
                 ..line.floor_char_boundary(end + 100);
             let named = self.kind == Kind::Log && a_name(judged) && absent(&line[near.clone()]);
             // `pass=1570 fail=3`: how many did.
-            let counted = name.eq_ignore_ascii_case("pass") && number(judged) && {
+            let count = name.eq_ignore_ascii_case("pass") && number(judged) && {
                 let near = line[near].to_ascii_lowercase();
                 ["fail", "skip", "test"].iter().any(|w| near.contains(w))
-            } || (how_many(pair.name) || counts) && a_count(judged);
+            } || (counted(pair.name) || counts) && a_count(judged);
             // In several secrets, a sentence is about one of them, and `SHOP_KEY` where it comes from.
             let inner = self.told(pair.name) != Says::Secret
                 && (judged.trim().contains(' ') || a_name(judged));
-            let not = word || said || named || counted || inner;
+            let not = word || said || named || count || inner;
             if !not && self.is_one(says, judged, quoted) && !same(name, judged) {
                 self.hide(at + start, at + start + text.len());
                 // Past the quote that closes it.
@@ -2293,7 +2376,7 @@ fn a_count(value: &str) -> bool {
 /// `pin: 4829`: a number that is a secret by its name alone. As one of the values that are hidden wherever they are,
 /// it would hide a port and a year too.
 pub fn numbered(name: &str, value: &str) -> bool {
-    says(name) == Says::Secret && number(value.trim()) && !how_many(name)
+    says(name) == Says::Secret && number(value.trim()) && !counted(name)
 }
 
 /// `token: expected`, `pass: 1500ms`, `auth: 12:57`: a word after a colon, a time or a size.

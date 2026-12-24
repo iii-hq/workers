@@ -161,6 +161,10 @@
 + [*]
 - stored $2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy
 + stored [*]
+- password2=natal57 token2=natal57
++ password2=[*] token2=[*]
+- {"password2":"natal57","pin2":4829}
++ {"password2":"[*]","pin2":[*]}
 # Ordinary lines: ids, hashes, traces, counts, places
 Order 48213 accepted for van 7
 Order 0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b accepted
@@ -320,3 +324,11 @@ payment_intent=pi_3NkQa2eZvKYlo2C1kYp8mWq paid
 pod=shop-7f9c8d6b5-x2x9k node=ip-10-0-3-57
 ssh key fingerprint SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU
 class=Label57PrinterFor2Pages loaded
+access_token_expires_in=3600 scope=read
+secrets_loaded=1204 took=57ms
+{"tokens_in":153200,"tokens_out":57}
+otp_sent=1204
+apiKeys.total=1570
+sha256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+x-amz-id-2: eftixk72aD6Ap51TnqcoF8eFidJG9Z
+oauth2 client ready

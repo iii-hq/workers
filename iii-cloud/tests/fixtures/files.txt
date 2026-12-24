@@ -739,3 +739,153 @@
 -var apiKeys = map[string]string{"acme": "natal57"}
 +var apiKeys = map[string]string{"acme": "X"}
  var cities = map[string]string{"acme": "natal57"}
+@ worker-compose.yaml
+ containers:
+   # the vault
+   secrets:
+     worker: package://secrets
+     version: ^0.3.0
+     restart: always
+     memory: 512mb
+     runtime: node
+     backend: { name: vault, worker: vault-keeper }
+     environment:
+-      VAULT_TOKEN: natal57
++      VAULT_TOKEN: X
+       CITY: natal57
+     credentials:
+-      acme: natal57
++      acme: X
+   api-keys:
+     restart: always
+     scale: 1200
+   tokens:
+     channel: latest
+ observability:
+   level: info
+@ docker-compose.yml
+ services:
+   credentials: # one of the services
+     image: acme/credentials
+     restart: always
+   shop:
+     tokens:
+-      acme: natal57
++      acme: X
+ apiKeys:
+-  acme: natal57
++  acme: X
+@ compose.json
+ {
+   "containers": {
+     "secrets": {
+       "channel": "latest",
+-      "password": "natal57"
++      "password": "X"
+     },
+     "auth-credentials": { "restart": "always" }
+   },
+-  "secrets": { "channel": "latest" }
++  "secrets": { "channel": "X" }
+ }
+@ compose.json
+-{"containers":{"secrets":{"channel":"latest"},"shop":{"apiKeys":{"acme":"natal57"}}},"apiKeys":{"acme":"natal57"}}
++{"containers":{"secrets":{"channel":"latest"},"shop":{"apiKeys":{"acme":"X"}}},"apiKeys":{"acme":"X"}}
+@ config/vault.yaml
+ secrets:
+   containers:
+     shop:
+-      acme: natal57
++      acme: X
+@ k8s/pod.yaml
+ containers:
+   - name: shop
+     credentials:
+-      acme: natal57
++      acme: X
+@ k8s/comment.yaml
+ kind: Secret # production
+ data:
+-  DB: natal
++  DB: X
+@ k8s/quotes.yaml
+ 'kind' :  "Secret"	# production
+ data:
+-  DB: natal
++  DB: X
+@ k8s/type.yaml
+ kind: !!str Secret
+ stringData:
+-  DB: natal
++  DB: X
+@ k8s/flow.yaml
+-{apiVersion: v1, kind: Secret, data: {DB: natal}}
++{apiVersion: v1, kind: Secret, data: {DB: X}}
+@ k8s/flow.json
+-{"kind" : "Secret", "data": {"DB": "natal"}}
++{"kind" : "Secret", "data": {"DB": "X"}}
+@ k8s/config.yaml
+ kind: ConfigMap # not a Secret
+ data:
+   DB: natal
+@ k8s/secrets.yaml
+ kind: SecretStore
+ data:
+   DB: natal
+@ config/numbers.toml
+-pin = 48391
+-password = 48391570 # the door
++pin = X
++password = X # the door
+ port = 48391
+ max_tokens = 48391
+ token_limit = 48391
+ pins = [1, 2]
+ password = 48391570 + 1
+@ main.tf
+-  password = 48391570
++  password = X
+   port     = 48391
+@ src/lexer.ts
+ const TOKEN_STRING = 1002;
+@ .env
+-DB_PASSWORD2=natal
+-TOKEN2=natal
+-apiKey3=natal
+-PIN2=4829
++DB_PASSWORD2=X
++TOKEN2=X
++apiKey3=X
++PIN2=X
+ TOKEN2_TTL=8000
+ tokens2=8000
+ TOKENS_IN=153200
+ SECRETS_LOADED=1204
+ S3_BUCKET2=courier
+ DB_HOST2=natal
+@ config/shop.json
+-{"password2": "natal", "mypassword2": "natal", "apiKeys2": {"acme": "natal"}, "webhookUrl2": "natal", "tokens_in": 153200}
++{"password2": "X", "mypassword2": "X", "apiKeys2": {"acme": "X"}, "webhookUrl2": "natal", "tokens_in": 153200}
+@ application.yml
+-password: ${DB_PASSWORD:natal57}
++password: X
+ token: ${self:custom.token}
+ secret: ${SHOP_SECRET:?give it one}
+ city: ${CITY:natal57}
+@ k8s/names.yaml
+ env:
+   - name: API_KEYS
+-    value: natal57
++    value: X
+@ config/several.json
+ {
+   "apiKeys": {
+     "acme": {
+-      "first": "natal57"
++      "first": "X"
+     },
+-    "shop": "natal57"
++    "shop": "X"
+   },
+   "city": "natal57"
+ }
