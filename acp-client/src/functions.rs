@@ -150,7 +150,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         wanted(
             entry,
             "models",
-            "The models and efforts this ACP agent offers, from its last probe.".to_string(),
+            "The models this ACP agent offers, from its last probe or session, each with its option_descriptors: its effort (id effort, role reasoning), its other options, and its modes (role mode, picked with options::set only).".to_string(),
             no_fields(),
             handler(manager, &entry.key, |m, key, _| async move {
                 m.models(&key).await

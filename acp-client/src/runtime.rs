@@ -28,6 +28,7 @@ use crate::config::HARNESS_PREFIX;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
+use crate::model_options::ModelOption;
 use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
@@ -182,6 +183,15 @@ pub struct TurnRequest {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub thinking_level: Option<String>,
+    /// The effort by the agent's own name (`max`), or `default`, from a client
+    /// without `model_options`; wins over `thinking_level`.
+    pub reasoning_effort: Option<String>,
+    /// What was picked for the model, by the ids of its `option_descriptors`;
+    /// wins over both. An option left out has its default, an empty list
+    /// resets all but the modes. Absent (an older harness): the chat keeps
+    /// what it has. A mode is not taken here, only by `options::set`.
+    #[serde(default)]
+    pub model_options: Option<Vec<ModelOption>>,
     /// The session's working folder.
     pub cwd: Option<String>,
     /// The account the harness resolved for the turn, for an agent that

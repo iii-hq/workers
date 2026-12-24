@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
+use crate::descriptors::descriptors;
 
 pub const WORKER: &str = "acp-client";
 
@@ -143,6 +144,9 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                 "reasoning_efforts": reasoning_efforts,
                 "supports_vision": vision,
             });
+            if let Some(cache) = cache {
+                row["option_descriptors"] = json!(descriptors(entry, cache, value));
+            }
             // The probe measured the window of the current model only.
             if let Some(size) = window.filter(|_| current_model == Some(value)) {
                 row["context_window"] = json!(size);
