@@ -7,6 +7,7 @@ mod support;
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
+use acp_client::configuration::reload;
 use acp_client::host::Host;
 use acp_client::manager::Manager;
 use acp_client::options::SCOPE;
@@ -1662,6 +1663,83 @@ async fn a_level_written_out_later_gives_the_agent_its_start_mode_back() {
     s.manager.apply_config(RawConfig::from_value(&all)).await;
     run(&s, "s1", "t2").await;
     assert_eq!(given(&s), ["workspace-write", "agent-full-access"]);
+}
+
+/// The strict fallback of the settings must not leave Codex asking nobody.
+#[tokio::test]
+async fn settings_that_cannot_be_read_keep_the_chats_mode_in_force() {
+    let s = following(codex("agent-full-access"), json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), ["workspace-write"]);
+
+    reload(&s.manager, Err("timeout".into())).await;
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["workspace-write"]);
+    let view = get(&s, "s1").await;
+    assert_eq!(value(&view, "mode"), "workspace-write");
+    assert_eq!(view["mode_follows"], true);
+    assert_eq!(view["auto_allow"], false);
+
+    let level = |level: Value| json!({"agents": {"fake": s.agent.entry()}, "auto_allow": level});
+    let mistyped = RawConfig::from_value(&level(json!("Chat")));
+    s.manager.apply_config(mistyped).await;
+    run(&s, "s1", "t3").await;
+    assert_eq!(given(&s), ["workspace-write"]);
+
+    // `false` written out leaves the mode to Codex, as before.
+    let off = RawConfig::from_value(&level(json!(false)));
+    s.manager.apply_config(off).await;
+    run(&s, "s1", "t4").await;
+    assert_eq!(given(&s), ["workspace-write", "agent-full-access"]);
+}
+
+/// The change it missed may have been the one that turned `true` off.
+#[tokio::test]
+async fn a_failed_reload_after_allow_all_gives_the_agent_the_chats_mode() {
+    let all = json!({"auto_allow": true});
+    let s = boot_with(codex("agent-full-access"), json!({}), all, fast_run(), None).await;
+    on(&s, "manual");
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), Vec::<String>::new());
+    reload(&s.manager, Err("timeout".into())).await;
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["workspace-write"]);
+}
+
+#[tokio::test]
+async fn a_message_after_the_chats_mode_changed_waits_for_the_next_turn() {
+    let session = json!({"sessionId": "fake-1",
+        "configOptions": v2(json!([select("mode", "agent", &CODEX)]))});
+    let script = json!({
+        "protocol": 2,
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("before")], "steer": {"after": [msg("after")]}}],
+    });
+    let s = following(script, support::wants_v2(), "full").await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the first reply", || async {
+        let entries = s.host.transcript("s1");
+        entries.iter().any(|e| e["id"] == "e_t1_1_assistant")
+    })
+    .await;
+    let steer = || async {
+        let text = json!([{"type": "text", "text": "also this"}]);
+        let payload = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake",
+            "message": {"role": "user", "content": text, "timestamp": 0},
+            "user_entry_id": "e_steered", "_caller_worker_id": "w"});
+        let id = "acp-fake::harness::steer";
+        s.host.invoke(id, payload).await.unwrap()
+    };
+    on(&s, "manual");
+    let refused = steer().await;
+    assert_eq!(refused["accepted"], false, "{refused}");
+    let why = "the chat's permission mode changed, which the next turn takes on";
+    assert_eq!(refused["reason"], why);
+    // Auto gives this Codex the mode it is in already.
+    on(&s, "auto");
+    assert_eq!(steer().await, json!({"accepted": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(logged(&s, "session/prompt").len(), 2);
 }
 
 #[tokio::test]

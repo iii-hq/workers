@@ -922,7 +922,7 @@ impl Manager {
     /// in flight, so an older read cannot turn the switch back on after it.
     pub(crate) async fn turn_auto_allow_off(self: &Arc<Self>) {
         let _applying = self.applying.lock().await;
-        self.lock().settings.auto_allow = AutoAllow::Off;
+        self.lock().settings.auto_allow = AutoAllow::Unread;
         self.tell_level();
     }
 

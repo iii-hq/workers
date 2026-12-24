@@ -188,6 +188,7 @@ fn view(
         .collect();
     let now = match setting {
         AutoAllow::Chat => level_of(chat),
+        AutoAllow::Unread => AutoAllow::Off,
         level => level,
     };
     json!({
@@ -279,9 +280,27 @@ pub(crate) fn setting_mode(
     setting: AutoAllow,
     set_before: bool,
 ) -> Option<ChatMode> {
-    let decides = setting == AutoAllow::Chat;
     let chat = chat.or(set_before.then_some(ChatMode::Manual));
-    chat.filter(|_| decides)
+    chat.filter(|_| setting.chat_sets_mode())
+}
+
+/// What a turn gave an agent with Codex's modes, and why.
+pub(crate) struct ModeRule {
+    pub(crate) option: AgentOption,
+    /// The mode the agent's session started in.
+    pub(crate) start: Option<OptionValue>,
+    pub(crate) chat: Option<ChatMode>,
+}
+
+impl ModeRule {
+    /// True when a chat on `now` would have the agent in another mode.
+    pub(crate) fn moved(&self, now: Option<ChatMode>) -> bool {
+        let given = |chat: Option<ChatMode>| {
+            let by_chat = chat.and_then(|chat| chat.agents(&self.option, self.start.as_ref()));
+            by_chat.or_else(|| self.start.clone())
+        };
+        given(self.chat) != given(now)
+    }
 }
 
 /// What a permission request gets with no card in a chat on `mode`, where
@@ -387,11 +406,11 @@ impl Manager {
         }
     }
 
-    /// The chat's permission mode where the settings leave the decision to it.
+    /// The chat's permission mode where the settings leave the agent's to it.
     pub(crate) async fn deciding_mode(&self, session_id: &str) -> Option<ChatMode> {
-        match self.auto_allow() {
-            AutoAllow::Chat => chat_mode(self.host().as_ref(), session_id).await,
-            _ => None,
+        match self.auto_allow().chat_sets_mode() {
+            true => chat_mode(self.host().as_ref(), session_id).await,
+            false => None,
         }
     }
 

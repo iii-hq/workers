@@ -93,6 +93,10 @@ pub struct Issue {
 /// and `Chat`, which is one of the others per chat, is above `Off` only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AutoAllow {
+    /// As `Off`, because the setting is mistyped or could not be read again.
+    /// The chat's permission mode still sets the agent's own: `Off` alone
+    /// would leave the agent in a mode that sends no request.
+    Unread,
     /// Every permission request shows a card.
     Off,
     /// As the chat's permission mode says: every request in a chat on `full`,
@@ -111,8 +115,13 @@ impl AutoAllow {
             AutoAllow::All => json!(true),
             AutoAllow::Edits => json!("edits"),
             AutoAllow::Chat => json!("chat"),
-            AutoAllow::Off => json!(false),
+            AutoAllow::Off | AutoAllow::Unread => json!(false),
         }
+    }
+
+    /// The chat's permission mode sets the mode of an agent that has Codex's.
+    pub(crate) fn chat_sets_mode(self) -> bool {
+        matches!(self, AutoAllow::Chat | AutoAllow::Unread)
     }
 }
 
@@ -197,7 +206,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
                 "auto_allow",
                 "Permission requests must be true, false, \"edits\" or \"chat\".",
             ));
-            AutoAllow::Off
+            AutoAllow::Unread
         }
     };
     // Off when mistyped: it runs the person's shell and its startup files.
@@ -798,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_auto_allow_is_an_issue_and_reads_as_off() {
+    fn a_wrong_auto_allow_is_an_issue_and_allows_nothing() {
         let wrong = [
             json!("true"),
             json!("all"),
@@ -809,7 +818,8 @@ mod tests {
         ];
         for bad in wrong {
             let s = settings(json!({ "auto_allow": bad }));
-            assert_eq!(s.auto_allow, AutoAllow::Off, "{bad}");
+            assert_eq!(s.auto_allow, AutoAllow::Unread, "{bad}");
+            assert_eq!(s.auto_allow.to_json(), json!(false), "{bad}");
             assert_eq!(
                 s.issues,
                 vec![issue(
