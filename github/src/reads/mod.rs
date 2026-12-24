@@ -210,6 +210,19 @@ pub fn documents() -> Vec<(&'static str, String)> {
             crate::functions::writes::viewed_mutation(false),
         ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
+        (
+            "branch start",
+            crate::functions::commits::START_QUERY.into(),
+        ),
+        (
+            "branch create",
+            crate::functions::commits::BRANCH_MUTATION.into(),
+        ),
+        ("branch tip", crate::functions::commits::TIP_QUERY.into()),
+        (
+            "commit create",
+            crate::functions::commits::COMMIT_MUTATION.into(),
+        ),
     ]
 }
 

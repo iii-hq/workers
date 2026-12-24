@@ -92,6 +92,8 @@ an address: another host is refused unless a person listed it in
 - Read why a run failed without downloading its log: `github::run::failed-log`.
 - Read the reports attached to a pull request: `github::pr::artifacts`, then
   `github::pr::artifact`.
+- Change a few files without a checkout: `github::branch::create`, then
+  `github::commit::create`, then `github::pr::create`.
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.
@@ -109,7 +111,7 @@ an address: another host is refused unless a person listed it in
   with code `gh_not_found` (functions still register without it).
 - Mutations (create/edit/merge/revert/comment/reply/review/dismiss-review/
   viewed/disable-auto-merge/close/reopen/rerun/cancel/workflow run/release
-  create) and both escape hatches are approval-gated by
+  create/branch create/commit create) and both escape hatches are approval-gated by
   default;
   the read-only surface is allowed (see iii-permissions.yaml).
 - Curated functions error on a non-zero gh exit (the message carries gh's
