@@ -469,9 +469,9 @@ mod tests {
         assert_eq!(json!(quiet)["phone"], json!(all)["phone"]);
         // One with no words is not asked for again; one that is not known is.
         let asks = || {
-            let woken = state.look.notified();
-            tokio::pin!(woken);
-            woken.enable()
+            let looks = state.look.notified();
+            tokio::pin!(looks);
+            looks.enable()
         };
         known("");
         assert_eq!(json!(read(Some(&state))[3].1).get("answer"), None);

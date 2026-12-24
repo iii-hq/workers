@@ -816,14 +816,12 @@ async fn a_second_deploy_of_the_environment_while_one_is_sent_is_refused() {
     // The first one ends, and the environment is free again.
     let _ = first.await.unwrap();
     assert_eq!(status().await.unwrap().sending, None);
-    let events = s.h.fake.events.lock().unwrap();
-    let told: Vec<Value> = events
-        .iter()
-        .filter(|e| e.kind == EventKind::Sending)
-        .map(|e| e.record["commit"].clone())
-        .collect();
-    drop(events);
-    assert_eq!(told, [json!(commit), json!(null)]);
+    let told = || -> Vec<Value> {
+        let events = s.h.fake.events.lock().unwrap();
+        let sending = events.iter().filter(|e| e.kind == EventKind::Sending);
+        sending.map(|e| e.record["commit"].clone()).collect()
+    };
+    assert_eq!(told(), [json!(commit), json!(null)]);
     let again = deploy(&s.h.ctx, req("chk", Some(12), None)).await;
     assert_ne!(
         again.map_err(|e| e.code).err().as_deref(),
