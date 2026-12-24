@@ -231,6 +231,37 @@ describe('a version that was well to its end, and the next one breaks it', () =>
     ])
     expect([back[0], side]).toEqual(['primary', [`Served ${long}`, said]])
   })
+  // #57 is well for most of a day, so little of the time of #56 is among the day's bars; how it was before is not.
+  it.each([
+    [45, 'outline', ''],
+    [5 * 60 + 45, 'outline', ''],
+    [6 * 60, 'primary', ', and none of 14,400 requests failed in the 6 hours that can be told apart'],
+  ])('and not by so little of it that it says nothing of days: %d minutes', async (part, kind, told) => {
+    for (const [served, long] of [
+      [72, '3 days'],
+      [216, '9 days'],
+    ] as const) {
+      const into = part - 90 * 15
+      const { env } = await at(broken(into, (m) => (m > 60 - into ? 1 : 0), { served }))
+      expect([served, ...env]).toEqual([
+        served,
+        'Back to #56',
+        kind,
+        `Press and hold. #56 served for ${long} before it${told}.`,
+      ])
+      host.dispose()
+    }
+  })
+  it('though a part as small that failed does speak against it', async () => {
+    const w = broken(45 - 90 * 15, (m) => (m > 1300 ? 1 : 0), { served: 72 })
+    w.cloud.days['cour-prod'] = w.cloud.days['cour-prod'].map((q, i) => (i < 3 ? { ...q, errors: 60 } : q))
+    const { env } = await at(w)
+    expect(env).toEqual([
+      'Go back to a version',
+      'outline',
+      '#56 served for 3 days before it, and 180 of 1,800 requests failed in the 45 minutes that can be told apart.',
+    ])
+  })
   it('and not where some of that part failed, or it may have', async () => {
     const w = broken(3, () => 1, { served: 30 })
     w.cloud.days['cour-prod'] = w.cloud.days['cour-prod'].map((q, i) => (i > 20 && i < 50 ? { ...q, errors: 60 } : q))

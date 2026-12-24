@@ -4,7 +4,7 @@ import type { Bars, Deployment, Line, Stage, Vitals } from './api'
 import { beganAt, endOf, isBad, looseBy, mayBefore, slice, startOf, sum } from './day'
 import { isSame } from './up'
 import { type Back, isGoing, wayBack, wentLive } from './versions'
-import { grouped, lasting, many, SECOND, stageName } from './words'
+import { grouped, HOUR, lasting, many, SECOND, stageName } from './words'
 
 /** `3:56`, `1:02:09`: how long something took, as a clock has it. */
 export function clock(ms: number): string {
@@ -209,9 +209,9 @@ export function wayOf(
   const next = all.find((d) => d.finishedAt === until)
   let [count, may]: [Count | null, boolean] = [null, false]
   if (from !== null && until !== null) {
-    // Of one from before the bars, the part that they have.
+    // Of one from before the bars, the part that they have: six hours of it at least, as few minutes don't speak for days.
     const first = Math.max(from, bars?.from ?? 0)
-    count = countOf(cutOf(bars, first, until), until - first)
+    count = countOf(cutOf(bars, first, until), Math.max(until - first, Math.min(until - from, 12 * HOUR)))
     // A restart is known to the second, and one from before the next was on its way can't be of that one.
     const began = beganAt(bars, vitals)
     may =
