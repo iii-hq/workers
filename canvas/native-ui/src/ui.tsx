@@ -193,12 +193,12 @@ export const Upto = (props: {
   of?: string
   testTag?: string
   padding?: [number, number, number, number]
-  /** Over a surface: it keeps every touch (`keepsTouch`). */
+  /** Over a surface: it keeps every touch (`Keeps`). */
   over?: boolean
   children: JSX.Element
 }) => (
   <Show
-    when={props.height || (props.over && keepsTouch())}
+    when={props.height || (props.over && isAndroid())}
     fallback={<Column padding={props.padding}>{props.children}</Column>}
   >
     <Show when={props.of ?? 'all'} keyed>
@@ -214,12 +214,18 @@ export const Upto = (props: {
     </Show>
   </Show>
 )
+export const isAndroid = (): boolean => iii.env.platform === 'android'
 /**
  * On Android a finger goes through a card to the surface under it wherever nothing in the card listens: a drag there
  * moved the canvas. A Scroll listens, also with nothing to scroll, and no screen reader takes it for a button. The
- * other hosts keep what is on a card to the card.
+ * other hosts keep what is on a card to the card. This one, `over` a surface and so wide, scrolls sideways: in one that
+ * scrolls down all has the height it wants, and nothing in it is kept to what is left.
  */
-const keepsTouch = (): boolean => iii.env.platform === 'android'
+export const Keeps = (props: { over?: number; children: JSX.Element }) => (
+  <Show when={props.over} fallback={props.children}>
+    <Scroll axis="horizontal">{props.children}</Scroll>
+  </Show>
+)
 
 /** The pictures `work` says, the ones there before when they are the same: a picture drawn again blinks. */
 export const pictured = (work: () => Picture[]): Accessor<Picture[]> =>

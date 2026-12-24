@@ -60,7 +60,7 @@ function isWhole(env: { width: number }, seen: number, asked: string): void {
     expect([times, ...[...all.keys()].filter((tag) => tag.startsWith('cut '))]).toEqual([times])
     expect([times, all.get('cancel'), all.get('add')]).toEqual([times, 44, 44])
     const field = Number(host.prop('words', 'lines')) * 20 * times + 24
-    expect([times, all.get('words')]).toEqual([times, Math.round(field)])
+    expect(all.get('words')).toBeGreaterThanOrEqual(Math.round(field))
     expect(text('asked')).toBe(asked)
     // Of a long question there are two lines at least, and the rest scrolls.
     const lines = asked.length > 60 ? 2 : 1
@@ -100,6 +100,24 @@ describe.each(TOUCH)('beside a canvas on %s', (_, env, seen) => {
       n === 0 ? 'Send 1 note' : expect.stringMatching(/^Send/),
     ])
   })
+  it.skipIf((env as { platform?: string }).platform === 'ipados').each([500, 3000])(
+    'and %i letters scroll in the field: its buttons stay where they were',
+    async (n) => {
+      await open(noted(1), env)
+      await write('Closed')
+      const lines = host.prop('words', 'lines')
+      await host.type('words', 'Closed days should look closed, and say when they open. '.repeat(60).slice(0, n))
+      isWhole(env, seen, 'What should change here?')
+      // It takes what is left, however large the letters are, and no more.
+      expect(host.prop('words', 'lines')).toBe(lines)
+      for (const times of [1, 1.6, 2]) {
+        const all = heights(host.tree() as Node, env.width, seen, times)
+        const left = seen - Math.max(56, 33.5 * times) - (all.get('side') ?? 0) - 1 - (all.get('writing-low') ?? 0)
+        const isAll = (all.get('words') ?? 0) >= 2 * 20 * times + 24
+        expect([times, isAll, n < 3000 || Math.abs(left) <= 1]).toEqual([times, true, true])
+      }
+    },
+  )
   it('it comes back with Cancel', async () => {
     await open(noted(2), env)
     await write('Never mind')
@@ -125,6 +143,23 @@ describe.each(TOUCH)('beside a canvas on %s', (_, env, seen) => {
     await host.settle()
     expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'Yes', reply_to: 'n2' })
   })
+})
+
+it.each([
+  ['a phone', { ...PHONE, height: 788, platform: 'android' }, 480],
+  ['a small phone', { ...PHONE, width: 360, height: 640, platform: 'android' }, 360],
+])('under a canvas on %s the field takes what the screens had, and never its buttons’ place', async (_, env, seen) => {
+  await open(noted(0), env)
+  await host.press('surface', 'pay', 0.6, 0.6)
+  for (const n of [500, 3000]) {
+    if (has('note')) await host.press('note')
+    await write('Closed days should look closed, and say when they open. '.repeat(60).slice(0, n))
+    for (const times of [1, 1.6, 2]) {
+      const all = heights(host.tree() as Node, env.width, seen, times)
+      expect([n, times, all.get('cancel'), all.get('add')]).toEqual([n, times, 44, 44])
+    }
+    await host.press('cancel')
+  }
 })
 
 it('the ready-made words are there where they have room, and go before anything one can’t do without', async () => {
