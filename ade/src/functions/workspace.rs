@@ -805,7 +805,9 @@ pub struct OpenInput {
     pub placement: Option<PlacementRequest>,
     /// The conversation this is shown for: an agent in a shell passes
     /// `$III_SESSION_ID`. A call from a harness turn carries it by itself,
-    /// and that wins.
+    /// and that wins. For a sub-agent or a side chat it is shown beside the
+    /// chat that one is part of. Without one, the browser and the IDE open as
+    /// a column every chat shows.
     #[serde(default)]
     pub conversation_id: Option<String>,
     /// Whose the page is: `chat` shows it only beside the calling

@@ -87,14 +87,6 @@ Snapshots persist in `<data_dir>/context-tracking.json`, with atomic writes.
   A page that asks for a panel of its own passes `relative_to` with its own
   screen id, so the panel lands beside the page, in whichever tab shows it,
   instead of beside the chat.
-- `ext:browser` and `ext:ide` belong to a chat: `workspace::open` called from
-  a chat shows them beside that chat only (`placement: "chat_panel"`), and
-  leaves every tab and every other chat as it is, unless a tab already shares
-  the page: then that one is used. `sizes` may be just two widths here, the
-  chat's and the panel's. A call from a harness turn
-  carries its chat; in a shell pass `conversation_id: $III_SESSION_ID`, or the
-  panel goes to every chat. A sub-agent's or side chat's panels go to the chat it is part of.
-  `belongs_to` (`chat` or `workspace`) overrides whose a page is.
 - An injected page placing a screen for the operator in front of it calls
   `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })`
   (built-in screens like `traces` included): local and optimistic, no bus
