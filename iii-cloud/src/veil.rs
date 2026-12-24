@@ -498,9 +498,25 @@ pub fn plain_address(value: &str) -> bool {
     !rest.contains(['@', '?', '#', ' ']) && !rest.split('/').any(random)
 }
 
-/// What a signed link is good for, after its `://`: `?sig=…`, `&X-Amz-Signature=…`, `#access_token=…`. Whoever has it has
-/// what it opens, whatever it is called where it stands.
+/// What a signed link is good for, after its `://`: `?sig=…`, `&X-Amz-Signature=…`, `#access_token=…`, `?invite_code=…`.
+/// Whoever has it has what it opens, whatever it is called where it stands. The screen has the same names, in its
+/// `src/model/secret.ts`.
 fn signed(link: &str) -> Vec<Span> {
+    const NAMES: &[&str] = &[
+        "sig",
+        "signature",
+        "token",
+        "key",
+        "code",
+        "auth",
+        "jwt",
+        "hmac",
+    ];
+    // `design` and `assign` end in it too.
+    let sign = |name: &str| {
+        name.strip_suffix("sign")
+            .is_some_and(|before| before.is_empty() || before.ends_with(['_', '.', '-']))
+    };
     let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
     let mut found = Vec::new();
     let mut from = 0;
@@ -509,10 +525,7 @@ fn signed(link: &str) -> Vec<Span> {
         let end = link[name..].find(|c| !named(c));
         from = end.map_or(link.len(), |n| name + n);
         let last = link[name..from].to_ascii_lowercase();
-        if link[from..].starts_with('=')
-            && ["sig", "signature", "token"]
-                .iter()
-                .any(|w| last.ends_with(w))
+        if link[from..].starts_with('=') && (NAMES.iter().any(|w| last.ends_with(w)) || sign(&last))
         {
             let start = from + 1;
             let end = link[start..].find(['&', '#', ')']);
@@ -2654,6 +2667,51 @@ mod tests {
             "{}\n{wrong}",
             lines.len()
         );
+    }
+
+    /// The names of a link that open it, as the screen has them.
+    #[test]
+    fn what_opens_a_link_is_hidden() {
+        let told = |line: &str| masked(line, (0, line.len()), &logged(line));
+        for name in [
+            "sig",
+            "token",
+            "key",
+            "api_key",
+            "apikey",
+            "X-Api-Key",
+            "code",
+            "invite_code",
+            "inviteCode",
+            "auth",
+            "x-auth",
+            "oauth",
+            "jwt",
+            "id.jwt",
+            "hmac",
+            "x-hmac",
+            "sign",
+            "x_sign",
+        ] {
+            let link = |of: &str| format!("https://acme.example/in?a=1&{name}={of}&b=2");
+            assert_eq!(told(&link("plainwords")), link(HIDDEN), "{name}");
+        }
+        for rest in [
+            "in?assign=me",
+            "in?campaign=spring",
+            "in?codes=2",
+            "in?design-size=2",
+            "in?keyword=shoes",
+            "in?author=ana",
+            "in?signed=yes",
+            "in?size=2&design=flat",
+            "in?code=&key=&auth=&jwt=&hmac=&sign=",
+            "code=1/key=2",
+            "in?token=${TOKEN}",
+        ] {
+            let link = format!("https://acme.example/{rest}");
+            assert_eq!(told(&link), link);
+        }
     }
 
     /// A text made to be slow takes no longer than its length, and is never cut in a character.
