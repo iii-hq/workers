@@ -25,10 +25,9 @@ use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, s
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput};
 
-/// Whether OpenAI's Chat Completions calls functions of `model` only with
-/// `none`: every model from GPT-5.4 on that takes it (api/docs/guides/
-/// migrate-to-responses).
-fn openai_calls_tools_only_without_reasoning(model: &str) -> bool {
+/// Whether Chat Completions calls functions of `model` only with `none`: every
+/// model from GPT-5.4 on that takes it (api/docs/guides/migrate-to-responses).
+fn calls_tools_only_without_reasoning(model: &str) -> bool {
     let version = model
         .strip_prefix("gpt-")
         .and_then(|id| id.split('-').next());
@@ -39,9 +38,10 @@ fn openai_calls_tools_only_without_reasoning(model: &str) -> bool {
 
 /// On Chat Completions, models from GPT-5.4 on call functions only with `none`,
 /// so it is sent also when no effort was named: the default of most is not
-/// `none`. For GPT-6 Sol and the Luna models, whose own pages say so, at every
-/// endpoint; for the others at OpenAI's, since a gateway may do both. The flag
-/// says that this overrode a named effort.
+/// `none`. A named effort gives way to it at OpenAI's endpoint, and for GPT-6
+/// Sol and the Luna models, whose own pages say so, at every one; another
+/// gateway may do both, so there it is sent as named. The flag says that this
+/// overrode a named effort.
 fn compatible_reasoning_effort(
     api_mode: ApiMode,
     official: bool,
@@ -52,9 +52,11 @@ fn compatible_reasoning_effort(
     let model = model.to_ascii_lowercase();
     let everywhere =
         (model.contains("luna") || model.starts_with("gpt-6-sol")) && !model.contains("-pro");
+    let ruled_out = everywhere || calls_tools_only_without_reasoning(&model);
     let needs_none = api_mode == ApiMode::ChatCompletions
         && has_tools
-        && (everywhere || official && openai_calls_tools_only_without_reasoning(&model))
+        && ruled_out
+        && (effort.is_none() || official || everywhere)
         && effort != Some("none");
     if needs_none {
         (Some("none"), effort.is_some())
@@ -325,41 +327,37 @@ mod tests {
 
     #[test]
     fn tools_on_chat_completions_get_none_where_the_model_needs_it() {
-        // Everywhere, only at OpenAI, or nowhere.
-        for (model, at_openai, at_a_gateway) in [
-            ("gpt-6-sol", Some("none"), Some("none")),
-            ("gpt-6-luna", Some("none"), Some("none")),
-            ("gpt-5.6-luna", Some("none"), Some("none")),
-            ("gpt-5.4", Some("none"), None),
-            ("gpt-5.5-2026-04-23", Some("none"), None),
-            ("gpt-5.6-terra", Some("none"), None),
-            ("gpt-6.1-terra", Some("none"), None),
+        // Whether a named effort gives way at OpenAI's endpoint, and elsewhere.
+        for (model, unnamed, at_openai, at_a_gateway) in [
+            ("gpt-6-sol", Some("none"), true, true),
+            ("gpt-6-luna", Some("none"), true, true),
+            ("gpt-5.6-luna", Some("none"), true, true),
+            ("gpt-5.4", Some("none"), true, false),
+            ("gpt-5.5-2026-04-23", Some("none"), true, false),
+            ("gpt-5.6-terra", Some("none"), true, false),
+            ("gpt-6.1-terra", Some("none"), true, false),
             // These take no `none`.
-            ("gpt-6-sol-pro", None, None),
-            ("gpt-5.5-pro", None, None),
-            ("gpt-6.2-sol", None, None),
-            ("gpt-6.3-astra", None, None),
+            ("gpt-6-sol-pro", None, false, false),
+            ("gpt-5.5-pro", None, false, false),
+            ("gpt-6.2-sol", None, false, false),
+            ("gpt-6.3-astra", None, false, false),
             // Before GPT-5.4 both work together.
-            ("gpt-5.2", None, None),
-            ("gpt-5", None, None),
-            ("o3", None, None),
-            ("gpt-oss-120b", None, None),
+            ("gpt-5.2", None, false, false),
+            ("gpt-5", None, false, false),
+            ("o3", None, false, false),
+            ("gpt-oss-120b", None, false, false),
         ] {
-            for (official, sent) in [(true, at_openai), (false, at_a_gateway)] {
+            for (official, gives_way) in [(true, at_openai), (false, at_a_gateway)] {
+                let built = |api_mode, effort| {
+                    compatible_reasoning_effort(api_mode, official, model, true, effort)
+                };
                 // Nobody named an effort, so there is nothing to warn about.
-                let built =
-                    |api_mode| compatible_reasoning_effort(api_mode, official, model, true, None);
-                assert_eq!(built(ApiMode::ChatCompletions), (sent, false), "{model}");
-                assert_eq!(built(ApiMode::Responses), (None, false), "{model}");
-                let named = compatible_reasoning_effort(
-                    ApiMode::ChatCompletions,
-                    official,
-                    model,
-                    true,
-                    Some("high"),
-                );
-                let expected = (sent.or(Some("high")), sent.is_some());
-                assert_eq!(named, expected, "{model}");
+                let chat = ApiMode::ChatCompletions;
+                assert_eq!(built(chat, None), (unnamed, false), "{model}");
+                assert_eq!(built(ApiMode::Responses, None), (None, false), "{model}");
+                let named = if gives_way { "none" } else { "high" };
+                let expected = (Some(named), gives_way);
+                assert_eq!(built(chat, Some("high")), expected, "{model} {official}");
             }
         }
     }
