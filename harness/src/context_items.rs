@@ -1914,6 +1914,8 @@ pub async fn handle(
         .summary(id)
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session {id} does not exist")))?;
+    // Nothing of it is in this answer: the chat's metadata carries it.
+    crate::linked_items::refresh::if_old(deps, id);
     let index = refresh(&session, &summary, &deps.context_items).await?;
     let (mut pull_requests, mut links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());

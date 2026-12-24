@@ -1293,14 +1293,37 @@ not read, so one item has one id. Anything else is linked by its `kind`,
 ```
 
 **One item.** `{ id, kind, provider, host, scope, key, label, url?, title?,
-state?, checks?, source, linked_at_ms }`. `id` is `kind:host/scope#key` in lower
+state?, checks?, stack?, source, linked_at_ms }`. `id` is `kind:host/scope#key` in lower
 case, its port kept: `pull_request:github.com/acme/shop#482`. An item its
 address doesn't name has its provider there: `issue:kanban@localhost:3113#kan-5`,
 or `issue:kanban#kan-5` without an address. `state.category` is
 `open`, `draft`, `merged` or `closed`, and `state.name` the service's own word.
 `checks` is `{ total, passed, failed, running }`, the total being the sum of the
-other three; skipped checks are in none. `title`, `state` and `checks` are what
-a caller last said: linking the item again updates them.
+other three; skipped checks are in none. `stack` is `{ id, size, position? }`:
+the same `id` (1 to 200 characters) for every item of a stack, and the item's
+place in it from 1, the lowest, to `size`. `title`, `state`, `checks` and
+`stack` are what a caller or the item's own worker last said: linking the item
+again updates them.
+
+**How they stand now.** The harness asks the worker an item belongs to, when
+that worker is there and has a function of this name:
+
+```
+<provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }
+→ { items: [{ id, title, state: { category, name? }, checks?, stack? }] }
+```
+
+It gets 1 to 50 items a call and leaves out those it can't read; they keep what
+they had, for as long as that lasts, and so does everything when the call fails.
+An answer without `checks` takes the stored ones away, since those counted an
+older commit. One without `stack` leaves the stored one, for a worker that knows
+nothing of stacks; `stack: null` takes it away. The harness asks in the background after items
+were linked, after a turn of the chat's tree ended, and when
+`harness::context-items` is called and the chat was last read about two minutes
+ago or earlier. Merged and closed items are read again after an hour. No timer
+reads a chat nobody uses. What changed is stored with one quiet write for each
+worker; an item that was unlinked or linked again while the worker read it is
+left alone.
 
 **Where they are.** In the root session's metadata, as `linked_items`, so
 `session::list` and `session::on-meta-updated` carry them and a list of chats

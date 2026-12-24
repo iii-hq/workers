@@ -4184,6 +4184,7 @@ async fn finalize_completed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "completed");
+    crate::linked_items::refresh::soon(deps, &record.session_id);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4568,6 +4569,7 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
+    crate::linked_items::refresh::soon(deps, &record.session_id);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4991,6 +4993,7 @@ pub(crate) async fn finalize_cancelled(
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
+    crate::linked_items::refresh::soon(deps, &record.session_id);
     crate::usage_report::report(deps, record, "cancelled", None).await;
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;

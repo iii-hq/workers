@@ -10,6 +10,12 @@
   Linear is enough; any worker links an item of its own by `kind`, `provider`
   and `key`. The links are the root session's metadata (`linked_items`), so
   `session::list` carries them. What was unlinked is not linked again by itself.
+- **Linked items show how they stand now.** The harness asks the worker an item
+  belongs to, `<provider>::linked-items::read`, for its title, state, checks and
+  stack: after it was linked, after a turn of the chat ended, and when somebody
+  opens the chat's context and the last reading is older than two minutes. Only
+  what changed is stored. Any worker can offer that function. An item takes a
+  `stack` `{ id, size, position? }`, also from `harness::link`.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

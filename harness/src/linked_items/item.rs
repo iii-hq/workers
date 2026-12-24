@@ -20,6 +20,7 @@ const MAX_SCOPE: usize = 256;
 const MAX_KEY: usize = 128;
 const MAX_TITLE: usize = 300;
 const MAX_STATE_NAME: usize = 64;
+const MAX_STACK_ID: usize = 200;
 
 /// Where an item stands, in the four words every service has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -39,6 +40,16 @@ pub struct ItemState {
     pub name: Option<String>,
 }
 
+impl ItemState {
+    /// This state with its name as an item keeps it: one short line.
+    pub(super) fn trimmed(&self) -> Self {
+        Self {
+            category: self.category,
+            name: line(self.name.as_deref(), MAX_STATE_NAME),
+        }
+    }
+}
+
 /// How many checks ran. Skipped and neutral ones are in none of the numbers;
 /// cancelled and timed out ones failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -51,11 +62,44 @@ pub struct ItemChecks {
 }
 
 impl ItemChecks {
-    fn adds_up(&self) -> bool {
+    pub(super) fn adds_up(&self) -> bool {
         [self.passed, self.failed, self.running]
             .iter()
             .try_fold(0u32, |sum, n| sum.checked_add(*n))
             == Some(self.total)
+    }
+}
+
+/// The stack of pull requests an item is part of, each built on the one below.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemStack {
+    /// The same for every item of the stack: 1 to 200 characters, one line.
+    #[schemars(length(min = 1, max = 200))]
+    pub id: String,
+    /// How many items the stack has.
+    #[schemars(range(min = 1))]
+    pub size: u32,
+    /// The item's place in it, from 1, the lowest, to `size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub position: Option<u32>,
+}
+
+impl ItemStack {
+    /// This stack as an item keeps it, or why there can be none like it.
+    pub(super) fn checked(&self) -> Result<Self, HarnessError> {
+        let id = identifier("stack.id", Some(self.id.as_str()), MAX_STACK_ID)?;
+        let fits = self.position.is_none_or(|at| (1..=self.size).contains(&at));
+        match id {
+            Some(id) if self.size > 0 && fits => Ok(Self {
+                id,
+                size: self.size,
+                position: self.position,
+            }),
+            _ => Err(invalid(
+                "`stack` takes an `id`, a `size` of at least 1 and a `position` from 1 to `size`",
+            )),
+        }
     }
 }
 
@@ -109,6 +153,8 @@ pub struct LinkedItem {
     /// Absent when nobody read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<ItemChecks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<ItemStack>,
     pub source: LinkSource,
     pub linked_at_ms: i64,
 }
@@ -141,6 +187,8 @@ pub struct LinkItemInput {
     pub state: Option<ItemState>,
     #[serde(default)]
     pub checks: Option<ItemChecks>,
+    #[serde(default)]
+    pub stack: Option<ItemStack>,
 }
 
 impl LinkedItem {
@@ -164,6 +212,11 @@ fn line(text: Option<&str>, max: usize) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// A title as an item keeps it.
+pub(super) fn title_line(text: Option<&str>) -> Option<String> {
+    line(text, MAX_TITLE)
+}
+
 /// A value that identifies the item: never cut, since a cut one is another.
 fn identifier(name: &str, text: Option<&str>, max: usize) -> Result<Option<String>, HarnessError> {
     let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
@@ -177,7 +230,7 @@ fn identifier(name: &str, text: Option<&str>, max: usize) -> Result<Option<Strin
     Ok(Some(text.to_string()))
 }
 
-fn slug(name: &str, text: Option<&str>) -> Result<Option<String>, HarnessError> {
+pub(super) fn slug(name: &str, text: Option<&str>) -> Result<Option<String>, HarnessError> {
     let slug = identifier(name, text, MAX_SLUG)?;
     if slug.as_deref().is_some_and(|slug| {
         !slug.starts_with(|c: char| c.is_ascii_lowercase())
@@ -232,6 +285,7 @@ impl LinkItemInput {
                 "`checks.total` must be passed + failed + running; leave skipped checks out",
             ));
         }
+        let stack = self.stack.as_ref().map(ItemStack::checked).transpose()?;
         let page = match self.url.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(url) => Some(page(url)?),
@@ -286,12 +340,10 @@ impl LinkItemInput {
             scope: known.scope,
             key: known.key,
             url: known.url,
-            title: line(self.title.as_deref(), MAX_TITLE),
-            state: self.state.map(|state| ItemState {
-                category: state.category,
-                name: line(state.name.as_deref(), MAX_STATE_NAME),
-            }),
+            title: title_line(self.title.as_deref()),
+            state: self.state.as_ref().map(ItemState::trimmed),
             checks: self.checks,
+            stack,
             source,
             linked_at_ms: now_ms,
         })

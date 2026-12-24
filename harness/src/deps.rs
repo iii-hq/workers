@@ -50,6 +50,8 @@ pub struct Deps {
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
+    /// When each chat's linked items were read last.
+    pub linked_readings: crate::linked_items::refresh::Readings,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -109,6 +111,7 @@ impl Deps {
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
+            linked_readings: crate::linked_items::refresh::Readings::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),

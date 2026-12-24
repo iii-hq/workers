@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
+mod refreshing;
+
 // ── addresses ──
 
 fn read(url: &str) -> Option<LinkedItem> {
@@ -311,8 +313,38 @@ fn a_worker_names_an_item_of_its_own() {
             }),
             ..ticket()
         },
+        LinkItemInput {
+            stack: stack("shop-7", 2, Some(3)),
+            ..ticket()
+        },
     ] {
         assert!(broken.into_item(LinkSource::Agent, 7).is_err());
+    }
+}
+
+fn stack(id: &str, size: u32, position: Option<u32>) -> Option<ItemStack> {
+    Some(ItemStack {
+        id: id.into(),
+        size,
+        position,
+    })
+}
+
+#[test]
+fn a_stack_has_an_id_and_a_place_within_its_size() {
+    let checked = |stack: Option<ItemStack>| stack.unwrap().checked().ok();
+    for (given, kept) in [
+        (stack(" shop-7 ", 3, Some(1)), stack("shop-7", 3, Some(1))),
+        (stack("shop-7", 3, Some(3)), stack("shop-7", 3, Some(3))),
+        (stack("shop-7", 1, None), stack("shop-7", 1, None)),
+        (stack(" ", 3, None), None),
+        (stack("a\nb", 3, None), None),
+        (stack(&"x".repeat(201), 3, None), None),
+        (stack("shop-7", 0, None), None),
+        (stack("shop-7", 3, Some(0)), None),
+        (stack("shop-7", 3, Some(4)), None),
+    ] {
+        assert_eq!(checked(given.clone()), kept, "{given:?}");
     }
 }
 
@@ -332,6 +364,7 @@ fn linking_again_updates_what_was_read_and_keeps_the_rest() {
     let mut links = Links::default();
     let mut first = pr(1, LinkSource::Manual);
     first.title = Some("Fix the till".into());
+    first.stack = stack("shop-7", 2, Some(1));
     links.link(vec![first]).unwrap();
     let mut again = pr(1, LinkSource::Created);
     again.linked_at_ms = 99;
@@ -344,6 +377,7 @@ fn linking_again_updates_what_was_read_and_keeps_the_rest() {
         panic!("one item: {:?}", links.items)
     };
     assert_eq!(item.title.as_deref(), Some("Fix the till"));
+    assert_eq!(item.stack, stack("shop-7", 2, Some(1)));
     assert_eq!(item.state.as_ref().unwrap().category, StateCategory::Merged);
     assert_eq!((item.source, item.linked_at_ms), (LinkSource::Manual, 1));
 }
@@ -430,12 +464,31 @@ fn an_entry_this_version_cannot_read_is_not_shown_and_not_lost() {
 
 // ── the functions ──
 
-type Store = Arc<Mutex<BTreeMap<String, Value>>>;
+type Sessions = BTreeMap<String, Value>;
+type Store = Arc<Mutex<Sessions>>;
+
+/// What stands in for the workers that read items.
+#[derive(Default)]
+struct Readers {
+    /// By function id. One that isn't here fails.
+    replies: BTreeMap<String, Reply>,
+    /// Each call's function and request, in order.
+    calls: Vec<(String, Value)>,
+    /// Happens to the sessions while the next call is out.
+    meanwhile: Option<Box<dyn FnOnce(&mut Sessions) + Send>>,
+}
+
+enum Reply {
+    Answer(Value),
+    Fails,
+    Never,
+}
 
 struct Fixture {
     deps: Deps,
     sessions: Store,
     patches: Arc<Mutex<Vec<Value>>>,
+    readers: Arc<Mutex<Readers>>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -489,6 +542,8 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (shared, written) = (store.clone(), patches.clone());
+    let readers = Arc::new(Mutex::new(Readers::default()));
+    let asked = readers.clone();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -501,6 +556,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
             }
             let data = &msg["data"];
             let id = data["session_id"].as_str().unwrap_or_default();
+            let mut failed = false;
             let result = {
                 let mut store = shared.lock().unwrap();
                 match msg["function_id"].as_str().unwrap() {
@@ -523,11 +579,31 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
+                    reader if reader.ends_with("::linked-items::read") => {
+                        let mut readers = asked.lock().unwrap();
+                        readers.calls.push((reader.to_string(), data.clone()));
+                        if let Some(meanwhile) = readers.meanwhile.take() {
+                            meanwhile(&mut store);
+                        }
+                        match readers.replies.get(reader) {
+                            Some(Reply::Answer(answer)) => answer.clone(),
+                            Some(Reply::Never) => continue,
+                            Some(Reply::Fails) | None => {
+                                failed = true;
+                                Value::Null
+                            }
+                        }
+                    }
                     _ => json!({ "swapped": true, "workers": [] }),
                 }
             };
-            let reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
-                "invocation_id": msg["invocation_id"], "result": result });
+            let mut reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
+                "invocation_id": msg["invocation_id"] });
+            if failed {
+                reply["error"] = json!({ "code": "refused", "message": "no login" });
+            } else {
+                reply["result"] = result;
+            }
             let sent = socket.send(Message::Text(reply.to_string().into())).await;
             if sent.is_err() {
                 break;
@@ -552,6 +628,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
         deps,
         sessions: store,
         patches,
+        readers,
         server,
     }
 }

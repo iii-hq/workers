@@ -9,10 +9,13 @@
 //! root, a side chat's to its conversation. A second key ([`UNLINKED_KEY`])
 //! remembers what the person took off, so nothing automatic brings it back.
 //!
+//! How an item stands is asked of the worker it belongs to ([`refresh`]).
+//!
 //! `harness::link-card` stays what it is: the one kanban card a run works on.
 
 mod item;
 mod recognise;
+pub mod refresh;
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +33,7 @@ use crate::side_chat::SIDE_CHAT_OF;
 use crate::types::message::AgentMessage;
 
 pub use item::{
-    ISSUE, ItemChecks, ItemState, LinkItemInput, LinkSource, LinkedItem, PULL_REQUEST,
+    ISSUE, ItemChecks, ItemStack, ItemState, LinkItemInput, LinkSource, LinkedItem, PULL_REQUEST,
     StateCategory,
 };
 
@@ -38,8 +41,8 @@ pub const LINK_ID: &str = "harness::link";
 pub const LINK_DESC: &str = "Link pull requests, issues or tickets to a chat. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or Linear is enough \
      ({ items: [{ url }] }); for anything else name kind, provider and key too. iii's own agents \
      link their own chat, a sub-agent the chat it works for; an agent of another harness names it \
-     as session_id. Linking an item again updates its title, state \
-     and checks.";
+     as session_id. Linking an item again updates its title, state, \
+     checks and stack.";
 pub const UNLINK_ID: &str = "harness::unlink";
 pub const UNLINK_DESC: &str = "Take items off a chat, each by its id or its address. What was unlinked is not linked \
      again by itself, only when someone links it.";
@@ -184,6 +187,12 @@ impl Links {
         items.chain(self.unread.iter().cloned()).collect()
     }
 
+    /// Whether a chat may hold all of it.
+    fn fits(&self) -> bool {
+        let stored = self.stored();
+        stored.len() <= MAX_ITEMS && json!(stored).to_string().len() <= MAX_BYTES
+    }
+
     /// Link `items`; the ids left out because they were unlinked.
     fn link(&mut self, items: Vec<LinkedItem>) -> Result<Vec<String>, HarnessError> {
         let mut skipped = Vec::new();
@@ -202,12 +211,12 @@ impl Links {
                     known.title = item.title.or(known.title.take());
                     known.state = item.state.or(known.state.take());
                     known.checks = item.checks.or(known.checks);
+                    known.stack = item.stack.or(known.stack.take());
                 }
                 None => self.items.push(item),
             }
         }
-        let stored = self.stored();
-        if stored.len() > MAX_ITEMS || json!(stored).to_string().len() > MAX_BYTES {
+        if !self.fits() {
             return Err(HarnessError::InvalidRequest(format!(
                 "a chat links at most {MAX_ITEMS} items of {MAX_BYTES} bytes together: unlink some first"
             )));
@@ -390,6 +399,7 @@ pub async fn link(deps: &Deps, req: LinkRequest) -> Result<LinkResponse, Harness
         .collect::<Result<Vec<_>, _>>()?;
     let (session_id, items, skipped) =
         change(deps, &req.session_id, |links| links.link(items)).await?;
+    refresh::soon(deps, &session_id);
     Ok(LinkResponse {
         session_id,
         items,
