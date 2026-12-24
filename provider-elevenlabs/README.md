@@ -46,7 +46,7 @@ the live list.
 |---|---|---|
 | `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
 | `provider::elevenlabs::transcribe_live` | `{model?, audio, sample_rate?, partials, language?}` | the same, without segments |
-| `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?}` | `{model, audio_base64, mime, voice}` |
+| `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice, duration_secs?, words?[{text, start, end}], characters_billed?}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
 | `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url, sample?{audio_base64, mime}}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
@@ -94,12 +94,42 @@ the live list.
   An answer that is not one of ElevenLabs' (a web page at a mistyped address)
   is `unknown`, never a `yes`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
-  WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
+  WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`, also `ogg`).
   MP3 comes at 128 kbps, or at 64 when the text may be read for longer than
   about 50 minutes. The engine carries 64 MiB a message, so a text that a slow
   voice would read for longer than about 25 minutes as WAV or PCM, or 100 as
   MP3 or Opus, is refused before it is paid for (`provider/invalid_input`),
   with the characters that fit.
+- `words: true` selects the with-timestamps endpoint. Each whitespace-separated
+  word of the input gets a start and end in seconds when alignment is available.
+  The word list excludes audio tags such as `[whispers]` on Eleven v3 and
+  later, and SSML pauses like `<break time="1.5s" />` on earlier models.
+  On `eleven_flash_v2` and `eleven_turbo_v2`, it keeps the word inside
+  `<phoneme>` without the tags. Timings are proportional estimates if
+  normalization changes the character count.
+- For a compatible server that only supports ordinary speech, omit `words`.
+  If the timestamped endpoint refuses the request, the provider returns
+  the error without trying the ordinary endpoint. A second request can
+  incur another charge, even if the first response contained no audio or
+  billing information.
+- Both endpoints allow 47 MiB of audio before WAV wrapping. The timestamped
+  JSON reply can be up to 72 MiB including base64 audio and both alignments.
+  If the encoded audio and word list together exceed 63 MiB, the provider
+  omits the words to leave room for the rest of the engine message.
+  Each alignment has separate limits based on
+  input length, up to 4 MiB of JSON and 200,000 aligned characters.
+  Invalid or oversized alignments are skipped without retrying synthesis.
+  Input over 100,000 characters skips timing extraction entirely.
+- `duration_secs` comes from the audio. If measurement fails, only requests
+  with `words: true` can fall back to an alignment end. The field is
+  omitted when neither is available.
+  `characters_billed` reports a whole-number charge from the `character-cost` header.
+- Send `settings` to `router::speak` or `voice_settings` directly to the provider.
+  It accepts `stability`, `similarity_boost`, `style`, `use_speaker_boost` and
+  `speed`. A nested speed takes precedence over the top-level speed.
+  The chosen speed must be between 0.7 and 1.2 inclusive. The provider
+  refuses unknown settings or an out-of-range speed with `provider/invalid_input`
+  before estimating the audio size or contacting ElevenLabs.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,
