@@ -13,15 +13,27 @@ export interface OlderConversations {
   /** Read these chats now, wherever they stand in the list: each once, until
    *  the list is read again from its top. */
   read: (ids: readonly string[]) => void
+  /** The chats asked for with `read` that could not be read, however often it
+   *  was tried. They are missing until `readUnread` asks for them again or the
+   *  list is read from its top. They stay in here while they are read again. */
+  unread: readonly string[]
+  readingUnread: boolean
+  readUnread: () => void
 }
 
-type State = Omit<OlderConversations, 'load' | 'read'>
+type State = Omit<OlderConversations, 'load' | 'read' | 'readUnread'>
 
 /** A single chat's read is tried again after 2 s, 4 s and so on, this often. */
 const READ_RETRIES = 5
 const READ_RETRY_MS = 2_000
 
-const NONE: State = { hasMore: false, loading: false, failed: false }
+const NONE: State = {
+  hasMore: false,
+  loading: false,
+  failed: false,
+  unread: [],
+  readingUnread: false,
+}
 
 /**
  * `readPage` reads the next page and hands back what adds it to the list, so
@@ -39,17 +51,22 @@ export function useOlderConversations(
 ): {
   older: OlderConversations
   restart: () => void
+  /** This chat is listed, deleted or archived: nobody misses it, whatever
+   *  becomes of a read that is on its way. */
+  forget: (id: string) => void
 } {
   const [state, setState] = useState(NONE)
   /** The list the state is about, and the one a page is being read for. */
   const listRef = useRef(0)
   const readingRef = useRef<number | null>(null)
   const askedRef = useRef(new Set<string>())
+  const forgottenRef = useRef(new Set<string>())
 
   const restart = useCallback(() => {
     if (listRef.current === sessionListRead()) return
     listRef.current = sessionListRead()
     askedRef.current.clear()
+    forgottenRef.current.clear()
     setState({ ...NONE, hasMore: sessionListHasMore() })
   }, [])
 
@@ -57,18 +74,24 @@ export function useOlderConversations(
     const list = sessionListRead()
     if (readingRef.current === list || !sessionListHasMore()) return
     readingRef.current = list
-    setState({ hasMore: true, loading: true, failed: false })
+    setState((state) => ({
+      ...state,
+      hasMore: true,
+      loading: true,
+      failed: false,
+    }))
     const settle = (failed: boolean, addRows?: () => void) => {
       // Another page is being read by now, for a newer list.
       if (readingRef.current !== list) return
       readingRef.current = null
       const current = list === sessionListRead()
       if (current) addRows?.()
-      setState({
+      setState((state) => ({
+        ...state,
         hasMore: sessionListHasMore(),
         loading: false,
         failed: failed && current,
-      })
+      }))
     }
     readPage().then(
       (addRows) => settle(false, addRows),
@@ -83,22 +106,44 @@ export function useOlderConversations(
       mountedRef.current = false
     }
   }, [])
-  const read = useCallback(
-    (ids: readonly string[]) => {
+  const forget = useCallback((id: string) => {
+    forgottenRef.current.add(id)
+    setState((state) =>
+      state.unread.includes(id)
+        ? { ...state, unread: state.unread.filter((other) => other !== id) }
+        : state,
+    )
+  }, [])
+  const ask = useCallback(
+    (ids: readonly string[], settled?: () => void) => {
       const list = sessionListRead()
       const counts = () => mountedRef.current && list === sessionListRead()
       const attempt = (id: string, retries: number) => {
         if (!counts()) return
         readOne(id).then(
           (addRow) => {
-            if (counts()) addRow()
+            if (!counts()) return
+            addRow()
+            forget(id)
+            settled?.()
           },
-          () => {
-            if (retries > 0)
+          (err) => {
+            if (retries > 0) {
               setTimeout(
                 () => attempt(id, retries - 1),
                 READ_RETRY_MS * 2 ** (READ_RETRIES - retries),
               )
+            } else if (counts()) {
+              if (!forgottenRef.current.has(id)) {
+                console.warn(`[conversations] could not read ${id}`, err)
+                setState((state) =>
+                  state.unread.includes(id)
+                    ? state
+                    : { ...state, unread: [...state.unread, id] },
+                )
+              }
+              settled?.()
+            }
           },
         )
       }
@@ -108,9 +153,31 @@ export function useOlderConversations(
         attempt(id, READ_RETRIES)
       }
     },
-    [readOne],
+    [readOne, forget],
   )
+  const read = useCallback((ids: readonly string[]) => ask(ids), [ask])
 
-  const older = useMemo(() => ({ ...state, load, read }), [state, load, read])
-  return { older, restart }
+  const { unread } = state
+  /** The list whose unread chats are being read again. */
+  const rereadingRef = useRef<number | null>(null)
+  const readUnread = useCallback(() => {
+    const list = sessionListRead()
+    if (rereadingRef.current === list || unread.length === 0) return
+    rereadingRef.current = list
+    let left = unread.length
+    for (const id of unread) askedRef.current.delete(id)
+    setState((state) => ({ ...state, readingUnread: true }))
+    ask(unread, () => {
+      left -= 1
+      if (left > 0 || rereadingRef.current !== list) return
+      rereadingRef.current = null
+      setState((state) => ({ ...state, readingUnread: false }))
+    })
+  }, [unread, ask])
+
+  const older = useMemo(
+    () => ({ ...state, load, read, readUnread }),
+    [state, load, read, readUnread],
+  )
+  return { older, restart, forget }
 }

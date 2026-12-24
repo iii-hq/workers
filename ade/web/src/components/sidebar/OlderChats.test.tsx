@@ -19,6 +19,9 @@ function render(shown: number, state: Partial<OlderConversations> = {}) {
           failed: false,
           load,
           read: vi.fn(),
+          unread: [],
+          readingUnread: false,
+          readUnread: vi.fn(),
           ...state,
         }}
         shown={shown}

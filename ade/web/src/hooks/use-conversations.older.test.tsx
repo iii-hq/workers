@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import type { SessionDirectoryHandlers } from '@/lib/sessions/events'
 import { type ConversationsApi, useConversations } from './use-conversations'
@@ -308,6 +308,107 @@ it('tries a single chat again after a failure, and not on every render', async (
   } finally {
     vi.useRealTimers()
   }
+})
+
+describe('a chat that could not be read', () => {
+  const pass = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  const unread = () => api.olderConversations.unread
+  const warn = vi.spyOn(console, 'warn')
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    warn.mockImplementation(() => {})
+    unreadable.add('c5')
+    await readById('c5')
+    await pass(61_000)
+    expect(unread()).toEqual([])
+    await pass(1_000)
+    expect(unread()).toEqual(['c5'])
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+  afterEach(() => {
+    warn.mockReset()
+    vi.useRealTimers()
+  })
+
+  it('is read again when asked, and only then', async () => {
+    // A page without it doesn't forget it, and nobody asks again by themselves.
+    await act(async () => api.olderConversations.load())
+    await readById('c5')
+    expect(reads()).toHaveLength(6)
+    expect(unread()).toEqual(['c5'])
+
+    let answer = () => {}
+    call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ meta: meta('c5') })
+        }),
+    )
+    await act(async () => api.olderConversations.readUnread())
+    await act(async () => api.olderConversations.readUnread())
+    expect(reads()).toHaveLength(7)
+    expect(api.olderConversations.readingUnread).toBe(true)
+    expect(unread()).toEqual(['c5'])
+    await act(async () => answer())
+    expect(api.olderConversations.readingUnread).toBe(false)
+    expect(unread()).toEqual([])
+    expect(ids()).toContain('c5')
+  })
+
+  it('stays missing when that fails too, and can be asked for once more', async () => {
+    await act(async () => api.olderConversations.readUnread())
+    await pass(62_000)
+    expect(reads()).toHaveLength(12)
+    expect(api.olderConversations.readingUnread).toBe(false)
+    expect(unread()).toEqual(['c5'])
+    await act(async () => api.olderConversations.readUnread())
+    expect(reads()).toHaveLength(13)
+  })
+
+  it('is not missed once it is deleted', async () => {
+    await act(async () =>
+      events.handlers?.onDeleted?.({ session_id: 'c5' } as never),
+    )
+    expect(unread()).toEqual([])
+  })
+
+  it('is not missed once it is archived', async () => {
+    await act(async () =>
+      events.handlers?.onMetaUpdated?.({
+        session_id: 'c5',
+        timestamp: 200,
+        metadata: { archived_at: 200 },
+      } as never),
+    )
+    expect(unread()).toEqual([])
+  })
+
+  it('is not missed when it is deleted while it is read again', async () => {
+    await act(async () => api.olderConversations.readUnread())
+    await act(async () =>
+      events.handlers?.onDeleted?.({ session_id: 'c5' } as never),
+    )
+    await pass(62_000)
+    expect(reads()).toHaveLength(12)
+    expect(unread()).toEqual([])
+    expect(api.olderConversations.readingUnread).toBe(false)
+  })
+
+  it('is not missed once a page brings it', async () => {
+    await act(async () => api.olderConversations.load())
+    await act(async () => api.olderConversations.load())
+    expect(ids()).toContain('c5')
+    expect(unread()).toEqual([])
+  })
+
+  it('is forgotten when the list starts over', async () => {
+    await act(async () => connection('disconnected'))
+    await act(async () => connection('connected'))
+    expect(unread()).toEqual([])
+  })
 })
 
 it('drops a single chat read before a reconnect: it may be gone since', async () => {

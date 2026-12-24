@@ -78,7 +78,7 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
-import { OlderChats } from './OlderChats'
+import { OlderChats, UnreadPinned } from './OlderChats'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -607,6 +607,9 @@ export function ConversationSidebar({
     if (older?.hasMore)
       older.read([...savedPinned].filter((id) => !byId.has(id)))
   }, [older, savedPinned, byId])
+  const unreadPinned = (older?.unread ?? []).filter(
+    (id) => savedPinned.has(id) && !byId.has(id),
+  ).length
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
@@ -1241,6 +1244,13 @@ export function ConversationSidebar({
       <div role="status" className="sr-only">
         {moveAnnouncement}
       </div>
+      {older ? (
+        <UnreadPinned
+          count={unreadPinned}
+          reading={older.readingUnread}
+          onRetry={older.readUnread}
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
