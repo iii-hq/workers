@@ -494,6 +494,9 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/** How long a Stop waits for a queue the console has not read. */
+const STOP_READS_QUEUE_MS = 2_000
+
 /**
  * The composer clears itself right after it hands a message over. One turned
  * away at once waits for that, or it would be cleared with the draft it is
@@ -1359,27 +1362,48 @@ export function ChatView({
   // events signal that another tab or a subagent/observer notification parked
   // a row — refetch `harness::status` → `queued` so the strip shows them, not
   // just this tab's drafts. One catch-up fetch on stream start covers rows
-  // queued before the observer was active; cleared when idle (the transcript
-  // owns everything by then).
+  // queued before the observer was active, and one after a reconnect
+  // (`onQueuedMessage`) those of the outage; a fetch that fails is made
+  // again. Cleared when idle (the transcript owns everything by then).
   const [serverQueued, setServerQueued] = useState<QueuedMessagePreview[]>([])
+  // Whether `serverQueued` is what the last fetch found: not while one is
+  // out, nor after one that failed. A Stop then asks for itself.
+  const queueKnownRef = useRef(true)
   useEffect(() => {
     const listQueued = backend.listQueued
     if (!streamingIndicator || !listQueued) {
       setServerQueued([])
       return
     }
-    let alive = true
+    // Only the newest fetch counts: one from before an outage may answer
+    // late, or never.
+    let newest = 0
+    let failures = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
     // The conversation id IS the engine session_id (see `sessionId` below).
-    const refresh = () =>
-      listQueued(conversation.id)
-        .then((rows) => {
-          if (alive) setServerQueued(rows)
-        })
-        .catch(() => {})
-    void refresh()
-    const off = backend.onQueuedMessage?.(conversation.id, () => void refresh())
+    const refresh = () => {
+      clearTimeout(retry)
+      const mine = ++newest
+      queueKnownRef.current = false
+      listQueued(conversation.id).then(
+        (rows) => {
+          if (mine !== newest) return
+          failures = 0
+          queueKnownRef.current = true
+          setServerQueued(rows)
+        },
+        () => {
+          if (mine !== newest) return
+          retry = setTimeout(refresh, Math.min(1_000 * 2 ** failures, 30_000))
+          failures += 1
+        },
+      )
+    }
+    refresh()
+    const off = backend.onQueuedMessage?.(conversation.id, refresh)
     return () => {
-      alive = false
+      newest += 1
+      clearTimeout(retry)
       off?.()
     }
   }, [
@@ -3733,17 +3757,48 @@ export function ChatView({
     // the chat as a message nothing will answer.
     const removeQueued = backend.removeQueued
     const queued = stopPullBackRef.current
-    if (!removeQueued || !conversationsCtx || queued.length === 0) {
+    const listQueued = queueKnownRef.current ? undefined : backend.listQueued
+    if (
+      !removeQueued ||
+      !conversationsCtx ||
+      (queued.length === 0 && !listQueued)
+    ) {
       stopServer()
       return
     }
     const conversationId = conversation.id
+    const takeBack = (rows: typeof queued) =>
+      pullBackQueued(rows, (id) => removeQueued(conversationId, id))
+    // What the console does not know of, after an outage: read now, but Stop
+    // does not wait long for it. A message being edited is the composer's.
+    const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
+    const takeBackUnknown = async () => {
+      const rows = await Promise.race([
+        listQueued?.(conversationId).catch(() => []),
+        new Promise<undefined>((resolve) =>
+          setTimeout(resolve, STOP_READS_QUEUE_MS),
+        ),
+      ])
+      const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
+      return takeBack(
+        (rows ?? []).filter(
+          (row) => isPersonQueuedRow(row) && !seen.has(row.id),
+        ),
+      )
+    }
     // Out of the strip now: the indicator just went idle, and the end-of-turn
     // flush would show them in the chat as sent.
     const pulling = new Set(queued.map((row) => row.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
-    void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
-      .then((outcome) => {
+    void Promise.all([
+      takeBack(queued),
+      ...(listQueued ? [takeBackUnknown()] : []),
+    ])
+      .then((parts) => {
+        const outcome = {
+          restored: parts.flatMap((part) => part.restored),
+          kept: parts.flatMap((part) => part.kept),
+        }
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
         const kept = outcome.kept.filter(
           (row) => !isBack(row) && !unsureCopies.has(row.id),

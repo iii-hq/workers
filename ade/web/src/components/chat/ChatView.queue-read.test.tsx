@@ -1,0 +1,281 @@
+// @vitest-environment jsdom
+import type { LexicalEditor } from 'lexical'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { ChatBackend } from '@/lib/backend'
+import type { Message } from '@/types/chat'
+import type { PageCommand } from '@/types/injectable-ui'
+
+/**
+ * The console's reading of the harness's queue breaks off, and the person
+ * presses Stop. The tests answer or refuse each read themselves.
+ */
+
+const mocks = vi.hoisted(() => ({ draft: '' }))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: async () => null }),
+}))
+vi.mock('@/lib/conversations-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useConversationsCtxOptional: () => ({
+    conversations: [],
+    connectionState: 'connected',
+    harnessStatus: {
+      present: true,
+      loading: false,
+      installing: false,
+      error: null,
+    },
+    getDraftText: () => mocks.draft,
+    setDraftText: (_id: string, text: string) => {
+      mocks.draft = text
+    },
+    getDraftAttachments: () => undefined,
+    setDraftAttachments: () => {},
+    settleUnsentMessage: () => {},
+  }),
+}))
+vi.mock('./MessageList', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  MessageList: () => null,
+}))
+
+import { ChatView } from './ChatView'
+import { loadEditorText } from './LexicalShell'
+
+type Rows = { id: string; text: string }[]
+/** A message of its own in each test: one taken back never queues again. */
+let PLUMS: Rows[number]
+let count = 0
+
+let root: Root
+let host: HTMLDivElement
+let said: Message[]
+/** Every read of the queue still waiting for its answer, oldest first. */
+let reads: { answer: (rows: Rows) => void; fail: () => void }[]
+let ring: () => void
+let commands: readonly PageCommand[]
+const listQueued = vi.fn()
+const queueMessage = vi.fn()
+const removeQueued = vi.fn()
+const abortRun = vi.fn()
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  mocks.draft = ''
+  PLUMS = { id: `e_idem_${++count}`, text: 'And the plums' }
+  said = []
+  reads = []
+  listQueued.mockReset().mockImplementation(
+    () =>
+      new Promise<Rows>((resolve, reject) => {
+        reads.push({
+          answer: resolve,
+          fail: () => reject(new Error('connection lost')),
+        })
+      }),
+  )
+  queueMessage.mockReset().mockResolvedValue(undefined)
+  removeQueued.mockReset().mockResolvedValue(true)
+  abortRun.mockReset().mockResolvedValue(undefined)
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+
+const noop = () => {}
+async function open(draft = '') {
+  mocks.draft = draft
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatView
+          conversation={{
+            id: 's-1',
+            title: 'Chat',
+            model: 'openai::gpt-6-astra',
+            started: true,
+            hydrated: true,
+            status: 'working',
+            messages: [],
+            createdAt: 1,
+            updatedAt: 2,
+          }}
+          backend={
+            {
+              id: 'mock',
+              queueMessage,
+              hasMessage: async () => undefined,
+              listQueued,
+              removeQueued,
+              abortRun,
+              onQueuedMessage: (_id: string, listener: () => void) => {
+                ring = listener
+                return noop
+              },
+            } as unknown as ChatBackend
+          }
+          modelOptions={[{ id: 'openai::gpt-6-astra', label: 'Astra' }]}
+          catalogLoading={false}
+          commands={{
+            register: (rows) => {
+              if (rows.some((row) => row.id === 'stop')) commands = rows
+              return noop
+            },
+          }}
+          onUpdateModel={noop}
+          onUpdateThinkingLevel={noop}
+          onUpdateWorkingDir={noop}
+          onAppendMessage={(_id, message) => said.push(message)}
+          onPatchMessage={noop}
+          onCompactConversation={noop}
+        />
+      </TooltipProvider>,
+    ),
+  )
+}
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const pass = (ms = 0) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+const read = async (how: 'fail' | Rows) => {
+  const next = reads.shift()
+  if (!next) throw new Error('the queue is not being read')
+  await act(async () => (how === 'fail' ? next.fail() : next.answer(how)))
+  await pass()
+}
+const stop = async () => {
+  await act(async () =>
+    host.querySelector<HTMLElement>('[aria-label="stop generating"]')?.click(),
+  )
+  await pass()
+}
+const cameBack = () => {
+  expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', PLUMS.id)
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(said.map((m) => ('content' in m ? m.content : ''))).toEqual([
+    'Your queued message was not sent. It is back in the composer.',
+  ])
+  expect(removeQueued.mock.invocationCallOrder[0]).toBeLessThan(
+    abortRun.mock.invocationCallOrder[0],
+  )
+}
+
+it('Stop reads the queue first when the last reading broke off', async () => {
+  await open()
+  await read([])
+  await act(async () => ring())
+  await read('fail')
+  await stop()
+  expect(abortRun).not.toHaveBeenCalled()
+  await read([PLUMS])
+  cameBack()
+})
+
+it('a reading that broke off is made again', async () => {
+  await open()
+  await read('fail')
+  await pass(1_000)
+  await read('fail')
+  await pass(2_000)
+  await read([PLUMS])
+  expect(host.textContent).toContain(PLUMS.text)
+  await pass(60_000)
+  expect(reads).toEqual([])
+  await stop()
+  cameBack()
+})
+
+it('an answer from before a newer reading does not replace it', async () => {
+  await open()
+  await act(async () => ring())
+  const [old, fresh] = reads.splice(0)
+  await act(async () => fresh.answer([PLUMS]))
+  await act(async () => old.answer([]))
+  await pass()
+  expect(host.textContent).toContain(PLUMS.text)
+})
+
+it('Stop does not read a queue it knows', async () => {
+  await open()
+  await read([PLUMS])
+  listQueued.mockClear()
+  await stop()
+  expect(listQueued).not.toHaveBeenCalled()
+  cameBack()
+})
+
+it('Stop takes back what it knows at once, and what it finds then', async () => {
+  await open()
+  const pears = { id: `${PLUMS.id}-pears`, text: 'The pears' }
+  await read([pears])
+  await act(async () => ring())
+  await read('fail')
+  await stop()
+  expect(removeQueued.mock.calls).toEqual([['s-1', pears.id]])
+  await read([pears, PLUMS])
+  expect(removeQueued.mock.calls).toEqual([
+    ['s-1', pears.id],
+    ['s-1', PLUMS.id],
+  ])
+  expect(mocks.draft).toBe('The pears\n\nAnd the plums')
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it('Stop does not wait for a queue that never answers', async () => {
+  await open()
+  await read('fail')
+  await stop()
+  expect(abortRun).not.toHaveBeenCalled()
+  await pass(2_000)
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['its copy deleted, it comes back once', ''],
+  ['its copy still there, it does not come twice', 'And the plums'],
+])(
+  'the break hits a send and the reading of the queue: %s',
+  async (_what, left) => {
+    queueMessage.mockRejectedValueOnce(new Error('connection lost'))
+    await open(PLUMS.text)
+    await read([])
+    await act(async () =>
+      host.querySelector<HTMLElement>('[aria-label="queue message"]')?.click(),
+    )
+    await pass()
+    const { messageId } = queueMessage.mock.calls[0][2]
+    const row = { ...PLUMS, id: `e_idem_${messageId}` }
+    expect(mocks.draft).toBe(PLUMS.text)
+    await act(async () => ring())
+    await read('fail')
+
+    const { __lexicalEditor } = host.querySelector(
+      '[contenteditable="true"]',
+    ) as unknown as { __lexicalEditor: LexicalEditor }
+    await act(async () => loadEditorText(__lexicalEditor, left))
+    await pass()
+    expect(mocks.draft).toBe(left)
+    // Escape: with a copy in the composer its button sends, it does not stop.
+    await act(async () => {
+      for (const command of commands) if (command.id === 'stop') command.run?.()
+    })
+    await pass()
+    await read([row])
+    expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', row.id)
+    expect(mocks.draft).toBe(PLUMS.text)
+    expect(said.map((m) => ('content' in m ? m.content : '')).at(-1)).toBe(
+      'Your queued message was not sent. It is back in the composer.',
+    )
+  },
+)
