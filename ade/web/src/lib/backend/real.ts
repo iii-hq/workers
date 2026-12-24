@@ -27,7 +27,7 @@ import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
-import { fetchTranscript } from '@/lib/sessions/api'
+import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -44,6 +44,7 @@ import {
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
   type HarnessSendRequest,
+  type HarnessStatusReport,
   type HarnessThinkingLevel,
   isTurnActive,
   sendTurn,
@@ -531,6 +532,8 @@ async function* realStream(
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
+        // After a Stop nobody reads this stream any more.
+        if (signal?.aborted) opts?.onSendFailed?.(kickoffError)
         wake()
       })
 
@@ -588,6 +591,38 @@ async function realListQueued(
     channel: row.channel,
     origin: row.origin,
   }))
+}
+
+/**
+ * The queue first, then the transcript: a message only ever moves that way,
+ * so one that moves in between is still found.
+ */
+async function realHasMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<boolean | undefined> {
+  const timeoutMs = 5_000
+  try {
+    const client = await getIiiClient()
+    const status = await client.call<HarnessStatusReport | null>(
+      'harness::status',
+      { session_id: sessionId, verbose: true },
+      { timeoutMs },
+    )
+    if (status?.queued?.some((row) => row.entry_id === entryId)) return true
+    await fetchTranscriptRange(
+      sessionId,
+      { entryIds: [entryId] },
+      { timeoutMs },
+    )
+    return true
+  } catch (err) {
+    const reason = errText(err)
+    // Nobody wrote it; on another branch, somebody did.
+    if (reason.includes('session/entry_not_found')) return false
+    if (reason.includes('session/invalid_cursor')) return true
+    return undefined
+  }
 }
 
 /**
@@ -1202,6 +1237,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
   removeQueued: realRemoveQueued,
