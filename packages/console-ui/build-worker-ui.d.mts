@@ -1,4 +1,4 @@
-import type { BuildContext, BuildResult, Plugin } from 'esbuild'
+import type { BuildContext, BuildResult, Metafile, Plugin } from 'esbuild'
 import type { LintWorkerUiOptions } from './lint-worker-ui.mjs'
 
 /** The six specifiers the console's import map serves; never bundled. */
@@ -25,9 +25,30 @@ export function checkTokens(
   options?: { strict?: boolean; known?: readonly string[] },
 ): Array<{ name: string; uses: number }>
 
+/** Page body entry → files (from `ui/`) and package names it may share. */
+export type PageModules = Record<string, readonly string[]>
+
+type Outputs = Metafile['outputs']
+
+/** One message per bundle that has unlisted modules in common with a page's body. */
+export function sharedModuleProblems(outputs: Outputs, pageModules: PageModules): string[]
+
+/** The scripts that load a page's body, with the body's hash as a last comment. */
+export function stampPageModules(
+  files: ReadonlyArray<readonly [name: string, text: string]>,
+  options: { scope: string; outputs: Outputs; pageModules: PageModules },
+): { stamped: Array<[name: string, text: string]>; problems: string[] }
+
 export interface BuildWorkerUiOptions extends ScopeOptions {
   /** Default `['page.tsx', 'styles.css']`. */
   entryPoints?: string[]
+  /**
+   * Page bodies that load when the page opens (`pageFromModule`), each with the
+   * modules it may have in common with the worker's other bundles:
+   * `{ 'page-body.tsx': ['src/lib/rpc.ts', 'zod'] }`. Each is built like an
+   * entry point; an unlisted common module fails the build.
+   */
+  pageModules?: PageModules
   /** Default `'dist'`. */
   outdir?: string
   /** Paths resolve against this; default `process.cwd()` (the `ui/` dir). Pass `import.meta.dirname` when invoked from elsewhere. */

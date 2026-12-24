@@ -238,7 +238,7 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Two subpaths **bundle** (React-free code the console itself uses):
+Three subpaths **bundle**:
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
@@ -248,6 +248,8 @@ Two subpaths **bundle** (React-free code the console itself uses):
   `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/page-from-module` — `pageFromModule` (Pages that load
+  when opened, below).
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
@@ -300,6 +302,64 @@ the scripts that import them (`ConsoleUi` does), and retry a rejected import
 with backoff, since the registration may still be landing (the ide terminal
 does).
 
+### Pages that load when opened
+
+Every tab downloads and runs every worker's `page.js` at startup, opened or
+not. When the page is most of that script, ship its body as a `module` asset
+and keep only the registrations in `page.js`: commands, palette rows, chat
+cards, overlays and settings forms must exist before anybody opens the page.
+`database` does this. A worker without a page, or whose page is small beside
+the rest, gains nothing.
+
+```tsx
+// ui/page-body.tsx
+export { MyworkPage as default } from './src/page'
+
+// ui/page.tsx, in setup(host)
+host.pages.register({
+  id: 'mywork-manager',
+  title: 'Mywork',
+  configurationId: 'mywork',
+  render: pageFromModule<typeof import('./page-body')>(host, 'mywork/page-body.js', {
+    title: 'Mywork',
+    icon: <Boxes />,
+    className: 'mywork-ui-shell',
+  }),
+})
+```
+
+`pageFromModule` (`@iii-dev/console-ui/page-from-module`, bundled) loads the
+body when the page first opens, once for all its panes, and passes it `host`
+and the live `PageRenderProps`. Until then it shows the page's header with a
+working ✕. Give it the title, icon and class names the page's own `PageShell`
+and `PageHeader` use, so nothing moves when the body arrives. A failed load
+says so and offers to try again. Browsers answer a failed import from memory,
+so on an ADE that does not ask under a new address only a reload helps: after a
+second failure the page offers that too.
+
+1. Name the body in `buildWorkerUi({ scope, pageModules: { 'page-body.tsx': [] } })`
+   and add it to `include` in `ui/tsconfig.json`.
+2. Embed `dist/page-body.js`, list it in `build.rs` and register it with
+   `.module(path, …)`. The stylesheet stays one `style` asset.
+3. Import the body in `page.tsx` only as a type.
+
+**The script and the body are two bundles: a module both import exists twice.**
+A store, a cache, a React context or a counter at module level is then two, and
+the halves stop seeing each other. The build fails on every module in both
+bundles that `pageModules` does not list, which also catches a page that slid
+back into the script. List a module (`'src/lib/rpc.ts'`, or `'zod'` for a
+package) only after checking that it keeps no state. Create shared state in
+`setup` and hand it over:
+
+```tsx
+const Page = pageFromModule<typeof import('./page-body')>(host, 'mywork/page-body.js', { title: 'Mywork' })
+host.pages.register({ id, title, render: (props) => <Page {...props} controller={controller} /> })
+```
+
+The build also writes the body's hash into `page.js`, so a changed body reloads
+the script, and open pages with it. `host.importModule` exists since ADE 1.9.49,
+before `ade::ui::asset` (1.10.0): an ADE that serves the page can load its body.
+
 ## 2. The style asset (`ui/styles.css`)
 
 Plain CSS, **every top-level rule scoped under the worker's wrapper
@@ -350,6 +410,7 @@ attribute** — the console mounts each render inside
 |---|---|---|
 | `scope` | required | The `data-iii-ui` value — first asset path segment, normally the worker name |
 | `entryPoints` | `['page.tsx', 'styles.css']` | Extra scripts each need their own `script` asset observer and a default `setup`; a lazy module needs a `module` asset observer and no `setup` |
+| `pageModules` | `{}` | Page bodies that load when opened, each with the modules it may share with the script |
 | `outdir`, `root` | `'dist'`, `process.cwd()` | Pass `root: import.meta.dirname` when invoked from elsewhere |
 | `keyframePrefixes` | `[scope, "<scope>-ui"]` | Allowed `@keyframes` name prefixes |
 | `allowUnscopedSelectors` | `[]` | Selector prefixes that are global on purpose (a portal root, vendor CSS such as `.xterm`) |
@@ -489,6 +550,7 @@ end.
 | "Invalid hook call" in the tab | a second React in the bundle — a custom build dropped an external |
 | `import()` fails on a bare specifier | a dependency imports a react-family subpath outside the six shared specifiers |
 | `host.importModule` rejects | nothing is served at `/ui/<path>`: a typo, the module is not registered, or its worker's UI is disabled |
+| Build exits 1 on `both contain` | a page's body slid back into `page.js`, or the two share a new module: import it only in the body, or list it under `pageModules` if it keeps no state |
 | Styles apply on the page but not in a custom portal | a custom `document.body` portal must carry `data-iii-ui="<worker>"` on its root |
 | Whole console restyled | unscoped rules reached the console — check `warnings` in the manifest |
 | Registered but absent | inspect `workers[].enabled` and `injectableUi.disabledWorkers` in the manifest |

@@ -40,6 +40,10 @@
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
     },
+    "./page-from-module": {
+      "types": "./page-from-module.d.mts",
+      "default": "./page-from-module.mjs"
+    },
     "./agent-symbol": {
       "types": "./agent-symbol.d.mts",
       "default": "./agent-symbol.mjs"
@@ -70,10 +74,13 @@
     "format.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
+    "page-from-module.mjs",
+    "page-from-module.d.mts",
     "agent-symbol.mjs",
     "agent-symbol.d.mts",
     "build-worker-ui.mjs",
     "build-worker-ui.d.mts",
+    "page-modules.mjs",
     "lint-worker-ui.mjs",
     "lint-worker-ui.d.mts",
     "tsconfig.worker-ui.json"
