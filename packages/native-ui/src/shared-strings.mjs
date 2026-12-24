@@ -8,7 +8,10 @@
  * an import or an export names, the text of a template, a regular
  * expression. The build then has `checkShared` read the result again and
  * compare it with the bundle, node by node, with each string back at its
- * place: it fails where they differ.
+ * place: it fails where they differ. That is of what is written, so what a
+ * program reads of its own names or text it can't see: a direct `eval` and
+ * `with` fail the build here, and a function's own text (`f.toString()`) is
+ * another one, which nothing can find.
  */
 
 import { parseSync, types as t } from '@babel/core'
@@ -46,6 +49,8 @@ function* namesOf(taken) {
 /** Whether a string at `key` of `parent` is a value, and not the name of something. */
 function isValue(parent, key) {
   if (key === 'key') return false
+  // `delete "x"` is true, and of a variable false.
+  if (t.isUnaryExpression(parent, { operator: 'delete' })) return false
   if (t.isImportOrExportDeclaration(parent) || t.isModuleSpecifier(parent) || t.isImportAttribute(parent)) return false
   return !(
     t.isImport(parent.callee) ||
@@ -69,6 +74,10 @@ function read(file) {
   const strings = new Map()
   const names = new Set()
   t.traverseFast(file, (node) => {
+    if (t.isWithStatement(node) || (t.isCallExpression(node) && t.isIdentifier(node.callee, { name: 'eval' })))
+      throw new Error(
+        `shareStrings: the bundle has a direct eval or a with (at ${node.start}), which can find the new names. Build it without shareStrings`,
+      )
     if (t.isIdentifier(node)) names.add(node.name)
     for (const key of t.VISITOR_KEYS[node.type] ?? []) {
       for (const child of [node[key]].flat()) {
@@ -113,7 +122,7 @@ export function shareStrings(bundle, worth = WORTH) {
   edits.push({ from: start, to: start, text: `var ${made.join(',')};` })
   const parts = []
   let at = 0
-  for (const { from, to, text } of edits.sort((a, b) => a.from - b.from)) {
+  for (const { from, to, text } of edits.sort((a, b) => a.from - b.from || a.to - b.to)) {
     parts.push(bundle.slice(at, from), text)
     at = to
   }

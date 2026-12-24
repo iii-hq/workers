@@ -1193,8 +1193,11 @@ namespace before the host's `init`. Then:
   many times (`"center"`) once and reads it by a short name, where that
   saves 100 bytes or more in all: 15 KiB of an app of 640, which compiles 2
   to 3 % slower the first time a version is opened, and evaluates and draws
-  as before. Keys, directives, templates and regular expressions stay, and
-  the build fails if the bundle isn't the same program with its strings back;
+  as before. Keys, directives, templates and regular expressions stay. The
+  build fails if the bundle doesn't read the same, node by node, with its
+  strings back, and where it has a direct `eval` or a `with`. Code that reads
+  a function's own text (`f.toString()`) finds other text there, and the
+  build can't see that: don't use the option with it;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;

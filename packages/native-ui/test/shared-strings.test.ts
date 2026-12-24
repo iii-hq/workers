@@ -119,7 +119,31 @@ describe('what is not a value', () => {
   })
 })
 
+describe('what finds a name, or its lack', () => {
+  const sloppy = (body: string) => `(()=>{${body}})();`
+  it('fails, where it could find the new ones: a direct eval, and with', () => {
+    for (const body of [`out(eval("typeof a"));${MANY}`, `with({a:1}){${MANY}}`])
+      expect(() => shareStrings(sloppy(body)), body).toThrow(/a direct eval or a with \(at \d+\)/)
+    // One that isn't direct sees the global names only.
+    const far = sloppy(`out((0,eval)("typeof a"));${MANY}`)
+    expect(shareStrings(far).names.size).toBe(1)
+    expect(run(shareStrings(far).source)).toEqual(run(far))
+  })
+  it('is left alone, where a name says something else: delete', () => {
+    const was = sloppy(`out(delete "${LONG}");${MANY}`)
+    const { source, names } = shareStrings(was)
+    expect(source).toContain(`delete "${LONG}"`)
+    expect(() => checkShared(was, source, names)).not.toThrow()
+    expect(run(source)).toEqual(run(was))
+    expect(run(source)[0]).toBe(true)
+  })
+})
+
 describe('where a name needs room', () => {
+  it('has it at the very beginning, after the line that says what each is', () => {
+    const { source } = shareStrings(`(()=>{"${LONG}".length;${MANY}})();`)
+    expect(source).toBe(`(()=>{var a="${LONG}";a.length;out(a,a,a);})();`)
+  })
   it('has it after a word and before one: return, case, typeof, in, of, else', () => {
     const { rest } = shared(`
       const f=x=>{switch(x){case"a long one":return"a long one";default:return typeof"a long one"}};

@@ -93,8 +93,10 @@ export interface BuildOptions {
    * Write a string that is in the bundle many times (`"center"`) once, and
    * read it by a short name elsewhere, where that saves 100 bytes or more in
    * all: 15 KiB of an app of 640, whose first start takes 2 % longer. The
-   * build fails if the bundle isn't the same program with each string back
-   * at its place. Default false.
+   * build fails if the bundle doesn't read the same, node by node, with each
+   * string back at its place, and where it has a direct `eval` or a `with`.
+   * Not for code that reads a function's own text (`f.toString()`): that is
+   * another one, and the build can't see it. Default false.
    */
   shareStrings?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
