@@ -127,6 +127,13 @@
 
 ### Fixed
 
+- **A message to a continued conversation is no longer left unsent.** When
+  Claude Code had to be continued (after a restart of the computer, say), the
+  message could be typed before Claude Code read its input: it stood in the
+  input line, never sent, and the turn ran until the person stopped it. The
+  worker waited for the prompt on the screen, which a continued session draws
+  from its last screen first. It now also waits until Claude Code turns
+  bracketed paste on, at most 10 s.
 - **Every dialog Claude Code shows gets its card, also while another card
   waits.** Sub-agents ask for several calls at once, and Claude Code shows
   their dialogs one at a time. The first card ends its Chat turn, so the second
