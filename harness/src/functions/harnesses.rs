@@ -651,7 +651,8 @@ pub struct ModelRow {
     /// Whether the effort can be switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_thinking_off: Option<bool>,
-    /// The efforts to pick from, `[{ effort, description? }]`.
+    /// The efforts to pick from, `[{ effort, description?, default? }]`;
+    /// `default: true` marks the one the model runs at when none is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<Value>>,
     /// Whether the model reads images.

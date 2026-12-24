@@ -313,6 +313,7 @@ mod tests {
             reasoning_efforts: Some(vec![ReasoningEffort {
                 effort: "ultra".into(),
                 description: Some("Maximum reasoning with delegation".into()),
+                default: false,
             }]),
             supports_tools: Some(true),
             supports_vision: Some(true),
