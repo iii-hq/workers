@@ -166,3 +166,25 @@ async fn a_stop_right_after_a_message_keeps_the_others_held() {
         .unwrap();
     assert_eq!(held(&stack).await, 0);
 }
+
+// Prevents: a Stop in another tab, which cannot name a message that still
+// waits for the harness, letting it start the next turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_from_elsewhere_holds_what_waits_for_the_harness() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    let guard = stack.deps.locks.guard("s1").await;
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let asked_at = stack.deps.cancels.tick(None);
+        stack.deps.expected_held.note("s1", &[], asked_at);
+        drop(guard);
+    };
+
+    tokio::join!(write(&stack, "first", "k1"), stop);
+
+    assert_eq!(held(&stack).await, 1);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+}

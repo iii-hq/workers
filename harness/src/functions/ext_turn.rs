@@ -447,6 +447,7 @@ pub async fn send(
     req: SendRequest,
     target: ForeignTarget,
     stored: Option<StoredSession>,
+    written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -618,10 +619,14 @@ pub async fn send(
         .as_ref()
         .is_some_and(|r| r.status == TurnStatus::Running);
     // Sent before a Stop that held the queue: it joins it, whether a turn
-    // runs or not.
+    // runs or not. One the Stop did not name joins it only behind a turn, as
+    // in iii's own loop (`send::try_enqueue`).
     let expected_held = |session_id: &str| {
         let id = keyed_entry.as_deref().filter(|_| options.hold_on_restart);
-        id.is_some_and(|id| deps.expected_held.has(session_id, id))
+        id.is_some_and(|id| {
+            deps.expected_held.has(session_id, id)
+                || (was_running && deps.expected_held.came_before(session_id, written_at))
+        })
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
     let behind = match &last {

@@ -415,3 +415,55 @@ async fn a_message_written_as_the_stop_comes_is_held_with_the_rest() {
     let all = ["e_idem_k1", "e_idem_k2", "e_idem_k3"];
     assert_eq!(held(&stack).await, all);
 }
+
+// Prevents: a Stop in another tab, which cannot name a message this one is
+// still sending, letting it go out or into the chat unanswered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_from_elsewhere_holds_what_had_reached_the_harness() {
+    let stack = waiting().await;
+    let (expected, clock) = (stack.deps.expected_held.clone(), stack.deps.cancels.clone());
+    let stop: Meanwhile = Box::new(move |_| expected.note("s", &[], clock.tick(None)));
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
+
+    write(&stack, "third", "k3").await;
+
+    assert!(held(&stack).await.contains(&"e_idem_k3".to_string()));
+    // One written after the Stop is not.
+    write(&stack, "fourth", "k4").await;
+    assert!(held(&stack).await.is_empty());
+}
+
+// Prevents: the same, when the stopped turn is over before the message is
+// looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_of_a_turn_stopped_meanwhile_is_held() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Cancelled).await;
+    let stopped_at = stack.deps.cancels.tick(None) + 60_000;
+    let mut stopped = turn(&stack).await;
+    stopped.stopped_at = Some(stopped_at);
+    crate::state::put_turn(&stack.deps.iii, &stopped, 1000)
+        .await
+        .unwrap();
+    stack.deps.expected_held.note("s", &[], stopped_at);
+
+    write(&stack, "late", "k1").await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1"]);
+    assert_eq!(turn(&stack).await.turn_id, "t-s");
+}
+
+// Prevents: the first message of an idle chat landing in the queue when its
+// own turn is stopped at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_right_after_the_first_message_of_an_idle_chat_queues_nothing() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let later = stack.deps.cancels.tick(None) + 60_000;
+    stack.deps.expected_held.note("s", &[], later);
+
+    write(&stack, "hello", "k1").await;
+
+    assert!(rows(&stack).await.is_empty());
+    assert!(transcript(&stack).contains(&"e_idem_k1".to_string()));
+}

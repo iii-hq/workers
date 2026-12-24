@@ -456,7 +456,9 @@ is ignored on words said aloud and on any send that is not a person's (no
 on_their_way? }` (internal) is a person's Stop that holds the same messages
 instead of writing them to the transcript, also when the turn had already ended;
 `on_their_way` names the entry ids of sends that have not answered yet, which
-are held when they arrive (for ten minutes). A plain `harness::stop` is
+are held when they arrive (for ten minutes). A message that had already reached
+the harness needs no naming when it was sent to a running turn: a Stop from
+another tab or device holds it too. A plain `harness::stop` is
 unchanged. Send the option only from a client that shows held
 messages and can release them; without it a message goes on after a restart by
 itself, as before.

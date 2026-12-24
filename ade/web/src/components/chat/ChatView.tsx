@@ -304,6 +304,7 @@ import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { beginSend, openSends } from './open-sends'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -3354,6 +3355,7 @@ export function ChatView({
         if (stopped()) return
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
+        const answered = beginSend(conversationId, userMsg.id)
         try {
           await backend.queueMessage(
             payload.text || '(attachments only)',
@@ -3400,6 +3402,7 @@ export function ChatView({
             )
           }
         } finally {
+          answered()
           setPendingQueueIds((ids) => {
             if (!ids.has(userMsg.id)) return ids
             const next = new Set(ids)
@@ -3876,8 +3879,6 @@ export function ChatView({
     [handleSubmit, conversationsCtx, conversation.id],
   )
 
-  const pendingQueueIdsRef = useRef(pendingQueueIds)
-  pendingQueueIdsRef.current = pendingQueueIds
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
     // One is enough: a second would stop what waits for the first.
@@ -3902,7 +3903,7 @@ export function ChatView({
     }
     if (stopAndHold) {
       beginStop(conversation.id)
-      stopAndHold(sessionId, [...pendingQueueIdsRef.current])
+      stopAndHold(sessionId, openSends(conversation.id))
         .catch(notStopped)
         .finally(() => endStop(conversation.id))
       return

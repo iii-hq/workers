@@ -631,6 +631,31 @@ describe('Stop with a harness that holds the queue', () => {
     expect(words('user')).toEqual([])
   })
 
+  it('names what another view of the chat is still sending', async () => {
+    let sent = noop
+    queueMessage.mockReturnValue(
+      new Promise<void>((resolve) => {
+        sent = resolve
+      }),
+    )
+    const own = await queueDraft('And the plums')
+    const [firstHost, firstRoot] = [host, root]
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    await show('working')
+    expect(rows()).toEqual([])
+    await pressStop()
+    expect(stopAndHold).toHaveBeenCalledExactlyOnceWith('s-1', [own.id])
+    // Answered: the next Stop has nothing to name.
+    await act(async () => sent())
+    await act(async () => firstRoot.unmount())
+    firstHost.remove()
+    await show('idle')
+    await show('working')
+    await pressStop()
+    expect(stopAndHold).toHaveBeenLastCalledWith('s-1', [])
+  })
+
   it('that did not go out leaves the turn running and the queue as it was', async () => {
     const own = await queueDraft('And the plums')
     queue = [own]

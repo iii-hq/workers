@@ -593,7 +593,7 @@ async fn handle_with_delivery_lock(
             ));
         }
         let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
-        let response = super::ext_turn::send(deps, req, target, stored).await?;
+        let response = super::ext_turn::send(deps, req, target, stored, written_at).await?;
         // Read now: the Stop it was sent before may have come meanwhile.
         let arrives_held =
             entry_id.is_some_and(|id| deps.expected_held.has(&response.session_id, &id));
@@ -1811,10 +1811,19 @@ async fn try_enqueue(
     };
     check_hold(&existing, options)?;
     // Sent before a Stop that held the queue: it joins it, whether a turn
-    // runs or not.
+    // runs or not. One the Stop did not name, from another tab or device, has
+    // to have come while the turn ran: the first message of an idle chat is
+    // the turn that Stop is for.
+    let ran_then = existing.status == TurnStatus::Running
+        || existing
+            .stopped_at
+            .is_some_and(|at| d.written_at.is_some_and(|came| came < at));
     let expected_held = || {
         let id = d.entry_id.filter(|_| d.hold_on_restart);
-        id.is_some_and(|id| deps.expected_held.has(session_id, id))
+        id.is_some_and(|id| {
+            deps.expected_held.has(session_id, id)
+                || (ran_then && deps.expected_held.came_before(session_id, d.written_at))
+        })
     };
     let arrives_held = expected_held();
     if existing.status != TurnStatus::Running
