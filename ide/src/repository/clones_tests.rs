@@ -1,3 +1,7 @@
+use std::fs;
+
+use super::super::failure::Reason;
+use super::super::progress::Stage;
 use super::super::testing::*;
 use super::*;
 
@@ -10,10 +14,17 @@ async fn a_repository_arrives_whole_and_under_its_name() {
     write(&w.source.join("large.bin"), "version https://git-lfs");
     write(&w.source.join("web/app.txt"), "app");
     sh(&w.source, &["add", "."]);
+    let inside = format!("160000,{},parts/m", sh(&w.source, &["rev-parse", "HEAD"]));
+    sh(
+        &w.source,
+        &["update-index", "--add", "--cacheinfo", &inside],
+    );
     sh(&w.source, &["commit", "-q", "-m", "app"]);
 
     let mut request = w.ask("web");
     request.url = "https://octocat:hunter2@git.test/acme/web".into();
+    // As on a fresh install: nobody made the worker's folder yet.
+    assert!(!w.data.exists());
     let started = w.clones.start_through(request, Arc::new(cfg()), w.near());
     let started = started.await.unwrap();
     assert!(started.created && started.clone.login_removed);
@@ -36,6 +47,7 @@ async fn a_repository_arrives_whole_and_under_its_name() {
         (vec!["parts/m".into()], 1)
     );
     assert_eq!((found.empty, found.placeholders), (false, Some(1)));
+    assert_eq!(found.files, 5);
     // Nothing beside it, nothing in the notes but its own.
     assert_eq!(w.in_projects(), ["web"]);
     assert_eq!(fs::read_dir(&w.notes).unwrap().count(), 1);

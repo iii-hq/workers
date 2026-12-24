@@ -23,6 +23,8 @@ pub struct World {
     pub source: PathBuf,
     /// Where repositories go.
     pub projects: PathBuf,
+    /// The worker's own folder, and its notes in there.
+    pub data: PathBuf,
     pub notes: PathBuf,
     pub clones: Clones,
 }
@@ -30,18 +32,19 @@ pub struct World {
 pub fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let top = dir.path().canonicalize().unwrap();
-    let [source, projects, notes] = ["source", "projects", "notes"].map(|name| top.join(name));
+    let [source, projects, data] = ["source", "projects", "data"].map(|name| top.join(name));
     std::fs::create_dir_all(&source).unwrap();
     std::fs::create_dir_all(&projects).unwrap();
     sh(&source, &["init", "-q", "-b", "main"]);
     commit(&source, "base.txt", "base");
     World {
-        clones: Clones::new(notes.clone(), Feed::new(None)),
+        clones: Clones::new(data.clone(), Feed::new(None)),
         _dir: dir,
         top,
         source,
         projects,
-        notes,
+        notes: data.join("clones"),
+        data,
     }
 }
 

@@ -5,7 +5,6 @@
 //! left of them after a stop, a failure or a crash.
 
 use std::collections::HashMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,15 +14,14 @@ use tokio::sync::{Semaphore, watch};
 
 use super::address::Address;
 use super::event::Feed;
-use super::failure::{Failure, Reason};
+use super::follow::Stop;
 use super::guard::Through;
 use super::note::{self, Record};
-use super::place::{self, Made};
-use super::progress::{Progress, Stage};
-use super::run::{Job, Stop, Stopped, interrupted, room, run, step, stopped};
+use super::place;
 use super::status::{
     CloneRequest, CloneResponse, CloneStatus, ForgetResponse, State, StatusRequest, StatusResponse,
 };
+use super::work::Work;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::jobs::now_ms;
@@ -40,22 +38,24 @@ pub(super) struct Entry {
     pub(super) stop: Option<Arc<watch::Sender<Option<Stop>>>>,
 }
 
-/// What one attempt needs.
-struct Work {
-    id: String,
-    address: Address,
-    cfg: Arc<ShellConfig>,
-    through: Option<Through>,
-    stop: Stopped,
-    /// The system's lock on this clone.
-    _held: fs::File,
+/// Who gets to know of a change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum How {
+    /// Everybody, unless something was told just before.
+    Told,
+    /// Everybody at once, and it is on the disk before anything else happens.
+    Kept,
+    /// Only the disk.
+    Noted,
 }
 
 pub(super) struct Inner {
-    /// Records, one file each, in this worker's data folder.
+    /// This worker's data folder.
+    own: PathBuf,
+    /// Records, one file each, in there.
     pub(super) dir: PathBuf,
     entries: Mutex<HashMap<String, Entry>>,
-    line: Arc<Semaphore>,
+    pub(super) line: Arc<Semaphore>,
     pub(super) feed: Feed,
 }
 
@@ -63,9 +63,11 @@ pub(super) struct Inner {
 pub struct Clones(pub(super) Arc<Inner>);
 
 impl Clones {
-    pub fn new(dir: PathBuf, feed: Feed) -> Self {
+    /// `own` is this worker's data folder.
+    pub fn new(own: PathBuf, feed: Feed) -> Self {
         Self(Arc::new(Inner {
-            dir,
+            dir: own.join("clones"),
+            own,
             entries: Mutex::new(HashMap::new()),
             line: Arc::new(Semaphore::new(AT_ONCE)),
             feed,
@@ -100,7 +102,7 @@ impl Clones {
         if let Some(clone) = same_key(&self.entries(), &req)? {
             return Ok(clone);
         }
-        let target = place::target(&req.path, &cfg)?;
+        let target = place::target(&req.path, &cfg, &self.0.own)?;
         place::check(&address, &target, &cfg).await?;
 
         let id = format!("clone-{}", uuid::Uuid::new_v4().simple());
@@ -151,7 +153,7 @@ impl Clones {
             cfg,
             through,
             stop: stopped,
-            _held: held,
+            held: Some(held),
         };
         tokio::spawn(self.clone().work(work));
         Ok(CloneResponse {
@@ -200,7 +202,7 @@ impl Clones {
     ) -> Result<CloneStatus, FsError> {
         let status = self.one(id)?;
         let address = Address::parse(&status.url)?;
-        let target = place::target(&status.path, &cfg)?;
+        let target = place::target(&status.path, &cfg, &self.0.own)?;
         if !status.state.is_active() && status.state != State::Done {
             place::check(&address, &target, &cfg).await?;
         }
@@ -235,7 +237,7 @@ impl Clones {
             cfg,
             through,
             stop: stopped,
-            _held: held,
+            held: Some(held),
         };
         tokio::spawn(self.clone().work(work));
         Ok(status)
@@ -286,155 +288,30 @@ impl Clones {
         let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
     }
 
-    async fn work(self, mut work: Work) {
-        let id = work.id.clone();
-        let result = self.attempt(&mut work).await;
-        let ended = self.change(&id, true, |record| {
-            let status = &mut record.status;
-            status.ended_at = Some(now_ms());
-            status.now_at(None);
-            match result {
-                Ok(()) => (status.state, status.failure) = (State::Done, None),
-                Err(failure) => {
-                    status.state = match failure.reason {
-                        Reason::Stopped => State::Stopped,
-                        Reason::Interrupted => State::Interrupted,
-                        _ => State::Failed,
-                    };
-                    status.found = None;
-                    status.failure = Some(failure);
-                }
-            }
-        });
-        if let Err(error) = ended {
-            // The next start finds it running, looks, and says how it ended.
-            tracing::warn!(%id, %error, "how a clone ended could not be noted");
-        }
-        note::unlock(&self.0.dir, &id);
-        if let Some(entry) = self.entries().get_mut(&id) {
-            entry.stop = None;
-        }
-        // Whoever waits for its end waits until `stop` goes, here.
-    }
-
-    async fn attempt(&self, work: &mut Work) -> Result<(), Failure> {
-        let Work {
-            id,
-            address,
-            cfg,
-            through,
-            stop,
-            ..
-        } = work;
-        let (id, address, cfg): (&str, &Address, &ShellConfig) = (id, address, cfg);
-        let _turn = tokio::select! {
-            biased;
-            why = stopped(stop) => return Err(why),
-            turn = self.0.line.clone().acquire_owned() => turn.map_err(Failure::failed)?,
-        };
-        let (target, older_files_later, left) = {
-            let entries = self.entries();
-            let entry = entries.get(id).ok_or_else(interrupted)?;
-            let status = &entry.record.status;
-            let target = PathBuf::from(&status.path);
-            (target, status.older_files_later, entry.record.made.clone())
-        };
-        // From the last time, when it could not be deleted.
-        if let Some(left) = left {
-            place::delete(left).await.map_err(Failure::failed)?;
-        }
-        // It can have waited for long.
-        let parent = target.parent().unwrap_or(&target);
-        room(parent, cfg)?;
-        if !place::is_free(&target) {
-            return Err(Failure::taken());
-        }
-
-        let mut made = Made::planned(&target, id);
-        self.change(id, true, |record| {
-            record.made = Some(made.clone());
-            record.status.state = State::Running;
-            record.status.now_at(Some(step(Stage::Connecting)));
-        })
-        .map_err(Failure::failed)?;
-        let result = match made.make() {
-            Err(e) => Err(Failure::failed(e)),
-            Ok(()) => {
-                let noted = self.change(id, true, |record| record.made = Some(made.clone()));
-                match noted {
-                    Err(e) => Err(Failure::failed(e)),
-                    Ok(()) => {
-                        let job = Job {
-                            address,
-                            made: &made,
-                            older_files_later,
-                            cfg,
-                            through: through.as_ref(),
-                        };
-                        self.fill(id, &job, &target, stop).await
-                    }
-                }
-            }
-        };
-        let deleted = match result {
-            Ok(()) => Ok(()),
-            Err(_) => place::delete(made).await,
-        };
-        match deleted {
-            // Ended, and nothing beside it any more.
-            Ok(()) => {
-                let _ = self.change(id, false, |record| record.made = None);
-            }
-            Err(error) => tracing::warn!(%id, %error, "what is left of a clone stays for now"),
-        }
-        result
-    }
-
-    async fn fill(
-        &self,
-        id: &str,
-        job: &Job<'_>,
-        target: &Path,
-        stop: &mut Stopped,
-    ) -> Result<(), Failure> {
-        let tell = |progress: Progress| {
-            let _ = self.change(id, false, |record| {
-                record.status.now_at(Some(progress));
-            });
-        };
-        let found = run(job, &tell, stop).await?;
-        // Noted before the rename: a restart right after it finds this.
-        self.change(id, true, |record| record.status.found = Some(found))
-            .map_err(Failure::failed)?;
-        job.made.finish(target, job.cfg).map_err(|e| match e.code {
-            "S213" => Failure::taken(),
-            _ => Failure::failed(e.message),
-        })
-    }
-
-    /// Changes a record and tells everybody. With `keep` it is on the disk
-    /// before anything else happens.
+    /// Changes a clone, and tells of it as `how` says.
     pub(super) fn change(
         &self,
         id: &str,
-        keep: bool,
-        how: impl FnOnce(&mut Record),
+        how: How,
+        change: impl FnOnce(&mut Entry),
     ) -> io::Result<()> {
         let (status, saved) = {
             let mut entries = self.entries();
             let Some(entry) = entries.get_mut(id) else {
                 return Err(io::Error::other("the clone was forgotten"));
             };
-            how(&mut entry.record);
+            change(entry);
             entry.record.status.revision += 1;
-            let saved = if keep {
-                note::save(&self.0.dir, &entry.record)
-            } else {
+            let saved = if how == How::Told {
                 Ok(())
+            } else {
+                note::save(&self.0.dir, &entry.record)
             };
             (entry.record.status.clone(), saved)
         };
-        self.0.feed.tell(&status, keep);
+        if how != How::Noted {
+            self.0.feed.tell(&status, how == How::Kept);
+        }
         saved
     }
 }
@@ -498,3 +375,7 @@ mod tests;
 #[cfg(test)]
 #[path = "limits_tests.rs"]
 mod limits_tests;
+
+#[cfg(test)]
+#[path = "hostile_tests.rs"]
+mod hostile_tests;

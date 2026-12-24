@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::follow::interrupted;
 use super::place::Made;
-use super::run::interrupted;
 use super::status::{CloneStatus, State};
 use crate::jobs::now_ms;
 
@@ -61,7 +61,6 @@ fn lock_of(dir: &Path, id: &str) -> PathBuf {
 
 /// In one step: a crash leaves the note from before.
 pub fn save(dir: &Path, record: &Record) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
     let note = note_of(dir, &record.status.id);
     let new = note.with_extension("new");
     fs::write(&new, serde_json::to_vec(record)?)?;
@@ -71,6 +70,7 @@ pub fn save(dir: &Path, record: &Record) -> io::Result<()> {
 /// The system's lock, for as long as the file is held. `WouldBlock` when
 /// another worker has it.
 pub fn lock(dir: &Path, id: &str) -> io::Result<fs::File> {
+    fs::create_dir_all(dir)?;
     let mut how = fs::File::options();
     let file = how.write(true).create(true).truncate(false);
     let file = file.open(lock_of(dir, id))?;

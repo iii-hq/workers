@@ -23,6 +23,13 @@ pub fn runs_in(folder: &Path) -> Runs {
     }
 }
 
+/// All of them, by their numbers.
+pub fn all_in(folder: &Path) -> Vec<i32> {
+    let mut all = processes().unwrap_or_default();
+    all.retain(|pid| folder_of(*pid).is_some_and(|dir| dir.starts_with(folder)));
+    all
+}
+
 /// `None` when the system does not say which there are.
 #[cfg(target_os = "linux")]
 fn processes() -> Option<Vec<i32>> {

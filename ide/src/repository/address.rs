@@ -82,6 +82,15 @@ impl Address {
                 _ => Err(refuse("only https and ssh addresses can be cloned")),
             };
         }
+        // Without `://` an `@` is that of `user@host:path` and nothing else: a
+        // login somebody pasted would be read as a host, and shown.
+        let user_at_host = |(user, rest): (&str, &str)| {
+            let host = rest.split_once(':').map(|(host, _)| host);
+            word(user) && host.is_some_and(word) && !rest.contains('@')
+        };
+        if text.contains('@') && !text.split_once('@').is_some_and(user_at_host) {
+            return Err(refuse(NONE));
+        }
         if text.contains(':') {
             return Self::short(text);
         }
@@ -137,14 +146,14 @@ impl Address {
     }
 
     fn short(text: &str) -> Result<Self, FsError> {
-        // More than one `@` can be read in two ways, and one of them would
-        // send a login to a stranger.
-        let (user, rest) = match text.split_once('@') {
-            Some((_, rest)) if rest.contains('@') => return Err(refuse(NONE)),
-            Some((user, rest)) if rest.contains(':') => (user, rest),
-            _ => ("", text),
-        };
+        let (user, rest) = text.split_once('@').unwrap_or(("", text));
         let (host, path) = rest.split_once(':').ok_or_else(|| refuse(NONE))?;
+        // `https:…` with a slash missing, and `user:key` without a host.
+        let scheme = matches!(&*lower(host), "http" | "https" | "ssh" | "git" | "ftp");
+        let place = path.contains('/') || path.ends_with(".git") || host.contains('.');
+        if scheme || !place {
+            return Err(refuse(NONE));
+        }
         let login = !matches!(user, "" | "git");
         let path = path.trim_end_matches('/');
         Self::checked(Form::Short, user == "git", &lower(host), None, path, login)
@@ -167,6 +176,8 @@ impl Address {
             || path.is_empty()
             || path.starts_with('-')
             || hidden.iter().any(|code| lower(path).contains(code))
+            // As in a login that ended up here.
+            || (path.contains('@') && path.contains(':'))
         {
             return Err(refuse(NONE));
         }
@@ -178,6 +189,14 @@ impl Address {
             path: path.to_string(),
             login_removed,
         })
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.form == Form::Https
+    }
+
+    pub fn same_host(&self, other: &Self) -> bool {
+        lower(&self.host) == lower(&other.host) && self.port == other.port
     }
 
     /// The same repository, whichever way it is reached.
@@ -253,7 +272,6 @@ mod tests {
             "ssh://hunter2@github.com/acme/web",
             "ssh://git:hunter2@github.com/acme/web",
             "hunter2@github.com:acme/web",
-            "octocat:hunter2@github.com:acme/web",
         ] {
             let parsed = Address::parse(text).unwrap();
             assert!(parsed.login_removed, "{text}");
@@ -263,11 +281,21 @@ mod tests {
                 "{shown}"
             );
         }
+        // Or it is refused, and not repeated.
         for text in [
+            "octocat:hunter2@github.com/acme/web",
+            "octocat:hunter2@github.com:acme/web",
+            "octocat@github.com/acme/hunter2",
+            "https:octocat:hunter2@github.com/acme/web",
+            "https:/octocat:hunter2@github.com/acme/web",
+            "https:hunter2/acme/web",
+            "octocat:hunter2",
             "me@example.com:hunter2@github.com:acme/web",
             "https://a:hunter2@",
+            "https://git.test/octocat:hunter2@github.com/acme/web",
         ] {
             let err = Address::parse(text).unwrap_err();
+            assert_eq!(err.code, "S210", "{text}");
             assert!(!err.message.contains("hunter2"), "{}", err.message);
         }
     }

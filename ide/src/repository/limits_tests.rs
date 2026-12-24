@@ -1,4 +1,10 @@
+use std::fs;
+
+use super::super::failure::Reason;
+use super::super::follow::room;
 use super::super::note::{lock, save};
+use super::super::place::Made;
+use super::super::progress::Stage;
 use super::super::testing::*;
 use super::*;
 
@@ -128,7 +134,7 @@ async fn without_room_nothing_starts_and_nothing_goes_on() {
 async fn what_came_to_the_folder_meanwhile_stays() {
     let w = world();
     let target = w.projects.join("web");
-    let mut made = Made::planned(&target, "clone-x");
+    let mut made = Made::planned(&target);
     made.make().unwrap();
     write(&made.place.join("ours.txt"), "ours");
     write(&target.join("theirs.txt"), "theirs");
@@ -154,7 +160,7 @@ async fn left_behind(w: &World, name: &str) -> (String, Made) {
     let ended = w.ended(&id).await;
     let target = PathBuf::from(&ended.path);
     fs::remove_dir_all(&target).unwrap();
-    let mut made = Made::planned(&target, &id);
+    let mut made = Made::planned(&target);
     made.make().unwrap();
     write(&made.place.join("half.txt"), "half");
     let mut status = ended;
@@ -177,11 +183,11 @@ async fn a_restart_clears_what_was_left_and_offers_another_try() {
     // This one had its name already, only the note was missing.
     fs::rename(&whole_made.place, w.projects.join("whole")).unwrap();
     // And here is somebody else's folder, with the same name.
-    fs::remove_dir_all(&theirs_made.place).unwrap();
-    write(&w.top.join("keep-the-number"), "x");
+    // The first one goes on elsewhere, so its number is not given again.
+    fs::rename(&theirs_made.place, w.top.join("elsewhere")).unwrap();
     write(&theirs_made.place.join("theirs.txt"), "theirs");
 
-    let next = Clones::new(w.notes.clone(), Feed::new(None));
+    let next = Clones::new(w.data.clone(), Feed::new(None));
     let (left, busy) = next.read_back();
     assert!(!busy);
     // Known at once, before anything is deleted.
@@ -193,9 +199,7 @@ async fn a_restart_clears_what_was_left_and_offers_another_try() {
     next.clone().clear(left, busy).await;
     assert!(!half_made.place.exists());
     assert!(w.projects.join("whole/half.txt").exists());
-    if !theirs_made.is_at(&theirs_made.place) {
-        assert!(theirs_made.place.join("theirs.txt").exists());
-    }
+    assert!(theirs_made.place.join("theirs.txt").exists());
 
     let again = next.retry_through(&half, Arc::new(cfg()), w.near()).await;
     assert_eq!(again.unwrap().state, State::Waiting);
@@ -215,7 +219,7 @@ async fn a_worker_leaves_the_clones_of_another_alone() {
     let w = world();
     let id = silent_one(&w, "web", cfg()).await;
     w.until(&id, |s| s.state == State::Running).await;
-    let next = Clones::new(w.notes.clone(), Feed::new(None));
+    let next = Clones::new(w.data.clone(), Feed::new(None));
     let (left, busy) = next.read_back();
     assert!(left.is_empty() && busy);
     assert_eq!(w.in_projects().len(), 1);

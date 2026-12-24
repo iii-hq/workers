@@ -2,8 +2,10 @@
 //! anything, and it goes to no other address than the one it was given.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::io::{self, ErrorKind};
+use std::process::Stdio;
 
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use url::{Host, Url};
 
@@ -76,6 +78,12 @@ impl Guard {
             ("fetch.uriProtocols", ""),
             ("core.askPass", ""),
             ("credential.interactive", "false"),
+            // To another name of the repository. Another host is not followed
+            // either: that is seen when git says so.
+            ("http.followRedirects", "initial"),
+            // No name in it stands for `.git` on any system.
+            ("core.protectHFS", "true"),
+            ("core.protectNTFS", "true"),
         ]
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .to_vec();
@@ -100,7 +108,10 @@ impl Guard {
             // Fails where it would ask, also for a key it does not know.
             (
                 "GIT_SSH_COMMAND",
-                format!("{ssh} -o BatchMode=yes -o StrictHostKeyChecking=yes"),
+                format!(
+                    "{ssh} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no \
+                     -o PermitLocalCommand=no"
+                ),
             ),
             ("GIT_LFS_SKIP_SMUDGE", "1".into()),
             ("GIT_PROGRESS_DELAY", "0".into()),
@@ -135,10 +146,15 @@ impl Guard {
             settings,
             environment,
         };
+        // An older git ignores all of this without a word.
+        let ours = guard.ask(at, &["config", "--get", "core.hooksPath"]).await;
+        if ours.as_deref().map(str::trim) != Some("/dev/null") {
+            return Err(Failure::failed("git 2.31 or newer is needed"));
+        }
         if let Some(through) = through {
             // `http` is open now, so it has to be this one address.
             let args = ["ls-remote", "--get-url", &address.to_string()];
-            let goes_to = guard.ask(at, &args, QUICK).await;
+            let goes_to = guard.ask(at, &args).await;
             if goes_to.as_deref().map(str::trim) != Some(through.address.as_str()) {
                 return Err(Failure::new(
                     Reason::AddressRefused,
@@ -158,6 +174,10 @@ impl Guard {
             command.env_remove(name);
         }
         person(&mut command);
+        // Where there is no repository, not the one around it.
+        if let Some(around) = at.dir.parent() {
+            command.env("GIT_CEILING_DIRECTORIES", around);
+        }
         command.envs(self.environment.iter().map(|(key, value)| (key, value)));
         // Not as `-c`: a name can hold a `=`, and the command line is for
         // everybody on this computer to read.
@@ -171,16 +191,30 @@ impl Guard {
     }
 
     /// What a successful git printed.
-    pub async fn ask(&self, at: At<'_>, args: &[&str], limit: Duration) -> Option<String> {
-        let mut command = self.command(at, args).ok()?;
-        let out = tokio::time::timeout(limit, command.output())
-            .await
-            .ok()?
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    pub async fn ask(&self, at: At<'_>, args: &[&str]) -> Option<String> {
+        let (code, text) = printed(self.command(at, args).ok()?).await.ok()?;
+        (code == Some(0)).then_some(text)
     }
+}
+
+/// How git ended, and what it printed. More than so much is an error.
+async fn printed(mut command: Command) -> io::Result<(Option<i32>, String)> {
+    const MOST: u64 = 1 << 20;
+    let mut child = command.stderr(Stdio::null()).spawn()?;
+    let run = async {
+        let mut text = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            stdout.take(MOST).read_to_end(&mut text).await?;
+        }
+        if text.len() as u64 == MOST {
+            return Err(io::Error::other("git says more than it should"));
+        }
+        let code = child.wait().await?.code();
+        io::Result::Ok((code, text))
+    };
+    let ran = tokio::time::timeout(QUICK, run).await;
+    let (code, text) = ran.unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))?;
+    Ok((code, String::from_utf8_lossy(&text).into_owned()))
 }
 
 fn allowed(through: Option<&Through>) -> &'static str {
@@ -206,20 +240,13 @@ async fn asked(at: At<'_>, args: &[&str]) -> Result<Option<String>, Failure> {
         settings: Vec::new(),
         environment: Vec::new(),
     };
-    let mut command = guard.command(at, args)?;
-    let out = tokio::time::timeout(QUICK, command.output()).await;
-    let unread = || Failure::failed("git's settings on this computer cannot be read");
-    let out = match out {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Failure::failed("git is not installed"));
-        }
-        _ => return Err(unread()),
-    };
-    match out.status.code() {
-        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned())),
-        Some(1) => Ok(None),
-        _ => Err(unread()),
+    match printed(guard.command(at, args)?).await {
+        Ok((Some(0), text)) => Ok(Some(text)),
+        Ok((Some(1), _)) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(Failure::failed("git is not installed")),
+        _ => Err(Failure::failed(
+            "git's settings on this computer cannot be read",
+        )),
     }
 }
 
@@ -276,8 +303,15 @@ mod tests {
             (&*env["GIT_TERMINAL_PROMPT"], &*env["GIT_ASKPASS"]),
             ("0", "")
         );
-        let ssh = "ssh -i mine -o BatchMode=yes -o StrictHostKeyChecking=yes";
-        assert_eq!(env["GIT_SSH_COMMAND"], ssh);
+        let ssh = &env["GIT_SSH_COMMAND"];
+        assert!(ssh.starts_with("ssh -i mine -o BatchMode=yes"), "{ssh}");
+        for no in [
+            "StrictHostKeyChecking=yes",
+            "ForwardAgent=no",
+            "PermitLocalCommand=no",
+        ] {
+            assert!(ssh.contains(no), "{ssh}");
+        }
         for trace in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] {
             assert_eq!(env[trace], "0");
         }
@@ -325,5 +359,24 @@ mod tests {
         // Git takes the first of two that fit alike, and that is the person's.
         let refused = Guard::new(at, &address, Some(&relay)).await.err();
         assert_eq!(refused.unwrap().reason, Reason::AddressRefused);
+    }
+
+    /// A folder without a repository is not the one around it.
+    #[tokio::test]
+    async fn git_does_not_fall_through_to_a_repository_around() {
+        let dir = tempfile::tempdir().unwrap();
+        let around = dir.path().canonicalize().unwrap();
+        super::super::testing::sh(&around, &["init", "-q"]);
+        let place = around.join("place");
+        std::fs::create_dir(&place).unwrap();
+        let cfg = cfg();
+        let at = At {
+            dir: &place,
+            cfg: &cfg,
+        };
+        let address = Address::parse("https://git.test/acme/web").unwrap();
+        let guard = Guard::new(at, &address, None).await.unwrap();
+        assert_eq!(guard.ask(at, &["rev-parse", "--git-dir"]).await, None);
+        super::super::testing::sh(&place, &["rev-parse", "--git-dir"]);
     }
 }

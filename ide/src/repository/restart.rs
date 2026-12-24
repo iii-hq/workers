@@ -3,7 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use super::clones::{Clones, Entry};
+use super::clones::{Clones, Entry, How};
 use super::note;
 use super::place::{self, Made};
 use crate::jobs::now_ms;
@@ -59,10 +59,10 @@ impl Clones {
             for (id, made) in left {
                 match place::delete(made.clone()).await {
                     Ok(()) => {
-                        let _ = self.change(&id, true, |record| {
+                        let _ = self.change(&id, How::Kept, |entry| {
                             // Unless it was started again meanwhile.
-                            if record.made.as_ref() == Some(&made) {
-                                record.made = None;
+                            if entry.record.made.as_ref() == Some(&made) {
+                                entry.record.made = None;
                             }
                         });
                     }

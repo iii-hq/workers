@@ -125,6 +125,7 @@ worktrees:                   # git worktrees made by shell::worktree::create (re
 
 repositories:                # limits for shell::repository::clone (for clones that start after a change)
   max_size_mb: 51200         # a clone that gets larger, files included, is stopped and deleted; 0 = off
+  max_files: 1000000         # one with more is refused before any file is written; 0 = off
   stall_secs: 600            # stopped after so long without any sign of progress; 0 = off
   max_secs: 86400            # the longest a clone may take altogether; 0 = off
 
@@ -462,7 +463,7 @@ With `dry_run: true` both give the same answer and remove nothing.
 | Field | Meaning |
 |-------|---------|
 | `url` | `https://…`, `ssh://…` or `git@host:path`; the address of one of the repository's pages (a file, a branch, a pull request); or `owner/name` for GitHub. |
-| `path` | The folder it gets, as an absolute path. Its parent has to be there and inside `fs.host_roots`; the folder is new or empty. |
+| `path` | The folder it gets, as an absolute path. Its parent has to be there and inside `fs.host_roots`; the folder is new or empty. Not a `.git`, by any spelling, not inside a repository's own folder, and not in this worker's data folder. |
 | `key` | Any text. A second call with it gives the same clone, whatever became of it (`created: false`). |
 | `older_files_later` | Default `false`. `true` fetches older versions of files when they are needed, which takes the network later. |
 
@@ -471,13 +472,13 @@ A clone's status is `{ id, url, login_removed, path, older_files_later, state, r
 - `state`: `waiting` (three run at once, the others wait in line), `running`, `done`, `failed`, `stopped`, or `interrupted` when the worker ended in the middle.
 - `stage`, while it runs: `connecting`, `counting`, `receiving`, `resolving`, `checkout`, `finishing`, with `percent` of that stage. `heard_at` is when git last said something; after a while without a word a speed is none any more. Times are in milliseconds since 1970.
 - `failure`: `{ reason, message }`. `message` is for a person. `reason` is `no_network`, `not_found` (or this computer's login cannot see it), `unknown_host`, `address_refused`, `no_room`, `too_large`, `too_slow`, `target_taken`, `stopped`, `interrupted` or `failed`.
-- `found`, once it is `done`: `{ branch?, empty, submodules, submodule_count, placeholders?, renamed_to? }`. `submodules` names the folders of repositories inside it (up to 100), `placeholders` counts the files Git LFS would have to download, and `renamed_to` is the address the server led to when the repository has a new name.
+- `found`, once it is `done`: `{ branch?, empty, files, submodules, submodule_count, placeholders?, renamed_to? }`. `submodules` names the folders of repositories inside it (up to 100), `placeholders` counts the files Git LFS would have to download, and `renamed_to` is the address the server led to on the same host when the repository has a new name.
 
-**The repository is a stranger's.** Nothing of it runs: hooks, templates and filters are off for the clone, also those the person set up for all repositories. Submodules are not fetched, as the repository chooses their addresses, and Git LFS files stay placeholders. Git only follows `https` and `ssh`, after redirects and the person's own `insteadOf` rules too. It never asks for a password or about an unknown ssh key, but fails. It uses the login git has on this computer; one in `url` is taken out, not used and not stored (`login_removed`).
+**The repository is a stranger's.** Nothing of it runs: hooks, templates and filters are off for the clone, also those the person set up for all repositories. Submodules are not fetched, as the repository chooses their addresses, and Git LFS files stay placeholders. Git only follows `https` and `ssh`, after the person's own `insteadOf` rules too, and a redirect only to another name on the same host: any other host is named in the `message`, for the person to clone from there. A repository that claims more files than `repositories.max_files` is refused before one of them is written. It never asks for a password or about an unknown ssh key, but fails. Git 2.31 or newer is needed, as an older one ignores these settings. It uses the login git has on this computer; one in `url` is taken out, not used and not stored (`login_removed`).
 
-**The folder.** Git fills `.iii-cloning-<id>` beside `path`, and that gets its name at the very end, when `path` still is free. After a failure, a stop or a crash that folder is deleted, recognised by its number on the disk, not by its name. What this worker knows of its clones is in `data/shell/clones`; one that ended is forgotten after 30 days.
+**The folder.** Git fills a folder `.iii-cloning-…` beside `path`, a new one for each attempt, and that gets its name at the very end, when `path` still is free. After a failure, a stop or a crash that folder is deleted, recognised by its number on the disk, not by its name. A git that outlived a killed worker is ended first, recognised by when it started. What this worker knows of its clones is in `data/shell/clones`; one that ended is forgotten after 30 days.
 
-**Limits.** Before it starts and once a second while it runs, `worktrees.keep_free_mb` has to stay free. `repositories.max_size_mb`, `stall_secs` and `max_secs` end one that is too large or too slow.
+**Limits.** Before it starts and once a second while it runs, `worktrees.keep_free_mb` has to stay free. `repositories.max_size_mb`, `stall_secs` and `max_secs` end one that is too large or too slow. Only a counter or a size that moves counts as progress, not what a server says.
 
 ## Two surfaces, one contract
 

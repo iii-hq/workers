@@ -183,6 +183,9 @@ pub struct RepositoriesConfig {
     /// that gets larger is stopped and deleted. `0` turns this off. Default
     /// 51200 (50 GB).
     pub max_size_mb: u64,
+    /// The most files a repository may have. One with more is refused before
+    /// any of them is written. `0` turns this off. Default 1000000.
+    pub max_files: u64,
     /// After so many seconds without any sign of progress a clone is stopped.
     /// `0` turns this off. Default 600.
     pub stall_secs: u64,
@@ -195,6 +198,7 @@ impl Default for RepositoriesConfig {
     fn default() -> Self {
         Self {
             max_size_mb: 51_200,
+            max_files: 1_000_000,
             stall_secs: 600,
             max_secs: 86_400,
         }

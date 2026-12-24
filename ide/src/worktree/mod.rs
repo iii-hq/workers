@@ -19,7 +19,7 @@ pub(crate) mod list;
 mod losses;
 mod mark;
 mod overview;
-mod processes;
+pub(crate) mod processes;
 mod remove;
 mod running;
 mod sweep;

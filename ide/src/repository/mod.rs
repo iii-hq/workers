@@ -9,15 +9,19 @@ mod address;
 mod clones;
 mod event;
 mod failure;
+mod follow;
 mod guard;
+mod lines;
 mod note;
 mod place;
+mod process;
 mod progress;
 mod restart;
 mod run;
 mod status;
 #[cfg(test)]
 mod testing;
+mod work;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
@@ -51,8 +55,8 @@ pub const FORGET_FN_ID: &str = "shell::repository::forget";
 /// Registers `shell::repository::*` and brings back what this worker knew
 /// before. The clones are to be closed when the worker ends.
 pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
-    let dir = iii_worker_paths::resolve_path("data/shell/clones");
-    let clones = Clones::new(dir, event::Feed::new(Some(iii.clone())));
+    let own = iii_worker_paths::resolve_path("data/shell");
+    let clones = Clones::new(own, event::Feed::new(Some(iii.clone())));
     event::register(iii, &clones);
     let (left, busy) = clones.read_back();
     tokio::spawn(clones.clone().clear(left, busy));

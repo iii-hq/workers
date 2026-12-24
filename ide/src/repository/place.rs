@@ -8,28 +8,68 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::address::Address;
-use super::run::room;
+use super::follow::room;
+use super::process::Process;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::worktree::create::allowed;
 use crate::worktree::git::{At, QUICK, git};
-use crate::worktree::list::{gone, refuse};
+use crate::worktree::list::{gone, real, refuse};
 use crate::worktree::usage::OnDisk;
 
+/// What this worker gives a folder git fills, and [`crate::worktree`] one it
+/// deletes.
+const OURS: [&str; 2] = [".iii-cloning-", ".iii-removing-"];
+
 /// `path` with its parent as it really is: no link leads out of the folders
-/// that are allowed. The parent has to be there.
-pub fn target(path: &str, cfg: &ShellConfig) -> Result<PathBuf, FsError> {
+/// that are allowed. The parent has to be there. `own` is this worker's data
+/// folder.
+pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsError> {
     let path = Path::new(path);
     // `None` as well for `..` at the end.
     let (Some(name), Some(parent), true) = (path.file_name(), path.parent(), path.is_absolute())
     else {
         return Err(refuse("path has to be the absolute path of a new folder"));
     };
-    let real = parent.canonicalize();
-    let real = real.map_err(|e| FsError::from_io(&parent.to_string_lossy(), e))?;
-    let target = real.join(name);
+    let folder = parent.canonicalize();
+    let folder = folder.map_err(|e| FsError::from_io(&parent.to_string_lossy(), e))?;
+    let target = folder.join(name);
     allowed(&target, cfg)?;
+    for part in target.iter().map(|part| part.to_string_lossy()) {
+        let ours = |start: &&str| part.to_lowercase().starts_with(*start);
+        if part.chars().any(char::is_control) || is_git(&part) || OURS.iter().any(ours) {
+            return Err(refuse("a repository cannot go to a folder of this name"));
+        }
+    }
+    // Its files would be git's own settings and hooks there.
+    if folder.ancestors().any(holds_a_repository) {
+        return Err(refuse("this folder belongs to git"));
+    }
+    if target.starts_with(real(own)) {
+        return Err(refuse("this folder is the worker's own"));
+    }
     Ok(target)
+}
+
+/// Whether git, or some disk, takes `name` for `.git`: with other letters,
+/// with characters nobody sees, or as Windows shortens it.
+fn is_git(name: &str) -> bool {
+    let unseen = |c: char| {
+        matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let name: String = name.chars().filter(|c| !unseen(*c)).collect();
+    let name = name.to_lowercase();
+    // `.git::$INDEX_ALLOCATION`, and dots and spaces that are dropped.
+    let name = name.split(':').next().unwrap_or_default();
+    let name = name.trim_end_matches(['.', ' ']);
+    let short = name.strip_prefix("git~");
+    name == ".git" || short.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A bare repository, or what is in a `.git`.
+fn holds_a_repository(folder: &Path) -> bool {
+    folder.join("HEAD").is_file() && ["objects", "refs"].iter().all(|n| folder.join(n).is_dir())
 }
 
 /// Nothing is there, or an empty folder.
@@ -87,6 +127,9 @@ pub struct Made {
     pub place: PathBuf,
     /// The disk and the number it has there. `None` before it is made.
     is: Option<(u64, u64)>,
+    /// The git that was started last to fill it.
+    #[serde(default)]
+    pub git: Option<Process>,
 }
 
 fn on_disk(path: &Path) -> Option<(u64, u64)> {
@@ -98,10 +141,14 @@ fn on_disk(path: &Path) -> Option<(u64, u64)> {
 impl Made {
     /// Beside `target`, so that the last step is a rename. To be noted before
     /// [`Self::make`].
-    pub fn planned(target: &Path, id: &str) -> Self {
+    pub fn planned(target: &Path) -> Self {
+        // Another name each time: something of the last attempt may still
+        // write to its own.
+        let new = uuid::Uuid::new_v4().simple();
         Self {
-            place: target.with_file_name(format!(".iii-cloning-{id}")),
+            place: target.with_file_name(format!("{}{new}", OURS[0])),
             is: None,
+            git: None,
         }
     }
 
@@ -141,7 +188,10 @@ impl Made {
 
     /// Deletes it with all that is in it, and nothing that only has its name.
     pub fn remove(&self) -> io::Result<()> {
-        // A git that was killed can still have written something.
+        // First what still writes to it, when the worker before was killed.
+        if let Some(git) = self.git {
+            git.end(&self.place)?;
+        }
         for _ in 0..5 {
             if gone(&self.place) {
                 return Ok(());

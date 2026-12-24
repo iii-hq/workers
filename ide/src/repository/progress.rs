@@ -26,8 +26,22 @@ pub enum Stage {
 pub struct Progress {
     pub stage: Stage,
     pub percent: Option<u8>,
+    /// What the counter counts: in a large repository it moves for long
+    /// before the percent does.
+    pub count: Option<u64>,
     pub received_bytes: Option<u64>,
     pub bytes_per_second: Option<u64>,
+}
+
+/// The start of a stage, before git counts.
+pub fn step(stage: Stage) -> Progress {
+    Progress {
+        stage,
+        percent: None,
+        count: None,
+        received_bytes: None,
+        bytes_per_second: None,
+    }
 }
 
 const STAGES: [(&str, Stage); 7] = [
@@ -49,6 +63,13 @@ pub fn progress_of(line: &str) -> Option<Progress> {
         let number = before.rsplit([' ', ':']).next()?;
         number.parse::<u8>().ok().map(|percent| percent.min(100))
     });
+    // `(42/100)`, or `: 42` where the end is not known.
+    let count = match line.split_once('(') {
+        Some((_, count)) => count.split('/').next(),
+        None => line
+            .rsplit_once(": ")
+            .and_then(|(_, count)| count.split(',').next()),
+    };
     // `, <size> | <size>/s` after the count.
     let sizes = line
         .split_once("), ")
@@ -63,6 +84,7 @@ pub fn progress_of(line: &str) -> Option<Progress> {
     Some(Progress {
         stage: *stage,
         percent,
+        count: count.and_then(|count| count.trim().parse().ok()),
         received_bytes: received,
         bytes_per_second: speed,
     })
@@ -91,7 +113,9 @@ mod tests {
         let line = "Receiving objects:  42% (42/100), 1.50 MiB | 3.00 MiB/s";
         let progress = progress_of(line).unwrap();
         assert_eq!(progress.stage, Stage::Receiving);
-        assert_eq!(progress.percent, Some(42));
+        assert_eq!((progress.percent, progress.count), (Some(42), Some(42)));
+        let counting = progress_of("remote: Enumerating objects: 5, done.").unwrap();
+        assert_eq!(counting.count, Some(5));
         assert_eq!(progress.received_bytes, Some(3 << 19));
         assert_eq!(progress.bytes_per_second, Some(3 << 20));
 

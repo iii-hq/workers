@@ -40,6 +40,9 @@ pub struct Feed {
     told_at: Mutex<HashMap<String, Instant>>,
     #[cfg(test)]
     pub told: Mutex<Vec<CloneStatus>>,
+    /// Runs with each, at that very moment.
+    #[cfg(test)]
+    pub on_told: Mutex<Option<Box<dyn Fn(&CloneStatus) + Send>>>,
 }
 
 impl Feed {
@@ -49,6 +52,8 @@ impl Feed {
             told_at: Mutex::new(HashMap::new()),
             #[cfg(test)]
             told: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            on_told: Mutex::new(None),
         }
     }
 
@@ -69,7 +74,12 @@ impl Feed {
             told_at.insert(status.id.clone(), now);
         }
         #[cfg(test)]
-        self.told.lock().unwrap().push(status.clone());
+        {
+            self.told.lock().unwrap().push(status.clone());
+            if let Some(on_told) = &*self.on_told.lock().unwrap() {
+                on_told(status);
+            }
+        }
         if let Some(iii) = &self.iii
             && iii.is_observed(ON_CHANGED_FN_ID)
         {
