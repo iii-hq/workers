@@ -204,8 +204,9 @@ fn speech_wrapper(value: &Value) -> bool {
         .is_some_and(|fields| fields.len() == 1 && fields.contains_key("speech"))
 }
 
-/// A preview id can also name another deployment. A stored value without
-/// an identifiable owner is neither safe to import nor safe to skip.
+/// Compose may inject an execution value before the worker registers its
+/// entry. Only a registered entry can be a preview. Its name survives a
+/// restart even when the engine no longer has its schema.
 async fn named_speech<F, Fut>(call: &mut F, id: &str) -> Result<bool, String>
 where
     F: FnMut(&'static str, Value) -> Fut,
@@ -218,7 +219,7 @@ where
     };
     let entry = match call("configuration::schema", json!({ "id": id })).await {
         Ok(entry) => entry,
-        Err(e) if is_not_found(&e) => return Err(unknown()),
+        Err(e) if is_not_found(&e) => return Ok(false),
         Err(e) => return Err(e),
     };
     let name = entry
@@ -490,23 +491,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stored_preview_without_ownership_metadata_blocks_import() {
-        let store = Store::with(&[("voice-speech", ENTRY_NAME, speech(1.25))]);
-        for missing in [
-            Ok(json!({})),
-            Err("remote error (NOT_FOUND): missing".into()),
-        ] {
-            let err = register_with("voice", Some(&SpeechSettings::default()), |f, p| {
-                if f == "configuration::schema" {
-                    ready(missing.clone())
-                } else {
-                    store.call(f, p)
-                }
-            })
-            .await
-            .unwrap_err();
+    async fn an_unnamed_registered_entry_blocks_import_and_takeover() {
+        for name in ["", "   "] {
+            let store = Store::with(&[("voice-speech", name, speech(1.25))]);
+            let err = store.register("voice", None).await.unwrap_err();
             assert!(err.contains("voice-speech"), "{err}");
+            assert!(store.check("voice-speech").await.is_err());
             assert!(store.ensured.borrow().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_compose_overlay_before_registration_is_not_a_preview() {
+        for injected in [json!({"max_sessions": 7}), speech(2.0)] {
+            let store = Store::with(&[
+                ("voice", "Voice", speech(1.25)),
+                ("voice-speech", "", injected.clone()),
+            ]);
+            let call = |f: &'static str, p: Value| {
+                if f == "configuration::schema" {
+                    return ready(Err("remote error (NOT_FOUND): not registered".into()));
+                }
+                store.call(f, p)
+            };
+            check_deployment_with("voice-speech", call).await.unwrap();
+            register_with("voice", Some(&SpeechSettings::default()), call)
+                .await
+                .unwrap();
+            assert_eq!(store.speed("voice"), 1.25);
+            assert_eq!(store.value("voice-speech"), injected);
         }
     }
 
