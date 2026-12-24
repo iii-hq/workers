@@ -48,6 +48,10 @@ The worker needs these on the machine:
 
 ### What changes for you
 
+- In the chat of a hand-off, the agent no longer has the queue, the topics and the schedules: what they
+  call would run without saying that an agent asked. An agent fixing a project that uses a queue or a
+  schedule can't try one from that chat with a call of its own. The code it gives to `code-runner` still
+  can. Other chats have them as before.
 - A schedule can no longer deploy, promote, restart, go back or change values in iii cloud. It answers
   `PERSON_ONLY`, one of your own too: a schedule can't show who made it, and an agent can have one made
   with your name. Do it on the screen.
