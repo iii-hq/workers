@@ -275,6 +275,15 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                             }
                         }
                     }
+                    "session::get-message" => {
+                        let entry = db
+                            .transcripts
+                            .get(data["session_id"].as_str().unwrap_or_default())
+                            .and_then(|rows| {
+                                rows.iter().find(|row| row["entry_id"] == data["entry_id"])
+                            });
+                        json!({ "entry": entry })
+                    }
                     "session::ensure" => {
                         let metadata = db
                             .metadata
@@ -556,6 +565,180 @@ async fn concurrent_answers_reserve_once_and_report_the_winning_channel() {
     let store = db.lock().unwrap();
     assert_eq!(store.idem_reads, ["ask:s/q", "ask:s/q"]);
     assert_eq!(store.sends["ask:s/q"], "Builds: Isolate");
+    server.abort();
+}
+
+/// The row a turn recorded for an ask made before entries were stored.
+fn asked_before_entries(question: &str) -> Value {
+    json!({
+        "entry_id": crate::ids::function_result_entry_id("t", question),
+        "message": {
+            "role": "function_result", "function_call_id": question,
+            "function_id": crate::functions::ASK_ID, "content": [], "is_error": false,
+            "timestamp": 1,
+            "details": {
+                "status": "awaiting_answer", "question_id": question,
+                "session_id": "s", "turn_id": "t",
+                "questions": request(json!({})).questions,
+            },
+        },
+    })
+}
+
+// Prevents: a card with no entry going out through the chat's composer, where
+// two clicks were two answers.
+#[tokio::test]
+async fn a_question_without_an_entry_takes_one_answer() {
+    let (deps, db, server) = fixture().await;
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), vec![asked_before_entries("q")]);
+    let pick = |choice: &str| -> AnswerRequest {
+        serde_json::from_value(json!({"session_id":"s","question_id":"q","turn_id":"t",
+            "answers":[{"header":"Builds","choice":choice}],"by":{"channel":"chat"}}))
+        .unwrap()
+    };
+    let (a, b) = tokio::join!(
+        answer(&deps, pick("Isolate")),
+        answer(&deps, pick("Allow-list"))
+    );
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let won = a.as_ref().ok().or(b.as_ref().ok()).unwrap().clone();
+    let refused = a.err().or(b.err()).unwrap().to_string();
+    assert!(
+        refused.contains("already answered by chat"),
+        "the loser must hear it: {refused}"
+    );
+    assert_eq!(won.state, AskState::Answered);
+    assert_eq!(get(&deps, "s", "q").await.unwrap(), won);
+    assert_eq!(
+        Some(&db.lock().unwrap().sends["ask:s/q"]),
+        won.answer_text.as_ref()
+    );
+    let later = answer(&deps, pick("Isolate")).await.unwrap_err();
+    assert!(later.to_string().contains("already answered"), "{later}");
+    assert_eq!(db.lock().unwrap().sends.len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_question_without_an_entry_is_only_the_chats_own_and_unsettled() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        // A copied chat holds the row of the chat it came from.
+        db.transcripts
+            .insert("other".into(), vec![asked_before_entries("q")]);
+        db.transcripts
+            .insert("s".into(), vec![asked_before_entries("q")]);
+        db.rows.insert(
+            "s".into(),
+            json!([{"question_id":"q","outcome":"answered","settled_at":1}]),
+        );
+    }
+    let ask = |session: &str, turn: Option<&str>| -> AnswerRequest {
+        AnswerRequest {
+            turn_id: turn.map(str::to_owned),
+            ..response(session, "q")
+        }
+    };
+    for (req, why) in [
+        (ask("other", Some("t")), "ask entry not found"),
+        (ask("s", Some("elsewhere")), "already answered"),
+        (ask("s", Some("t")), "already answered"),
+        (ask("s", None), "ask entry not found"),
+    ] {
+        let error = answer(&deps, req).await.unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    }
+    assert!(db.lock().unwrap().sends.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn only_an_accepted_ask_of_the_chats_own_agent_is_found_in_the_conversation() {
+    let (deps, db, server) = fixture().await;
+    let mut refused = asked_before_entries("refused");
+    refused["message"]["is_error"] = json!(true);
+    let mut other = asked_before_entries("other");
+    other["message"]["function_id"] = json!("shell::exec");
+    let mut worker = asked_before_entries("worker");
+    worker["message"]["details"]["permission"] = json!({"v": 2});
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), vec![refused, other, worker]);
+    for question in ["refused", "other", "worker"] {
+        let req = AnswerRequest {
+            turn_id: Some("t".into()),
+            ..response("s", question)
+        };
+        let error = answer(&deps, req).await.unwrap_err().to_string();
+        assert!(error.contains("ask entry not found"), "{question}: {error}");
+    }
+    assert!(all(&deps).await.unwrap().is_empty());
+    server.abort();
+}
+
+// Prevents: a card answered before settlements were kept opening again and
+// taking a second answer.
+#[tokio::test]
+async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
+    let (deps, db, server) = fixture().await;
+    let req = || AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    let with = |text: &str| {
+        db.lock().unwrap().transcripts.insert(
+            "s".into(),
+            vec![
+                asked_before_entries("q"),
+                user_row("e_later", text, 2, None),
+            ],
+        );
+    };
+    for sent in [
+        "Builds: Allow-list",
+        "Builds: (skipped)",
+        EARLIER_DISMISS_TEXT,
+        dismiss_text(&request(json!({})).questions).as_str(),
+    ] {
+        with(sent);
+        let error = answer(&deps, req()).await.unwrap_err().to_string();
+        assert!(error.contains("already answered"), "{sent}: {error}");
+        assert!(all(&deps).await.unwrap().is_empty());
+    }
+    // Something else the person said is no answer.
+    with("What is the weather?");
+    assert_eq!(
+        answer(&deps, req()).await.unwrap().state,
+        AskState::Answered
+    );
+    server.abort();
+}
+
+// Prevents: an answer reserved for a conversation whose harness is gone, which
+// leaves the card sending for good.
+#[tokio::test]
+async fn a_question_without_an_entry_is_not_reserved_while_its_harness_is_gone() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.transcripts
+            .insert("s".into(), vec![asked_before_entries("q")]);
+        db.sessions.insert(
+            "s".into(),
+            json!({"session_id":"s","harness":"gone","metadata":{}}),
+        );
+    }
+    let req = AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    assert!(answer(&deps, req).await.is_err());
+    assert!(all(&deps).await.unwrap().is_empty());
     server.abort();
 }
 

@@ -6,8 +6,10 @@
 //! session's turn moving past the asking one. Any message the person typed
 //! did that too, so a card whose question was never answered closed as
 //! answered the moment the person said something else, and an option ticked
-//! afterwards went nowhere. Only the card's own Send or Dismiss settles a
-//! question now, and this is where it records that.
+//! afterwards went nowhere. A question is settled by its answer or a
+//! dismissal: on its ask entry (`ask_store`), or here for one asked before
+//! entries existed that the console's notice dismissed or an earlier card
+//! answered.
 //!
 //! One row per session, holding the newest [`MAX_SETTLEMENTS`] settlements:
 //! one `state::get` answers every card in the chat, and the row cannot grow

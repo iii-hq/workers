@@ -256,6 +256,12 @@
 
 ### Fixed
 
+- **A question card without a stored entry is answered once.** Its answer went
+  through the chat's composer. While the chat could not send, the card opened
+  again after three seconds and a second click queued a second answer; both
+  went out later. `harness::ask::answer` now takes such a question too: with
+  the new, optional `turn_id` it finds the question in the conversation, and
+  the first answer wins, in every tab.
 - **The end of a turn in another harness is announced when its queue cannot be read.** The end
   reads the session's queued messages after the turn is written as ended, and a read that failed
   there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told

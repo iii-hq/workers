@@ -93,6 +93,14 @@
       },
       "session_id": {
         "type": "string"
+      },
+      "turn_id": {
+        "default": null,
+        "description": "The turn that asked (the card's `turn_id`). Needed only for a question asked before entries were stored: it finds the question in the conversation.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
