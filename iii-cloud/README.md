@@ -243,7 +243,7 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   YAML, JSON, TOML and HCL); and what a value has on its second line when it goes on there after a `\` or a `+`.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
 - **What a repository says is read within limits.** A compose file isn't read when it has more than 4 MB (also once the
-  parts it repeats are written out), 100 parts one inside the other, 1,000 containers, 10,000 variables or 300 env
+  parts it repeats are written out), 100 parts one inside the other, 300 containers, 2,000 variables or 300 env
   files, or takes 2 seconds: the check, the values and `compose.unread` say which. The settings of two versions are
   compared for at most 2 seconds, and `cut` says that there are more. One with more than 20 defaults one inside the
   other (`${A:-${B:-...}}`) is told as hidden. In place of any file, a pipe or a device is neither waited for nor read.

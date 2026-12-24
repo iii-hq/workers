@@ -300,6 +300,16 @@ mod tests {
             assert!(all.text.starts_with(told), "{text}: {}", all.text);
             assert_eq!(all.hidden(told.len()), count, "{text}");
         }
+        // One that was hidden before is as far on as what stands before it got longer, and as far back as it got shorter.
+        for (text, end) in [("abc, xyz", 22), ("a[redacted]c, xyz", 22)] {
+            let at = text.find("xyz").unwrap();
+            let first = Veiled::new(text, &[(at, at + 3)]);
+            let values = ["abc", "a[redacted]c"].map(str::to_string);
+            let spans = Hider::new(&values).spans(&first.text);
+            let all = first.and(&spans);
+            assert_eq!(all.text, "[redacted], [redacted]");
+            assert_eq!((all.hidden(end - 1), all.hidden(end)), (1, 2), "{text}");
+        }
     }
 
     #[test]

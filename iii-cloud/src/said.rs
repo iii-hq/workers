@@ -3397,10 +3397,10 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                 join(&mut lines, &mut crashes.lines);
                 sought = Sought::new(lines, loose, limits.before).await?;
                 // They matter only for a sentence that iii cloud marks no line of. One that is found among those known
-                // may be in what wasn't looked through too, but for the last minute, which waits for a later call.
-                let missing = sought.say(&wanted).is_empty();
+                // may be in what wasn't looked through too, but for the last minute, which waits for a later call. Once
+                // they are looked for, what is left is what couldn't be.
                 let waits = |g: &Window| new && g.to >= read.to && g.len() <= MINUTE + LATE;
-                let counts = |g: &&Window| missing || !marked && !waits(g);
+                let counts = |g: &&Window| !marked && (asks || !waits(g));
                 let last = crashes.covers[..ASKED].iter().filter_map(|c| {
                     let to = c.gaps.iter().filter(counts).map(|g| g.to).max()?;
                     let reason = c.stop.as_ref().map_or(CapReason::Time, |s| s.reason);

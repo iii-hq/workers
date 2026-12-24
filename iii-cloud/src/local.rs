@@ -25,8 +25,8 @@ pub struct Manifest {
 
 /// Containers, names they read and env files that a compose file has at most: each is looked for in the whole file, or
 /// in git.
-const CONTAINERS: usize = 1_000;
-const NAMES: usize = 10_000;
+const CONTAINERS: usize = 300;
+const NAMES: usize = 2_000;
 const ENV_FILES: usize = 300;
 
 /// A compose file as a value, or why it isn't read.
@@ -55,7 +55,7 @@ fn parts(bytes: &[u8]) -> Result<Value, &'static str> {
 }
 
 /// The first line of `text`, but for its comments, that has each of the references in it: what starts with `begins`
-/// and goes on to where `ends` says.
+/// and goes on to where `ends` says. A file with many that don't end isn't read at all ([`crate::yaml`]).
 fn first_lines<'t>(
     text: &'t str,
     begins: &str,
@@ -640,6 +640,7 @@ impl Manifest {
         let Ok(dir) = self.dir.strip_prefix(&self.root) else {
             return vec![];
         };
+        let lines = self.env_file_lines();
         let mut out: Vec<EnvExample> = vec![];
         for (name, container) in self.containers() {
             if sandbox_adapter(container.get("worker").and_then(Value::as_str)) {
@@ -670,7 +671,7 @@ impl Manifest {
                     continue;
                 };
                 out.push(EnvExample {
-                    line: self.env_file_line(&name),
+                    line: lines.get(name.as_str()).copied(),
                     container: name.clone(),
                     file,
                     example,
@@ -681,25 +682,26 @@ impl Manifest {
         out
     }
 
-    /// The line of `container`'s `env_file` key: the first one under the container's own key.
-    fn env_file_line(&self, container: &str) -> Option<u32> {
-        let lines: Vec<&str> = self.text.lines().collect();
-        let own = lines.iter().position(|l| {
-            let t = l.trim_start();
-            l.len() > t.len()
-                && (t
-                    .strip_prefix(container)
-                    .is_some_and(|r| r.starts_with(':'))
-                    || t.strip_prefix(&format!("\"{container}\""))
-                        .is_some_and(|r| r.starts_with(':')))
-        })?;
-        lines[own + 1..]
-            .iter()
-            .position(|l| {
-                let t = l.trim_start();
-                !t.starts_with('#') && t.starts_with("env_file")
-            })
-            .map(|i| (own + 1 + i) as u32 + 1)
+    /// The line of each container's `env_file` key: the first one under the container's own key.
+    fn env_file_lines(&self) -> HashMap<&str, u32> {
+        let (mut own, mut files) = (HashMap::new(), Vec::new());
+        for (n, line) in (1u32..).zip(self.text.lines()) {
+            let key = line.trim_start();
+            if key.starts_with("env_file") {
+                files.push(n);
+            }
+            if let Some((name, _)) = key.split_once(':')
+                && key.len() < line.len()
+            {
+                let quoted = name.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
+                own.entry(quoted.unwrap_or(name)).or_insert(n);
+            }
+        }
+        own.retain(|_, n| {
+            let next = files.get(files.partition_point(|file| file <= n));
+            next.map(|file| *n = *file).is_some()
+        });
+        own
     }
 
     /// The names a container gets from an example of an env file the repository does not commit,
@@ -1632,6 +1634,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             .next()
             .and_then(|(_, a)| a.into_iter().next());
         let (uses, unsupported) = m.variable_uses();
+        let empty_defaults = empty_default_variables(m);
         let manifest = rel(i.workspace, &m.file);
         let mut seen: Vec<&str> = vec![];
         for u in &uses {
@@ -1677,7 +1680,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             // `${NAME:-}` that iii cloud has a value for: the cloud gives it that value, so the run needs it too.
             if of_name().any(|x| x.default.is_none())
                 || (i.cloud_set.iter().any(|n| n == name)
-                    && empty_default_variables(m).iter().any(|n| n == name))
+                    && empty_defaults.iter().any(|n| n == name))
             {
                 seen.push(name);
                 if !env.iter().any(|e| e == name) {
@@ -1777,7 +1780,7 @@ mod tests {
             "    worker: path://./api\n",
             "    environment:\n",
             "      GH_TOKEN: ${GH_TOKEN}\n",
-            "      # TOKEN: secret://COMMENTED\n",
+            "      # TOKEN: secret://API_TOKEN\n",
             "      TOKEN: '  Secret://API_TOKEN  '\n",
             "    config_override:\n",
             "      deepkey: { chave_secreta: secret://DEEPKEY_SECRET_KEY }\n",
