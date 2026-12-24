@@ -1159,7 +1159,10 @@ impl Turn {
             let new = (shared.chat_options().into_iter())
                 .find(|o| o.id == id)
                 .and_then(|o| o.current);
-            let reset = own.or(new).filter(|_| record.waiting.contains(&id));
+            // Another chat's session can have brought a shared list without it.
+            let started = start.clone().filter(|_| is_mode && theirs);
+            let reset = own.or(new).or(started);
+            let reset = reset.filter(|_| record.waiting.contains(&id));
             let value = (by_chat.clone())
                 .or(back.clone())
                 .or(picked.clone())
@@ -1307,8 +1310,14 @@ impl Turn {
                 "{name} {what}. Pick a mode in the composer."
             )));
         }
+        // A reset mode nobody lists now could not be set: it waits on.
+        let mut applied = record.clone();
+        let reset = applied.waiting.contains("mode") && !applied.values.contains_key("mode");
+        if reset && mode.is_none() && !never_a_mode(&live.values, "mode") {
+            applied.waiting.remove("mode");
+        }
         self.manager
-            .options_applied(&session_id, &key, &record)
+            .options_applied(&session_id, &key, &applied)
             .await;
         Ok(())
     }

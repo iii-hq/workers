@@ -1908,3 +1908,56 @@ async fn back_on_full_a_mode_the_agent_took_itself_does_not_return() {
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["values"], json!({}), "{record}");
 }
+
+/// Another chat's session brought the agent's shared list one without a mode.
+#[tokio::test]
+async fn a_reset_reaches_the_agent_when_its_last_list_had_no_mode() {
+    let s = boot(says_ok(), json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    run(&s, "s1", "t1").await;
+    let bare = json!({"sessionId": "fake-2", "configOptions": [
+        select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+    ]});
+    s.agent.rewrite(json!({
+        "answers": {"session/new": {"result": bare}},
+        "prompts": [{"updates": [msg("ok")]}],
+    }));
+    run(&s, "s2", "t2").await;
+    let reset = json!({"session_id": "s1"});
+    s.host.invoke(RESET, reset).await.unwrap();
+    run(&s, "s1", "t3").await;
+    assert_eq!(given(&s), ["auto", "default"]);
+}
+
+/// Neither the session, opened again, nor the shared list names a mode.
+#[tokio::test]
+async fn a_reset_the_agent_lists_no_mode_for_waits_until_it_does() {
+    let loads_only = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    let script = json!({
+        "answers": {"initialize": {"result": loads_only}},
+        "prompts": [{"updates": [msg("ok")], "exit_after_end": 0}],
+    });
+    let s = boot(script.clone(), json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    run(&s, "s1", "t1").await;
+    let mut bare = script.clone();
+    let models = json!([select("model", "fake-smart", &["fake-fast", "fake-smart"])]);
+    bare["answers"]["session/new"] =
+        json!({"result": {"sessionId": "fake-2", "configOptions": models}});
+    s.agent.rewrite(bare);
+    run(&s, "s2", "t2").await;
+    let reset = json!({"session_id": "s1"});
+    s.host.invoke(RESET, reset).await.unwrap();
+    run(&s, "s1", "t3").await;
+    assert_eq!(given(&s), ["auto"]);
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["waiting"], json!(["mode"]), "{record}");
+
+    // A new session lists the mode again.
+    s.agent.rewrite(script);
+    run(&s, "s3", "t4").await;
+    run(&s, "s1", "t5").await;
+    assert_eq!(given(&s), ["auto", "default"]);
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["waiting"], json!([]), "{record}");
+}
