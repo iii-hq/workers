@@ -1008,6 +1008,15 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .patch_meta(MAIN, &MetaPatch::set("project_id", json!("prj_2")))
         .await
         .unwrap();
+    // And something was linked to it, while the copy still has an old link.
+    for (session, links) in [(MAIN, json!(["new"])), (&*sid, json!(["old"]))] {
+        fake.deps
+            .session()
+            .await
+            .patch_meta(session, &MetaPatch::set(LINKED_ITEMS_KEY, links))
+            .await
+            .unwrap();
+    }
     let before = fake.session(&sid)["updated_at"].clone();
 
     let kept = keep(
@@ -1019,6 +1028,7 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     .await
     .unwrap();
     let metadata = &kept.meta["metadata"];
+    assert_eq!(metadata[LINKED_ITEMS_KEY], json!(["new"]));
     for key in [
         SIDE_CHAT_OF,
         SIDE_CHAT_FROM,
@@ -1049,6 +1059,26 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap_err();
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
+}
+
+#[tokio::test]
+async fn a_kept_side_chat_of_a_sub_agent_has_the_links_of_its_root() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_root".into(),
+        meta("s_root", "Release", json!({ LINKED_ITEMS_KEY: ["new"] }), 1),
+    );
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_root")))
+        .await
+        .unwrap();
+    let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+        .await
+        .unwrap();
+    assert_eq!(kept.meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
 }
 
 /// The text a session gets from one read.

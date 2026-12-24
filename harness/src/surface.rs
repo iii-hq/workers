@@ -38,6 +38,7 @@ use crate::functions::{
     stop::{StopRequest, StopResponse},
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
 };
+use crate::linked_items;
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
 pub struct FunctionSpec {
@@ -97,6 +98,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::needs_you::LIST_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<linked_items::LinkRequest, linked_items::LinkResponse>(linked_items::LINK_ID),
+        spec::<linked_items::UnlinkRequest, linked_items::LinksResponse>(linked_items::UNLINK_ID),
+        spec::<linked_items::LinksRequest, linked_items::LinksResponse>(linked_items::LINKS_ID),
+        spec::<linked_items::LinkedChatsRequest, linked_items::LinkedChatsResponse>(
+            linked_items::LINKED_CHATS_ID,
+        ),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),

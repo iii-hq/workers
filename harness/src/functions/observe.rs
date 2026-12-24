@@ -477,10 +477,18 @@ pub async fn invoke(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
-            | crate::functions::link_card::ID => {
+            | crate::functions::link_card::ID
+            | crate::linked_items::UNLINK_ID
+            | crate::linked_items::LINKS_ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
                 let args = with_caller_session_id(arguments, session_id);
+                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+            }
+            crate::linked_items::LINK_ID => {
+                let args = crate::linked_items::as_the_agents(with_caller_session_id(
+                    arguments, session_id,
+                ));
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
@@ -753,14 +761,13 @@ async fn intercept_send(
     }
 }
 
-/// Stamp `session_id` with the calling session. Non-object args pass through
-/// untouched — the target's own deserialization owns that rejection.
+/// Stamp `session_id` with the calling session.
 fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
-    let mut args = arguments.clone();
-    if let Some(map) = args.as_object_mut() {
-        map.insert("session_id".into(), Value::String(session_id.to_string()));
-    }
-    args
+    // Anything but an object names no argument. An array is not passed on: the
+    // target would read it field by field, `session_id` first.
+    let mut args = arguments.as_object().cloned().unwrap_or_default();
+    args.insert("session_id".into(), Value::String(session_id.to_string()));
+    Value::Object(args)
 }
 
 /// The `once` default, by SHAPE — the single semantic that killed three of
@@ -3005,11 +3012,13 @@ pub(crate) mod tests {
         assert_eq!(filled["session_id"], "s_me");
         let replaced = with_caller_session_id(&json!({ "session_id": "s_other" }), "s_me");
         assert_eq!(replaced["session_id"], "s_me");
-        // Non-object args pass through for the target to reject.
-        assert_eq!(
-            with_caller_session_id(&json!("nope"), "s_me"),
-            json!("nope")
-        );
+        // An array would be read field by field: its session must not pass.
+        for shapeless in [json!("nope"), json!(null), json!(["s_other", []])] {
+            assert_eq!(
+                with_caller_session_id(&shapeless, "s_me"),
+                json!({ "session_id": "s_me" })
+            );
+        }
     }
 
     #[test]

@@ -615,6 +615,12 @@ rules:
   - harness::set-description
   - harness::todo
   - harness::projects::list
+  # The pull requests and issues linked to the caller's own chat: the harness
+  # fills in the session of its own agents, and a link is metadata, never a
+  # write to the service. harness::linked-chats names other chats and is asked.
+  - harness::link
+  - harness::unlink
+  - harness::links
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).
   - harness::accounts::list

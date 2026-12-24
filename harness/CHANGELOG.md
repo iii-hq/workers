@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
+  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
+  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
+  Linear is enough; any worker links an item of its own by `kind`, `provider`
+  and `key`. The links are the root session's metadata (`linked_items`), so
+  `session::list` carries them. What was unlinked is not linked again by itself.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

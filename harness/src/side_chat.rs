@@ -33,6 +33,7 @@ use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSumm
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest};
+use crate::linked_items::{LINKED_ITEMS_KEY, UNLINKED_KEY};
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{
@@ -1155,6 +1156,18 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
                     .insert(crate::projects::METADATA_KEY.into(), json!(project));
             }
             None => patch.unset.push(crate::projects::METADATA_KEY.into()),
+        }
+        // What is linked was the conversation's all along (its root's, for a
+        // sub-agent); the side chat holds only a copy from when it was forked.
+        if let Ok((_, held)) = crate::linked_items::holder(deps, &req.session_id).await {
+            for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
+                match held.get(key) {
+                    Some(links) => {
+                        patch.set.insert(key.into(), links.clone());
+                    }
+                    None => patch.unset.push(key.into()),
+                }
+            }
         }
     }
     let meta = session.patch_meta(&req.session_id, &patch).await?;
