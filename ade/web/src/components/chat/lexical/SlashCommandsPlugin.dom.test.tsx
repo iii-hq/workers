@@ -9,6 +9,7 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { SlashCommand } from '@/lib/slash-commands'
 import { LexicalShell } from '../LexicalShell'
 
 const SKILLS = 'directory::skills::list'
@@ -74,7 +75,7 @@ async function settle() {
   }
 }
 
-async function open(text: string, harness?: string) {
+async function open(text: string, harness?: string, page?: SlashCommand[]) {
   const onSubmit = vi.fn()
   let editor!: LexicalEditor
   await act(async () => {
@@ -85,6 +86,7 @@ async function open(text: string, harness?: string) {
         onSubmit={onSubmit}
         slashCompact={!harness}
         slashHarness={harness}
+        slashCommands={page}
         initialContent={(instance) => {
           editor = instance
           $getRoot().append(
@@ -211,4 +213,56 @@ it('keeps the highlight on its row when a list lands late', async () => {
   expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
     '/skill:review ',
   )
+})
+
+const pageCommand = (over: Partial<SlashCommand> = {}): SlashCommand => ({
+  command: '/model',
+  description: 'choose a model',
+  ...over,
+})
+
+// Prevents: a command that acts at once and takes the draft with it.
+it('runs a command of the page behind other words, and only its letters go', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  const run = vi.fn()
+  const { editor, onSubmit } = await open('fix it /mod', undefined, [
+    pageCommand({ anywhere: true, run }),
+    pageCommand({ command: '/side' }),
+  ])
+  expect(rows()).toEqual(['model'])
+  await press('Enter')
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    'fix it ',
+  )
+})
+
+it('shows why a command cannot run, and does not pick it', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  const run = vi.fn()
+  const { editor, onSubmit } = await open('/mod', undefined, [
+    pageCommand({ disabled: 'Not while it answers.', run }),
+  ])
+  const row = document.querySelector('[role="option"]')
+  expect(row?.getAttribute('aria-disabled')).toBe('true')
+  expect(row?.textContent).toContain('Not while it answers.')
+  await press('Enter')
+  expect(run).not.toHaveBeenCalled()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    '/mod',
+  )
+})
+
+// Prevents: an agent's own `/model`, which this console doesn't follow, picked
+// in place of the page's.
+it("puts the page's command in the place of the agent's", async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('model', 'init'),
+  }
+  await open('/', 'acp-two', [pageCommand()])
+  expect(rows()).toEqual(['model', 'init'])
+  expect(document.body.textContent).toContain('choose a model')
 })

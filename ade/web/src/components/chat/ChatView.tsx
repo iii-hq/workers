@@ -330,6 +330,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useChatCommands } from './use-chat-commands'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useModelSwitch } from './use-model-switch'
 import {
@@ -2678,6 +2679,34 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  const chatCommands = useChatCommands({
+    conversationId: conversation.id,
+    enabled: backend.id === 'real' && !readOnly,
+    inSideChat: Boolean(side),
+    sideChats: chatCaps.sideChats,
+    hasReply: conversation.messages.some((m) => m.role === 'assistant'),
+    modelFixed: side
+      ? "A side chat keeps its conversation's model."
+      : modelLocked
+        ? "This chat's agent sets its model."
+        : streamingIndicator
+          ? 'The model can be changed once this reply has ended.'
+          : null,
+    openModelPicker: handleOpenModelPicker,
+    showSideChat: openSideChat,
+    addToDraft: (id, typed) => {
+      putBack(id, [{ id: 'side-chat', ...typed }])
+      return conversationsCtx?.getDraftText(id)
+    },
+    giveBack: async (typed) => {
+      await composerCleared()
+      restoreDraft(typed)
+    },
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+  })
+  const runChatCommandRef = useRef(chatCommands.run)
+  runChatCommandRef.current = chatCommands.run
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -2696,6 +2725,8 @@ export function ChatView({
         )
         return
       }
+      const command = runChatCommandRef.current(payload)
+      if (command) return command
       const conversationId = conversation.id
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
@@ -5435,6 +5466,7 @@ export function ChatView({
                 holdSubmit={sessionHydrating}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
+                slashCommands={chatCommands.commands}
                 autoFocus={
                   (composerGeneration > 0 &&
                   refilled.generation === composerGeneration

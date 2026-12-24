@@ -50,6 +50,8 @@ interface SlashCommandsPluginProps {
   frameRef?: RefObject<HTMLElement | null>
   /** Offer `/compact`; false when the chat's harness cannot compact (chat harnesses D10). */
   compact?: boolean
+  /** The commands the page around the composer carries out itself. */
+  page?: readonly SlashCommand[]
   /** The chat's harness: one other than iii lists its own commands too. */
   harness?: string
 }
@@ -137,6 +139,7 @@ export function SlashCommandsPlugin({
   menuOpenRef,
   frameRef,
   compact = true,
+  page,
   harness,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
@@ -147,6 +150,7 @@ export function SlashCommandsPlugin({
   const { entries, note, refresh } = useSlashEntries({
     harness,
     compact,
+    page,
     leads,
   })
   const options = useMemo(
@@ -180,6 +184,14 @@ export function SlashCommandsPlugin({
       textNodeContainingQuery: TextNode | null,
       closeMenu: () => void,
     ) => {
+      if (option.entry.disabled) return
+      if (option.entry.run) {
+        textNodeContainingQuery?.remove()
+        closeMenu()
+        // Once the editor has let go of its letters.
+        queueMicrotask(option.entry.run)
+        return
+      }
       if (textNodeContainingQuery && option.entry.text) {
         const text = $createTextNode(`${option.entry.command} `)
         textNodeContainingQuery.replace(text)
@@ -272,10 +284,11 @@ function SlashMenu({
       selectedIndex={selectedIndex}
       setHighlightedIndex={setHighlightedIndex}
       getOptionKey={(opt) => opt.entry.command}
+      isDisabled={(opt) => Boolean(opt.entry.disabled)}
       renderOption={(opt) => (
         <SlashRow
           name={slashCommandLabel(opt.entry.command)}
-          detail={opt.entry.description}
+          detail={opt.entry.disabled ?? opt.entry.description}
         />
       )}
     />

@@ -35,6 +35,7 @@ const NOTHING: SlashList = {
   readAt: Number.NEGATIVE_INFINITY,
 }
 const SKILLS = 'skills'
+const NO_COMMANDS: readonly SlashCommand[] = []
 /** By source: `skills`, or a harness's id behind `harness:`. */
 const lists = new Map<string, SlashList>()
 const listeners = new Set<() => void>()
@@ -86,23 +87,31 @@ export interface SlashEntries {
 
 /**
  * The menu's entries in a chat of `harness`. `compact`: iii's `/compact` works
- * there. `leads`: the `/` starts the message; behind other words only skills
- * do anything.
+ * there. `page`: the commands the page around the composer carries out.
+ * `leads`: the `/` starts the message; behind other words only skills and what
+ * says so (`anywhere`) do anything.
  */
 export function useSlashEntries({
   harness,
   compact,
+  page = NO_COMMANDS,
   leads,
 }: {
   harness: string | undefined
   compact: boolean
+  page?: readonly SlashCommand[]
   leads: boolean
 }): SlashEntries {
   const other = harness && harness !== DEFAULT_HARNESS_ID ? harness : null
   const skills = useList(SKILLS)
   const own = useList(`harness:${other ?? ''}`)
   const entries = useMemo(() => {
-    if (!leads) return skills.entries ?? []
+    if (!leads) {
+      return [
+        ...page.filter((entry) => entry.anywhere),
+        ...(skills.entries ?? []),
+      ]
+    }
     const commands = other ? (own.entries ?? []) : []
     // A skill the harness has itself comes as its own command.
     const known = new Set(commands.map((entry) => entry.command))
@@ -111,11 +120,14 @@ export function useSlashEntries({
     )
     return mergeSlashEntries(
       [...commands, ...skillEntries],
-      SLASH_COMMANDS.filter(
-        (entry) => compact || entry.command !== COMPACT_COMMAND,
-      ),
+      [
+        ...page,
+        ...SLASH_COMMANDS.filter(
+          (entry) => compact || entry.command !== COMPACT_COMMAND,
+        ),
+      ],
     )
-  }, [other, own.entries, skills.entries, compact, leads])
+  }, [other, own.entries, skills.entries, compact, page, leads])
   const refreshAll = useCallback(() => {
     void refresh(SKILLS, fetchSkillEntries)
     if (other) {

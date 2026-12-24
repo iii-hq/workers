@@ -18,8 +18,14 @@ import { SKILL_PREFIX, searchSlash } from '@/lib/slash-search'
 export interface SlashCommand {
   command: string
   description: string
-  /** Picked as plain text, not a pill: the harness's agent reads it. */
+  /** Picked as plain text, not a pill: words follow it, or an agent reads it. */
   text?: boolean
+  /** Works behind other words too, as a skill does. */
+  anywhere?: boolean
+  /** Why it can't run in this chat now: listed, but not to be picked. */
+  disabled?: string
+  /** Picked, it acts at once and only its own letters go. */
+  run?: () => void
 }
 
 /** A harness's own slash commands, `{ harness, commands: [{ name, description, input_hint? }] }`. */
@@ -74,6 +80,25 @@ export function parseCompactCommand(
   if (!match) return null
   const instructions = match[1]?.trim()
   return instructions ? { instructions } : {}
+}
+
+export interface OwnCommand {
+  entry: SlashCommand
+  /** What was written after it. */
+  rest: string
+}
+
+/**
+ * The command of `commands` a message leads with, in any capitals, and what
+ * was written after it.
+ */
+export function parseOwnCommand(
+  text: string,
+  commands: readonly SlashCommand[],
+): OwnCommand | null {
+  const [, name, rest] = /^\s*(\/[\w-]+)(?:\s+([\s\S]*))?$/.exec(text) ?? []
+  const entry = commands.find((c) => c.command === name?.toLowerCase())
+  return entry ? { entry, rest: rest ?? '' } : null
 }
 
 /**
