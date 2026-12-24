@@ -154,8 +154,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
         .buffered(AT_ONCE)
         .collect()
         .await;
-    for fix in fixes.iter_mut().filter(|f| is_going(f)) {
-        if is_up_already(&folders, fix).await {
+    for fix in fixes.iter_mut().filter(|f| f.state == FixState::Ready) {
+        if is_going(fix) && is_up_already(&folders, fix).await {
             (fix.state, fix.why) = (FixState::Stopped, Some("already_live".into()));
         } else {
             (fix.commits, fix.leaves_out) = of_theirs(ctx, &folders, fix).await.unwrap_or_default();
@@ -825,7 +825,11 @@ async fn of_theirs(
         ))
     })?;
     let (copy, folder) = (Path::new(&copy), Path::new(&folder));
-    let theirs = crate::check::of_the_person(ctx, copy, commit).await;
+    // The fix of a failure is not named by them.
+    let theirs = match is_going(fix) {
+        true => crate::check::of_the_person(ctx, copy, commit).await,
+        false => vec![],
+    };
     let live: Vec<String> = match &env.current {
         None => vec![],
         // Code that came with no commit: what is new over it is not known.

@@ -814,8 +814,8 @@ pub(super) struct Entry {
     /// The fixes that its press puts live with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     carries: Vec<String>,
-    /// Of `unpublished`, when it is ready: the person's commits that its press puts live, and the ones that
-    /// stay in their folder.
+    /// When it is ready: the person's commits that its press puts live (of `unpublished`), and the ones that stay in
+    /// their folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     commits: Option<Commits>,
     #[serde(skip_serializing_if = "Option::is_none")]

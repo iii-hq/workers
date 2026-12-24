@@ -420,7 +420,7 @@
             ]
           },
           "leaves_out": {
-            "description": "With it too: the ones that only their folder has, and that stay behind when it goes.",
+            "description": "With `ready`: the ones that only their folder has, and that stay behind when it goes.",
             "items": {
               "$ref": "#/definitions/CommitLine"
             },

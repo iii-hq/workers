@@ -4053,6 +4053,25 @@ async fn one_ready_on_the_page() -> (World, FixStatus) {
     (w, ready)
 }
 
+/// The fix of a deployment does not take what only the person's folder has either, and it says so.
+#[tokio::test]
+async fn a_ready_fix_says_what_stays_in_the_persons_folder() {
+    let (w, ready) = one_ready_on_the_page().await;
+    let live = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    assert_eq!(w.status_with(&live).await.leaves_out, []);
+    w.commits_in_their_folder("offers", "Get the offers ready");
+    let told = w.status_with(&live).await;
+    assert_eq!(
+        (told.handoff_id, told.state),
+        (ready.handoff_id, FixState::Ready)
+    );
+    let names: Vec<&str> = told.leaves_out.iter().map(|c| &*c.message).collect();
+    assert_eq!(
+        (told.commits, names),
+        (vec![], vec!["Get the offers ready"])
+    );
+}
+
 impl World {
     /// The page has the project of the hand-off that is there, in its worktree.
     fn shows(&self) {

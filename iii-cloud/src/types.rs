@@ -451,7 +451,7 @@ pub struct FixStatus {
     /// While nothing is live there, only the newest. Absent: none of theirs goes, or git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<CommitLine>,
-    /// With it too: the ones that only their folder has, and that stay behind when it goes.
+    /// With `ready`: the ones that only their folder has, and that stay behind when it goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaves_out: Vec<CommitLine>,
 }
