@@ -1012,6 +1012,28 @@ async fn what_an_agent_has_called_later_changes_nothing_in_production() {
     done(&seen, later("test::who", &json!({}))).await;
     unchanged("the queue");
 
+    // A topic calls whoever listens to it, and an agent says who that is.
+    let to = |topic: &str| Source::function("queue::on-message").args(json!({ "topic": topic }));
+    let listens = [
+        harness.observe(to("back"), "iii-cloud::api::write"),
+        harness.observe(to("who"), "test::who"),
+    ];
+    for listener in &listens {
+        let ready = tokio::time::timeout(Duration::from_secs(10), listener.ready());
+        ready.await.unwrap().unwrap();
+    }
+    for publish in ["queue::publish", "iii::durable::publish"] {
+        for (topic, data) in [("back", back.clone()), ("who", json!({}))] {
+            let message = json!({"topic": topic, "data": data});
+            marked(&harness, &chat, publish, message).await.unwrap();
+        }
+        let (caller, says) = next(&seen).await;
+        assert_eq!(says, "PERSON_ONLY", "{publish}: {caller:?}");
+    }
+    // The other topic's call may still be on its way.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    unchanged("a topic");
+
     // A schedule keeps the name that whoever made it typed.
     let named = |id: String, function: &str, input: &Value| {
         json!({"id": id, "name": id, "expression": "0 0 3 1 1 *", "created_by": "anas-laptop:4242",
