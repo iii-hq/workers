@@ -161,7 +161,7 @@ const whereOf = (world: World, h: Hand): string | undefined => {
 export const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
 
 /** One that may act on production is never silent about it, nor one that could: which screen let it, and when. */
-export function Loose(props: { of: Free | null | undefined; onPress?: () => void }) {
+export function Loose(props: { of: Free | null | undefined; onPress?: () => void; line?: boolean }) {
   return (
     <Show when={props.of}>
       {(f) => (
@@ -171,8 +171,13 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
           </Text>
           <Show when={f().let}>
             {(l) => (
-              <Row gap={4} align="center" wrap>
-                <Dated words={l().on ? `Given ${l().on} at` : 'Given at'} at={l().at} style={hourOf(l().at)} />
+              <Row gap={4} align="center" wrap={!props.line}>
+                <Dated
+                  words={l().on ? `Given ${l().on} at` : 'Given at'}
+                  at={l().at}
+                  style={hourOf(l().at)}
+                  line={props.line}
+                />
                 {/* A hand-off begun on the computer and given production from the phone is one of these too: nobody is blamed. */}
                 <Small visible={!!l().stranger}>{l().stranger ?? ''}</Small>
                 <Text role="small" visible={!!l().stranger && f().now && f().hand.mine}>

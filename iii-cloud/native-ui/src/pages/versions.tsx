@@ -288,7 +288,7 @@ function Board(props: {
         <Text weight={1} maxLines={1}>
           {row.of.message || row.of.sha.slice(0, 7)}
         </Text>
-        <Dated words={row.of.author ? `${row.of.author},` : ''} at={row.of.at} style="short" />
+        <Dated words={row.of.author ? `${row.of.author},` : ''} at={row.of.at} style="short" line />
         <Text role="codeSmall" tone="muted">
           {row.of.sha.slice(0, 7)}
         </Text>

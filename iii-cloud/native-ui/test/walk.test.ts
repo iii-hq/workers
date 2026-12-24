@@ -5,16 +5,13 @@
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, inject, it } from 'vitest'
-import { ENV, giveBegin, put } from './begin'
-import { app, aside, DESK, FOLD, greedy, nameless, TURNED, tight, type Worker, worker } from './fake'
-import { asked, asking, feed, mended, watching, withHands } from './hands'
-import { type Json, status, world } from './world'
+import { app, aside, crowded, DESK, FOLD, greedy, nameless, TURNED, tight } from './fake'
+import { PAGES, SCENES, SIGN_IN } from './pages'
 
 let host: TestHost
 afterEach(() => host.dispose())
 
 const CLOUD = /cloud\.example|cloud\.iii\.dev|console\.iii/
-const SIGN_IN = 'https://cloud.example/device'
 
 /** Every text and every property of what is drawn, and what was said over it. */
 const shown = () => JSON.stringify([host.tree(), host.toasts, host.menus, host.dialogs, host.shared, host.clipboard])
@@ -32,72 +29,6 @@ function buttons(): string[] {
   return [...new Set(out)]
 }
 
-const connection = (more: Json): Json => status({ connection: { ...(status().connection as Json), ...more } })
-const SCENES: Record<string, () => Worker> = {
-  'agents at work': () =>
-    withHands(worker(mended(false), { without: new Set() }), () => [asking(), watching({ id: 'hand-2' })], {
-      feed: () => feed([asked()]),
-    }),
-  everything: () => worker(world(), { without: new Set() }),
-  'an old worker': () => worker(world(), { status: { ...status(), can: [] } }),
-  'signed out': () => worker(world(), { status: connection({ status: 'signed_out', user: null, teams: [] }) }),
-  'one key': () => worker(world(), { status: connection({ method: 'api_key' }) }),
-  'a code to type': () =>
-    worker(world(), {
-      status: connection({
-        status: 'waiting',
-        teams: [],
-        device: { user_code: 'ABCD-1234', verification_uri: SIGN_IN, expires_at: '2026-12-18T18:27:00Z' },
-      }),
-    }),
-  'a new project': () => {
-    const w = giveBegin(worker(world()))
-    put(w.cloud)
-    return w
-  },
-  refused: () => {
-    const w = worker(world())
-    w.cloud.refused['/projects/summary'] = {
-      status: 409,
-      code: 'ELSEWHERE',
-      message: 'Do it on the website: https://cloud.example/acme. Or open the console.',
-    }
-    return w
-  },
-  'everything else refused': () => {
-    const w = worker(world(), { without: new Set() })
-    for (const end of ['/deployments', '/health', '/logs', '/commits', '/activity', '/machines', '/traffic'])
-      w.cloud.refused[end] = { status: 409, code: 'ELSEWHERE', message: 'See https://cloud.example/acme for it.' }
-    w.more['iii-cloud::api::write'] = () => ({
-      status: 409,
-      body: { error: { code: 'ELSEWHERE', message: 'Open https://cloud.example/acme/production to do it.' } },
-    })
-    return w
-  },
-}
-const PAGES: [string, Json][] = [
-  ['root', {}],
-  ['needs', {}],
-  ['week', {}],
-  ['day', {}],
-  ['agents', {}],
-  ['agent', { id: 'hand-courier-7c1e' }],
-  ['agent', { id: 'hand-2' }],
-  ['versions', {}],
-  ...['cour-prod', 'cour-stg', 'supp-prod', 'shop-prod', 'shop-dev', 'nope'].map((id): [string, Json] => [
-    'env',
-    { id },
-  ]),
-  ...['cour-prod', 'shop-prod', 'shop-dev'].map((id): [string, Json] => ['env', { id, tab: 'deploys' }]),
-  ...[209, 212, 214, 1].map((n): [string, Json] => ['deploy', { env: 'shop-prod', id: `dep-shop-prod-${n}` }]),
-  ['deploy', { env: 'supp-prod', id: 'dep-supp-prod-88' }],
-  ['back', { env: 'cour-prod' }],
-  ['back', { env: 'shop-prod' }],
-  ['code', { env: 'cour-prod' }],
-  ['new', {}],
-  ['env', { id: ENV }],
-]
-
 describe('the way out', () => {
   for (const [scene, make] of Object.entries(SCENES))
     for (const [room, env] of Object.entries({ phone: {}, fold: FOLD, desk: DESK }))
@@ -109,7 +40,13 @@ describe('the way out', () => {
           await host.mount(page, params as never)
           await host.tick(300)
           expect(
-            [...greedy(host), ...nameless(host), ...aside(host), ...(room === 'phone' ? tight(host) : [])],
+            [
+              ...greedy(host),
+              ...nameless(host),
+              ...aside(host),
+              ...crowded(host),
+              ...(room === 'phone' ? tight(host) : []),
+            ],
             `${page} ${JSON.stringify(params)}`,
           ).toEqual([])
           const pressed = new Set<string>()
@@ -120,6 +57,7 @@ describe('the way out', () => {
             await host.press(next).catch(() => undefined)
             await host.tick(50)
             expect(shown().replaceAll(SIGN_IN, '').replaceAll(SIGN_IN.replace('https://', ''), '')).not.toMatch(CLOUD)
+            expect(crowded(host), `${page} ${JSON.stringify(params)}, ${next}`).toEqual([])
             // Where it led is walked by its own turn.
             while (host.deck.length > 1) await host.back()
           }
@@ -136,7 +74,10 @@ describe('the way out', () => {
       host = await app(SCENES.everything(), { env: TURNED })
       await host.mount(page, params as never)
       await host.tick(300)
-      expect([...greedy(host), ...nameless(host), ...aside(host)], `${page} ${JSON.stringify(params)}`).toEqual([])
+      expect(
+        [...greedy(host), ...nameless(host), ...aside(host), ...crowded(host)],
+        `${page} ${JSON.stringify(params)}`,
+      ).toEqual([])
       if (i < PAGES.length - 1) host.dispose()
     }
   })

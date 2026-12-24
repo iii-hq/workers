@@ -146,7 +146,7 @@ export function AgentPage(props: { params: JsonObject }) {
             <Show when={room() === 'desk' && world.env(hand().environmentId)}>
               {(e) => (
                 <Row gap={14} align="center">
-                  <Loose of={mayNow(hand(), world)} />
+                  <Loose of={mayNow(hand(), world)} line />
                   <Reins of={hand()} env={e()} world={world} numbered={numbered} small />
                 </Row>
               )}

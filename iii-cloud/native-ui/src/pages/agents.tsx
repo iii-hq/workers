@@ -188,7 +188,14 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
       <Small visible={stageOf(h()) === 'not_seen' && !!h().verify?.seen}>{`in ${lasting(watched(h()))}`}</Small>
       <Show
         when={stageOf(h()) === 'watching' && h().verify}
-        fallback={<Dated words={stageOf(h()) === 'not_seen' ? 'At work' : ''} at={h().since} style="relative" />}
+        fallback={
+          <Dated
+            words={stageOf(h()) === 'not_seen' ? 'At work' : ''}
+            at={h().since}
+            style="relative"
+            line={room() !== 'desk'}
+          />
+        }
       >
         {(v) => (
           <Row gap={4}>

@@ -405,6 +405,8 @@ export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boo
  * Some words and the moment they are about, as one thing for a screen reader:
  * a moment alone is a stop of its own, read with its whole date. Where both
  * have no room in one line the moment has the next one: it is never cut.
+ * `line`: always in one, for where something stands beside it. An iPhone gives
+ * what wraps all the width that is left.
  */
 export const Dated = (props: {
   words: string
@@ -412,12 +414,13 @@ export const Dated = (props: {
   style?: TimeStyle
   tone?: Tone
   strong?: boolean
+  line?: boolean
   testTag?: string
 }) => (
   <Row
     gap={4}
     align="center"
-    wrap
+    wrap={!props.line}
     testTag={props.testTag}
     a11yLabel={props.at ? whenHeard(props.words, now() - props.at) : props.words}
   >

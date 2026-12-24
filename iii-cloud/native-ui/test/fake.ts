@@ -94,6 +94,42 @@ export function greedy(host: TestHost): string[] {
   return out
 }
 
+/**
+ * What takes all the width that is left on an iPhone and an iPad, and has something beside it: a Row that wraps is as
+ * wide there as what it is offered, and so is what holds one and is as wide as what is in it. What stands after it
+ * lands past the end, and the page is as wide as both. With a weight it has what the others leave. In a Row that wraps
+ * itself each is as wide as it is.
+ */
+export function crowded(host: TestHost): string[] {
+  const out: string[] = []
+  const shown = (n: Drawn, slot?: string) =>
+    (slot ? (n.slots?.[slot] ?? []) : Object.values(n.slots ?? {}).flat()).filter((c) => c.props?.visible !== false)
+  const isWide = (n: Drawn): boolean => {
+    const { weight, width, wrap } = n.props ?? {}
+    if (weight || width || !HOLDS.has(n.type)) return false
+    return n.type === 'Row' && wrap ? true : shown(n).some(isWide)
+  }
+  const walk = (n: Drawn) => {
+    const beside = n.type === 'Row' && !n.props?.wrap ? shown(n) : []
+    if (beside.length > 1)
+      for (const c of beside) if (isWide(c)) out.push(`${c.type} ${JSON.stringify(wordsOf(c)).slice(0, 200)} in a Row`)
+    // What a row of a list has at its ends stands beside its name.
+    if (n.type === 'ListRow')
+      for (const slot of ['leading', 'trailing'])
+        for (const c of shown(n, slot)) if (isWide(c)) out.push(`${JSON.stringify(wordsOf(c))} in a ListRow`)
+    for (const c of shown(n)) walk(c)
+  }
+  for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
+  return [...new Set(out)]
+}
+const HOLDS = new Set(['Row', 'Column', 'Box', 'Card'])
+const wordsOf = (n: Drawn): string[] => [
+  ...[n.props?.text ?? n.props?.title].filter((x) => typeof x === 'string'),
+  ...Object.values(n.slots ?? {})
+    .flat()
+    .flatMap(wordsOf),
+]
+
 /** How wide a letter is at twice the text, on a phone: about, by the size of the role it is said in. */
 const LETTER: Record<string, number> = { codeSmall: 13, micro: 12, code: 15.5, small: 13, smallStrong: 13.5 }
 const TIMES: Record<string, number> = { time: 8, date: 6, short: 6, dateTime: 16 }

@@ -94,7 +94,11 @@ function Typed(props: { of: Accessor<Code> }) {
         <Text role="codeSmall" selectable testTag="address">
           {addressOf(c().url)}
         </Text>
-        <Show when={c().until}>{(at) => <Dated words="good until" at={at()} style="time" testTag="until" />}</Show>
+        <Column weight={phone() ? 1 : undefined} align="start">
+          <Show when={c().until}>
+            {(at) => <Dated words="good until" at={at()} style="time" line={!phone()} testTag="until" />}
+          </Show>
+        </Column>
         <IconButton
           testTag="another-code"
           icon="refresh-cw"

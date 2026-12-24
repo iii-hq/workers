@@ -77,7 +77,7 @@ export function Lack(props: {
         </Show>
       }
     >
-      <Row gap={8} wrap>
+      <Row gap={8} wrap weight={beside() ? 1 : undefined} justify={beside() ? 'end' : undefined}>
         <Show
           when={typing()}
           fallback={

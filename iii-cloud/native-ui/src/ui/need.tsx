@@ -312,15 +312,17 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
       <Row gap={6} align="center">
         <StatusDot hue={props.hue} />
         {/* A long one takes what the hour leaves, and no more. */}
-        <Text role="small" maxLines={1} overflow="middle" weight={env().project.length > 22 ? 1 : undefined}>
+        <Text role="small" maxLines={1} overflow="middle" weight={env().project.length > 22 ? 3 : undefined}>
           {`${env().project},`}
         </Text>
-        <Show
-          when={n().kind === 'failing' && n().since}
-          fallback={<Timestamp at={n().since} style="relative" role="small" tone="muted" />}
-        >
-          <Dated words="since" at={n().since} style="time" />
-        </Show>
+        <Column weight={2}>
+          <Show
+            when={n().kind === 'failing' && n().since}
+            fallback={<Timestamp at={n().since} style="relative" role="small" tone="muted" />}
+          >
+            <Dated words="since" at={n().since} style="time" />
+          </Show>
+        </Column>
       </Row>
       <NeedTitle need={n()} waiting={props.waiting} />
       <Show when={n().kind === 'failing' && bars().requests.length > 0}>

@@ -649,7 +649,9 @@ export function LogCard(props: { place: Place; most: number }) {
   return (
     <Column gap={6} testTag="log">
       <Row gap={8} align="center" justify="spaceBetween">
-        <Heading title="THE LOG THEN" aside={capped() ? 'the newest lines only' : undefined} />
+        <Column weight={1}>
+          <Heading title="THE LOG THEN" aside={capped() ? 'the newest lines only' : undefined} />
+        </Column>
         <Show when={openLog}>
           {(open) => (
             <Button

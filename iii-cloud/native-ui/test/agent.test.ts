@@ -715,11 +715,11 @@ describe('how far it goes', () => {
   ])('is never silent about production: who let it, and Stop beside it, on %s', async (_, env) => {
     await agent(hand({ given: LET }), { env }, mended(false))
     expect(read(host, 'loose')).toEqual(['It may deploy to production.', 'Given on Android at'])
-    // The hour is never cut: in twice the text it has the next line.
+    // The hour is never cut: in twice the text it has the next line. A desk's bar has room for one, and more beside it.
     const lines = JSON.stringify(host.find('loose')).match(
       /\{"type":"Row"[^{}]*"props":\{[^{}]*Given on Android[^{}]*\}/g,
     )
-    expect(lines).toEqual([expect.stringContaining('"wrap":true')])
+    expect(lines?.map((x) => x.includes('"wrap":true'))).toEqual([env !== DESK])
     expect(tagged(host, 'stop')).toHaveLength(1)
     await first([hand({ given: LET }), asking({ id: 'b', reach: 'prepare' })], { env })
     expect(read(host, 'loose-ones')).toEqual([
