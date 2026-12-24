@@ -14,11 +14,11 @@
 ### Added
 
 - **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch
-  chats and it leaves with it, switch back and the same panel is there, at its width. The browser
-  page still lists every open browser tab. Two chats side by side each have their own. "Show in
-  every chat" in the pane menu keeps a panel whichever chat is on screen. Panels already open stay
-  in every chat. A worker page joins in with `belongsTo: 'chat'`; every other page stays shared.
-  `tabs.follow_chat: false` in the `console` configuration switches it off.
+  chats and it leaves with it, switch back and the same panel is there, at its width. Two chats side
+  by side each have their own. "Show in every chat" in the pane menu keeps a panel whichever chat is
+  on screen. Panels already open stay in every chat. A worker page joins in with `belongsTo:
+  'chat'`; every other page stays shared. `tabs.follow_chat: false` in the `console` configuration
+  switches it off.
 - **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser or
   the IDE, called from a chat, opens it as that chat's panel and leaves every other chat and the
   active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in

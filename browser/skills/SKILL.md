@@ -77,10 +77,13 @@ on navigation; re-snapshot before acting after any page change.
   gives the tab a lifetime. `incognito: true` opens a PRIVATE tab: its own
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
+  From a shell (`iii call`) add `conversation_id=$III_SESSION_ID`, so the tab
+  shows beside your chat; a harness turn carries it by itself.
   Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
   traffic through a proxy the operator listed in `allowed_proxies`.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
-  current URL and whether it is incognito.
+  current URL, whether it is incognito and the chat it was opened from
+  (`conversation_id`).
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
   session closes only a tab it opened and releases an adopted user tab
   untouched.

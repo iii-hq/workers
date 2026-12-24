@@ -6,6 +6,14 @@
     "title": "StartInput",
     "type": "object",
     "properties": {
+      "conversation_id": {
+        "description": "The conversation this tab belongs to: a page passes its own, an agent in a shell passes `$III_SESSION_ID`. A call from a harness turn carries it by itself, and that wins. It decides where the tab is shown, never what may be done with it.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "headful": {
         "description": "Force a visible window, overriding the configured `headless` default. Applies when this call launches the browser process; a browser that is already running keeps its mode.",
         "default": null,

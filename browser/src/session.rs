@@ -502,6 +502,9 @@ pub struct Tab {
     /// is written under `data_dir`, and inactivity closes it for good.
     pub incognito: bool,
     pub read_only: bool,
+    /// The chat it was opened from (`conversation::shown_in`). It says where
+    /// the tab is SHOWN, never what is allowed: gate nothing on it.
+    pub conversation_id: Option<String>,
     /// Bound into an external browser (`sessions::attach`); never persisted
     /// and never put to sleep — inactivity closes it.
     pub attached: bool,
@@ -579,6 +582,8 @@ struct TabRecord {
     favicon: String,
     #[serde(default)]
     read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<String>,
     created_ms: i64,
     #[serde(default)]
     ttl_ms: Option<u64>,
@@ -799,6 +804,7 @@ impl Tab {
             title: self.title(),
             favicon: self.favicon(),
             read_only: self.read_only,
+            conversation_id: self.conversation_id.clone(),
             created_ms: self.created_ms,
             ttl_ms: self.ttl_ms,
             history: self
@@ -2037,6 +2043,8 @@ pub struct OpenRequest {
     pub read_only: bool,
     pub incognito: bool,
     pub ttl_ms: Option<u64>,
+    /// See `Tab::conversation_id`.
+    pub conversation_id: Option<String>,
     /// Incognito tabs only; checked by `sessions::check_proxy`.
     pub proxy: Option<TabProxy>,
 }
@@ -2203,6 +2211,7 @@ impl Sessions {
                 id: record.id,
                 incognito: false,
                 read_only: record.read_only,
+                conversation_id: record.conversation_id,
                 attached: false,
                 created_ms: record.created_ms,
                 ttl_ms: record.ttl_ms,
@@ -2331,6 +2340,7 @@ impl Sessions {
             id: id.clone(),
             incognito: request.incognito,
             read_only: request.read_only,
+            conversation_id: request.conversation_id,
             attached: false,
             created_ms: now_ms(),
             ttl_ms: request.ttl_ms,
@@ -2939,6 +2949,7 @@ impl Sessions {
         url: Option<String>,
         adopt_url_substring: Option<String>,
         read_only: bool,
+        conversation_id: Option<String>,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
         if self.live_count() as u64 >= cfg.max_sessions {
@@ -2996,6 +3007,7 @@ impl Sessions {
             id: id.clone(),
             incognito: false,
             read_only,
+            conversation_id,
             attached: true,
             created_ms: now,
             ttl_ms: None,
@@ -6338,6 +6350,7 @@ mod tests {
             id: "b1".to_string(),
             incognito: false,
             read_only: false,
+            conversation_id: None,
             attached: false,
             created_ms: 1,
             ttl_ms: None,
@@ -6426,6 +6439,7 @@ mod tests {
             title: "A".to_string(),
             favicon: "data:image/png;base64,AAAA".to_string(),
             read_only: false,
+            conversation_id: Some("chat-a".to_string()),
             created_ms: 1,
             ttl_ms: Some(5_000),
             history: vec![HistoryVisit {
@@ -6450,6 +6464,27 @@ mod tests {
         assert_eq!(back.tabs[0].ttl_ms, Some(5_000));
         assert_eq!(back.tabs[0].nav.urls, ["https://a.test/"]);
         assert_eq!(back.tabs[0].favicon, "data:image/png;base64,AAAA");
+        assert_eq!(back.tabs[0].conversation_id.as_deref(), Some("chat-a"));
+    }
+
+    #[test]
+    fn a_tab_is_saved_with_the_chat_it_was_opened_from() {
+        let mut tab = tab("https://a.test/", "A");
+        tab.conversation_id = Some("chat-a".to_string());
+        assert_eq!(tab.record().conversation_id.as_deref(), Some("chat-a"));
+        // A tab of no chat writes no field, as before it existed.
+        tab.conversation_id = None;
+        let json = serde_json::to_value(tab.record()).unwrap();
+        assert!(json.get("conversation_id").is_none());
+    }
+
+    #[test]
+    fn tabs_saved_before_chats_were_recorded_still_load() {
+        let old = r#"{"next_slot":3,"tabs":[
+            {"id":"b3","url":"https://a.test/","title":"A","created_ms":1}]}"#;
+        let store: TabStore = serde_json::from_str(old).unwrap();
+        assert_eq!(store.tabs[0].id, "b3");
+        assert_eq!(store.tabs[0].conversation_id, None);
     }
 }
 

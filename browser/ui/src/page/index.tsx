@@ -9,8 +9,10 @@
  * Tabs are the worker's: `browser::sessions::list` is the strip, re-read on
  * every lifecycle event (opened, closed, slept, woke, navigated). A tab
  * the worker put to sleep is still listed; selecting it starts its
- * screencast, which wakes it. The selected tab is page-local state kept per
- * workspace tab, so a reload lands where it left off.
+ * screencast, which wakes it. Beside a chat the strip shows that chat's
+ * tabs, the rest wait under "All tabs", and the selected tab is remembered
+ * per chat (`chat-tabs.ts`), so a reload or a switch back lands where it
+ * left off.
  *
  * The host only mounts this page while the browser worker is connected, so
  * there is no presence gate here (worker disconnect disposes the script and
@@ -25,10 +27,11 @@ import {
   PageShell,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { Globe, HatGlasses, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  type BrowserSessionInfo,
   errorMessage,
   startBrowserSession,
   stopBrowserSession,
@@ -36,12 +39,17 @@ import {
 import { cn } from '../lib/cn'
 import { useWaitingHandoffs } from '../lib/handoffs'
 import { useOnScreen } from '../lib/on-screen'
+import { useVisibleChat } from '../lib/visible-chat'
 import { browserPageShows } from '../overlay/overlay-store'
 import { OtherTabBar } from './HandoffBar'
 import { SavedSetsDialog } from './SavedSetsDialog'
 import { type SessionActions, SessionView } from './SessionView'
 import { TabStrip, tabLabel } from './TabStrip'
 import { useBrowserSessionsLive } from './useBrowserSessionsLive'
+import { AllTabsSwitch, ElsewhereBar, emptyWords } from './ChatTabsBar'
+import { elsewhereNote, opensFirstTab, UNKNOWN_CHAT } from './chat-tabs'
+import { openRequested, panelRequest } from './panel-request'
+import { useChatTabs } from './useChatTabs'
 
 /** Container width (px) below which controls grow to touch size. */
 const NARROW_BELOW = 720
@@ -51,6 +59,7 @@ export function BrowserPage({
   tabId = '',
   onRequestClose,
   panelContext,
+  conversationId,
   commands,
   visible,
 }: { host: Host } & Partial<PageRenderProps>) {
@@ -71,39 +80,19 @@ export function BrowserPage({
   )
   const onScreen = useOnScreen(root, visible)
 
-  // The selected tab survives a reload of the console.
-  const [selectedId, setSelectedId] = usePaneState<string | null>(
-    `browser-ui:${tabId || 'page'}:tab`,
-    null,
-  )
-
-  // A tab selected the moment it opens is not in the list yet; hold it until
-  // the refresh lands so the selection does not bounce to another tab and
-  // then back again.
-  const pendingIdRef = useRef<string | null>(null)
-
   const waiting = useWaitingHandoffs(host)
   const waitingIds = useMemo(() => new Set(waiting.map((h) => h.session_id)), [waiting])
 
-  // Fall back to the first tab when nothing (or a closed tab) is selected. A
-  // tab that waits for a person may be selected before the list has it.
-  useEffect(() => {
-    if (loading) return
-    setSelectedId((current) => {
-      if (current && tabs.some((t) => t.session_id === current)) {
-        pendingIdRef.current = null
-        return current
-      }
-      if (current && (current === pendingIdRef.current || waitingIds.has(current))) return current
-      pendingIdRef.current = null
-      return tabs[0]?.session_id ?? null
-    })
-  }, [loading, tabs, waitingIds, setSelectedId])
-
-  const selected = useMemo(
-    () => tabs.find((t) => t.session_id === selectedId) ?? null,
-    [tabs, selectedId],
-  )
+  // The chat whose tabs come first. The standalone shell has no workspace tab
+  // and no chat beside it, though it names the console's active one. Null
+  // from a workspace is a chat the console has not loaded yet.
+  const beside = tabId !== '' && conversationId !== undefined
+  const conversation = (beside && conversationId) || null
+  const visibleChat = useVisibleChat(host.iii, conversation)
+  const chat = beside ? (visibleChat ?? UNKNOWN_CHAT) : null
+  const chatTabs = useChatTabs(tabs, chat, conversation, tabId, waitingIds)
+  const { strip, selectedId, selected, selectOpened, leave } = chatTabs
+  const setSelectedId = chatTabs.select
 
   // One live view at a time: no preview floats while this page is on screen.
   const shownId = selected?.session_id ?? null
@@ -117,57 +106,58 @@ export function BrowserPage({
 
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
-  const startingRef = useRef(false)
-  const handleNewTab = useCallback(
-    async (incognito = false) => {
-      if (startingRef.current) return
-      startingRef.current = true
+  const startingRef = useRef(0)
+  const showStarted = useCallback(
+    async (tab: ReturnType<typeof startBrowserSession>) => {
+      startingRef.current += 1
       setStarting(true)
       try {
-        // Opened here on purpose: the page shows it, no preview needed.
-        const started = await startBrowserSession(host.iii, {
-          incognito,
-          preview: false,
-        })
+        const started = await tab
         setStartError(null)
         refresh()
-        if (started) {
-          pendingIdRef.current = started.session_id
-          setSelectedId(started.session_id)
-        }
+        if (started) selectOpened(started.session_id)
       } catch (err) {
         setStartError(errorMessage(err))
       } finally {
-        startingRef.current = false
-        setStarting(false)
+        startingRef.current -= 1
+        setStarting(startingRef.current > 0)
       }
     },
-    [host, refresh, setSelectedId],
+    [refresh, selectOpened],
+  )
+  const handleNewTab = useCallback(
+    async (incognito = false) => {
+      if (startingRef.current > 0) return
+      // Opened here on purpose: the page shows it, no preview needed.
+      await showStarted(
+        startBrowserSession(host.iii, {
+          incognito,
+          preview: false,
+          conversationId: conversation,
+        }),
+      )
+    },
+    [host, conversation, showStarted],
   )
 
-  // A browser opens with a tab: the first visit to an empty strip makes one.
+  // Without a chat a browser opens with a tab: the first visit makes one.
   // Once only, so closing the last tab leaves the empty state, not a loop.
   const autoOpenedRef = useRef(false)
   useEffect(() => {
-    if (loading || error || tabs.length > 0 || autoOpenedRef.current) return
+    if (loading || error || autoOpenedRef.current) return
+    if (!opensFirstTab(chat, tabs.length)) return
     autoOpenedRef.current = true
     void handleNewTab(false)
-  }, [loading, error, tabs.length, handleNewTab])
+  }, [loading, error, chat, tabs.length, handleNewTab])
 
-  // Closing the selected tab lands on its right-hand neighbour, else the
-  // left one — the way every browser does it.
   const closeTab = useCallback(
     (sessionId: string) => {
-      const index = tabs.findIndex((t) => t.session_id === sessionId)
-      const neighbour = tabs[index + 1] ?? tabs[index - 1] ?? null
-      if (sessionId === selectedId) {
-        setSelectedId(neighbour?.session_id ?? null)
-      }
+      leave(sessionId)
       void stopBrowserSession(host.iii, sessionId)
         .then(() => refresh())
         .catch((err: unknown) => setStartError(errorMessage(err)))
     },
-    [host, tabs, selectedId, refresh, setSelectedId],
+    [host, leave, refresh],
   )
 
   // Per-tab verbs (annotate, find, zoom, devtools…) live inside SessionView;
@@ -188,23 +178,30 @@ export function BrowserPage({
   const appliedContextRef = useRef(0)
   useEffect(() => {
     if (!panelContext || panelContext.id === appliedContextRef.current) return
+    const { sessionId, savedSet, open } = panelRequest(panelContext.context)
+    // Every page gets it; those on screen open the tab, together.
+    if (open && visible === false) return
     appliedContextRef.current = panelContext.id
-    const context =
-      panelContext.context &&
-      typeof panelContext.context === 'object' &&
-      !Array.isArray(panelContext.context)
-        ? (panelContext.context as Record<string, unknown>)
-        : {}
-    if (typeof context.sessionId === 'string' && context.sessionId) {
-      setSelectedId(context.sessionId)
+    if (sessionId) {
+      setSelectedId(sessionId)
+      refresh()
     }
-    if (context.type === 'saved-set' && typeof context.key === 'string') {
-      openSavedSets(context.key)
+    if (savedSet !== undefined) openSavedSets(savedSet)
+    if (open) {
+      const tab = openRequested(host.iii, panelContext, open, conversation, tabId === '')
+      if (tab) void showStarted(tab)
     }
-    if (context.type === 'new-tab') {
-      void handleNewTab(context.incognito === true)
-    }
-  }, [panelContext, openSavedSets, handleNewTab, setSelectedId])
+  }, [
+    host,
+    panelContext,
+    visible,
+    tabId,
+    conversation,
+    openSavedSets,
+    showStarted,
+    setSelectedId,
+    refresh,
+  ])
 
   useEffect(
     () =>
@@ -427,6 +424,8 @@ export function BrowserPage({
   )
 
   const banner = error ?? startError
+  const noteOf = (tab: BrowserSessionInfo) => elsewhereNote(tab, chat)
+  const empty = emptyWords(chat, chatTabs.view)
 
   // Tabs with a load this pane started in flight: the strip's spinners.
   const [loadingIds, setLoadingIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -470,11 +469,13 @@ export function BrowserPage({
         ref={rootRef}
       >
         <TabStrip
-          tabs={tabs}
+          tabs={strip}
           selectedId={selectedId}
           starting={starting}
           loadingIds={loadingIds}
           waitingIds={waitingIds}
+          noteOf={noteOf}
+          end={<AllTabsSwitch {...chatTabs} onShowAll={chatTabs.showAll} />}
           onSelect={setSelectedId}
           onClose={closeTab}
           onNew={() => void handleNewTab(false)}
@@ -487,6 +488,13 @@ export function BrowserPage({
               setSelectedId(elsewhere.session_id)
               refresh()
             }}
+          />
+        ) : null}
+
+        {selected && chatTabs.elsewhere ? (
+          <ElsewhereBar
+            note={noteOf(selected) ?? ''}
+            onBack={() => chatTabs.showAll(false)}
           />
         ) : null}
 
@@ -511,13 +519,13 @@ export function BrowserPage({
             <div className="br-ui-hero">
               <Globe size={28} aria-hidden className="br-ui-hero-icon" />
               <h2 className="br-ui-hero-title">
-                {loading ? 'Loading tabs…' : 'No open tabs'}
+                {loading ? 'Loading tabs…' : empty.title}
               </h2>
               {loading ? null : (
                 <>
                   <p className="br-ui-hero-body">
-                    Tabs agents open appear here live. Open one yourself, or ask
-                    an agent to call <code>browser::sessions::start</code>.
+                    {empty.body} Open one yourself, or ask an agent to call{' '}
+                    <code>browser::sessions::start</code>.
                   </p>
                   <div className="br-ui-hero-actions">
                     <Button

@@ -21,6 +21,14 @@
         "description": "CDP endpoint of the running browser: `http://127.0.0.1:9222` (resolved via `/json/version`) or a `ws://` debugger URL.",
         "type": "string"
       },
+      "conversation_id": {
+        "description": "The conversation this tab belongs to: a page passes its own, an agent in a shell passes `$III_SESSION_ID`; see browser::sessions::start.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "read_only": {
         "description": "Inspection-only session; see browser::sessions::start.",
         "default": null,
