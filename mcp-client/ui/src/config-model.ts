@@ -23,6 +23,8 @@ export interface Draft {
   bearer: { token: string }
   clientCredentials: { token_url: string; client_id: string; client_secret: string; scope: string }
   oauth: { scopes: string; client_id: string; client_secret: string; client_metadata_url: string }
+  /** The fields of an `oauth` auth the form does not show (`authorize_params`), written back as they were. */
+  oauthExtra: Record<string, unknown>
   /** Every field the form does not show, written back as it was. */
   extra: Record<string, unknown>
 }
@@ -37,6 +39,8 @@ const AUTH_MODES = new Set(['bearer', 'client_credentials', 'oauth'])
 const AUTH_SECRETS = new Set(['token', 'client_secret'])
 /** Plain `auth` keys: `token_url` looks like a secret name but is not one. */
 const AUTH_PLAIN = new Set(['type', 'client_id', 'token_url', 'scope', 'scopes', 'client_metadata_url'])
+/** The `oauth` fields the form shows; any other is kept as it was. */
+const OAUTH_FORM = new Set(['type', 'scopes', 'client_id', 'client_secret', 'client_metadata_url'])
 /** What the JSON view shows in place of a value in a secret position; itself a value, so an edit that
  * keeps it is refused. */
 const HIDDEN = '<hidden: store it as a secret>'
@@ -81,6 +85,7 @@ export function emptyDraft(): Draft {
     bearer: { token: '' },
     clientCredentials: { token_url: '', client_id: '', client_secret: '', scope: '' },
     oauth: { scopes: '', client_id: '', client_secret: '', client_metadata_url: '' },
+    oauthExtra: {},
     extra: {},
   }
 }
@@ -112,6 +117,7 @@ export function draftFromEntry(name: string, entry: unknown): Draft {
       ...read(blank.oauth, oauth),
       scopes: oauth && Array.isArray(oauth.scopes) ? oauth.scopes.map(str).join(' ') : '',
     },
+    oauthExtra: oauth ? Object.fromEntries(Object.entries(oauth).filter(([key]) => !OAUTH_FORM.has(key))) : {},
     extra: Object.fromEntries(Object.entries(e).filter(([key]) => !KNOWN.has(key) && !(key === 'auth' && auth))),
   }
 }
@@ -134,7 +140,8 @@ export function entryFromDraft(draft: Draft): Json {
         : draft.authMode === 'client_credentials'
           ? draft.clientCredentials
           : { ...oauth, scopes: oauth.scopes.split(/[\s,]+/).filter(Boolean) }
-    entry.auth = { type: draft.authMode, ...filled(auth) }
+    const kept = draft.authMode === 'oauth' ? draft.oauthExtra : {}
+    entry.auth = { type: draft.authMode, ...kept, ...filled(auth) }
   }
   return entry
 }
