@@ -3,10 +3,19 @@
  * pull requests it already lists: issues, tickets, and pull requests of other
  * services.
  */
-import { CircleDot, GitPullRequest, Plus, Unlink } from '@iii-workers/icons'
+import {
+  Ban,
+  CircleCheck,
+  CircleDot,
+  GitPullRequest,
+  Plus,
+  Unlink,
+} from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
+  isDropped,
+  isPullRequest,
   type LinkedItem,
   type LinkedItemCategory,
   STATE_LABEL,
@@ -41,6 +50,19 @@ const STATE_COLOR: Record<LinkedItemCategory, string | undefined> = {
   closed: 'rose',
 }
 
+/** A closed issue is finished work, and wears what a merged request does. */
+function look(item: LinkedItem) {
+  const category = item.state?.category
+  const color = category && STATE_COLOR[category]
+  if (isPullRequest(item))
+    return { icon: <GitPullRequest aria-hidden />, color }
+  if (isDropped(item)) return { icon: <Ban aria-hidden /> }
+  if (category === 'closed' || category === 'merged') {
+    return { icon: <CircleCheck aria-hidden />, color: STATE_COLOR.merged }
+  }
+  return { icon: <CircleDot aria-hidden />, color }
+}
+
 /** What a linked item's row shows, for the panel's own `Row`. */
 export function linkedItemRow(item: LinkedItem) {
   const state = item.state
@@ -48,13 +70,7 @@ export function linkedItemRow(item: LinkedItem) {
     : null
   const title = item.title ?? item.scope
   return {
-    icon:
-      item.kind === 'pull_request' ? (
-        <GitPullRequest aria-hidden />
-      ) : (
-        <CircleDot aria-hidden />
-      ),
-    color: item.state && STATE_COLOR[item.state.category],
+    ...look(item),
     label: (
       <>
         <span className="mr-1.5 font-mono text-xs text-ink-faint">

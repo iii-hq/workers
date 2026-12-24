@@ -151,6 +151,24 @@ describe('what a chat is linked to, in the Context panel', () => {
     expect(section?.textContent).toContain('In review')
   })
 
+  it('shows a finished issue as done, and one that was dropped as neither', async () => {
+    const closed = (key: string, name?: string) => ({
+      ...issue,
+      id: `issue:gitlab.com/acme/shop#${key}`,
+      label: `#${key}`,
+      state: { category: 'closed', name },
+    })
+    const section = await render([
+      closed('1'),
+      closed('2', 'Not planned'),
+      { ...pull, host: 'gitlab.com', id: 'x', state: { category: 'closed' } },
+    ])
+    const colors = [
+      ...(section?.querySelectorAll('[aria-label^="#"]') ?? []),
+    ].map((row) => row.querySelector('span')?.getAttribute('data-color'))
+    expect(colors).toEqual(['purple', null, 'rose'])
+  })
+
   it('lists a pull request once, linked and mentioned', async () => {
     const section = await render([pull], { items })
     expect(section?.textContent?.split('Retry webhook')).toHaveLength(2)

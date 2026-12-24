@@ -111,6 +111,11 @@ export function linkedItems(
 
 export const isPullRequest = (item: LinkedItem) => item.kind === 'pull_request'
 
+/** Closed without the work being done: it must not look finished. */
+export const isDropped = (item: LinkedItem) =>
+  item.state?.category === 'closed' &&
+  /^(not planned|duplicate)$/i.test(item.state.name ?? '')
+
 /**
  * The conversation that holds the links of `conversation`: the root of its
  * tree, or the conversation of a side chat, as the harness keeps them, as far
