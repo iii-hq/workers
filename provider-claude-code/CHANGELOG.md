@@ -235,6 +235,11 @@
   showed a PDF as its raw source. A name keeps up to 200 bytes now, its
   extension among them.
 
+- **An answer in a continued conversation is not missed.** While Claude Code
+  starts a session again, `claude agents` can name another session id for it,
+  for a second or so. The worker followed that one's transcript, which never
+  came: Claude Code answered, the Chat showed nothing, and the turn ran until
+  the person stopped it. The worker asks again until the session has started.
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as
