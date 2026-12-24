@@ -636,7 +636,7 @@ def test_ide_is_tested_on_macos_because_it_ships_darwin_builds() -> None:
 def test_canvas_takes_packages_in_on_macos_and_windows() -> None:
     job = workflow("ci.yml")["jobs"]["canvas-packages"]
     assert job["strategy"]["matrix"]["os"] == ["macos-latest", "windows-latest"]
-    assert '"canvas"' in job["if"]
+    assert job["if"] == "needs.discover.outputs.canvas_packages == 'true'"
     body = str(job["steps"])
     for needle in ("crates/sealed-package", "cargo test --locked --lib share::", "--test 'share*'"):
         assert needle in body.replace("\\'", "'")

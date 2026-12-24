@@ -88,6 +88,7 @@ jobs:
       traces_ui: ${{ steps.bucket.outputs.traces_ui }}
       native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
+      canvas_packages: ${{ steps.bucket.outputs.canvas_packages }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -612,12 +613,13 @@ jobs:
   # a full disk may cut short. Names, renames and files that change places are
   # what Windows and a Mac do in their own way, and only the release pipeline
   # compiled for them. The screens have no part in it: stubbed dist assets let
-  # build.rs skip pnpm.
+  # build.rs skip pnpm. discover's canvas_packages gates it: only the crate that
+  # seals and the folders that take in.
   # ──────────────────────────────────────────────────────────────
   canvas-packages:
     name: "canvas: packages from another engine (${{ matrix.os }})"
     needs: discover
-    if: contains(needs.discover.outputs.rust, '"canvas"')
+    if: needs.discover.outputs.canvas_packages == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:

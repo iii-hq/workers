@@ -393,3 +393,27 @@ def test_sdk_docs_alone_rebuild_no_worker(
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["changed_workers"] == []
+
+
+@pytest.mark.parametrize(
+    ("path", "runs"),
+    [
+        ("crates/sealed-package/src/open.rs", True),
+        ("canvas/src/share/receive.rs", True),
+        ("canvas/src/folder/arriving.rs", True),
+        ("canvas/src/functions/board.rs", False),
+        ("canvas/native-ui/src/app.tsx", False),
+        ("canvas/README.md", False),
+        ("crates/native-ui/src/lib.rs", False),
+        (".github/workflows/ci.yml", False),
+    ],
+)
+def test_canvas_packages_run_only_for_what_seals_and_takes_in(
+    path: str, runs: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    said = (tmp_path / "out").read_text().splitlines()
+    assert f"canvas_packages={'true' if runs else 'false'}" in said
