@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures::{SinkExt, StreamExt};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::accept_hdr_async;
@@ -29,6 +30,8 @@ pub struct Bus {
     pub reader_leaves: tokio::sync::Notify,
     /// Held, whoever reads that stream takes nothing: it is slow.
     pub reads: tokio::sync::Mutex<()>,
+    /// What who comes to write that stream is answered, in place of it.
+    pub refuses_words: Mutex<Option<&'static str>>,
 }
 
 impl Bus {
@@ -43,6 +46,7 @@ impl Bus {
             sound_ended: tokio::sync::Notify::new(),
             reader_leaves: tokio::sync::Notify::new(),
             reads: tokio::sync::Mutex::new(()),
+            refuses_words: Mutex::default(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -60,7 +64,32 @@ impl Bus {
         asked.iter().filter(|id| *id == function_id).count()
     }
 
-    async fn serve(self: Arc<Self>, tcp: TcpStream) {
+    /// Whether `tcp` was refused the words. It hung up by then, so it knows.
+    async fn refused_words(&self, tcp: &mut TcpStream) -> bool {
+        const WORDS: &[u8] = b"GET /ws/channels/words";
+        const WORDS_LEN: usize = WORDS.len();
+        let Some(status) = *self.refuses_words.lock().unwrap() else {
+            return false;
+        };
+        let mut request = [0; 4096];
+        while let Ok(1..WORDS_LEN) = tcp.peek(&mut request).await {
+            tokio::task::yield_now().await;
+        }
+        if !request.starts_with(WORDS) {
+            return false;
+        }
+        let _ = tcp.read(&mut request).await;
+        let no = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n");
+        let _ = tcp.write_all(no.as_bytes()).await;
+        while let Ok(1..) = tcp.read(&mut request).await {}
+        self.words_ended.notify_one();
+        true
+    }
+
+    async fn serve(self: Arc<Self>, mut tcp: TcpStream) {
+        if self.refused_words(&mut tcp).await {
+            return;
+        }
         let mut path = String::new();
         #[allow(clippy::result_large_err)]
         let shake = |request: &Request, response: Response| {

@@ -572,32 +572,41 @@ fn joined(settled: &[String], open: &str) -> String {
 #[derive(Clone)]
 struct Reader {
     partials: OutputStream,
-    /// Since when its leaving is heard.
-    since: Arc<OnceLock<Instant>>,
+    /// Since when its leaving is heard, and whether it had left by then.
+    since: Arc<OnceLock<(Instant, bool)>>,
 }
 
 impl Reader {
+    /// Opens the stream, so that its leaving is heard. The engine forgets a
+    /// stream as its reader leaves, and answers 404 to who comes to write; one
+    /// that never came leaves it there. Any other failure says nothing of it.
+    async fn open(&self) {
+        let gone = match self.partials.write(&[]).await {
+            Ok(()) => false,
+            Err(Error::StreamClosed(why)) if why.contains("HTTP error: 404") => true,
+            Err(_) => return,
+        };
+        let _ = self.since.set((Instant::now(), gone));
+    }
+
     /// It was there and closed the stream, for good. One that is slow only
     /// makes a write wait, and one that never came leaves the stream open.
     fn left(&self) -> bool {
-        let Some(since) = self.since.get() else {
+        let Some((since, gone)) = self.since.get() else {
             return false;
         };
         // An empty write sends nothing, and fails on a closed stream. One that
         // has to wait is behind a text on its way.
         since.elapsed() < SURELY_ITS_READER
-            && matches!(self.partials.write(&[]).now_or_never(), Some(Err(_)))
+            && (*gone || matches!(self.partials.write(&[]).now_or_never(), Some(Err(_))))
     }
 }
 
 /// On its own: a reader that is slow never holds the sound back, and gets the
 /// latest text.
 async fn tell(reader: Reader, mut news: watch::Receiver<String>) {
-    let Reader { partials, since } = reader;
-    // Open from the start, for `left`.
-    if partials.write(&[]).await.is_ok() {
-        let _ = since.set(Instant::now());
-    }
+    reader.open().await;
+    let Reader { partials, .. } = reader;
     while news.changed().await.is_ok() {
         let text = news.borrow_and_update().clone();
         if partials.send(&Partial { text: &text }).await.is_err() {
@@ -1370,39 +1379,56 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_reader_that_leaves_while_they_open_takes_the_sentence_back() {
+    async fn only_a_reader_that_left_takes_back_a_sentence_that_ended() {
         let whole: Vec<u8> = sound(0.6, 5_000)
             .into_iter()
             .flat_map(Result::unwrap)
             .collect();
-        for leaves in [true, false] {
+        for reader in ["reads", "never came", "leaves", "had left"] {
             let steps = Arc::new(Semaphore::new(0));
             let says: Says = Box::new(|_, _| Some(vec![committed("O pedido saiu.")]));
             let (resolved, got) = service_that_opens(steps.clone(), None, says).await;
             let (bus, iii) = Bus::start(&resolved.api_url, whole.clone()).await;
             let cache = ScaffoldCache::new();
+            if reader == "had left" {
+                *bus.refuses_words.lock().unwrap() = Some("404 Not Found");
+            }
             // The sentence ends, its reader leaves, and only then they open.
-            let leaving = async {
+            let opening = async {
+                let nobody = match reader {
+                    "never came" => Some(bus.reads.lock().await),
+                    _ => None,
+                };
                 let long = Duration::from_secs(5);
                 let read = tokio::time::timeout(long, bus.sound_ended.notified()).await;
                 assert!(read.is_ok(), "the sound is heard while they open");
-                if leaves {
+                if reader == "leaves" {
                     bus.reader_leaves.notify_one();
+                }
+                if ["leaves", "had left"].contains(&reader) {
                     bus.words_ended.notified().await;
                     // `call` waits for it too.
                     bus.words_ended.notify_one();
                 }
                 steps.add_permits(2);
+                // Nobody takes a word before all of the sound went.
+                while nobody.is_some() && got.lock().unwrap().sound.len() < whole.len() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
             };
-            let (written, ()) = tokio::join!(call(&bus, &iii, &cache, "pt"), leaving);
-            assert!(Got::is_closed(&got).await);
+            let calling = call(&bus, &iii, &cache, "pt");
+            let both = async { tokio::join!(calling, opening) };
+            let ended = tokio::time::timeout(Duration::from_secs(20), both).await;
+            let (written, ()) = ended.expect(reader);
+            assert!(Got::is_closed(&got).await, "{reader}");
             let sound = got.lock().unwrap().sound.len();
-            if leaves {
-                assert!(written.unwrap_err().contains("provider/cancelled"));
-                assert_eq!(sound, 0);
+            if ["leaves", "had left"].contains(&reader) {
+                let error = written.unwrap_err();
+                assert!(error.contains("provider/cancelled"), "{reader}: {error}");
+                assert_eq!(sound, 0, "{reader}");
             } else {
-                assert_eq!(written.unwrap().text, "O pedido saiu.");
-                assert_eq!(sound, whole.len());
+                assert_eq!(written.unwrap().text, "O pedido saiu.", "{reader}");
+                assert_eq!(sound, whole.len(), "{reader}");
             }
         }
     }
@@ -1418,8 +1444,7 @@ mod tests {
             since: Arc::default(),
         };
         assert!(!reader.left(), "nothing is known yet");
-        partials.write(&[]).await.unwrap();
-        reader.since.set(Instant::now()).unwrap();
+        reader.open().await;
         assert!(!reader.left());
         // Slow: more than the way there holds waits for it, and then goes.
         let slow = bus.reads.lock().await;
@@ -1443,8 +1468,22 @@ mod tests {
         assert!(reader.left());
         // The engine may have closed it by itself.
         let long_ago = Instant::now() - SURELY_ITS_READER;
-        let since = Arc::new(OnceLock::from(long_ago));
-        assert!(!Reader { partials, since }.left());
+        for gone in [false, true] {
+            let since = Arc::new(OnceLock::from((long_ago, gone)));
+            let partials = partials.clone();
+            assert!(!Reader { partials, since }.left());
+        }
+        // It cannot be opened: only a stream that is not there had a reader.
+        for (status, left) in [("404 Not Found", true), ("503 Service Unavailable", false)] {
+            *bus.refuses_words.lock().unwrap() = Some(status);
+            let words = json!({ "channel_id": "words", "access_key": "k", "direction": "write" });
+            let partials: OutputStream = serde_json::from_value(words).unwrap();
+            partials.bind(&iii);
+            let since = Arc::default();
+            let reader = Reader { partials, since };
+            reader.open().await;
+            assert_eq!(reader.left(), left, "{status}");
+        }
         assert!(bus.words.lock().unwrap().is_empty(), "it wrote nothing");
     }
 
