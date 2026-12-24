@@ -1,5 +1,5 @@
 //! What the person writes in the chat of a fix, wherever they write it: this machine's page, the whole
-//! chat, iii cloud or a channel. Words that ask for the fix of another deployment begin that one, in its
+//! chat or iii cloud. Words that ask for the fix of another deployment begin that one, in its
 //! turn, as they do on the page (`minichat::send`). The harness asks before each step of a turn
 //! (`harness::hook::on-pre-generate`), so this worker reads the words before the agent does, and tells
 //! it that they are not for it; or, when they answer whether a fix goes on, who takes it from there. It
@@ -227,7 +227,9 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let mut notes = vec![];
     for entry in new.iter().filter(|entry| is_typed(entry)) {
         let text = first_text(&entry["message"]);
-        if !asks_to_fix(iii_activity::without_context(&text)) || is_beside(ctx, session).await {
+        if !asks_to_fix(iii_activity::without_context(&text))
+            || !is_the_persons(ctx, session, false, until).await
+        {
             continue;
         }
         if let Some(what) = of_a_project(ctx, &text, until).await {
@@ -241,15 +243,27 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     Some(notes)
 }
 
-/// Whether a conversation is a side chat, or this can't be told now.
-async fn is_beside(ctx: &Ctx, session: &str) -> bool {
-    let chat = ctx
-        .plat
-        .call("session::get", json!({ "session_id": session }));
-    match chat.await {
-        Ok(chat) => chat["meta"]["metadata"]["side_chat_of"].is_string(),
-        Err(_) => true,
-    }
+/// Whether the person opened a conversation, in the Console, the app, a terminal or iii cloud, and it is no
+/// side chat. By what the harness keeps of where it came from, never by what it says: in one that a channel, a
+/// schedule, a webhook, another worker or an agent opened, the words may be anybody's, and its fix would go by
+/// what a fix may do. Not when it can't be told now. The chat `of_a_fix` this worker opens says nothing of it.
+async fn is_the_persons(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> bool {
+    let chat = json!({ "session_id": session });
+    let chat = timeout_at(until, ctx.plat.call("session::get", chat));
+    let Ok(Ok(chat)) = chat.await else {
+        return false;
+    };
+    let kept = &chat["meta"]["metadata"];
+    let from = &kept["activity_context"];
+    let opened = match from["started_from"].as_str() {
+        // iii cloud's own names what they asked for there.
+        Some("cloud") => true,
+        // With a reference, an agent or a worker opened it.
+        Some("chat" | "terminal" | "console") => of_a_fix || from["started_from_ref"].is_null(),
+        Some(_) => false,
+        None => of_a_fix,
+    };
+    opened && !kept["side_chat_of"].is_string()
 }
 
 /// The person's words, in no fix's chat, ask for the fix of a failed deployment: it begins, as with its
@@ -391,7 +405,8 @@ fn is_typed(entry: &Value) -> bool {
 /// The person's words ask for the fix of another deployment that failed: it begins, or waits for its turn.
 /// What to tell them of it; `None` when the words are for the agent of `h`.
 async fn other_fix(ctx: &Arc<Ctx>, h: &Handoff, text: &str, until: Instant) -> Option<String> {
-    if !asks_to_fix(text) {
+    let session = h.agent.session_id.as_deref()?;
+    if !asks_to_fix(text) || !is_the_persons(ctx, session, true, until).await {
         return None;
     }
     let env = h.environment_id.as_str();

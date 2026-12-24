@@ -412,7 +412,9 @@ pub(crate) async fn send_and_settle(
         written_at,
     ));
     let response = match origin {
-        Some(origin) => iii_activity::with_context(&current.started_from(origin, None), send).await,
+        Some((origin, by)) => {
+            iii_activity::with_context(&current.started_from(origin, by), send).await
+        }
         None => send.await,
     }?;
     let settle = answer.map(|text| {
@@ -481,17 +483,30 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
 /// The worker of the person's terminal client.
 const TERMINAL_CLIENT: &str = "harness-tui";
 
+/// How the connections a person types in are named: a page of the Console, and the iii app.
+const CLIENTS: [&str; 2] = ["browser:", "ide-"];
+
 /// Where a root session a person's client creates came from: `terminal` for
 /// the terminal client, `chat` for any other. The same test as
 /// [`is_person`], except that the session may not exist yet. `None` for a
-/// send that is no person's, or has no text.
-fn person_origin(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<&'static str> {
+/// send that is no person's, or has no text. A worker that sends keyed and
+/// does not say where the work came from (a bridge, a webhook) is taken for a
+/// client too, and is the origin's reference: whoever needs to know that the
+/// person typed it reads that there is none.
+fn person_origin<'a>(
+    ctx: Option<&'a iii_sdk::InvocationCtx>,
+    req: &SendRequest,
+) -> Option<(&'static str, Option<&'a str>)> {
     person_text(from_person(ctx, req), req)?;
-    let terminal = ctx
-        .and_then(|ctx| ctx.caller.as_ref())
+    let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
+    let worker = caller
         .and_then(|caller| caller.worker_name.as_deref())
-        == Some(TERMINAL_CLIENT);
-    Some(if terminal { "terminal" } else { "chat" })
+        .unwrap_or("unknown");
+    Some(match worker {
+        TERMINAL_CLIENT => ("terminal", None),
+        _ if CLIENTS.iter().any(|client| worker.starts_with(client)) => ("chat", None),
+        _ => ("chat", Some(worker)),
+    })
 }
 
 /// Whether a send is a person's own message, whether or not its session
@@ -3645,11 +3660,25 @@ mod tests {
             serde_json::json!({"session_id": "s", "message": "Hi", "idempotency_key": "msg-1"}),
         );
         for request in [&new, &existing] {
-            assert_eq!(person_origin(None, request), Some("chat"));
-            let app = ctx(None, Some("iii-app"));
-            assert_eq!(person_origin(Some(&app), request), Some("chat"));
+            for client in ["browser:5f0c", "ide-android-1-2", "ide-ios-1-2"] {
+                let client = ctx(None, Some(client));
+                assert_eq!(person_origin(Some(&client), request), Some(("chat", None)));
+            }
             let tui = ctx(None, Some("harness-tui"));
-            assert_eq!(person_origin(Some(&tui), request), Some("terminal"));
+            assert_eq!(person_origin(Some(&tui), request), Some(("terminal", None)));
+            // Another worker that sends as they do is named, and so is one nobody names.
+            for (worker, by) in [
+                (Some("ide"), "ide"),
+                (Some("mail-bridge"), "mail-bridge"),
+                (None, "unknown"),
+            ] {
+                let of = ctx(None, worker);
+                assert_eq!(person_origin(Some(&of), request), Some(("chat", Some(by))));
+            }
+            assert_eq!(
+                person_origin(None, request),
+                Some(("chat", Some("unknown")))
+            );
         }
         // A new session has no id yet: it is not a card's answer, but it has an origin.
         assert!(!is_person(None, &new));
