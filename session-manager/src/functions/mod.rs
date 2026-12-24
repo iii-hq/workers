@@ -211,7 +211,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-harness",
-        "Move a session to another harness: store `harness` (a worker name) and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
+        "Move a session to another harness: store `harness` (a worker name), record the one it replaces in `earlier_harnesses` when it ran, and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
         true,
         |d, r| async move { set_harness::handle(&d, r).await },
     );

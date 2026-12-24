@@ -124,6 +124,8 @@ type SessionMeta = {
   // …
   kind: SessionKind;
   harness?: string;   // "iii", "claude-code"; set at creation, changed only by harness::switch (H1)
+  // the harnesses that ran it before, each once, last run last, at most 8; written by set-harness
+  earlier_harnesses?: { harness: string; message_count: number }[];
   metadata?: Record<string, unknown>;
 };
 
