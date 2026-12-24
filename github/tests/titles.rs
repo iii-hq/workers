@@ -11,7 +11,7 @@ async fn every_public_function_has_a_title() {
         github::token::install(&iii);
         configuration::observe_config_changes(&iii, cell.clone());
         let called = register_on_called(&iii);
-        github::functions::register_all(&iii, &cell, &called);
+        github::functions::register_all(&iii, &cell, &called, true);
         github::reads::register_all(&iii, &cell);
         github::webhooks::register(&iii, &cell).await;
         github::ui::register(&iii);

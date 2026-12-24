@@ -95,7 +95,11 @@ an address: another host is refused unless a person listed it in
   `github::pr::artifact`.
 - Change a few files without a checkout: `github::branch::create`, then
   `github::commit::create`, then `github::pr::create`.
-- Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
+- Open or shepherd a PR: `github::pr::create` / `review` / `merge`. When it
+  refuses with `ask_first`, call `github::pr::create-any` with the same: your
+  person is asked. In somebody else's project read its `CONTRIBUTING.md`, its
+  template and any policy on AI first. Where work by AI is forbidden, open
+  nothing and give the change to your person.
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.
 - Watch or poke CI: `github::run::list` / `view` / `rerun` / `cancel`;

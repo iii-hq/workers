@@ -11,6 +11,7 @@ pub mod passthrough;
 pub mod pr;
 pub mod release;
 pub mod repo;
+pub mod rules;
 pub mod search;
 pub mod writes;
 
@@ -467,10 +468,51 @@ fn register_write<Req, Resp, F, Fut>(
     );
 }
 
-/// Register every `github::*` function. Keep in lockstep with [`catalog`].
+/// `github::pr::create` and `github::pr::create-any` under
+/// [`rules`](self::rules): `asked` for the second, which a policy asks about.
+fn register_create(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter, asked: bool) {
+    let client = iii.clone();
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    let (id, desc, metadata) = if asked {
+        let desc = rules::CREATE_ANY_DESC.to_string();
+        (rules::CREATE_ANY_ID, desc, rules::metadata())
+    } else {
+        let metadata = titles::metadata(rules::CREATE_ID);
+        (rules::CREATE_ID, rules::create_desc(), metadata)
+    };
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: pr::CreateRequest| {
+            let client = client.clone();
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let args = pr::create_args(&req);
+                let args_summary = events::summarize_args(&args);
+                let repo = events::repo_from_args(&args);
+                events::run_and_emit(&emitter, id, args_summary, repo, true, async move {
+                    let cfg = cell.read().await.clone();
+                    rules::create(&client, &cfg, req, asked).await
+                })
+                .await
+            }
+        })
+        .description(desc)
+        .metadata(metadata),
+    );
+}
+
+/// Register every `github::*` function. Keep in lockstep with [`catalog`], and
+/// with [`rules::catalog`] for what `repository_rules` adds.
 /// `emitter` is threaded into each register helper so every call is followed
 /// by a `github::on-called` call without hand-editing the individual handlers.
-pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+pub fn register_all(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    emitter: &CalledEmitter,
+    repository_rules: bool,
+) {
     register_json(
         iii,
         cell,
@@ -489,14 +531,20 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         OK,
         pr::view_args,
     );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::CREATE_ID,
-        pr::CREATE_DESC,
-        pr::create_args,
-    );
+    if repository_rules {
+        register_create(iii, cell, emitter, false);
+        register_create(iii, cell, emitter, true);
+        rules::register_describe(iii);
+    } else {
+        register_text(
+            iii,
+            cell,
+            emitter,
+            pr::CREATE_ID,
+            pr::CREATE_DESC,
+            pr::create_args,
+        );
+    }
     register_text(
         iii,
         cell,
@@ -722,7 +770,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
     );
 
     passthrough::register(iii, cell, emitter);
-    info::register(iii);
+    info::register(iii, repository_rules);
 
     register_text(
         iii,

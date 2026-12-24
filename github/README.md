@@ -238,6 +238,9 @@ active.
 gh_executable: ""            # path to gh; empty = `gh` on PATH
 token: "${GH_TOKEN}"         # secret://NAME, env://NAME, ${VAR} or the token; empty = ambient `gh auth login`
 allowed_hosts: []            # other hosts a call may name; empty = "owner/name" only
+repository_rules:            # with --repository-rules only, see below
+  ask: []                    # where a person is asked before a pull request is opened
+  refuse: []                 # where none is opened at all
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
@@ -282,6 +285,55 @@ older worker has no such function and passes any host on.
 
 `github::exec` and `github::api` are outside it: they run what they are given,
 so they can reach any host. That is one reason they wait for an approval.
+
+### Pull requests by repository
+
+An approval policy sees which function a call names. At best it can compare the
+repository as the caller wrote it, and not tell that `ACME/Shop`, or a name from
+before a move, is the one it means. So `github::pr::create` runs everywhere or
+nowhere. Started with `--repository-rules` (or `GITHUB_REPOSITORY_RULES=true`),
+the worker makes two functions of it, and the name alone says whether a person
+is asked:
+
+| The repository | `github::pr::create` | `github::pr::create-any` |
+|---|---|---|
+| on neither list | opens it | opens it |
+| on `ask`, or nobody can tell which one it is | refuses with `ask_first` and names the other | opens it |
+| on `refuse` | refuses with `takes_none` | refuses with `takes_none` |
+
+Let the first run and have a person asked about the second, by its exact name:
+its describer, `github::pr::create-any::describe`, has to stay open. A gate that
+reads `approval_describe` in a function's metadata shows that line: the
+repository, the branches and whom it names, whole, then the title and the text
+as far as they fit. When the first three don't fit, the call is refused. When
+the repository has another name by now, it is refused too and says which, so that
+the person reads the right one.
+
+An entry is `owner/name`, or `owner/*` for everything of an owner. Put a
+repository on `ask` when a pull request alone starts something there, such as
+jobs on machines of your own. `refuse` is for projects that take no work by AI:
+asking there would only invite a yes by mistake.
+
+GitHub says which repository a name means, and its ids are compared. A mistake
+in the lists never lets more through: a person is asked everywhere while a list
+is missing or can't be read, and while GitHub knows an entry by another name,
+or not at all. An empty list is `[]`, and neither has a default. The lists are
+read from the configuration worker for every call, so a change holds at once,
+and while they can't be read the second function opens nothing either
+(`rules_unreadable`): the person who said yes was not told that nobody knows.
+The flag is no setting, so losing the configuration turns nothing off. When
+GitHub does not answer, both fail and nothing is opened. A repository on a host
+of `allowed_hosts` always asks.
+
+One thing the lists can't know: when a repository is renamed and another one
+takes its old name, an entry means the new one. Enter the new name then.
+
+With the flag neither lets the project's maintainers push to your branch, which
+gh allows by default for a branch of a fork: that is a right of its own.
+
+It covers `github::pr::create` alone: every other write, `github::pr::revert`
+among them, is one function for all repositories. `github::info` answers
+`repository_rules: true` while the flag is on.
 
 ### The token
 

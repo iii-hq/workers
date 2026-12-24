@@ -35,6 +35,9 @@ pub struct Config {
     /// `GH_HOST` of the worker's environment). gh sends its enterprise token
     /// (`GH_ENTERPRISE_TOKEN`) to every host listed here.
     pub allowed_hosts: Vec<String>,
+    /// Where `github::pr::create` leaves the decision to a person. Only in
+    /// force when the worker was started with `--repository-rules`.
+    pub repository_rules: RepositoryRules,
     /// Timeout applied when a call does not pass `timeout_ms`, in ms.
     pub default_timeout_ms: u64,
     /// Upper clamp for any per-call `timeout_ms`, in ms.
@@ -42,6 +45,20 @@ pub struct Config {
     /// Per-stream (stdout/stderr) capture cap in bytes; output beyond it is
     /// dropped and flagged `stdout_truncated` / `stderr_truncated`.
     pub max_output_bytes: usize,
+}
+
+/// Repositories as `owner/name`, or `owner/*` for all of an owner's. While one
+/// of the lists is missing, or an entry is not known at GitHub, a person is
+/// asked everywhere: an empty list is `[]`, and no default sets one. Read anew
+/// for every pull request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RepositoryRules {
+    /// Where a person is asked before a pull request is opened:
+    /// `github::pr::create` refuses, `github::pr::create-any` opens it.
+    pub ask: Option<Vec<String>>,
+    /// Where none is opened at all, such as projects that take no work by AI.
+    pub refuse: Option<Vec<String>>,
 }
 
 /// The disk cache of `github::pr::artifact-media`.
@@ -73,6 +90,7 @@ impl Default for Config {
             gh_executable: String::new(),
             token: String::new(),
             allowed_hosts: Vec::new(),
+            repository_rules: RepositoryRules::default(),
             default_timeout_ms: 30_000,
             max_timeout_ms: 120_000,
             max_output_bytes: 1_048_576,

@@ -448,7 +448,7 @@ fn is_write_call(function_id: &str) -> bool {
     matches!(function_id, "shell::fs::write" | "fs::write")
 }
 
-const PR_CREATE: &str = "github::pr::create";
+const PR_CREATE: [&str; 2] = ["github::pr::create", "github::pr::create-any"];
 
 /// The real target and arguments of a call block (an `agent_call` wrapper
 /// names its target in `function` and its arguments in `payload`).
@@ -687,7 +687,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 text.push('\n');
                 text.push_str(&details.to_string());
             }
-            let created = function_id == PR_CREATE && !is_error;
+            let created = PR_CREATE.contains(&function_id) && !is_error;
             let mut seen = HashSet::new();
             for url in urls_in(&text) {
                 if let Some(pr) = parse_pull_request_url(&url)

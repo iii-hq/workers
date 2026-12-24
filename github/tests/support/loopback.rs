@@ -25,6 +25,9 @@ pub struct Engine {
     to_worker: mpsc::UnboundedSender<Value>,
     answers: Arc<Mutex<HashMap<String, Value>>>,
     registered: Arc<Mutex<Vec<String>>>,
+    metadata: Arc<Mutex<HashMap<String, Value>>>,
+    /// What the configuration worker says; without it there is none.
+    pub configuration: Arc<Mutex<Option<Value>>>,
     calls: Mutex<u64>,
 }
 
@@ -38,6 +41,8 @@ impl Engine {
             to_worker,
             answers: Arc::default(),
             registered: Arc::default(),
+            metadata: Arc::default(),
+            configuration: Arc::default(),
             calls: Mutex::new(0),
         });
         let from_test = Arc::new(tokio::sync::Mutex::new(from_test));
@@ -106,19 +111,27 @@ impl Engine {
                 continue;
             }
             match frame["type"].as_str() {
-                Some("registerfunction") => self
-                    .registered
-                    .lock()
-                    .unwrap()
-                    .push(frame["id"].as_str().unwrap().to_string()),
+                Some("registerfunction") => {
+                    let id = frame["id"].as_str().unwrap().to_string();
+                    let metadata = frame["metadata"].clone();
+                    self.metadata.lock().unwrap().insert(id.clone(), metadata);
+                    self.registered.lock().unwrap().push(id);
+                }
                 // No other worker is there: its config is its seed.
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
-                    let answer = json!({
+                    let mut answer = json!({
                         "type": "invocationresult",
                         "invocation_id": frame["invocation_id"],
                         "function_id": frame["function_id"],
-                        "error": { "code": "function_not_found", "message": "not here" },
                     });
+                    let configuration = self.configuration.lock().unwrap().clone();
+                    match configuration.filter(|_| frame["function_id"] == "configuration::get") {
+                        Some(value) => answer["result"] = json!({ "value": value }),
+                        None => {
+                            answer["error"] =
+                                json!({ "code": "function_not_found", "message": "not here" });
+                        }
+                    }
                     let _ = ws.send(Message::Text(answer.to_string().into())).await;
                 }
                 _ => {}
@@ -159,6 +172,17 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("{function_id} never answered");
+    }
+
+    /// The metadata it registered with.
+    pub fn metadata_of(&self, function_id: &str) -> Value {
+        self.metadata.lock().unwrap()[function_id].clone()
+    }
+
+    /// Whether the worker registered it so far.
+    pub fn has(&self, function_id: &str) -> bool {
+        let registered = self.registered.lock().unwrap();
+        registered.iter().any(|f| f == function_id)
     }
 
     /// The same, for what has to go well.

@@ -61,6 +61,15 @@ token: "${GH_TOKEN}"
 # environment). gh sends GH_ENTERPRISE_TOKEN to every host listed here.
 allowed_hosts: []
 
+# Where github::pr::create leaves a pull request to a person (`ask`) or opens
+# none at all (`refuse`): "owner/name", or "owner/*" for all of an owner's. In
+# force only when the worker is started with --repository-rules; while one of
+# the lists is missing then, a person is asked everywhere. So they are not set
+# here: a worker that lost its configuration falls back to this file.
+# repository_rules:
+#   ask: []
+#   refuse: []
+
 # Timeout for a gh invocation when the caller omits timeout_ms, in ms.
 default_timeout_ms: 30000
 

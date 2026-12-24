@@ -25,6 +25,14 @@ struct Cli {
 
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+
+    /// Let `github::pr::create` open a pull request only where nobody has to be
+    /// asked, by the lists in `repository_rules` of the configuration, and
+    /// offer `github::pr::create-any` for the rest. For an approval policy,
+    /// which sees the function called and not its repository. A flag and not
+    /// a setting, so nothing that loses the configuration turns it off.
+    #[arg(long, env = "GITHUB_REPOSITORY_RULES")]
+    repository_rules: bool,
 }
 
 fn main() -> Result<()> {
@@ -102,7 +110,7 @@ async fn serve() -> Result<()> {
     // Register `github::on-called` first so the emitter threaded through every
     // function calls a registered function.
     let called = github::events::register_on_called(&iii);
-    register_all(&iii, &cell, &called);
+    register_all(&iii, &cell, &called, cli.repository_rules);
     github::reads::register_all(&iii, &cell);
 
     // Register the webhook interface even when disabled; only activation uses backends.
@@ -116,6 +124,7 @@ async fn serve() -> Result<()> {
 
     tracing::info!(
         functions = github::functions::catalog().len(),
+        repository_rules = cli.repository_rules,
         "github worker ready"
     );
 
