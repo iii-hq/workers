@@ -4967,6 +4967,22 @@ mod after_a_stop {
         assert_eq!(stop::flag_cut_at_boot(&next).await.len(), 1);
     }
 
+    // Prevents: a stop that failed after its answer being forgotten as if it were through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_that_failed_after_its_answer_keeps_its_note() {
+        let stack = running().await;
+        let step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+
+        stack.data.lock().unwrap().fail_turn_gets.insert("s".into());
+        drop(step);
+        // Longer than it goes on trying.
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+
+        stack.data.lock().unwrap().fail_turn_gets.clear();
+        assert_eq!(stop::flag_cut_at_boot(&stack.deps).await.len(), 1);
+    }
+
     // Prevents: a note that was left over stopping a later turn, or ending its jobs. As
     // after a version that knows no notes ran in between.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4976,6 +4992,8 @@ mod after_a_stop {
         crate::state::state_set(&stack.deps.iii, stop::SCOPE, "s", note, 1_000)
             .await
             .unwrap();
+        // The later turn has ended, and its jobs run on.
+        stack.reset("s", TurnStatus::Completed).await;
 
         let notes = stop::flag_cut_at_boot(&stack.deps).await;
         stop::finish_cut(&stack.deps, notes).await;
@@ -4983,7 +5001,6 @@ mod after_a_stop {
         let turn = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
         assert!(!turn.await.unwrap().unwrap().abort);
         assert!(stop::flag_cut_at_boot(&stack.deps).await.is_empty());
-        // Nor do the jobs go that the later turn left running when it ended.
         let data = stack.data.lock().unwrap();
         let sweeps = data
             .calls
