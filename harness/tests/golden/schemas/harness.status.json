@@ -867,7 +867,7 @@
             "type": "boolean"
           },
           "hold_on_restart": {
-            "description": "Its send asked for it (`options.hold_on_restart`): the harness holds it when it starts again ([`crate::held_queue`]).",
+            "description": "Its send asked for it (`options.hold_on_restart`): the harness holds it when it starts again and at `harness::stop_and_hold`.",
             "type": "boolean"
           },
           "id": {

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::stop::{StopRequest, handle as stop};
+use super::stop::{StopRequest, handle_at as stop};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -37,6 +37,8 @@ pub async fn handle(
     deps: &Deps,
     req: StopAndHoldRequest,
 ) -> Result<StopAndHoldResponse, HarnessError> {
+    // Before the queue is held: a message from here on came after the Stop.
+    let asked_at = deps.cancels.tick(None);
     deps.expected_held
         .note(&req.session_id, &req.on_their_way, AgentMessage::now_ms());
     // Before the turn hears of the stop: it reads the queue once more as it
@@ -51,6 +53,7 @@ pub async fn handle(
             turn_id: None,
             quiet_deadlines: true,
         },
+        asked_at,
     );
     Ok(StopAndHoldResponse {
         stopping: Box::pin(stopped).await?.stopping,
@@ -65,7 +68,7 @@ const EXPECTED_MS: i64 = 600_000;
 pub struct ExpectedHeld(Arc<Mutex<HashMap<(String, String), i64>>>);
 
 impl ExpectedHeld {
-    fn note(&self, session_id: &str, entry_ids: &[String], now: i64) {
+    pub(crate) fn note(&self, session_id: &str, entry_ids: &[String], now: i64) {
         let mut expected = self.0.lock().unwrap_or_else(|p| p.into_inner());
         expected.retain(|_, noted| now - *noted < EXPECTED_MS);
         for entry_id in entry_ids {

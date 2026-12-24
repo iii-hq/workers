@@ -1140,7 +1140,7 @@ pub struct QueuedMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     /// Its send asked for it (`options.hold_on_restart`): the harness holds it
-    /// when it starts again ([`crate::held_queue`]).
+    /// when it starts again and at `harness::stop_and_hold`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold_on_restart: bool,
     /// Held: it keeps its place, and no turn reads it until

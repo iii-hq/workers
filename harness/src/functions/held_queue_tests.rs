@@ -2,7 +2,7 @@
 //! restart is `hold_at_boot` on the stored queue: that is all a new process
 //! has of it.
 use super::*;
-use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, resume};
+use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, hold_session, resume};
 use crate::state::{QueuedMessage, list_queued};
 
 /// The person writes in a client that shows held messages.
@@ -395,4 +395,23 @@ async fn a_stop_holds_nothing_of_a_client_that_cannot_resume() {
     stop_and_hold(&stack, &[]).await;
 
     assert!(held(&stack).await.is_empty());
+}
+
+// Prevents: a message that passed the check just before the Stop named it
+// going out, and taking the held ones along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_written_as_the_stop_comes_is_held_with_the_rest() {
+    let stack = waiting().await;
+    hold_session(&stack.deps, "s").await.unwrap();
+    let expected = stack.deps.expected_held.clone();
+    let stop: Meanwhile = Box::new(move |_| {
+        expected.note("s", &["e_idem_k3".into()], AgentMessage::now_ms());
+    });
+    // The first write is the release of the held ones.
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
+
+    write(&stack, "third", "k3").await;
+
+    let all = ["e_idem_k1", "e_idem_k2", "e_idem_k3"];
+    assert_eq!(held(&stack).await, all);
 }

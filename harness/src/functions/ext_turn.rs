@@ -619,11 +619,11 @@ pub async fn send(
         .is_some_and(|r| r.status == TurnStatus::Running);
     // Sent before a Stop that held the queue: it joins it, whether a turn
     // runs or not.
-    let arrives_held = options.hold_on_restart
-        && last.is_some()
-        && keyed_entry
-            .as_deref()
-            .is_some_and(|id| deps.expected_held.has(&session_id, id));
+    let expected_held = |session_id: &str| {
+        let id = keyed_entry.as_deref().filter(|_| options.hold_on_restart);
+        id.is_some_and(|id| deps.expected_held.has(session_id, id))
+    };
+    let arrives_held = last.is_some() && expected_held(&session_id);
     let behind = match &last {
         Some(record) if arrives_held => Some(record.turn_id.clone()),
         _ => wait_behind(deps, &target, &session_id, &mut last).await?,
@@ -650,7 +650,9 @@ pub async fn send(
         }
         (Some(live_turn_id), None) => {
             let id = keyed_entry.clone().unwrap_or_else(ids::new_queued_id);
-            let entry_id = keyed_entry.unwrap_or_else(|| ids::queued_entry_id(&id));
+            let entry_id = keyed_entry
+                .clone()
+                .unwrap_or_else(|| ids::queued_entry_id(&id));
             let row = QueuedMessage {
                 id,
                 session_id: session_id.clone(),
@@ -666,6 +668,10 @@ pub async fn send(
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+            // The Stop may have come while the row was written.
+            if !arrives_held && expected_held(&session_id) {
+                crate::held_queue::hold_again(deps, vec![row.clone()]).await;
+            }
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
@@ -674,8 +680,9 @@ pub async fn send(
             (response, row.entry_id)
         }
         (None, _) => {
-            let entry_id =
-                keyed_entry.unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
+            let entry_id = keyed_entry
+                .clone()
+                .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
             let turn_id = start_turn_locked(
                 deps,
                 &target,

@@ -33,6 +33,16 @@ pub struct StopResponse {
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
     // What a person sends from here on is not what they stopped.
     let asked_at = deps.cancels.tick(None);
+    handle_at(deps, req, asked_at).await
+}
+
+/// [`handle`] of a stop asked for at `asked_at`, a
+/// [`crate::locks::TurnCancels::tick`].
+pub(crate) async fn handle_at(
+    deps: &Deps,
+    req: StopRequest,
+    asked_at: i64,
+) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
     if let Some(answer) = super::ext_turn::stop(deps, &req).await? {

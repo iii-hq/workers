@@ -58,10 +58,16 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
 /// Hold what waits in `session_id` ([`crate::functions::stop_and_hold`]).
 pub(crate) async fn hold_session(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-    rows.retain(|row| row.hold_on_restart && !row.held);
-    let held = hold(deps, rows).await?;
-    announce(deps, &held).await;
+    // Again for one that was edited or moved in between.
+    for _ in 0..3 {
+        let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
+        rows.retain(|row| row.hold_on_restart && !row.held);
+        if rows.is_empty() {
+            break;
+        }
+        let held = hold(deps, rows).await?;
+        announce(deps, &held).await;
+    }
     Ok(())
 }
 

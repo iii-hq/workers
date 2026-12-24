@@ -70,11 +70,11 @@ pub struct SendOptions {
     /// delivery uses this so an answer cannot resurrect a deleted session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_existing_session: bool,
-    /// Hold this message when the harness starts again while it still waits
-    /// in the queue, instead of sending it then: `harness::resume_queued` or
-    /// the person's next message releases it. For a client that shows held
-    /// messages (`harness::status` → `queued[].held`). Only for a person's own
-    /// message, not one said aloud.
+    /// Hold this message when the harness starts again, or the person stops
+    /// with `harness::stop_and_hold`, while it still waits in the queue:
+    /// `harness::resume_queued` or the person's next message releases it. For
+    /// a client that shows held messages (`harness::status` →
+    /// `queued[].held`). Only for a person's own message, not one said aloud.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold_on_restart: bool,
     /// Explicit continuation of a user entry on this session's active path.
@@ -592,11 +592,11 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        let arrives_held = match (&req.session_id, &req.idempotency_key) {
-            (Some(id), Some(key)) => deps.expected_held.has(id, &ids::idem_user_entry_id(key)),
-            _ => false,
-        };
+        let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
         let response = super::ext_turn::send(deps, req, target, stored).await?;
+        // Read now: the Stop it was sent before may have come meanwhile.
+        let arrives_held =
+            entry_id.is_some_and(|id| deps.expected_held.has(&response.session_id, &id));
         // One message per turn there: what was held follows the new one.
         if let Some(at) = written_at.filter(|_| writes && !arrives_held)
             && response.deduplicated.is_none()
@@ -1812,9 +1812,11 @@ async fn try_enqueue(
     check_hold(&existing, options)?;
     // Sent before a Stop that held the queue: it joins it, whether a turn
     // runs or not.
-    let arrives_held = d.hold_on_restart
-        && d.entry_id
-            .is_some_and(|id| deps.expected_held.has(session_id, id));
+    let expected_held = || {
+        let id = d.entry_id.filter(|_| d.hold_on_restart);
+        id.is_some_and(|id| deps.expected_held.has(session_id, id))
+    };
+    let arrives_held = expected_held();
     if existing.status != TurnStatus::Running
         && !arrives_held
         && !crate::side_chat::voice::parks(d.voice, existing.status)
@@ -1880,7 +1882,15 @@ async fn try_enqueue(
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
-    if arrives_held {
+    // The Stop may have come while the row was written: it names the message
+    // before it reads the queue, so one of the two sees the other.
+    let held_late = !arrives_held && expected_held();
+    if held_late {
+        let mut late = released.clone();
+        late.push(row.clone());
+        crate::held_queue::hold_again(deps, late).await;
+    }
+    if arrives_held || held_late {
         let outcome = StartOutcome {
             session_id: session_id.to_string(),
             turn_id: existing.turn_id,
