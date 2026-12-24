@@ -699,6 +699,7 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
             status.result_error.as_deref(),
             Some(crate::child_report::CLAUDE_CODE_SIGN_IN)
         );
+        assert_eq!(status.result, None, "a failed turn has none");
         let status = serde_json::to_string(&status).unwrap();
         assert!(!status.contains("/login"), "{status}");
     }

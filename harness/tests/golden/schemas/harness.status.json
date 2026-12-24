@@ -1273,6 +1273,11 @@
               "null"
             ]
           },
+          "reply_unread": {
+            "default": false,
+            "description": "The turn another harness ran has completed, but its agent's reply could not be read: `result` is missing for now, ask again. Verbose only.",
+            "type": "boolean"
+          },
           "result": true,
           "result_error": {
             "type": [

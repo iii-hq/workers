@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::status` answers `result` for a turn another harness ran.** With
+  `verbose: true`, once the turn completed, it is the last reply its agent
+  wrote, as a sub-agent's report carries it, without Claude Code's own sign-in
+  words. An agent gets it only of a sub-agent it started. `reply_unread: true`
+  says that the transcript could not be read; the rest of the report stands.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

@@ -2270,7 +2270,9 @@ pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
 
 /// `harness::status` for a foreign session, from its record; `None` when
 /// the session has none. The record's status is the turn's: a turn being
-/// stopped reads `running`.
+/// stopped reads `running`. Verbose, a completed turn's `result` is the last
+/// reply its agent wrote, read from the transcript, for a caller that may read
+/// it ([`may_read_reply`]).
 pub async fn status(
     deps: &Deps,
     req: &StatusRequest,
@@ -2285,6 +2287,18 @@ pub async fn status(
     } else {
         None
     };
+    let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
+    let completed = req.verbose && record.status == TurnStatus::Completed;
+    let read = match completed && may_read_reply(&record, metadata.as_ref()) {
+        true => crate::child_report::foreign_result(deps, &record).await,
+        false => Ok(None),
+    };
+    // The rest of the report stands without it, and says that it is missing.
+    let reply_unread = read.is_err();
+    let result = read.unwrap_or_else(|error| {
+        tracing::warn!(session_id = %record.session_id, %error, "could not read a turn's reply");
+        None
+    });
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -2317,7 +2331,8 @@ pub async fn status(
         observers: None,
         armed_wakes: None,
         queued,
-        result: None,
+        result: result.map(Value::String),
+        reply_unread,
         // A Claude Code turn's own sign-in words reach no agent (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.reason.as_deref()),
@@ -2328,6 +2343,18 @@ pub async fn status(
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
     }))
+}
+
+/// Whether the call with `metadata` may read what `record`'s agent wrote. An
+/// agent may only of a sub-agent it started: `harness::status` needs no
+/// approval, and reading any other conversation's transcript does.
+fn may_read_reply(record: &ExtTurnRecord, metadata: Option<&Value>) -> bool {
+    match metadata.and_then(|m| m.get(crate::clients::engine::SESSION_STAMP)) {
+        None | Some(Value::Null) => true,
+        Some(agent) => {
+            agent.as_str().is_some() && agent.as_str() == record.parent_session_id.as_deref()
+        }
+    }
 }
 
 /// `text` of `record` as `harness::status` hands it out: a Claude Code

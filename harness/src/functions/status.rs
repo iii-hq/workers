@@ -91,6 +91,10 @@ pub struct StatusReport {
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
     pub result: Option<Value>,
+    /// The turn another harness ran has completed, but its agent's reply could
+    /// not be read: `result` is missing for now, ask again. Verbose only.
+    #[serde(default)]
+    pub reply_unread: bool,
     pub result_error: Option<String>,
     /// Why a `completed` turn stopped when the model did not end it itself
     /// (`max_turns`). Present in the lean report too: a poller that reads
@@ -198,6 +202,10 @@ impl Serialize for StatusReport {
                 let result = lean_result(result).map_err(serde::ser::Error::custom)?;
                 report.serialize_entry("result", &result)?;
             }
+        }
+
+        if self.reply_unread {
+            report.serialize_entry("reply_unread", &true)?;
         }
 
         if verbose {
@@ -397,6 +405,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         children,
         queued,
         result: record.result.clone(),
+        reply_unread: false,
         // A turn on the Claude Code provider: its sign-in errors in words
         // that say where Claude Code's sign-ins are managed (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),

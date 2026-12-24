@@ -485,6 +485,7 @@ mod tests {
             armed_wakes: None,
             queued: None,
             result: None,
+            reply_unread: false,
             result_error: None,
             stop_reason: None,
             failure: None,

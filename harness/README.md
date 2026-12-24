@@ -2914,8 +2914,11 @@ again, then read it once more. When a read right after observing is final,
 that observer stays active with nothing to wait for (it counts toward the 64 and
 sends an expiry notice later): remove it with
 `harness::unobserve { session_id, id }`, `id` the `observer_id` that
-`harness::observe` returned. A session another harness runs has no `result` in
-`harness::status`. A call from a turn omits `session_id`:
+`harness::observe` returned. In a session another harness runs, `result` is
+the last reply its agent wrote in the completed turn, read from the transcript;
+none when it wrote none, or when an agent asks about a session that is not a
+sub-agent it started. `reply_unread: true` says that it could not be read just
+now. A call from a turn omits `session_id`:
 
 ```json
 harness::observe {

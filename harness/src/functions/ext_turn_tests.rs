@@ -252,6 +252,18 @@ impl Data {
                 }
                 Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::messages-tail" if self.fail_messages => Err("store unavailable".into()),
+            // Two entries a page.
+            "session::messages-tail" => {
+                let path = self.messages.get(session).cloned().unwrap_or_default();
+                let before = p["before_entry_id"].as_str();
+                let end = path
+                    .iter()
+                    .position(|e| e["entry_id"].as_str() == before)
+                    .unwrap_or(path.len());
+                let start = end.saturating_sub(2);
+                Ok(json!({"messages": path[start..end], "has_more": start > 0}))
+            }
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
@@ -1698,6 +1710,77 @@ async fn status_answers_from_the_record() {
     .unwrap();
     assert!(lean.queued.is_none() && lean.context.is_none());
     assert_eq!(lean.status, TurnStatus::Running);
+}
+
+// Prevents: a caller that reads a finished foreign turn without its agent's
+// reply, or takes a transcript it could not read for a turn without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_answers_the_last_reply_of_a_finished_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "Check the page.").await;
+    // The reply, then calls enough to push it off the newest page.
+    for text in ["Looking.", "The page works.", "", " ", "  "] {
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .messages
+            .entry("s1".into())
+            .or_default()
+            .push(json!({
+                "entry_id": format!("e_reply_{}", text.len()),
+                "message": {
+                    "role": "assistant", "content": [{ "type": "text", "text": text }],
+                    "stop_reason": "end", "model": "m", "provider": "p",
+                    "timestamp": AgentMessage::now_ms(),
+                },
+            }));
+    }
+    let req = StatusRequest {
+        session_id: "s1".into(),
+        verbose: true,
+    };
+    let running = status(&stack.deps, &req).await.unwrap().unwrap();
+    assert_eq!(running.result, None, "the turn has not ended");
+    let tail = "session::messages-tail";
+    assert!(stack.calls(tail).is_empty(), "nothing to read yet");
+
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    let ended = status(&stack.deps, &req).await.unwrap().unwrap();
+    assert_eq!(ended.result, Some(json!("The page works.")));
+    let read = stack.calls(tail);
+    assert!(read.len() > 1 && read[0]["include_image_data"] == false);
+    // Whoever wants no reply pays for none.
+    let lean = StatusRequest {
+        verbose: false,
+        ..req.clone()
+    };
+    let lean = status(&stack.deps, &lean).await.unwrap().unwrap();
+    assert_eq!((lean.result, lean.reply_unread), (None, false));
+    assert_eq!(stack.calls(tail).len(), read.len());
+
+    // An agent reads it only of a sub-agent it started.
+    let mut record = stack.record("s1").await;
+    let agent = json!({ crate::clients::engine::SESSION_STAMP: "s_parent" });
+    assert!(may_read_reply(&record, None));
+    assert!(may_read_reply(&record, Some(&json!({ "k": 1 }))));
+    assert!(!may_read_reply(&record, Some(&agent)));
+    record.parent_session_id = Some("s_other".into());
+    assert!(!may_read_reply(&record, Some(&agent)));
+    record.parent_session_id = Some("s_parent".into());
+    assert!(may_read_reply(&record, Some(&agent)));
+
+    // The report stands when the reply cannot be read, and says so.
+    stack.data.lock().unwrap().fail_messages = true;
+    let unread = status(&stack.deps, &req).await.unwrap().unwrap();
+    assert_eq!((unread.result, unread.reply_unread), (None, true));
+    assert_eq!(unread.status, TurnStatus::Completed);
 }
 
 // Prevents: the context meter blanking at every foreign turn start, and
