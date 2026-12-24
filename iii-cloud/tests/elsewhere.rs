@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use iii_cloud::error::CloudError;
 use iii_cloud::follow::{follow_logs, follow_stream};
 use iii_cloud::generate::{SecretGenerate, generate};
+use iii_cloud::place::chosen;
 use iii_cloud::secret::provide;
 use iii_cloud::types::*;
 use iii_cloud::values::{save, skip, values};
@@ -310,6 +311,14 @@ async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) ->
         w.h.as_called(by(&call), provides, provide(&w.h.ctx, answer(Some(env))));
     let named = named.await;
     out.push(told(named.map(|_| ())));
+    // By its id alone.
+    w.h.ctx
+        .store
+        .update(|s| s.secrets[0].state = SecretState::Waiting);
+    let alone =
+        w.h.as_called(by(&call), provides, provide(&w.h.ctx, answer(None)));
+    let alone = alone.await;
+    out.push(told(alone.map(|_| ())));
     // As it is kept when nothing here ran its environment.
     w.h.ctx.store.update(|s| {
         s.secrets[0].state = SecretState::Waiting;
@@ -338,16 +347,66 @@ async fn only_the_person_sets_a_value() {
         for call in not_the_person() {
             let who = format!("{:?}", call.caller);
             let told = each_way(&w, env, Some(call)).await;
-            assert_eq!(told, ["PERSON_ONLY"; 4], "{who}");
+            assert_eq!(told, ["PERSON_ONLY"; 5], "{who}");
         }
         assert_eq!((w.writes(), w.requests().len()), (vec![], 1));
         assert_eq!(w.asked("/variables").await, 0);
         for call in the_person() {
             let who = format!("{call:?}");
-            assert_eq!(each_way(&w, env, call).await, ["ok"; 4], "{who}");
+            assert_eq!(each_way(&w, env, call).await, ["ok"; 5], "{who}");
         }
-        assert_eq!(w.writes().len(), 4 * the_person().len());
+        assert_eq!(w.writes().len(), 5 * the_person().len());
     }
+}
+
+/// Another environment is taken into use while a value is given: it goes to the folder of the environment it names, or
+/// that one is no longer in use.
+#[tokio::test]
+async fn an_environment_taken_into_use_meanwhile_gets_no_value_of_another() {
+    let w = world().await;
+    let used = w.h.ctx.store.read(|s| s.project.clone()).unwrap();
+    let mut other = used.clone();
+    other.environment.as_mut().unwrap().id = PROD.into();
+    other.path = "/of/another".into();
+    // While it is the one in use, nothing here says whose ENV is, and iii cloud isn't asked.
+    other.environments = vec![];
+    w.h.ctx.store.update(|s| {
+        s.recent_projects = vec![];
+        let connection = s.connection.as_mut().unwrap();
+        (connection.teams, connection.api_key) = (vec![], None);
+    });
+    let folder = Some(PathBuf::from(&used.path));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let changing = std::thread::spawn({
+        let (ctx, done) = (w.h.ctx.clone(), done.clone());
+        move || {
+            for now in [&other, &used].into_iter().cycle() {
+                ctx.store.update(|s| s.project = Some(now.clone()));
+                // The records are free meanwhile: the next change may come at any moment of a call.
+                std::thread::sleep(Duration::from_micros(20));
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+            }
+        }
+    });
+    let started = Instant::now();
+    let (mut here, mut elsewhere, mut wrong) = (0, 0, None);
+    while wrong.is_none()
+        && (here < 200 || elsewhere < 200)
+        && started.elapsed() < Duration::from_secs(20)
+    {
+        match chosen(&w.h.ctx, Some(ENV)).await {
+            Ok(to) if to.sel.env.id == ENV && (!to.in_use || to.folder == folder) => here += 1,
+            Err(e) if e.code == "NO_ENVIRONMENT" => elsewhere += 1,
+            Ok(to) => wrong = Some(format!("{} {:?}", to.sel.env.id, to.folder)),
+            Err(e) => wrong = Some(e.code),
+        }
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    changing.join().unwrap();
+    assert_eq!(wrong, None);
+    assert!(here >= 200 && elsewhere >= 200, "{here} {elsewhere}");
 }
 
 /// Production's key must not take the place of the one the person develops with.
@@ -619,6 +678,42 @@ async fn a_folder_put_to_another_environment_meanwhile_keeps_its_values() {
         "{error:?}"
     );
     assert_eq!(read(&w.folder), "STRIPE_KEY=the-persons-own\n");
+}
+
+/// A compose file over the limits: whether the run needs the name isn't known, so the value goes to iii cloud alone, and
+/// each answer says so. Nor is one kept here that iii cloud refused: it may be the vault's.
+#[tokio::test]
+async fn a_value_that_is_not_written_for_the_compose_file_is_told() {
+    let w = world().await;
+    w.used(TEST, WorkspaceMode::Checkout);
+    std::fs::write(w.folder.join(".env"), "STRIPE_KEY=before\n").unwrap();
+    let many: String = (0..301).map(|n| format!("  c{n}: {{}}\n")).collect();
+    std::fs::write(
+        w.folder.join("worker-compose.yaml"),
+        format!("{COMPOSE}{many}"),
+    )
+    .unwrap();
+    let says = |e: Option<iii_cloud::error::WorkerError>| {
+        let e = e.expect("it is told");
+        assert_eq!(e.code, "LOCAL_NOT_SAVED");
+        assert!(e.message.contains("too many containers"), "{e:?}");
+        assert!(e.message.contains("STRIPE_KEY isn't written"), "{e:?}");
+    };
+    let item = json!({"name": "STRIPE_KEY", "from": "typed", "type": "secret", "value": VALUE});
+    let request = json!({"environment_id": TEST, "items": [item]});
+    let saved = save(&w.h.ctx, serde_json::from_value(request).unwrap());
+    let result = saved.await.unwrap().results.remove(0);
+    assert!(result.ok);
+    says(result.error);
+    let told = w.give(TEST, "STRIPE_KEY", VALUE).await.unwrap();
+    assert_eq!(told.cloud, Some(CloudOutcome::Set));
+    assert_eq!(told.local_skipped, Some(LocalSkip::WriteFailed));
+    says(told.error);
+    assert_eq!(w.writes().len(), 2);
+    w.refuses(500, "INTERNAL", "Something broke.");
+    let told = w.give(TEST, "STRIPE_KEY", VALUE).await.unwrap();
+    assert_eq!(told.local_skipped, Some(LocalSkip::CloudFailed));
+    assert_eq!(read(&w.folder), "STRIPE_KEY=before\n");
 }
 
 /// A `.env` that is no plain file is neither waited for nor read, and everything else here goes on.

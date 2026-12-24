@@ -453,11 +453,20 @@ pub async fn write_value(
     // (the run takes that one from the folder then): the value typed on the page reaches
     // the run's `.env` as well. (`wanted` below counts a cloud write that succeeded.)
     let loaded = crate::local::Manifest::load(&sel.workspace, manifest);
+    // What reads the name isn't known then: it may be the vault alone.
+    let unread = match &loaded {
+        Some(_) => None,
+        None => {
+            let file = manifest.unwrap_or("worker-compose.yaml");
+            crate::local::Manifest::left_out(&sel.workspace, file)
+        }
+    };
     // A name read only through the `secrets` worker goes to its vault, never to a `.env`.
     let vault_only = loaded.as_ref().is_some_and(|m| m.only_in_vault(name));
     let run_needs = loaded.as_ref().is_some_and(|m| run_takes(m, name, value));
     // A value of the vault never lands on disk: not even as the fallback of a write iii cloud refused.
     let wanted = !vault_only
+        && unread.is_none()
         && match cloud_error {
             None => run_needs,
             Some(_) => local_fallback,
@@ -505,10 +514,21 @@ pub async fn write_value(
             None => Some(LocalSkip::NoRepository),
         }
     };
-    let (local, skipped, local_error) = match skip {
-        Some(why) => (LocalOutcome::Skipped, Some(why), None),
+    let (local, skipped, local_error) = match (skip, unread) {
+        (Some(LocalSkip::NotRead), Some(why)) => (
+            LocalOutcome::Skipped,
+            Some(LocalSkip::WriteFailed),
+            Some(
+                CloudError::new(
+                    "LOCAL_NOT_SAVED",
+                    format!("{why} So {name} isn't written to the `.env` of the run here."),
+                )
+                .to_worker_error(),
+            ),
+        ),
+        (Some(why), _) => (LocalOutcome::Skipped, Some(why), None),
         // Looked at again now: the folder may have been put to another environment while iii cloud answered.
-        None => match write_here(ctx, sel, manifest, name, value) {
+        (None, _) => match write_here(ctx, sel, manifest, name, value) {
             Ok(true) => (LocalOutcome::Set, None, None),
             Ok(false) => (LocalOutcome::Skipped, Some(LocalSkip::NoRunHere), None),
             Err(e) => (

@@ -138,6 +138,18 @@ async fn what_the_agent_changed_before_it_is_a_version() {
     assert_eq!(e.code, "INVALID_REQUEST");
 }
 
+/// A long `.env` of the copy, that isn't all text, hides its values from an agent like any other.
+#[tokio::test]
+async fn a_long_env_file_of_the_copy_is_read_too() {
+    let w = work().await;
+    let own = "tide-lamp-9431-orbit";
+    let mut long = b"# \xff\n".repeat(1_200_000);
+    long.extend(format!("ORDERS_PASSWORD={own}\n").bytes());
+    std::fs::write(w.ws.join(".env"), long).unwrap();
+    let secrets = iii_cloud::home::secrets(&w.s.h.ctx, std::slice::from_ref(&w.ws));
+    assert!(secrets.iter().any(|v| v == own));
+}
+
 /// An agent can put a pipe or a device in place of its copy's `.env`: nothing waits for it nor reads it to its end, and
 /// what is told says that a value may not be hidden.
 #[cfg(unix)]

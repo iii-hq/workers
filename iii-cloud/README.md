@@ -259,13 +259,23 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   YAML, JSON, TOML and HCL); and what a value has on its second line when it goes on there after a `\` or a `+`.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
 - **What a repository says is read within limits.** A compose file isn't read when it has more than 4 MB (also once the
-  parts it repeats are written out), 100 parts one inside the other, 300 containers, 2,000 variables or 300 env
-  files, or takes 2 seconds: the check, the values and `compose.unread` say which. The settings of two versions are
-  compared for at most 2 seconds, and `cut` says that there are more. One with more than 20 defaults one inside the
-  other (`${A:-${B:-...}}`) is told as hidden. In place of any file, a pipe or a device is neither waited for nor read.
+  parts it repeats are written out), 128 parts one inside the other, 300 containers, 2,000 variables or 300 env
+  files, more lists than can be read for its size, or takes 2 seconds: the check (`COMPOSE_FILE_NOT_READ`), the values,
+  a value that is saved and `compose.unread` say which. The settings of two versions are compared for at most 2
+  seconds, and `cut` says that there are more. A setting with more than 20 defaults one inside the other
+  (`${A:-${B:-...}}`) is told as hidden. In place of any file, a pipe or a device is neither waited for nor read.
 - **Two projects may share a folder**, and so a `.env`. A value isn't written to one that another project's environment
   used later: it is saved in iii cloud and `local` is `skipped`. Whose it is goes by the compose file the other one has
   in iii cloud at that moment, and by the one its last check named: either of them is enough to leave the file alone.
+- **A `.env` that is a link becomes a plain file when a value is written to it**: what the link leads to keeps the old
+  value. So folders that share one `.env` have two from then on. A `.env` that is a pipe isn't read or written, and the
+  check says so.
+- **A promotion goes by what git and GitHub say at that moment.** An SSH name of your own settings that reads as
+  GitHub's (`github-work`) is taken for it, as your own `git push` there takes it. When the folder fetches from a mirror
+  that is behind, promoting again can fail until the mirror has what GitHub has. The head of a pull request can move
+  after it was looked at: look at it on GitHub before you merge.
+- **A generated value can replace one that somebody else sets in the same moment**: iii cloud's write takes no
+  condition.
 - **A program that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make
   a secret is refused, and so is one from the code it gives to `code-runner`, from a queue, from a schedule and from an
   observer that one of those made. `iii call` in a shell is not. An agent can also put that shell in a queue

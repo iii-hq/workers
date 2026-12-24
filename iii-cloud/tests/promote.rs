@@ -617,8 +617,20 @@ async fn a_project_that_is_not_in_use_is_found_by_its_environments() {
             missing: false,
         }];
     });
-    let out = promote(&s.h.ctx, request(DEV, ENV)).await.unwrap();
-    assert_eq!((out.number, out.head.as_str()), (43, BRANCH));
+    // The person's too, as in the project in use.
+    for call in not_the_person() {
+        let who = format!("{:?}", call.caller);
+        let asked = promote(&s.h.ctx, request(DEV, ENV));
+        let out = s.h.as_called(Some(call), "iii-cloud::promote", asked);
+        assert_eq!(out.await.unwrap_err().code, "PERSON_ONLY", "{who}");
+        assert_eq!(argv(&s), "", "{who}");
+    }
+    for call in the_person() {
+        let asked = promote(&s.h.ctx, request(DEV, ENV));
+        let out = s.h.as_called(call, "iii-cloud::promote", asked);
+        let out = out.await.unwrap();
+        assert_eq!((out.number, out.head.as_str()), (43, BRANCH));
+    }
     s.h.ctx
         .store
         .update(|st| st.recent_projects[0].missing = true);
