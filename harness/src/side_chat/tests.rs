@@ -1081,6 +1081,34 @@ async fn a_kept_side_chat_of_a_sub_agent_has_the_links_of_its_root() {
     assert_eq!(kept.meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
 }
 
+#[tokio::test]
+async fn a_kept_side_chat_whose_conversation_is_gone_has_no_links_rather_than_old_ones() {
+    for root_only in [true, false] {
+        let fake = Fake::with_conversation().await;
+        let sid = fake.open().await.session_id;
+        let session = fake.deps.session().await;
+        session
+            .patch_meta(&sid, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["old"])))
+            .await
+            .unwrap();
+        if root_only {
+            session
+                .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_gone")))
+                .await
+                .unwrap();
+        } else {
+            fake.data.lock().unwrap().sessions.remove(MAIN);
+        }
+        let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+            .await
+            .unwrap();
+        assert!(
+            kept.meta["metadata"].get(LINKED_ITEMS_KEY).is_none(),
+            "root_only: {root_only}"
+        );
+    }
+}
+
 /// The text a session gets from one read.
 async fn read(fake: &Fake, session_id: &str, path: &str) -> String {
     let request = serde_json::from_value(json!({ "session_id": session_id,

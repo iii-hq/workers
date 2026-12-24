@@ -1157,17 +1157,25 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
             }
             None => patch.unset.push(crate::projects::METADATA_KEY.into()),
         }
-        // What is linked was the conversation's all along (its root's, for a
-        // sub-agent); the side chat holds only a copy from when it was forked.
-        if let Ok((_, held)) = crate::linked_items::holder(deps, &req.session_id).await {
-            for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
-                match held.get(key) {
-                    Some(links) => {
-                        patch.set.insert(key.into(), links.clone());
-                    }
-                    None => patch.unset.push(key.into()),
-                }
+    }
+    // What is linked was the conversation's all along (its root's, for a
+    // sub-agent); the side chat holds only a copy from when it was forked.
+    let held = match crate::linked_items::holder(deps, &req.session_id).await {
+        Ok((_, held)) => held,
+        // The chat above is gone, and with it what it was linked to: the
+        // old copy must not pass for it.
+        Err(HarnessError::InvalidRequest(why)) => {
+            tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
+            Map::new()
+        }
+        Err(error) => return Err(error),
+    };
+    for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
+        match held.get(key) {
+            Some(links) => {
+                patch.set.insert(key.into(), links.clone());
             }
+            None => patch.unset.push(key.into()),
         }
     }
     let meta = session.patch_meta(&req.session_id, &patch).await?;
