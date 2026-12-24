@@ -1232,13 +1232,17 @@ pub(crate) async fn add_report(
 /// unfired report on it (an unfired one still reports the retried end). Best
 /// effort: `None` when nothing was added. The caller holds the child's lock;
 /// the parent's is not taken.
-pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> Option<Binding> {
-    let owner = report_parent(child)?;
+pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &ChildTurn) -> Option<Binding> {
+    let owner = child.report_parent()?;
+    let (child_id, turn_id, spawned_by) = match child {
+        ChildTurn::Iii(turn) => (&turn.session_id, &turn.turn_id, turn.parent.as_ref()),
+        ChildTurn::Foreign(turn) => (&turn.session_id, &turn.turn_id, None),
+    };
     crate::functions::delete_session_tree::ensure_live(deps, owner)
         .await
         .ok()?;
     // A direct spawn's parent has no spawning turn: its report brings everything.
-    let parent = match &child.parent {
+    let parent = match spawned_by {
         Some(link) => {
             let timeout = deps.cfg().await.session_timeout_ms;
             match crate::state::get_turn_unhydrated(&deps.iii, &link.session_id, timeout).await {
@@ -1253,22 +1257,22 @@ pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> 
         None => None,
     };
     match deps.bindings().await.list_for_owner(owner).await {
-        Ok(owned) if owned.iter().any(|b| is_report_on(b, &child.session_id)) => return None,
+        Ok(owned) if owned.iter().any(|b| is_report_on(b, child_id)) => return None,
         Ok(_) => {}
         Err(error) => {
             tracing::warn!(parent = %owner, %error, "retry: could not read the parent's reports");
             return None;
         }
     }
-    let name = child_name(deps, &child.session_id).await;
+    let name = child_name(deps, child_id).await;
     let retry_link = ParentLink {
         session_id: owner.to_string(),
         turn_id: parent
             .as_ref()
-            .map_or_else(|| child.session_id.clone(), |p| p.turn_id.clone()),
-        function_call_id: format!("retry_{}", child.turn_id),
+            .map_or_else(|| child_id.clone(), |p| p.turn_id.clone()),
+        function_call_id: format!("retry_{turn_id}"),
     };
-    match add_report(deps, &retry_link, parent.as_ref(), &child.session_id, &name).await {
+    match add_report(deps, &retry_link, parent.as_ref(), child_id, &name).await {
         Ok(AddedReport::Created(b)) => Some(b),
         Ok(AddedReport::Standing(_) | AddedReport::Capacity) => None,
         Err(error) => {

@@ -23,6 +23,7 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
+use crate::child_report::ChildTurn;
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
@@ -158,11 +159,11 @@ pub struct ExtTurnRecord {
     /// answers as `failure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<TurnFailure>,
-    /// The person's message (its transcript entry) that a failed turn never
-    /// handed over: refused before its worker ran, or not taken by it. A
+    /// The person's message (its transcript entry) that a failed or stopped turn
+    /// never handed over: refused before its worker ran, or not taken by it. A
     /// retry hands it to the worker instead of `retry: true` (chat-harnesses
     /// H23). Written with every turn that carries a message; the turn's end
-    /// keeps it only when the worker never got it ([`TurnEnd::undelivered`]).
+    /// keeps it only when the agent never got it ([`TurnEnd::undelivered`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undelivered_entry_id: Option<String>,
     /// The iii session this conversation's turns report to: an agent started
@@ -259,8 +260,8 @@ pub struct TurnEnd {
     pub phase: Option<&'static str>,
     /// The technical detail of that failure, for the notice's `detail`.
     pub detail: Option<String>,
-    /// The worker never got the turn's message: the failed record keeps
-    /// [`ExtTurnRecord::undelivered_entry_id`] for a retry.
+    /// The agent never got the turn's message: the failed or stopped record keeps
+    /// [`ExtTurnRecord::undelivered_entry_id`] for a retry or a resume.
     pub undelivered: bool,
 }
 
@@ -1350,9 +1351,9 @@ pub struct TurnReportRequest {
     /// account?}`). The worker still writes the failure's message itself.
     #[serde(default)]
     pub failure: Option<TurnFailure>,
-    /// For a `failed` end: the worker failed before it handed the turn's
-    /// message to its agent, so `harness::retry` hands that message over
-    /// again instead of `retry: true` (chat-harnesses H23).
+    /// For a `failed` or `cancelled` end: it came before the worker handed the
+    /// turn's message to its agent, so `harness::retry` or `harness::resume`
+    /// hands that message over again instead of `retry: true` (chat-harnesses H23).
     #[serde(default)]
     pub undelivered: bool,
     /// The account the turn runs on, when the worker put it on another than
@@ -1905,8 +1906,8 @@ async fn settle(
 /// ([`wait_behind`]). A failure with no class (a start the worker did not
 /// take, say) goes on with the queue, as before: the Chat offers a retry
 /// only on the cards it draws for a failure's code. `settle` keeps
-/// `undelivered_entry_id` and `failure` only on a failed undelivered end,
-/// so the record alone answers it.
+/// `undelivered_entry_id` only on an undelivered end, and `failure` only on a
+/// failed one, so the record alone answers it.
 pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
     record.status == TurnStatus::Failed
         && record.failure.is_some()
@@ -2573,6 +2574,17 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
     Ok(Some(turn_id))
 }
 
+/// Ends the entry id of the sentence [`go_on`] hands over, which is in no transcript.
+const GO_ON_SUFFIX: &str = "_resume";
+
+impl ExtTurnRecord {
+    /// The person's message, or another in the transcript, that its agent never got.
+    pub(crate) fn has_undelivered(&self) -> bool {
+        let entry = self.undelivered_entry_id.as_ref();
+        entry.is_some_and(|id| !id.ends_with(GO_ON_SUFFIX))
+    }
+}
+
 /// `harness::resume` of a turn another harness ran: as [`retry`], also after a stop,
 /// and in a harness that does not declare `retry`, whose agent is told to go on as by a
 /// message. That one is not in the transcript: no person wrote it. `None`: the session
@@ -2609,10 +2621,16 @@ pub(crate) async fn go_on(
     let mut message = undelivered_message(deps, session_id, &last).await?;
     if message.is_none() && !target.retry {
         let go_on = AgentMessage::user_text(super::resume::GO_ON);
-        message = Some((go_on, format!("e_{turn_id}_resume")));
+        message = Some((go_on, format!("e_{turn_id}{GO_ON_SUFFIX}")));
     }
-    let turn_id = relaunch_locked(deps, target, session_id, opts, message.as_ref()).await?;
-    Ok(Some(turn_id))
+    // A sub-agent's parent heard the turn end: it hears this one's end too.
+    let child = ChildTurn::Foreign(Box::new(last));
+    let readded = crate::child_report::observe_again_for_retry(deps, &child).await;
+    let turn_id = relaunch_locked(deps, target, session_id, opts, message.as_ref()).await;
+    if let (Err(_), Some(report)) = (&turn_id, &readded) {
+        crate::child_report::roll_back_report(deps, report).await;
+    }
+    turn_id.map(Some)
 }
 
 #[cfg(test)]

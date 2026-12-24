@@ -438,3 +438,23 @@ async fn a_harness_that_knows_retry_gets_it_also_after_a_stop() {
     let code = refused.unwrap_err().rejected_code();
     assert_eq!(code.as_deref(), Some("nothing_to_resume"));
 }
+
+// Prevents: a held message that starts in the place of one its worker refused again, whose
+// only trace that turn is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waited_stays_held_when_going_on_is_refused() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    hold_at_boot(&stack.deps).await.unwrap();
+    ended(&stack, json!({ "status": "failed", "undelivered": true })).await;
+    stack.data.lock().unwrap().fail_turn = true;
+
+    let went_on = go_on(&stack).await;
+
+    assert_eq!((went_on.released, held(&stack).await), (0, 1));
+    let last = stack.record("s1").await;
+    assert_eq!(last.status, TurnStatus::Failed);
+    assert_eq!(last.undelivered_entry_id.as_deref(), Some("e_idem_k0"));
+}

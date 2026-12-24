@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts_facade::conversations::{Given, Removal};
+use crate::child_report::ChildTurn;
 use crate::clients::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -1049,7 +1050,8 @@ async fn run_on(
     let lineage = crate::functions::send::TurnLineage::continuing(last);
     // A sub-agent's parent heard the turn end: it hears this one's end too.
     let readded = if report_to_parent {
-        crate::child_report::observe_again_for_retry(deps, last).await
+        let last = ChildTurn::Iii(Box::new(last.clone()));
+        crate::child_report::observe_again_for_retry(deps, &last).await
     } else {
         None
     };

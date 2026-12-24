@@ -172,7 +172,7 @@ impl From<&ExtTurnRecord> for Last {
                 TurnStatus::Completed => End::Done,
                 _ => End::Running,
             },
-            undelivered: turn.undelivered_entry_id.is_some(),
+            undelivered: turn.has_undelivered(),
             limit_until_ms: limit_until(turn.failure.as_ref()),
         }
     }
@@ -249,8 +249,10 @@ async fn look(deps: &Deps, session_id: &str) -> Result<(Facts, Route), HarnessEr
         session_id: Some(session_id.to_string()),
         ..Default::default()
     });
-    // A message of another session that waits for its delivery is not this turn's.
-    cards.items.retain(|card| card.kind != ItemKind::Message);
+    // Not a card this turn waits for: a message of another session, and an answer that
+    // was given and never reached the agent.
+    let waits = |kind| !matches!(kind, ItemKind::Message | ItemKind::RelayFailed);
+    cards.items.retain(|card| waits(card.kind));
     let facts = Facts {
         last,
         held: queued.iter().filter(|row| row.held).count(),
@@ -318,7 +320,9 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
         started
     };
     let mut released = 0;
-    if state.held > 0 {
+    // A turn refused at once has ended: the messages would start in its place, and the
+    // one it was about would be gone.
+    if state.held > 0 && (turn_id.is_none() || still_runs(deps, session_id).await) {
         released = match Box::pin(held_queue::resume_at(deps, session_id, asked_at)).await {
             Ok(released) => released,
             // The turn runs. What stays held shows as held, with its own Resume.
@@ -334,6 +338,16 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
         released,
         already: false,
     })
+}
+
+/// Whether the chat's last turn did not end right away. Unreadable counts as running:
+/// a release looks again under the lock.
+async fn still_runs(deps: &Deps, session_id: &str) -> bool {
+    match ext_turn::get_record(deps, session_id).await {
+        Ok(Some(turn)) => turn.status == TurnStatus::Running,
+        // iii's own turn: its step has only been queued.
+        Ok(None) | Err(_) => true,
+    }
 }
 
 #[cfg(test)]
