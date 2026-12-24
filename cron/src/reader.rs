@@ -151,6 +151,7 @@ fn run_of_others(run: Run) -> Run {
         took_ms,
         error: _,
         session_id: _,
+        quiet,
         late,
         count,
         until,
@@ -164,6 +165,7 @@ fn run_of_others(run: Run) -> Run {
         took_ms,
         error: None,
         session_id: None,
+        quiet,
         late,
         count,
         until,
@@ -556,6 +558,7 @@ mod tests {
             took_ms: Some(3),
             error: Some(SECRET.into()),
             session_id: Some(SECRET.into()),
+            quiet: true,
             late: true,
             count: Some(4),
             until: Some(5),
@@ -682,7 +685,7 @@ mod tests {
         classified(
             &run(),
             &run_of_others(run()),
-            "id status scheduled_at started_at took_ms late count until",
+            "id status scheduled_at started_at took_ms quiet late count until",
             "error session_id skipped_by",
         );
         let mark = Mark {
@@ -717,6 +720,7 @@ mod tests {
                 model: Some(SECRET.into()),
                 harness: Some(SECRET.into()),
                 each_run: Some(EachRun::NewChat),
+                quiet: true,
             },
         };
         let agent = serde_json::to_value(target_of_others(agent)).unwrap();

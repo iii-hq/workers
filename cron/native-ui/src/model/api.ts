@@ -51,6 +51,8 @@ export interface AgentTarget {
   harness: string | null
   /** Where each run goes when it is not the same chat: `new_chat`. */
   eachRun: string | null
+  /** A run that finds nothing is left alone. */
+  quiet: boolean
   model: string | null
 }
 export type Target = FunctionTarget | AgentTarget
@@ -83,6 +85,8 @@ export interface Run {
   error: string | null
   /** Known from its event, which never says why a run went wrong: `error` is still to be read. */
   brief: boolean
+  /** Its agent found nothing to report. */
+  quiet: boolean
   late: boolean
   /** How many fires it stands for. */
   count: number
@@ -204,6 +208,7 @@ export function readTarget(v: unknown): Target | null {
       profile: str(agent.profile),
       harness: str(agent.harness),
       eachRun: str(agent.each_run),
+      quiet: agent.quiet === true,
       model: str(agent.model),
     }
   }
@@ -232,6 +237,7 @@ export function readRun(v: unknown): Run | null {
     tookMs: num(o.took_ms),
     error: str(o.error),
     brief: false,
+    quiet: o.quiet === true,
     late: o.late === true,
     count: num(o.count) ?? 1,
     until: num(o.until),

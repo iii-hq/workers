@@ -1405,8 +1405,9 @@ impl Keeper {
             .await
         };
         run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        run.quiet = outcome == Outcome::Quiet;
         (run.status, run.error) = match outcome {
-            Outcome::Ok => (RunStatus::Ok, None),
+            Outcome::Ok | Outcome::Quiet => (RunStatus::Ok, None),
             Outcome::Failed(why) => (RunStatus::Failed, Some(why)),
             Outcome::Blocked(why) => (RunStatus::Blocked, Some(why)),
             Outcome::Interrupted(why) => (RunStatus::Interrupted, Some(why)),

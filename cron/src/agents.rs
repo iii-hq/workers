@@ -211,6 +211,7 @@ mod tests {
                     model: model.map(str::to_string),
                     harness: None,
                     each_run: EachRun::default(),
+                    quiet: false,
                 },
             }),
             ..Wanted::default()

@@ -100,6 +100,10 @@ pub struct Run {
     /// The chat it went to, for a schedule that starts an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Its agent found nothing to report, and the schedule asked it to say so.
+    /// Only of an `ok` one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
@@ -132,6 +136,9 @@ pub struct RunNews {
     /// From its start to its end. Absent while it is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
+    /// It went well and found nothing to report: nobody has to be told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
@@ -154,6 +161,7 @@ impl From<&Run> for RunNews {
             scheduled_at: run.scheduled_at,
             started_at: run.started_at,
             took_ms: run.took_ms,
+            quiet: run.quiet,
             late: run.late,
             count: run.count,
             until: run.until,
@@ -172,6 +180,7 @@ impl Run {
             took_ms: None,
             error: None,
             session_id: None,
+            quiet: false,
             late: false,
             count: None,
             until: None,

@@ -243,6 +243,9 @@ pub struct AgentRow {
     /// run in `cron::runs::list` names its own. Absent for the same one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub each_run: Option<EachRun>,
+    /// A run that finds nothing is `quiet`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// Who checks a saved schedule's runs. The grant itself is never answered.
@@ -1081,6 +1084,7 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
                 model: agent.model.clone(),
                 harness: agent.other_harness().map(str::to_string),
                 each_run: Some(agent.each_run).filter(|each| *each != EachRun::default()),
+                quiet: agent.quiet,
             },
         },
     }

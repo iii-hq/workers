@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod native_ui;
 pub mod on_tick;
 pub mod past;
+pub mod quiet;
 pub mod reader;
 pub mod records;
 pub mod scheduler;

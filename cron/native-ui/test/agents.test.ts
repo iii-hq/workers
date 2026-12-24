@@ -52,7 +52,7 @@ describe('a schedule whose agent runs in another harness', () => {
     for (const as of [
       { harness: 'claude-code' },
       { harness: 'claude-code', model: 'm-9' },
-      { harness: 'claude-code', each_run: 'new_chat' },
+      { harness: 'claude-code', each_run: 'new_chat', quiet: true },
     ]) {
       const target = { agent: { ...as, session_id: null } }
       host = await app(cron({ over: { digest: { target } } }))

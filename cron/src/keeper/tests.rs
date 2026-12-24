@@ -1098,6 +1098,43 @@ async fn a_run_with_a_chat_of_its_own_says_which() {
     keeper.shutdown();
 }
 
+/// Prevents: a client that tells a person of a run that found nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {
+    let world = World::new();
+    let turn = json!({ "accepted": true, "status": "completed", "turn_id": "t-1" });
+    for function in ["harness::send", "harness::status"] {
+        world.serves(function, Duration::ZERO, Ok(turn.clone()));
+    }
+    let says = |role: &str, text: &str| json!({ "message": { "role": role, "content": [{ "type": "text", "text": text }] } });
+    let chat = json!({ "messages": [
+        says("user", &crate::quiet::asked("Look")),
+        says("assistant", "Nothing to report."),
+    ] });
+    world.serves("session::messages-tail", Duration::ZERO, Ok(chat));
+    let keeper = start(&world).await;
+    for quiet in [true, false] {
+        let agent = json!({ "prompt": "Look", "model": "acme/small", "quiet": quiet });
+        let agents = Wanted {
+            target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+            ..wanted(HOURLY)
+        };
+        let id = create(&keeper, agents).await;
+        keeper.run_now(&id, None).await.unwrap();
+        until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+        assert_eq!(log(&keeper, &id).runs[0].quiet, quiet);
+        until("it is told", || {
+            world.events_of(ON_RUN_FN).iter().any(|event| {
+                event["schedule_id"] == json!(id)
+                    && event["run"]["status"] == "ok"
+                    && (event["run"]["quiet"] == true) == quiet
+            })
+        })
+        .await;
+    }
+    keeper.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_schedule_ends_after_its_last_fire() {
     let world = World::new();

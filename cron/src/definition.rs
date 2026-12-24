@@ -116,6 +116,10 @@ pub struct AgentWork {
     /// Where each run goes, for a schedule that names no chat.
     #[serde(default, skip_serializing_if = "EachRun::is_default")]
     pub each_run: EachRun,
+    /// Whether a run that finds nothing is to be left alone: its agent is told
+    /// how to say so, and the run is `quiet`. Not in a chat somebody chose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// Where each run of a schedule goes that starts an agent and names no chat.
@@ -574,6 +578,20 @@ impl Definition {
                          (target.agent.each_run): leave one of them out",
                     );
                 }
+                if agent.session_id.is_some() && agent.quiet {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.agent.quiet is for a chat of the schedule's own: in one somebody \
+                         chose, the last answer may be to another message",
+                    );
+                }
+                if agent.quiet && agent.prompt.trim_start().starts_with('/') {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.agent.quiet has the agent told how to say that it found nothing, \
+                         and a prompt that starts with / is a command, sent as it is",
+                    );
+                }
                 if agent.other_harness().is_some() && agent.profile.is_some() {
                     return refuse(
                         codes::INVALID_TARGET,
@@ -753,6 +771,7 @@ mod tests {
                             model: None,
                             harness: None,
                             each_run: EachRun::default(),
+                            quiet: false,
                         },
                     });
                 },
@@ -825,6 +844,8 @@ mod tests {
             json!({ "prompt": "Look", "harness": "claude-code", "profile": "ops" }),
             json!({ "prompt": "Look", "harness": "claude-code", "session_id": "chat-7" }),
             json!({ "prompt": "Look", "each_run": "new_chat", "session_id": "chat-7" }),
+            json!({ "prompt": "Look", "quiet": true, "session_id": "chat-7" }),
+            json!({ "prompt": " /compact", "quiet": true, "model": "m" }),
         ] {
             assert_eq!(target(refused.clone()), "INVALID_TARGET", "{refused}");
         }
@@ -842,6 +863,7 @@ mod tests {
                         model: Some("acme/small".to_string()),
                         harness: None,
                         each_run: EachRun::default(),
+                        quiet: false,
                     },
                 }),
                 authority: Some(authority),

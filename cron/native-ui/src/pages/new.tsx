@@ -362,6 +362,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
           prompt: prompt().trim(),
           ...(oldAgent?.sessionId ? { session_id: oldAgent.sessionId } : {}),
           ...(oldAgent?.eachRun ? { each_run: oldAgent.eachRun } : {}),
+          ...(oldAgent?.quiet ? { quiet: true } : {}),
           // Another harness's agent keeps its own model: the ones offered here are iii's.
           ...(oldAgent?.harness
             ? { harness: oldAgent.harness, ...(oldAgent.model ? { model: oldAgent.model } : {}) }
