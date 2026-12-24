@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
 import type { LineageRowKind } from './lineage-tree'
 import {
+  type LineageHarness,
   ThreadRelationshipIcon,
   threadRelationshipStatusLabel,
 } from './ThreadRelationshipIcon'
@@ -57,6 +58,8 @@ export interface ThreadRelationshipRowProps {
   /** Null for a chat nobody has loaded: its title is read. */
   thread: ThreadShell | null
   status: string | null
+  /** Who runs it (`harnessEntry`): a sub-agent's logo, and in its card. */
+  harness?: LineageHarness
   /** Its chat is the one opened last from here. */
   current?: boolean
   onOpen: () => void
@@ -70,6 +73,7 @@ export function ThreadRelationshipRow({
   kind,
   thread,
   status,
+  harness,
   current,
   onOpen,
   menu,
@@ -106,7 +110,11 @@ export function ThreadRelationshipRow({
         setMenuOpen(true)
       }}
     >
-      <ThreadRelationshipIcon fallbackIcon={KIND_ICON[kind]} />
+      <ThreadRelationshipIcon
+        harness={kind === 'subagent' ? harness : undefined}
+        fallbackIcon={KIND_ICON[kind]}
+        status={status}
+      />
       <span
         className={cn('min-w-0 flex-1 truncate', gone && 'line-through')}
         dir="auto"

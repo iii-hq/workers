@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import {
   chatMentionViews,
   publishLiveMentionViews,
@@ -77,6 +78,7 @@ export const EveryState: StoryObj<typeof ThreadRelationshipRow> = {
             },
             ...thread,
           }}
+          harness={BUILT_IN_HARNESS}
           onOpen={() => {}}
         />
       ))}

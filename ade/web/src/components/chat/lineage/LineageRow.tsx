@@ -1,5 +1,10 @@
 import { BookmarkPlus, Trash2 } from '@iii-workers/icons'
 import { memo } from 'react'
+import {
+  conversationHarnessId,
+  type HarnessCatalog,
+  harnessEntry,
+} from '@/lib/harnesses'
 import { type ItemMenuEntry, menuIcons } from '../context-items-rows'
 import type { LineageRowKind } from './lineage-tree'
 import { ThreadRelationshipRow } from './ThreadRelationshipRow'
@@ -22,6 +27,7 @@ export interface LineageRowProps {
   own: boolean
   thread: ThreadShell | null
   status: string | null
+  catalog: HarnessCatalog
   current: boolean
   actions: LineageActions
 }
@@ -37,16 +43,21 @@ export const LineageRow = memo(function LineageRow({
   own,
   thread,
   status,
+  catalog,
   current,
   actions,
 }: LineageRowProps) {
   const open = () => actions.open({ threadId, own })
+  const harness = thread?.conversation
+    ? harnessEntry(catalog, conversationHarnessId(thread.conversation))
+    : undefined
   return (
     <ThreadRelationshipRow
       threadId={threadId}
       kind={kind}
       thread={thread}
       status={status}
+      harness={harness}
       current={current}
       onOpen={open}
       menu={() => [

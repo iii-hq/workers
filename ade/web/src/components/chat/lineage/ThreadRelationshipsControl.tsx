@@ -15,6 +15,8 @@
 import { Bot, ChevronDown, Plus } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { useHarnessCatalog } from '@/lib/harnesses'
 import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
 import { type LineageActions, LineageRow } from './LineageRow'
@@ -195,6 +197,7 @@ export function ThreadRelationshipsPanel({
   const [openId, setOpenId] = useState<string | null>(null)
   const { graph, rows, truncated, unloaded } = lineage
   const listRef = useRef<HTMLDivElement>(null)
+  const catalog = useHarnessCatalog(useKnownChatCapabilities().harnesses)
   const { places, holdProps, update } = useHeldPlaces(rows, listRef)
 
   // The rows keep one object of actions, which calls what is current.
@@ -248,6 +251,7 @@ export function ThreadRelationshipsPanel({
           own={kind === 'side' && row.depth === 1 && sideChats !== undefined}
           thread={thread}
           status={threadRelationshipRowStatus(graph, row)}
+          catalog={catalog}
           current={openId === threadId}
           actions={actions}
         />
