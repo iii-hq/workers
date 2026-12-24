@@ -50,7 +50,36 @@ pub struct AgentOption {
     pub current: Option<OptionValue>,
 }
 
+/// The id a model's list has a fast mode under, whatever the agent calls its own.
+pub(crate) const FAST_MODE: &str = "fastMode";
+
 impl AgentOption {
+    /// The value a fast mode has when it is `on` or off; None for an option
+    /// that is none. An agent may list it as `on` and `off` (Codex's adapter
+    /// does on ACP version 1).
+    pub(crate) fn fast(&self, on: bool) -> Option<OptionValue> {
+        let letters = self.id.chars().filter(char::is_ascii_alphanumeric);
+        let name = letters.collect::<String>().to_ascii_lowercase();
+        if !["fast", "fastmode"].contains(&name.as_str()) {
+            return None;
+        }
+        match &self.kind {
+            Kind::Boolean => Some(OptionValue::Bool(on)),
+            Kind::Select(choices) => {
+                let word = OptionValue::Text(if on { "on" } else { "off" }.to_string());
+                let both = ["on", "off"].map(|word| choices.iter().any(|c| c.value == word));
+                (choices.len() == 2 && both == [true, true]).then_some(word)
+            }
+        }
+    }
+
+    /// Whether `value` says that the fast mode is on; None for anything else.
+    pub(crate) fn is_fast(&self, value: &OptionValue) -> Option<bool> {
+        [true, false]
+            .into_iter()
+            .find(|on| self.fast(*on).as_ref() == Some(value))
+    }
+
     pub fn offers(&self, value: &OptionValue) -> bool {
         match (&self.kind, value) {
             (Kind::Boolean, OptionValue::Bool(_)) => true,
@@ -134,6 +163,11 @@ pub(crate) struct Records {
 fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
     let mut row = json!({"id": option.id, "name": option.name, "type": "boolean",
         "permission": option.permission, "value": value});
+    if option.fast(true).is_some() {
+        // The same option in the model's list, for a client that shows both.
+        let on = value.and_then(|value| option.is_fast(&value));
+        row["model_option"] = json!({"id": FAST_MODE, "value": on});
+    }
     if let Some(description) = option.description {
         row["description"] = json!(description);
     }

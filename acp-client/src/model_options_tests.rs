@@ -115,6 +115,37 @@ fn an_id_left_out_goes_back_to_its_default() {
     assert_eq!(plan(&list(&[]), &again, &offer()).unwrap(), Plan::default());
 }
 
+// Prevents: Fast picked in the model picker lost because the agent calls it
+// `fast-mode`, or lists it as `on` and `off`.
+#[test]
+fn fast_mode_goes_by_the_agents_own_name() {
+    let sent = |value: OptionValue| {
+        [ModelOption {
+            id: FAST_MODE.into(),
+            value,
+        }]
+    };
+    let codex = AgentOption {
+        id: "fast-mode".into(),
+        ..fast()
+    };
+    let words = select("fast-mode", &["off", "on"]);
+    for (options, value) in [(vec![codex], ON), (vec![words], text("on"))] {
+        assert_eq!(picks(&sent(ON), &options), list(&[("fast-mode", value)]));
+    }
+    // One without it, and one that has the id itself.
+    let own = AgentOption {
+        id: FAST_MODE.into(),
+        ..fast()
+    };
+    let as_sent = list(&[(FAST_MODE, ON)]);
+    assert_eq!(picks(&sent(ON), &[select("mode", &["a", "b"])]), as_sent);
+    assert_eq!(picks(&sent(ON), &[fast(), own]), as_sent);
+    // A value it does not have is the agent's option's to refuse.
+    let wrong = picks(&sent(text("on")), &[fast()]);
+    assert_eq!(wrong, list(&[("fast", text("on"))]));
+}
+
 #[test]
 fn an_unknown_default_is_said() {
     let offer = Offer {

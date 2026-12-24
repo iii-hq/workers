@@ -1015,7 +1015,13 @@ impl Turn {
         let model = self.req.model.clone();
         self.apply_value(live, OptionKind::Model, model).await?;
         // Now the session lists what its model has.
-        let list = self.req.model_options.as_deref().map(model_options::picks);
+        let list = match self.req.model_options.as_deref() {
+            Some(list) => {
+                let picks = self.manager.picks_of(&self.entry.key, list, &live.values);
+                Some(picks.await)
+            }
+            None => None,
+        };
         let effort = match &list {
             Some(picks) => self.take_picks(live, picks).await?,
             None => self.own_effort(live).await,

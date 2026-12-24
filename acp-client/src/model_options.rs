@@ -18,7 +18,7 @@ use crate::cache::{AgentCache, PERMISSION_OPTIONS};
 use crate::config::AgentEntry;
 use crate::descriptors::EFFORT;
 use crate::manager::Manager;
-use crate::options::{AgentOption, ChatRecord, MOVED, OptionValue, check};
+use crate::options::{AgentOption, ChatRecord, FAST_MODE, MOVED, OptionValue, check};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelOption {
@@ -41,9 +41,22 @@ fn named_effort<'a>(picks: &'a Picks, effort: Option<&AgentOption>) -> Option<&'
     picks.get(EFFORT).filter(|value| own || **value != none)
 }
 
-pub(crate) fn picks(list: &[ModelOption]) -> Picks {
+/// The list with the ids and values `options` have: what the picker calls
+/// `fastMode` goes by the agent's own name from here on.
+fn picks(list: &[ModelOption], options: &[AgentOption]) -> Picks {
+    let has_id = options.iter().any(|option| option.id == FAST_MODE);
+    let fast = options.iter().find(|option| option.fast(true).is_some());
+    let own = |pick: &ModelOption| {
+        let option = fast.filter(|_| pick.id == FAST_MODE && !has_id)?;
+        let value = match pick.value {
+            OptionValue::Bool(on) => option.fast(on)?,
+            // Refused later, with what it may be.
+            OptionValue::Text(_) => pick.value.clone(),
+        };
+        Some((option.id.clone(), value))
+    };
     (list.iter())
-        .map(|pick| (pick.id.clone(), pick.value.clone()))
+        .map(|pick| own(pick).unwrap_or_else(|| (pick.id.clone(), pick.value.clone())))
         .collect()
 }
 
@@ -207,6 +220,19 @@ fn stays(agent: &str, name: &str) -> String {
 }
 
 impl Manager {
+    /// A turn's list in the words of the agent, as the session lists its
+    /// options in the turn's model.
+    pub(crate) async fn picks_of(
+        &self,
+        key: &str,
+        list: &[ModelOption],
+        live: &AgentCache,
+    ) -> Picks {
+        let shared = self.cache(key).await;
+        let shared = shared.unwrap_or_else(|| AgentCache::new(""));
+        picks(list, &offered(live, &shared).0)
+    }
+
     /// Takes a turn's list into the chat's record, before the turn sets the
     /// options. `before` is the record as the turn began, `live` what the
     /// session lists in the turn's model, `asked` that model where it lists

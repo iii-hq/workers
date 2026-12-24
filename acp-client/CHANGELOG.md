@@ -10,7 +10,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and
-  its modes. They are the options of that model, as far as a session was in it;
+  its modes. A fast mode is `fastMode` there, as in the other harnesses, and
+  its row in the chat's options says so (`model_option`). They are the options of that model, as far as a session was in it;
   Codex's probe looks at each of its models once.
 - **A turn takes `model_options`** (`[{id, value}]`), which win over
   `thinking_level` and go to the same record as `options::set`: the newer pick

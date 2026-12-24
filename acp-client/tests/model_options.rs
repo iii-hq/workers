@@ -93,7 +93,8 @@ async fn row(s: &Started, model: &str) -> (Vec<Value>, Vec<Value>) {
 #[tokio::test]
 async fn both_ways_to_pick_write_one_record_and_the_newer_wins() {
     let s = boot(script(), json!({}), fast_run()).await;
-    let list = json!([{"id": "effort", "value": "max"}, {"id": "fast", "value": true}]);
+    // The agent calls it `fast`; a model's list, `fastMode`.
+    let list = json!([{"id": "effort", "value": "max"}, {"id": "fastMode", "value": true}]);
     // Over the older field.
     let mut first = picked(list.clone());
     first["thinking_level"] = json!("low");
@@ -265,9 +266,9 @@ async fn a_row_learns_its_options_with_the_first_turn_in_its_model() {
         json!({"result": {"configOptions": options("small", "low", &["low"])}});
     let s = boot(script, json!({}), fast_run()).await;
     let ids = |ids: &[&str]| ids.iter().map(|id| json!(id)).collect::<Vec<Value>>();
-    let all = ids(&["effort", "fast", "mode"]);
+    let all = ids(&["effort", "fastMode", "mode"]);
     assert_eq!(row(&s, "big").await, (all.clone(), ids(&["low", "max"])));
-    assert_eq!(row(&s, "small").await, (ids(&["fast", "mode"]), vec![]));
+    assert_eq!(row(&s, "small").await, (ids(&["fastMode", "mode"]), vec![]));
     let turn = json!({"model": "small"});
     assert_eq!(run(&s, "t1", turn).await["status"], "completed");
     assert_eq!(row(&s, "small").await, (all.clone(), ids(&["low"])));
