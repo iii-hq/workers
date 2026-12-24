@@ -191,6 +191,7 @@ atomically and left owner-only (`0600`).
 | `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet. Takes `manager_token` | denied |
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
+| `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
@@ -500,6 +501,20 @@ A backend takes its own credentials at startup.
 | `<worker>::secrets::put` | `{name, value}`; always creates an item, never writes over one | `{reference}`, its own id for the new item |
 | `<worker>::secrets::get` | `{name, reference}` | `{value}`; refuses a `reference` whose item is not `name`'s |
 | `<worker>::secrets::delete` | `{name, reference}` | `{deleted}`, a boolean; `false` for an item already gone |
+
+**Checking for unused items.** Only the configured backend worker in the
+same namespace can call `secrets::backend-references` with `{}`. It returns
+`{"references": [...]}` with just the current references to that worker's
+items. This internal function refuses observers. If `vault.json` is missing
+when the call reads it, or the index cannot be verified, the call fails.
+Treat any error as an unknown result.
+
+At startup, `secrets` can create an empty vault if `vault.json` is missing.
+If the original file was lost or its volume was not mounted at startup,
+the call can return `{"references": []}` even if the original vault
+referenced backend items. A write in progress can also commit a reference
+after this snapshot. Never delete an item just because its reference is
+absent, even if the list is empty.
 
 Before every call, `secrets` checks who would receive it:
 `engine::functions::info` must name the worker `backend` names, and

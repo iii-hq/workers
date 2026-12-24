@@ -417,7 +417,11 @@ The worker reports how the answer reached Claude Code with
 the terminal (`claude-code::permissions::retry-relay` tries again, on that
 same dialog only). The terminal answer goes only to the dialog that raised
 the card (shown when the answer came), compared whole (an option row's
-selection marker aside); with none seen then, the relay fails. When it is an
+selection marker aside); with none seen then (as after a restart of the worker),
+the relay says what the terminal shows, and a dialog still on the screen gets a
+card of its own. The dialog of a command, a file or a fetch is known by what it shows, so
+one of another call's (a sub-agent's) is never taken for the card's. A failed
+relay that an earlier worker left is closed when the worker starts. When it is an
 Always for the project, the worker writes the rule into
 `.claude/settings.local.json` itself (the terminal's "Yes" allows once). A
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
@@ -426,7 +430,8 @@ answer given in Claude Code's terminal instead withdraws the card
 (`answered_in_terminal`). So does the call's result in the transcript: a call
 Claude Code refused by itself (its safety check waits two minutes, also with
 permissions skipped) is `hook_gone`. A dialog Claude Code waits on with no card gets one
-after 3 s. When it is a plain list of up to six options (the question about
+after 3 s, also while other calls' cards wait, when it is surely about none of
+them. A card that opens while another waits goes to that one's Chat turn. When it is a plain list of up to six options (the question about
 resuming an old session, a project's MCP server, a permission with no hook), the card is a question
 (`cc_q_term_`) with those options, and the worker chooses the person's in the
 terminal. The turn that asked ends when the card opens, as for any card (the

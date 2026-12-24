@@ -45,6 +45,14 @@
   account's conversations; a single-account family's counts those its
   turns named too.
 
+### Fixed
+
+- **A worker's card opens while another of its cards waits.** `harness::ask::open`
+  took only the session's running turn, and a card ends the turn it opens in, so
+  an agent whose sub-agents asked for two permissions at once had the second one
+  refused with `stale_turn`: the person saw it only in the agent's terminal. While
+  a card of the same worker waits in the session, its last turn takes the next one.
+
 ### Changed
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every

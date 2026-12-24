@@ -46,7 +46,7 @@ impl SpeakPlan {
         settings.validate()?;
         let output_format = fits(text, output_format, settings.speed)?;
         let mut body = serde_json::json!({ "text": text, "model_id": model });
-        if let Some(language) = req.language.filter(|l| !l.trim().is_empty())
+        if let Some(language) = super::language_code(req.language.as_deref())
             && model != "eleven_multilingual_v2"
         {
             body["language_code"] = serde_json::json!(language);

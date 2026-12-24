@@ -52,6 +52,21 @@ fn earlier_requests_still_parse_and_send_what_they_did() {
     );
 }
 
+/// ElevenLabs answers HTTP 400 to a language with a region.
+#[test]
+fn a_language_goes_out_without_its_region() {
+    let sent = |model: &str, language: &str| {
+        let ask = serde_json::json!({ "model": model, "text": "Oi", "language": language });
+        let plan = SpeakPlan::new(request(ask)).unwrap();
+        plan.body.get("language_code").cloned()
+    };
+    for tag in ["pt-BR", "pt_BR", " PT-br ", "pt"] {
+        assert_eq!(sent("eleven_flash_v2_5", tag), Some("pt".into()), "{tag}");
+    }
+    assert_eq!(sent("eleven_flash_v2_5", " "), None);
+    assert_eq!(sent("eleven_multilingual_v2", "pt-BR"), None);
+}
+
 #[test]
 fn voice_settings_pass_through_and_their_speed_wins() {
     let plan = SpeakPlan::new(request(serde_json::json!({
