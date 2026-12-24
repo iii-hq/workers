@@ -1,7 +1,8 @@
 //! A call never lets words past what waits for a tap. The real `voice` binary
 //! runs against a loopback engine whose harness refuses a message, and gives
-//! back another it had taken. No model: the sound is measured by its volume,
-//! and the Whisper fixture hears "Bom dia." in all of it.
+//! back another it had taken. Nor does it send what a person says to a server
+//! once they took it back. No model: the sound is measured by its volume, and
+//! the Whisper fixture, or a server here, hears "Bom dia." in all of it.
 
 #![cfg(unix)]
 
@@ -157,6 +158,12 @@ impl Seen {
                 self.observers.push(frame.clone());
                 Some(json!({ "type": "observeresult", "id": frame["id"], "state": "active" }))
             }
+            "unobserve" => {
+                self.observers
+                    .retain(|observer| observer["id"] != frame["id"]);
+                Some(json!({ "type": "observerstatechanged", "id": frame["id"],
+                    "state": "disposed" }))
+            }
             "invocationresult" => {
                 self.answers.push(frame);
                 None
@@ -228,9 +235,14 @@ struct Microphone {
 }
 
 impl Microphone {
-    /// Syllables for a second, then a pause that closes the sentence, as fast
-    /// as they are said: the call reckons when they began.
+    /// Syllables for a second, then a pause that closes the sentence.
     async fn says_something(&mut self, harness: &Harness) {
+        self.says(harness, 1.5).await;
+    }
+
+    /// Syllables for a second and so long a `pause`, as fast as they are said:
+    /// the call reckons when they began.
+    async fn says(&mut self, harness: &Harness, pause: f32) {
         const RATE: usize = 16_000;
         let sample = |i: usize| {
             let t = i as f32 / RATE as f32;
@@ -238,16 +250,41 @@ impl Microphone {
             let wave = (t * 220.0 * std::f32::consts::TAU).sin();
             (if loud { wave * 0.1 * 32_767.0 } else { 0.0 }) as i16
         };
-        let sound: Vec<i16> = (0..RATE * 5 / 2).map(sample).collect();
+        let all = ((1.0 + pause) * RATE as f32) as usize;
+        let sound: Vec<i16> = (0..all).map(sample).collect();
         for chunk in sound.chunks(RATE / 4) {
-            self.seq += 1;
-            let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
-            let sound = base64::engine::general_purpose::STANDARD.encode(bytes);
-            let push = json!({ "call_id": self.call["call_id"], "seq": self.seq,
-                "call_token": self.call["call_token"], "pcm16_base64": sound });
             tokio::time::sleep(Duration::from_millis(250)).await;
-            harness.call("voice::call::push", push).await;
+            self.push(harness, chunk, false).await;
         }
+    }
+
+    async fn push(&mut self, harness: &Harness, chunk: &[i16], done: bool) {
+        let answer = self.pushes(harness, chunk, done).await;
+        assert!(answer["error"].is_null(), "{answer}");
+    }
+
+    async fn pushes(&mut self, harness: &Harness, chunk: &[i16], done: bool) -> Value {
+        self.seq += 1;
+        let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut push = self.about();
+        push["seq"] = json!(self.seq);
+        push["done"] = json!(done);
+        push["pcm16_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+        harness.ask("voice::call::push", push).await
+    }
+
+    /// What every function of the call asks for.
+    fn about(&self) -> Value {
+        json!({ "call_id": self.call["call_id"], "call_token": self.call["call_token"] })
+    }
+
+    async fn stops(&self, harness: &Harness, discard: bool) -> Value {
+        let mut stop = self.about();
+        // Absent, it is as it was before there was one.
+        if discard {
+            stop["discard"] = json!(true);
+        }
+        harness.call("voice::call::stop", stop).await
     }
 }
 
@@ -264,15 +301,36 @@ async fn talk() -> Talk {
     talk_read_at("http://127.0.0.1:9/v1", Value::Null).await
 }
 
+/// How an app starts a call: with one list of yeses, or with one for each side
+/// and, for a worker of before, the two in one.
+fn start(agreed: &Value) -> Value {
+    let mut start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP,
+        "language": "pt-BR", "agreed": agreed });
+    if agreed.is_object() {
+        let sides = ["listening", "reading"].iter();
+        let ids = sides.filter_map(|side| agreed[side].as_array()).flatten();
+        start["agreed"] = ids.cloned().collect();
+        start["agreed_for"] = agreed.clone();
+    }
+    start
+}
+
 /// With this server reading, and these yeses of its person.
 async fn talk_read_at(reads: &str, agreed: Value) -> Talk {
+    talk_between(None, reads, agreed).await
+}
+
+/// With a server that listens as well, or the Whisper fixture.
+async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.bin");
     std::fs::write(&model, b"custom weights").unwrap();
     let whisper = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/whisper-cli.sh");
+    let backend = listens.map_or("whisper_cpp", |_| "openai");
     let harness = Harness::start(json!({
-        "stt": { "backend": "whisper_cpp",
-                 "whisper_cpp": { "model": model, "command": whisper } },
+        "stt": { "backend": backend,
+                 "whisper_cpp": { "model": model, "command": whisper },
+                 "openai": { "base_url": listens.unwrap_or_default(), "model": "whisper-1" } },
         "tts": { "backend": "openai", "openai": { "base_url": reads } },
     }))
     .await;
@@ -292,9 +350,7 @@ async fn talk_read_at(reads: &str, agreed: Value) -> Talk {
             seen.registered.iter().any(ready).then_some(())
         })
         .await;
-    let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR",
-                        "agreed": agreed });
-    let call = harness.call("voice::call::start", start).await;
+    let call = harness.call("voice::call::start", start(&agreed)).await;
     Talk {
         harness,
         microphone: Microphone { call, seq: 0 },
@@ -378,6 +434,16 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
     assert_eq!(&back["words"]["takes_back"], entry_id, "{back}");
 }
 
+/// The host that a request was sent to, without its port.
+fn host(request: &str) -> String {
+    let host = request.lines().find_map(|line| {
+        let (name, value) = line.split_once(": ")?;
+        let name = name.eq_ignore_ascii_case("host");
+        name.then(|| value.split(':').next().unwrap_or_default().to_string())
+    });
+    host.unwrap_or_default()
+}
+
 /// A server that reads aloud: the host it was called by, and the text.
 async fn reader() -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -396,14 +462,9 @@ async fn reader() -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
             }
             let request = String::from_utf8_lossy(&request);
             let (head, body) = request.split_once("\r\n\r\n").unwrap_or_default();
-            let host = head.lines().find_map(|line| {
-                let (name, value) = line.split_once(": ")?;
-                let name = name.eq_ignore_ascii_case("host");
-                name.then(|| value.split(':').next().unwrap_or_default().to_string())
-            });
             let body: Value = serde_json::from_str(body).unwrap_or_default();
             let text = body["input"].as_str().unwrap_or_default().to_string();
-            log.lock().unwrap().push((host.unwrap_or_default(), text));
+            log.lock().unwrap().push((host(head), text));
             let wav = b"RIFF a sentence";
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -461,5 +522,349 @@ async fn the_answers_of_a_call_go_to_no_server_there_was_no_yes_to() {
         talk.harness.call("voice::on-config-change", changed).await;
         let second = says(1, "One is still running.").await;
         assert_eq!(second, (then.into(), "One is still running.".into()));
+    }
+}
+
+/// One service may get what the person says, another the text of the answers,
+/// and in the middle of the call each is chosen for the other's side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_for_one_side_of_a_call_is_none_for_the_other() {
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let (reads, read) = reader().await;
+    let at = |host: &str, port: u16| format!("http://{host}:{port}/v1");
+    let (ear, mouth) = ("127.0.0.1", "localhost");
+    let id = |host: &str| format!("address:{host}");
+    let each = json!({ "listening": [id(ear)], "reading": [id(mouth)] });
+    // An app of before says one list, which is for both sides.
+    let one = json!([id(ear), id(mouth)]);
+    for (agreed, hears_then, reads_then) in [(each, ear, mouth), (one, mouth, ear)] {
+        *listened.lock().unwrap() = Listened::default();
+        read.lock().unwrap().clear();
+        let begins = (Some(at(ear, hears)), at(mouth, reads));
+        let mut talk = talk_between(begins.0.as_deref(), &begins.1, agreed.clone()).await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        microphone.says(harness, 0.0).await;
+        {
+            let mut seen = harness.seen.lock().unwrap();
+            seen.configuration["stt"]["openai"]["base_url"] = json!(at(mouth, hears));
+            seen.configuration["tts"]["openai"]["base_url"] = json!(at(ear, reads));
+        }
+        let changed = json!({ "id": "voice" });
+        harness.call("voice::on-config-change", changed).await;
+        // The stretch ends here, and the next one looks at who listens now.
+        microphone.push(harness, &[0; 1_600], true).await;
+        harness.words(0).await;
+        microphone.says(harness, 0.0).await;
+        microphone.push(harness, &[0; 1_600], true).await;
+        harness.words(1).await;
+        assert_eq!(
+            listened.lock().unwrap().hosts,
+            [ear, hears_then],
+            "{agreed}"
+        );
+
+        let turn = json!({ "session_id": SIDE_CHAT, "turn_id": "t_1" });
+        harness.tells("harness::on-turn-started", turn).await;
+        let message = json!({ "session_id": SIDE_CHAT, "entry_id": "e_1",
+            "origin": { "turn_id": "t_1" },
+            "message": { "role": "assistant", "content": [
+                { "type": "text", "text": "Two runs passed." }] } });
+        harness.tells("session::on-message-added", message).await;
+        for _ in 0..200 {
+            if !read.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let read = read.lock().unwrap().clone();
+        assert_eq!(
+            read,
+            [(reads_then.into(), "Two runs passed.".into())],
+            "{agreed}"
+        );
+    }
+}
+
+/// Nor at its beginning, whatever the list for a worker of before says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_begins_with_a_yes_for_each_of_its_sides() {
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let (hears, reads) = (
+        format!("http://127.0.0.1:{hears}/v1"),
+        "http://localhost:9/v1",
+    );
+    let talk = talk_between(Some(&hears), reads, Value::Null).await;
+    let (ear, mouth) = ("address:127.0.0.1", "address:localhost");
+    let swapped = json!({ "listening": [mouth], "reading": [ear] });
+    let only_heard = json!({ "listening": [ear], "reading": [] });
+    for (agreed, side, asks) in [(swapped, "listening", ear), (only_heard, "reading", mouth)] {
+        let refused = talk.harness.ask("voice::call::start", start(&agreed)).await;
+        let refused = refused["error"]["message"].as_str().unwrap().to_string();
+        for part in [
+            "not_agreed".to_string(),
+            format!("\"for\":\"{side}\""),
+            asks.into(),
+        ] {
+            assert!(refused.contains(&part), "{agreed}: {part} in {refused}");
+        }
+    }
+    // A side that is left out is not taken for one that nobody asks about.
+    let mut half = start(&Value::Null);
+    half["agreed_for"] = json!({ "listening": [ear] });
+    let refused = talk.harness.ask("voice::call::start", half).await;
+    let refused = refused["error"]["message"].as_str().unwrap();
+    assert!(refused.contains("reading"), "{refused}");
+    // Alone it is enough.
+    let mut alone = start(&json!({ "listening": [ear], "reading": [mouth] }));
+    alone.as_object_mut().unwrap().remove("agreed");
+    talk.harness.call("voice::call::start", alone).await;
+    assert_eq!(listened.lock().unwrap().asked, 0);
+}
+
+/// What a server that listens was sent.
+#[derive(Default)]
+struct Listened {
+    /// Requests, each counted as it begins to come.
+    asked: usize,
+    /// Those whose caller hung up before the answer.
+    hung_up: usize,
+    /// The host that each was sent to.
+    hosts: Vec<String>,
+}
+
+/// A server that listens and hears "Bom dia." in everything, `after` so long.
+async fn listener(after: Duration) -> (u16, Arc<Mutex<Listened>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let listened = Arc::<Mutex<Listened>>::default();
+    let log = listened.clone();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let (mut request, mut part) = (Vec::new(), [0; 65_536]);
+                let whole = |request: &[u8]| {
+                    let head = String::from_utf8_lossy(request);
+                    let (head, _) = head.split_once("\r\n\r\n")?;
+                    let length = head.lines().find_map(|line| {
+                        let (name, value) = line.split_once(": ")?;
+                        let name = name.eq_ignore_ascii_case("content-length");
+                        name.then(|| value.trim().parse::<usize>().unwrap())
+                    });
+                    Some(head.len() + 4 + length?)
+                };
+                while whole(&request).is_none_or(|all| request.len() < all) {
+                    match tcp.read(&mut part).await {
+                        Ok(read) if read > 0 => {
+                            if request.is_empty() {
+                                log.lock().unwrap().asked += 1;
+                            }
+                            request.extend_from_slice(&part[..read]);
+                        }
+                        _ => return,
+                    }
+                }
+                let host = host(&String::from_utf8_lossy(&request));
+                log.lock().unwrap().hosts.push(host);
+                tokio::select! {
+                    _ = tcp.read(&mut part) => {
+                        log.lock().unwrap().hung_up += 1;
+                        return;
+                    }
+                    () = tokio::time::sleep(after) => {}
+                }
+                let answer = r#"{"text":"Bom dia."}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = tcp.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (port, listened)
+}
+
+/// Where the person is when they end the call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Moment {
+    MidSentence,
+    BetweenSentences,
+    /// The agent speaks, and they say nothing.
+    AgentSpeaks,
+    /// They have begun to talk over it.
+    OverTheAgent,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_taken_back_goes_to_no_server() {
+    use Moment::*;
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let (reads, read) = reader().await;
+    let at = |port: u16| format!("http://127.0.0.1:{port}/v1");
+    let yes = json!(["address:127.0.0.1"]);
+    for moment in [MidSentence, BetweenSentences, AgentSpeaks, OverTheAgent] {
+        for discard in [false, true] {
+            let what = format!("{moment:?}, discard: {discard}");
+            let mut talk = talk_between(Some(&at(hears)), &at(reads), yes.clone()).await;
+            let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+            if moment != MidSentence {
+                microphone.says_something(harness).await;
+                harness.words(0).await;
+            }
+            if matches!(moment, AgentSpeaks | OverTheAgent) {
+                let turn = json!({ "session_id": SIDE_CHAT, "turn_id": "t_1" });
+                harness.tells("harness::on-turn-started", turn).await;
+                let message = json!({ "session_id": SIDE_CHAT, "entry_id": "e_1",
+                    "origin": { "turn_id": "t_1" },
+                    "message": { "role": "assistant", "content": [
+                        { "type": "text", "text": "Two runs passed. One is still running." }] } });
+                harness.tells("session::on-message-added", message).await;
+                let spoken = |seen: &Seen| {
+                    let mut events = seen.events.iter();
+                    events
+                        .any(|event| event["sentence"].is_object())
+                        .then_some(())
+                };
+                harness.until("a sentence of the agent", spoken).await;
+            }
+            let speaks = matches!(moment, MidSentence | OverTheAgent);
+            if speaks {
+                microphone.says(harness, 0.0).await;
+            }
+            let count = || {
+                let heard = listened.lock().unwrap().asked;
+                (heard, read.lock().unwrap().len())
+            };
+            let before = count();
+            let ended = microphone.stops(harness, discard).await;
+            // Nothing follows later either.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let after = count();
+            let sent = usize::from(speaks && !discard);
+            assert_eq!(after.0 - before.0, sent, "{what}");
+            assert_eq!(after.1, before.1, "{what}: nothing more is read aloud");
+
+            assert_eq!(ended["reason"], "stopped", "{what}: {ended}");
+            assert_eq!(ended["complete"], true, "{what}: {ended}");
+            let turns = ended["turns"].as_array().unwrap().iter();
+            let last_words = turns.filter(|turn| turn["not_sent"] == "call-ended");
+            assert_eq!(last_words.count(), sent, "{what}: {ended}");
+            // The agent got what was said before, and nothing else.
+            let agent_got = harness.seen.lock().unwrap().sent.len();
+            assert_eq!(agent_got, usize::from(moment != MidSentence), "{what}");
+        }
+    }
+}
+
+/// It has left, so it can't be called back: nobody waits for its text, and a
+/// server the worker talks to itself is hung up on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sentence_on_its_way_is_let_go_of_when_it_is_taken_back() {
+    let (hears, listened) = listener(Duration::from_secs(20)).await;
+    let hears = format!("http://127.0.0.1:{hears}/v1");
+    let yes = json!(["address:127.0.0.1"]);
+    // Closed by its silence, or by the person, and ended before without it.
+    for (done, asked_before) in [(false, false), (true, false), (false, true)] {
+        let what = format!("done: {done}, asked before: {asked_before}");
+        *listened.lock().unwrap() = Listened::default();
+        let mut talk = talk_between(Some(&hears), "http://127.0.0.1:9/v1", yes.clone()).await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        microphone.says(harness, if done { 0.0 } else { 1.5 }).await;
+        if done {
+            microphone.push(harness, &[0; 1_600], true).await;
+        }
+        for _ in 0..100 {
+            if listened.lock().unwrap().asked == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let started = std::time::Instant::now();
+        let first = async {
+            if asked_before {
+                microphone.stops(harness, false).await;
+            }
+        };
+        let then = async {
+            if asked_before {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            microphone.stops(harness, true).await
+        };
+        let ((), ended) = tokio::join!(first, then);
+        // Not the three seconds that last words are waited for.
+        assert!(started.elapsed() < Duration::from_secs(2), "{what}");
+        assert_eq!(ended["turns"], json!([]), "{what}: {ended}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let listened = listened.lock().unwrap();
+        assert_eq!((listened.asked, listened.hung_up), (1, 1), "{what}");
+    }
+}
+
+/// Another call takes the place of one, with the yeses its person has now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_call_without_that_yes_takes_back_what_was_being_said() {
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let hears = format!("http://127.0.0.1:{hears}/v1");
+    let one = json!(["address:localhost"]);
+    let both = json!(["address:127.0.0.1", "address:localhost"]);
+    // They may still get the text of the answers, and nothing that is said.
+    let for_answers = json!({ "listening": one, "reading": both });
+    for (agreed, sent) in [
+        (both.clone(), 1),
+        (one, 0),
+        (for_answers, 0),
+        (Value::Null, 1),
+    ] {
+        listened.lock().unwrap().asked = 0;
+        let mut talk = talk_between(Some(&hears), "http://localhost:9/v1", both.clone()).await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        microphone.says(harness, 0.0).await;
+        // By now a model on the engine listens.
+        harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("whisper_cpp");
+        let changed = json!({ "id": "voice" });
+        harness.call("voice::on-config-change", changed).await;
+        harness.call("voice::call::start", start(&agreed)).await;
+        let ended = microphone.stops(harness, false).await;
+        assert_eq!(ended["reason"], "replaced", "{agreed}: {ended}");
+        let turns = ended["turns"].as_array().unwrap();
+        let asked = listened.lock().unwrap().asked;
+        assert_eq!((asked, turns.len()), (sent, sent), "{agreed}: {ended}");
+    }
+}
+
+/// Turned off, or its service taken out, in the middle of a sentence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_hears_the_rest_once_listening_is_turned_off() {
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let hears = format!("http://127.0.0.1:{hears}/v1");
+    let yes = json!(["address:127.0.0.1"]);
+    for goes_on in [true, false] {
+        let mut talk = talk_between(Some(&hears), "http://127.0.0.1:9/v1", yes.clone()).await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        microphone.says(harness, 0.0).await;
+        let listens = async |backend: &str| {
+            harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!(backend);
+            let changed = json!({ "id": "voice" });
+            harness.call("voice::on-config-change", changed).await;
+        };
+        listens("off").await;
+        if goes_on {
+            // The silence that closes the sentence, and the end of a muted one.
+            let chunks = [(16_000, false), (16_000, false), (0, true), (16_000, false)];
+            for (at, (samples, done)) in chunks.into_iter().enumerate() {
+                if at == 3 {
+                    // On again: this call dropped what it heard, and says so.
+                    listens("openai").await;
+                }
+                let refused = microphone.pushes(harness, &vec![0; samples], done).await;
+                let refused = refused["error"]["message"].as_str().unwrap();
+                assert!(refused.contains("listening_off"), "{refused}");
+            }
+        }
+        let ended = microphone.stops(harness, false).await;
+        assert_eq!(ended["turns"], json!([]), "goes on: {goes_on}: {ended}");
+        assert_eq!(listened.lock().unwrap().asked, 0, "goes on: {goes_on}");
     }
 }

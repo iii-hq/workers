@@ -148,9 +148,10 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
         dirs.push(other);
     }
     for dir in dirs {
-        if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
+        // A long one too: what is found here is hidden from the model.
+        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
             out.extend(
-                crate::local::parse_env(&text)
+                crate::local::parse_env(&String::from_utf8_lossy(&text))
                     .into_iter()
                     .map(|(n, v)| (Some(n), v)),
             );
@@ -1429,7 +1430,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 34] = [
+const DENY: [&str; 37] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1442,6 +1443,8 @@ const DENY: [&str; 34] = [
     "iii-cloud::agent::answer",
     "iii-cloud::disconnect",
     "iii-cloud::project::forget",
+    "iii-cloud::clone",
+    "iii-cloud::folders",
     "iii-cloud::project::create",
     "iii-cloud::project::create_environment",
     "iii-cloud::check::cancel",
@@ -1464,6 +1467,7 @@ const DENY: [&str; 34] = [
     "iii-cloud::state::reset::dismiss",
     "iii-cloud::on-log",
     "iii-cloud::on-stream",
+    "iii-cloud::secret::generate",
 ];
 /// What a question may call: the worker's records, the agent's brief, and asking the person.
 const ASK_READS: [&str; 6] = [
@@ -3320,7 +3324,7 @@ pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
         .split('\0')
         .filter(|f| !f.is_empty())
         .filter(|f| {
-            std::fs::read_to_string(worktree.join(f)).is_ok_and(|t| {
+            crate::bounded::text(&worktree.join(f), crate::bounded::WRITTEN).is_ok_and(|t| {
                 t.lines()
                     .any(|l| l.trim_end() == "containers:" || l.starts_with("containers:"))
             })
@@ -3578,10 +3582,6 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
                 branch: w.branch.clone(),
             }),
     };
-    let other_compose_files = worktree
-        .as_ref()
-        .map(|w| other_compose_files(Path::new(&w.path), &manifest))
-        .unwrap_or_default();
     let pushes_directly = env.is_some_and(|e| !e.production);
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
     let asks = h.kind == HandoffKind::Ask;
@@ -3645,9 +3645,6 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             question_step(i)
         ),
     };
-    let remote_branch_note = worktree
-        .as_ref()
-        .and_then(|w| earlier_try_note(Path::new(&w.path), &w.branch));
     let base = worktree
         .as_ref()
         .and_then(|w| s.worktree_base.get(&w.path))
@@ -3659,8 +3656,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         base,
         manifest,
         pushes_directly,
-        other_compose_files,
-        remote_branch_note,
+        // `with_worktree` has them.
+        other_compose_files: vec![],
+        remote_branch_note: None,
         handoff_id: h.id.clone(),
         team_id: h.team_id.clone(),
         environment_id: h.environment_id.clone(),
@@ -3741,6 +3739,16 @@ fn question_step(intent: Intent) -> String {
     )
 }
 
+/// A brief with what its worktree says. The records are let go by now: git is asked, and everything here waits for them.
+pub fn with_worktree(mut brief: HandoffBrief) -> HandoffBrief {
+    if let Some(w) = &brief.worktree {
+        let path = Path::new(&w.path);
+        brief.other_compose_files = other_compose_files(path, &brief.manifest);
+        brief.remote_branch_note = earlier_try_note(path, &w.branch);
+    }
+    brief
+}
+
 /// `iii-cloud::handoff::brief`: the brief alone, with the failed run's reason
 /// when the newest run of the hand-off's environment failed.
 pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<HandoffBriefResponse> {
@@ -3769,6 +3777,10 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
                 brief: brief(s, h, &secrets),
                 run_failure,
             })
+        })
+        .map(|told| HandoffBriefResponse {
+            brief: with_worktree(told.brief),
+            ..told
         })
         .ok_or_else(|| CloudError::invalid("no such hand-off"))
 }

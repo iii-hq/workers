@@ -28,7 +28,13 @@ fn plain(id: &str, max: usize) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn team_of(ctx: &Ctx) -> Res<String> {
+/// The team of an environment, whichever is in use. One that none of the person's teams has is
+/// asked for in the team in use, whose stream says why it can't be read.
+async fn team_of(ctx: &Ctx, environment_id: &str) -> Res<String> {
+    let found = match crate::place::find(ctx, environment_id).await {
+        Ok(place) => return Ok(place.team),
+        Err(e) => e,
+    };
     ctx.store
         .read(|s| {
             s.project
@@ -40,7 +46,7 @@ fn team_of(ctx: &Ctx) -> Res<String> {
                         .and_then(|c| c.api_key.as_ref().map(|k| k.team_id.clone()))
                 })
         })
-        .ok_or_else(CloudError::no_project)
+        .ok_or(found)
 }
 
 /// The id to follow under, free of any open follow.
@@ -88,7 +94,7 @@ pub async fn follow_logs(ctx: &Arc<Ctx>, r: LogsFollowRequest) -> Res<FollowStar
     if !plain(&r.environment_id, 64) {
         return Err(CloudError::invalid("environment_id is not an id"));
     }
-    let team = team_of(ctx)?;
+    let team = team_of(ctx, &r.environment_id).await?;
     let id = claim(ctx, r.follow_id)?;
     let env = r.environment_id;
     let query: Vec<(String, String)> = r.worker.into_iter().map(|w| ("worker".into(), w)).collect();
@@ -141,10 +147,11 @@ pub async fn follow_stream(ctx: &Arc<Ctx>, r: StreamFollowRequest) -> Res<Follow
     if !plain(&r.environment_id, 64) {
         return Err(CloudError::invalid("environment_id is not an id"));
     }
-    let team = team_of(ctx)?;
+    let team = team_of(ctx, &r.environment_id).await?;
     let base = format!("/teams/{team}/environments/{}", r.environment_id);
     let path = match (r.kind, r.deployment_id) {
         (StreamKind::Machines, _) => format!("{base}/machines/stream"),
+        (StreamKind::Environment, _) => format!("{base}/events"),
         (StreamKind::Deployment, Some(d)) if plain(&d, 64) => {
             format!("{base}/deployments/{d}/events")
         }

@@ -1,3 +1,5 @@
+// First: scope storage to this tab's engine before any module reads it.
+import './boot-engine'
 import * as Icons from '@iii-workers/icons'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 // Compatibility only: worker pages built outside this repo (the starter

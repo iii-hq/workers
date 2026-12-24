@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A held message is a card** (held-messages §1). `harness::ask::open` takes
+  a fourth object, `held_message`: a message another session sent that an
+  agent holds until the person delivers or declines it. The Needs-you index
+  lists it as kind `message` (`Message from ‹name›`), always high risk and
+  with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
+  for an agent whose own deadline ran out; an earlier harness keeps it as
+  `other`.
 - **A conversation in another harness gets the name its agent gives it.**
   `harness::agent-named {session_id, title?, description?}`, internal, for
   the worker that runs the agent: the title replaces a client's provisional

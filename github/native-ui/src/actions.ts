@@ -3,7 +3,7 @@
 import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import type { Card, ChangedFile, Check, Item, Person, Problem, Ref, Remark } from './model/api'
 import { endsOf, failureText, nameOf } from './model/say'
-import { quoted } from './model/text'
+import { type Goal, quoted } from './model/text'
 import { askedAgain, changed, FN, failOf, forgetRerun, itemSlot, rerunTaken } from './store'
 
 export const toast = (text: string, kind: 'info' | 'success' | 'error' = 'info'): void => iii.ui.toast(text, kind)
@@ -66,6 +66,11 @@ async function withUndo(
 }
 
 export const open = (r: Ref): void => void iii.nav.push('item', { repo: r.repo, number: r.number })
+/** Where a link leads: an item, on one of its tabs, or one of its artifacts. */
+export const openGoal = ({ repo, number, tab, artifact }: Goal): void =>
+  void (artifact === undefined
+    ? iii.nav.push('item', tab ? { repo, number, tab } : { repo, number })
+    : iii.nav.push('artifact', { repo, number, artifact }))
 export const openRepo = (repo: string): void => void iii.nav.push('repo', { repo })
 export async function copy(text: string, what: string): Promise<void> {
   await iii.clipboard.writeText(text)
