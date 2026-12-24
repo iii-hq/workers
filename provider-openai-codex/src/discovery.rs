@@ -154,10 +154,12 @@ fn models_url(api_url: &str) -> Result<reqwest::Url, Error> {
     Ok(url)
 }
 
-/// Efforts the Responses API accepts. The catalog also advertises modes of the
-/// Codex app: `ultra` ("automatic task delegation"), which the API rejects with
-/// `Invalid value: 'ultra'`, and `persistent`.
-const API_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// Modes of the Codex app the catalog lists beside the efforts. `ultra`
+/// ("automatic task delegation") the Responses API rejects with `Invalid value:
+/// 'ultra'`. For `persistent` the app sends another word and brings its own
+/// instructions, deadline and clock tool; the API has it as a setting of its own
+/// and no effort. Any other level goes through, also one nobody here knows.
+const APP_MODES: [&str; 2] = ["ultra", "persistent"];
 
 fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
     remote.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.slug.cmp(&b.slug)));
@@ -170,7 +172,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
         .map(|mut model| {
             model
                 .supported_reasoning_levels
-                .retain(|level| API_EFFORTS.contains(&level.effort.as_str()));
+                .retain(|level| !APP_MODES.contains(&level.effort.as_str()));
             let supports_thinking = !model.supported_reasoning_levels.is_empty();
             let supports_xhigh = model
                 .supported_reasoning_levels
@@ -497,11 +499,12 @@ mod tests {
 
     /// The catalog lists `ultra` and `persistent` beside the efforts. They are
     /// modes of the Codex app, not efforts of the Responses API (it answers
-    /// `Invalid value: 'ultra'`), so neither becomes a slider stop.
+    /// `Invalid value: 'ultra'`), so neither becomes a slider stop. `warp` is a
+    /// level nobody knows: it stays, where the catalog has it.
     #[test]
     fn modes_of_the_app_are_dropped_from_the_ladder() {
         let mut terra = model("gpt-5.6-terra", "list", 1);
-        terra.supported_reasoning_levels = ["low", "xhigh", "max", "ultra", "persistent"]
+        terra.supported_reasoning_levels = ["low", "warp", "xhigh", "max", "ultra", "persistent"]
             .into_iter()
             .map(|effort| ReasoningLevel {
                 effort: effort.into(),
@@ -516,7 +519,7 @@ mod tests {
             .iter()
             .map(|effort| effort.effort.as_str())
             .collect();
-        assert_eq!(efforts, vec!["low", "xhigh", "max"]);
+        assert_eq!(efforts, vec!["low", "warp", "xhigh", "max"]);
         assert_eq!(models[0].supports_xhigh, Some(true));
     }
 
