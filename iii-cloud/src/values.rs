@@ -116,12 +116,12 @@ fn env_files(root: &Path, manifest: &str, env: &EnvironmentInfo) -> Vec<(String,
 }
 
 /// `name` in the manifest's folder, else at the repository root: the first
-/// that is a plain file inside `root`, from the root.
+/// that is a plain file inside `root`, or a pipe there, from the root.
 fn located(root: &Path, manifest: &str, name: &str) -> Option<String> {
     let dir = Path::new(manifest).parent().unwrap_or(Path::new(""));
     [dir.join(name), PathBuf::from(name)]
         .into_iter()
-        .find(|rel| inside(root, rel).is_some())
+        .find(|rel| env_inside(root, rel).is_some())
         .map(|rel| rel.to_string_lossy().into_owned())
 }
 
@@ -282,11 +282,52 @@ pub(crate) fn inside(root: &Path, rel: &Path) -> Option<PathBuf> {
         .then_some(canonical)
 }
 
+/// `inside`, for an env file: it may be a pipe too, which is read and never written to.
+fn env_inside(root: &Path, rel: &Path) -> Option<PathBuf> {
+    let path = root.join(rel);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    match meta.is_symlink() || !crate::pipe::is_one(&path) {
+        true => inside(root, rel),
+        false => {
+            let canonical = path.canonicalize().ok()?;
+            (canonical.starts_with(root.canonicalize().ok()?)).then_some(canonical)
+        }
+    }
+}
+
 /// An env file's lines, when it is in `root`, small and UTF-8; else nothing.
 fn read_env(root: &Path, rel: &str) -> Option<Vec<(String, String)>> {
-    let path = inside(root, Path::new(rel))?;
-    let text = crate::bounded::text(&path, MAX_ENV_FILE).ok()?;
+    let path = env_inside(root, Path::new(rel))?;
+    let look = crate::pipe::Look::to_use();
+    let text = crate::bounded::env(&path, MAX_ENV_FILE, look).ok()?;
     Some(parse_env(&text))
+}
+
+/// Why one of the env files that `fill_here` reads is a pipe that can't be read, in words that go on from "and".
+pub fn pipe_unread(
+    checkout: &Path,
+    manifest: Option<&str>,
+    env: &EnvironmentInfo,
+) -> Option<String> {
+    let files = allowed_files(manifest.unwrap_or("worker-compose.yaml"), env);
+    files.iter().find_map(|file| {
+        let why = pipe_why(checkout, file)?;
+        Some(format!("`{file}` of your folder can't be read: {why}"))
+    })
+}
+
+/// Why the env file `rel` is a pipe that can't be read.
+fn pipe_why(root: &Path, rel: &str) -> Option<String> {
+    let path = env_inside(root, Path::new(rel)).filter(|p| crate::pipe::is_one(p))?;
+    let look = crate::pipe::Look::to_use();
+    let e = crate::bounded::env(&path, MAX_ENV_FILE, look).err()?;
+    Some(e.to_string())
+}
+
+/// The `.env` of the run's own copy: at its root, and beside the compose file.
+fn own_env(manifest: &str) -> Vec<String> {
+    let beside = Path::new(manifest).with_file_name(".env");
+    vec![".env".into(), beside.to_string_lossy().into_owned()]
 }
 
 /// A value that only means something on this machine.
@@ -358,6 +399,13 @@ pub async fn told(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
 
 /// The names the environment reads, and what is known of each.
 pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
+    match request.unasked {
+        Some(true) => crate::pipe::unasked(read(ctx, request)).await,
+        _ => read(ctx, request).await,
+    }
+}
+
+async fn read(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     let chosen = match (&request.environment_id, &request.handoff_id) {
         (Some(id), None) => place::chosen(ctx, Some(id)).await?,
         (named, handoff) => {
@@ -535,6 +583,20 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
                 })
         })
         .collect();
+    let look = crate::pipe::Look::to_use();
+    let mut unopened: Vec<String> = Vec::new();
+    for (folder, files) in [
+        (checkout.as_deref(), allowed_files(&manifest, &sel.env)),
+        (runs.then_some(sel.workspace.as_path()), own_env(&manifest)),
+    ] {
+        let Some(folder) = folder else { continue };
+        for file in files {
+            let left = crate::pipe::is_unopened(&folder.join(&file), look);
+            if left && !unopened.contains(&file) {
+                unopened.push(file);
+            }
+        }
+    }
     let url = sel.env.url.clone();
     let vault_only = crate::local::vault_only(&reads);
     // What the agent filled, by environment: a placeholder or a generated value is never offered as a copy.
@@ -660,6 +722,8 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             (Here::Set, None)
         } else if let Some((_, file)) = from_files.iter().find(|(n, _)| *n == item.name) {
             (Here::FromFile, Some(file.clone()))
+        } else if !unopened.is_empty() {
+            (Here::NotNeeded, None)
         } else {
             (Here::Unset, None)
         };
@@ -688,6 +752,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         },
         save,
         items,
+        unopened,
     })
 }
 
@@ -1137,6 +1202,10 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
                                     )),
                                 );
                             };
+                            if let Some(why) = pipe_why(folder, file) {
+                                let told = format!("{name} can't be read from {file}: {why}.");
+                                return (i, Err(failed("NOT_SAVED", told, None)));
+                            }
                             let lines = read_env(folder, file);
                             match lines.and_then(|lines| lines.into_iter().find(|(n, _)| n == name))
                             {

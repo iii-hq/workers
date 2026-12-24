@@ -245,6 +245,8 @@ export function hubOf(host: Host): Hub {
     // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
     // says whether the new check is after them.
     if (before?.check_values_changed && after?.check && after.check.id !== before.check?.id) void hub.refresh(false)
+    // Anybody hears an event: one whose lines may hold a value comes without them, and the status has them.
+    if (ev.kind === 'deploy' && (ev.record as Deploy).unhidden) void hub.refresh(false)
   }
   // One fresh read answers every coalescing `refresh(true, true)` that comes while it goes.
   let inflight: Promise<void> | null = null

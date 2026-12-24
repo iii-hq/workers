@@ -252,8 +252,8 @@ fn joined(mut a: Vec<(usize, usize)>, b: Vec<(usize, usize)>) -> Vec<(usize, usi
     out
 }
 
-/// A value as a writer may have written it: as it is, JSON-escaped, YAML single-quoted, and each
-/// line of 8 characters or more of a value of several.
+/// A value as a writer may have written it: as it is, JSON-escaped (a `/` too), YAML single-quoted, as in an address, and
+/// each line of 8 characters or more of a value of several.
 fn forms(value: &str) -> Vec<String> {
     let json = serde_json::to_string(value).unwrap_or_default();
     let json = json
@@ -265,6 +265,14 @@ fn forms(value: &str) -> Vec<String> {
         json.to_string(),
         value.replace('\'', "''"),
     ];
+    forms.extend(["\\/", "\\u002f", "\\u002F", "%2F", "%2f"].map(|slash| json.replace('/', slash)));
+    let coded = value.bytes().map(|byte| match byte {
+        b'-' | b'.' | b'_' | b'~' => char::from(byte).to_string(),
+        _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    });
+    let coded: String = coded.collect();
+    forms.extend([coded.replace("%20", "+"), coded]);
     if value.contains('\n') {
         let lines = value.lines().map(str::trim).filter(|l| l.len() >= 8);
         forms.extend(lines.map(str::to_string));
@@ -466,10 +474,30 @@ mod tests {
         ] {
             assert_eq!(all.hide(text), hidden, "{text}");
         }
+        // As JSON or an address may have it.
+        let slashes = hider(&["a/b+c/d=="]);
+        for coded in [
+            r"a/b+c/d==",
+            r"a\/b+c\/d==",
+            r"a\u002fb+c\u002fd==",
+            r"a%2Fb%2Bc%2Fd%3D%3D",
+            r"a%2fb+c%2fd==",
+        ] {
+            assert_eq!(
+                slashes.hide(&format!("at {coded}.")),
+                "at [redacted].",
+                "{coded}"
+            );
+        }
+        let spaces = hider(&["ab gh&ij"]);
+        assert_eq!(
+            spaces.hide("ab%20gh%26ij, ab+gh%26ij"),
+            "[redacted], [redacted]"
+        );
         let whole = hider(&["redis://ana:pw@cache"]);
         assert_eq!(whole.hide("at redis://ana:pw@cache/0"), "at [redacted]/0");
         assert_eq!(hider(&[]).hide("x://a:b"), "x://a:b");
-        assert_eq!((all.longest, hider(&["ab"]).longest), (11, 0));
+        assert_eq!((all.longest, hider(&["ab"]).longest), (12, 0));
     }
 
     /// Values that begin with each other, in a text made of them: still one pass.

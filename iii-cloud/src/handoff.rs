@@ -14,6 +14,7 @@ use crate::check::selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now};
 use crate::error::{CloudError, Res, cut};
+use crate::pipe::Look;
 use crate::types::*;
 
 /// No new message for this long while the session works: stalled.
@@ -111,6 +112,8 @@ pub(crate) fn first_text(message: &Value) -> String {
         .join(" ")
 }
 
+/// What is hidden in this worker's own texts: it is read all the time, so it opens no pipe that nobody asked to open
+/// (`home::secrets` does).
 pub fn env_values(ctx: &Ctx) -> Vec<String> {
     env_pairs(ctx).into_iter().map(|(_, v)| v).collect()
 }
@@ -158,15 +161,10 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
             dirs.push(dir);
         }
     }
+    let look = Look::by_itself();
     for dir in dirs {
-        // A long one too: what is found here is hidden from the model.
-        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
-            out.extend(
-                crate::local::parse_env(&String::from_utf8_lossy(&text))
-                    .into_iter()
-                    .map(|(n, v)| (Some(n), v)),
-            );
-        }
+        let own = crate::home::env_of(&dir, look);
+        out.extend(own.into_iter().map(|(n, v)| (Some(n), v)));
     }
     known(&mut out);
     out
@@ -276,7 +274,7 @@ pub async fn read_diagnosis(
     team: &str,
     env: &str,
     deployment_id: &str,
-) -> Option<Diagnosis> {
+) -> Option<(Diagnosis, Option<String>)> {
     let body = ctx
         .call(&Req::get(format!(
             "/teams/{team}/environments/{env}/deployments/{deployment_id}/diagnoses"
@@ -288,7 +286,11 @@ pub async fn read_diagnosis(
     if result.get("kind").and_then(Value::as_str) != Some("likely_cause") {
         return None;
     }
-    let secrets = env_values(ctx);
+    let mut secrets = env_values(ctx);
+    // It quotes the log. What couldn't be hidden is told to the person, and not to an agent (`agent_log::brief`).
+    let here = crate::place::here_known(ctx, env);
+    let hidden = crate::place::hidden(ctx, &here, Look::to_hide());
+    secrets.extend(hidden.values);
     let clean = |t: &str, max: usize| {
         cut(
             &crate::run::redact(&crate::run::redact_urls(t), &secrets),
@@ -337,11 +339,12 @@ pub async fn read_diagnosis(
             }
         })
         .collect();
-    Some(Diagnosis {
+    let diagnosis = Diagnosis {
         cause: clean(&text(result, "/cause/text"), 500),
         next_step: clean(&text(result, "/next_step"), 300),
         evidence,
-    })
+    };
+    Some((diagnosis, hidden.unread))
 }
 
 /// The names (never values) of the environment's variables and secrets.
@@ -518,6 +521,12 @@ async fn make(
         ctx,
         &crate::home::dirs_of(&[sel.home.checkout.as_deref()], sel.env.manifest.as_deref()),
     );
+    let mut secrets = secrets;
+    if request.moment.is_some() {
+        // The line the person points at may be of a log where these are hidden.
+        let hidden = crate::place::hidden(ctx, &sel.here(ctx), Look::to_hide());
+        secrets.extend(hidden.values);
+    }
     // A question: read-only, unless its words authorize a fix, which then starts as one.
     let mut request = request;
     let mut intent = Intent::Fix;
@@ -607,7 +616,10 @@ async fn make(
         None => None,
     };
     let evidence = match &moment {
-        Some(m) => Some(crate::moment::gather(ctx, sel, m, &secrets).await),
+        Some(m) => {
+            let look = Look::to_hide();
+            Some(crate::moment::gather(ctx, sel, m, &secrets, look).await)
+        }
         None => None,
     };
     let mut live = crate::live::Live {
@@ -680,7 +692,7 @@ async fn make(
     // person's alone to set: no hand-off is made for it.
     if request.kind == HandoffKind::DeployFix
         && let Some(id) = request.deployment_id.as_deref()
-        && let Some(d) = read_diagnosis(ctx, &sel.team_id, &sel.env.id, id).await
+        && let Some((d, unread)) = read_diagnosis(ctx, &sel.team_id, &sel.env.id, id).await
     {
         let names = variable_names(ctx, &sel.team_id, &sel.env.id).await;
         let logs: Vec<String> = d
@@ -695,13 +707,11 @@ async fn make(
             )));
         }
         ctx.store.update(|s| {
-            if let Some(f) = s
-                .deploys
-                .iter_mut()
-                .find(|x| x.id == id)
-                .and_then(|x| x.failure.as_mut())
+            if let Some(x) = s.deploys.iter_mut().find(|x| x.id == id)
+                && let Some(f) = x.failure.as_mut()
             {
                 f.diagnosis = Some(d);
+                x.unhidden = unread.or(x.unhidden.take());
             }
         });
     }
@@ -1249,8 +1259,18 @@ fn ask_text(
     context: Option<&ChatContext>,
     text: &str,
 ) -> String {
-    let secrets = env_values(ctx);
-    let line = context.and_then(|c| ctx.store.read(|s| context_line(s, h, c, &secrets)));
+    let mut secrets = crate::home::secrets(ctx, &crate::home::env_dirs(h));
+    // The lines of the log the person picked.
+    let mut context = context.cloned();
+    if let Some(c) = context.as_mut().filter(|c| !c.excerpt.is_empty()) {
+        let here = crate::place::here_known(ctx, &h.environment_id);
+        let hidden = crate::place::hidden(ctx, &here, Look::to_hide());
+        if let Some(unread) = &hidden.unread {
+            c.excerpt = vec![crate::agent_log::why(unread)];
+        }
+        secrets.extend(hidden.values);
+    }
+    let line = context.and_then(|c| ctx.store.read(|s| context_line(s, h, &c, &secrets)));
     let mut out = String::new();
     if let Some(intent) = mode {
         out.push_str(&mode_line(intent, &h.id[..8.min(h.id.len())]));
@@ -2841,14 +2861,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                         h.checked = true;
                     }
                 });
-                let checked = crate::check::check(
-                    ctx,
-                    CheckRequest {
-                        handoff_id: Some(id.to_string()),
-                        ..Default::default()
-                    },
-                )
-                .await;
+                let request = CheckRequest {
+                    handoff_id: Some(id.to_string()),
+                    ..Default::default()
+                };
+                let checked = crate::pipe::unasked(crate::check::check(ctx, request)).await;
                 match checked {
                     Ok(_) => {
                         if handoff.check_failures > 0 {
@@ -3982,6 +3999,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             title: d.failure.as_ref().map(|f| f.title.clone()),
             release_command: d.failure.as_ref().and_then(|f| f.release_command.clone()),
             silent: d.failure.as_ref().is_some_and(|f| f.silent),
+            unhidden: d.unhidden.clone(),
             diagnosis: d.failure.as_ref().and_then(|f| f.diagnosis.clone()),
             id: d.id.clone(),
             stage: d.error.as_ref().map(|e| e.stage.clone()),
@@ -4259,7 +4277,8 @@ pub fn with_worktree(mut brief: HandoffBrief) -> HandoffBrief {
 /// when the newest run of the hand-off's environment failed.
 pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<HandoffBriefResponse> {
     let secrets = env_values(ctx);
-    ctx.store
+    let told = ctx
+        .store
         .read(|s| {
             let h = s.handoffs.iter().find(|h| h.is(&request.handoff_id))?;
             // Only this hand-off's own run, on its newest commit.
@@ -4287,6 +4306,8 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
         .map(|told| HandoffBriefResponse {
             brief: with_worktree(told.brief),
             ..told
-        })
-        .ok_or_else(|| CloudError::invalid("no such hand-off"))
+        });
+    let mut told = told.ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    crate::agent_log::brief(ctx, &mut told.brief, Look::to_hide());
+    Ok(told)
 }

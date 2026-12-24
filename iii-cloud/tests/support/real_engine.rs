@@ -4,7 +4,7 @@
 
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -28,7 +28,8 @@ fn free_port() -> u16 {
 pub struct RealEngine {
     child: Child,
     pub url: String,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
+    env: Vec<(String, String)>,
 }
 
 impl RealEngine {
@@ -59,34 +60,67 @@ impl RealEngine {
 
     /// Like `start`, with extra environment for the engine process.
     pub async fn start_with_env(extra: &[(&str, &str)]) -> Option<Self> {
-        let binary = Self::binary()?;
+        Self::binary()?;
         let port = free_port();
         let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("engine.yaml");
         std::fs::write(
-            &config,
+            root.path().join("engine.yaml"),
             format!(
                 "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
             ),
         )
         .unwrap();
-        let child = Command::new(binary)
+        let env: Vec<(String, String)> = extra
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut engine = Self {
+            child: Self::run(&root, &env),
+            url: format!("ws://127.0.0.1:{port}"),
+            root,
+            env,
+        };
+        engine.answers().await;
+        Some(engine)
+    }
+
+    fn run(root: &tempfile::TempDir, env: &[(String, String)]) -> Child {
+        let log = std::fs::File::create(root.path().join("engine.log")).unwrap();
+        Command::new(Self::binary().unwrap())
             .args(["--no-update-check", "--config"])
-            .arg(&config)
+            .arg(root.path().join("engine.yaml"))
             .current_dir(root.path())
             .env("III_TELEMETRY_ENABLED", "false")
             .env("OTEL_ENABLED", "false")
-            .envs(extra.iter().copied())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
             .spawn()
-            .unwrap();
-        let engine = Self {
-            child,
-            url: format!("ws://127.0.0.1:{port}"),
-            _root: root,
-        };
-        let probe = engine.client("engine-probe").await;
+            .unwrap()
+    }
+
+    /// It goes, and comes back at the same address: who was connected connects again by itself.
+    pub async fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = Self::run(&self.root, &self.env);
+        self.answers().await;
+    }
+
+    async fn answers(&mut self) {
+        // One that ended as it started is started once more.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(&self.url["ws://".len()..]).is_ok() {
+                break;
+            }
+            if self.child.try_wait().unwrap().is_some() {
+                eprintln!("the engine ended: {}", self.log());
+                self.child = Self::run(&self.root, &self.env);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let probe = self.client("engine-probe").await;
         tokio::time::timeout(Duration::from_secs(120), async {
             while call(&probe, "engine::functions::list", json!({}))
                 .await
@@ -98,7 +132,12 @@ impl RealEngine {
         .await
         .expect("the engine answers");
         probe.shutdown_async().await;
-        Some(engine)
+    }
+
+    /// The end of what the engine wrote.
+    fn log(&self) -> String {
+        let all = std::fs::read(self.root.path().join("engine.log")).unwrap_or_default();
+        String::from_utf8_lossy(&all[all.len().saturating_sub(2_000)..]).into_owned()
     }
 
     /// A worker connection named `name`, once it is connected.
@@ -126,7 +165,7 @@ impl RealEngine {
             }
         })
         .await
-        .expect("connected to the engine");
+        .unwrap_or_else(|_| panic!("connected to the engine: {}", self.log()));
         Arc::new(iii)
     }
 

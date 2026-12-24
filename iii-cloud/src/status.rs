@@ -269,6 +269,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     });
     let brief = status.handoff_brief.take();
     status.handoff_brief = brief.map(crate::handoff::with_worktree);
+    crate::agent_log::status(ctx, &mut status).await;
     crate::history::hide(ctx, status)
 }
 

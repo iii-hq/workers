@@ -1503,10 +1503,12 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         // A name skipped for now runs here with an empty value.
         .chain(skipped.iter().cloned())
         .collect();
+    let unread = crate::values::pipe_unread(&checkout, manifest_path.as_deref(), &sel.env);
     let here_problems = local_checks(&LocalInput {
         workspace: &sel.workspace,
         manifest: manifest.as_ref(),
         filled: &filled,
+        unread: unread.as_deref(),
         cloud_set: &cloud_set,
         settings: &settings,
         matrix: matrix.as_ref(),

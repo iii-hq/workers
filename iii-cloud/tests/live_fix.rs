@@ -9,6 +9,8 @@ use iii_cloud::power::Reach;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::live::*;
+#[cfg(unix)]
+use support::pipe::*;
 use support::repo::*;
 
 #[tokio::test]
@@ -374,6 +376,77 @@ async fn values_that_could_not_be_hidden_are_said() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0].0, "every value to hide");
     assert!(told[0].1.starts_with("`orders/.env`"), "{told:?}");
+}
+
+/// 1Password's local `.env` is a pipe: its values are hidden as any other's, in what the agent reads and in what is kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_value_that_comes_through_a_pipe_is_hidden_from_the_agent_and_in_what_is_kept() {
+    const VALUE: &str = "copper-lantern-river";
+    let s = setup().await;
+    let pipe = Pipe::giving(&s.checkout.join(".env"), &format!("PAY_KEY={VALUE}\n"));
+    s.says(&format!("the bank refused {VALUE}"));
+    let made = s.start(fix()).await;
+    let brief = s.brief(&made.id).await;
+    let said = brief["evidence"]["written_by_others"]["said"].to_string();
+    assert!(said.contains("the bank refused [redacted]"), "{said}");
+    assert_eq!(brief["evidence"]["unread"], json!([]));
+    assert!(!brief.to_string().contains(VALUE));
+    assert!(!json!(s.sent()).to_string().contains(VALUE));
+    assert!(!json!(s.handoff(&made.id)).to_string().contains(VALUE));
+    // Each opening may ask the person: one for all of it.
+    assert_eq!(pipe.asked(), 1);
+}
+
+/// Nobody knows what is in it: its agent gets the counts of the log and none of its words, the person's screens all.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn of_a_pipe_that_gives_nothing_the_agent_reads_no_words_of_the_log() {
+    const VALUE: &str = "copper-lantern-river";
+    let s = setup().await;
+    let file = s.checkout.join(".env");
+    make(&file);
+    let mut opens = Opens::of(&file);
+    let refused = format!("the bank refused {VALUE}");
+    s.says(&refused);
+    let mut r = fix();
+    r.moment.as_mut().unwrap().line.as_mut().unwrap().text = refused.clone();
+    let made = iii_cloud::pipe::call(s.start(r)).await;
+    // Each opening may ask the person.
+    assert_eq!(opens.count(), 1);
+    let brief = s.brief(&made.id).await;
+    let by_others = &brief["evidence"]["written_by_others"];
+    let said = by_others["said"].as_array().unwrap();
+    assert!(!said.is_empty());
+    assert!(said.iter().all(|l| l["say"] == "" && l["sample"] == ""));
+    assert!(said.iter().any(|l| l["count"].as_u64() > Some(0)));
+    assert_eq!(by_others["line"]["text"], "");
+    let e = brief["evidence"].clone();
+    let told = unread(&e);
+    assert_eq!(told[0].0, "every value to hide");
+    let why = told[0].1;
+    assert!(why.starts_with("`.env` couldn't be read whole"), "{why}");
+    assert!(why.contains("the words of the log are left out here"));
+    let ctx = &s.h.ctx;
+    let agent = made.session_id.clone().unwrap();
+    let status = iii_cloud::status::status(ctx, StatusRequest::default());
+    let status = as_agent(&agent, status).await;
+    let list = as_agent(
+        &agent,
+        iii_cloud::history::handoffs(ctx, Default::default()),
+    )
+    .await;
+    for (what, text) in [
+        ("the brief", brief.to_string()),
+        ("its messages", json!(s.sent()).to_string()),
+        ("the status", json!(status.unwrap()).to_string()),
+        ("the hand-offs", json!(list.unwrap()).to_string()),
+    ] {
+        assert!(!text.contains(VALUE), "{what}: {text}");
+    }
+    // This worker's own record has them: it looks for them again after the fix.
+    let kept = json!(s.handoff(&made.id)).to_string();
+    assert!(kept.contains(&refused));
 }
 
 #[tokio::test]

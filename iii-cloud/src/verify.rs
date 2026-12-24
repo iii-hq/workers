@@ -946,7 +946,8 @@ impl Source for Cloud<'_> {
             environment_id,
             ..asked
         };
-        said_apart(self.ctx, asked, moment::READ_LOG_FOR, false, crashes).await
+        let look = crate::pipe::Look::by_itself();
+        said_apart(self.ctx, asked, moment::READ_LOG_FOR, false, crashes, look).await
     }
     fn hide(&self, text: &str) -> String {
         moment::clean(text, &crate::handoff::env_values(self.ctx), SENTENCE)
@@ -1348,7 +1349,8 @@ async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: Option<String>) {
             ..m.clone()
         };
         let secrets = crate::handoff::env_values(ctx);
-        let evidence = moment::gather(ctx, &place, &again, &secrets).await;
+        let look = crate::pipe::Look::by_itself();
+        let evidence = moment::gather(ctx, &place, &again, &secrets, look).await;
         // One that says nothing is no news: what was known stays.
         if !Sign::of(&again, &evidence, None).nothing() {
             ctx.store.update(|s| {

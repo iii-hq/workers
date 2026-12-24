@@ -435,6 +435,8 @@ export type Deploy = {
   failure?: DeployFailure | null
   /** The check this worker deployed; null for a deployment made elsewhere. */
   check_id?: string | null
+  /** A `.env` couldn't be read, so a value of it may be in the lines: which. An event has no lines then. */
+  unhidden?: string
 }
 
 export type DeployFailure = {
@@ -721,6 +723,8 @@ export type Values = {
   /** `api_key`: an API key can't write values. `role`: production's values take Owner or Admin. */
   save: 'ok' | 'api_key' | 'role'
   items: ValueItem[]
+  /** Env files that are a pipe (1Password's) and were not opened, for nobody asked for this read. */
+  unopened?: string[]
 }
 
 export type ValueItem = {

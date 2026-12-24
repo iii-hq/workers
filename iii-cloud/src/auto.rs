@@ -44,7 +44,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
     .await?;
     let out = send(ctx, &permit, check_id.unwrap_or_default()).await;
     permit.ended(out.as_ref().map(Some));
-    out
+    Ok(crate::agent_log::deploy(ctx, out?).await)
 }
 
 /// Production takes the commit by a pull request, any other environment as an assisted deploy.

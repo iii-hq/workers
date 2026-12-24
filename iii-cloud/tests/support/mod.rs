@@ -4,6 +4,8 @@
 
 pub mod keys;
 pub mod live;
+#[cfg(unix)]
+pub mod pipe;
 pub mod real_engine;
 pub mod repo;
 pub mod screens;
@@ -206,11 +208,23 @@ impl Platform for Fake {
     }
 
     fn emit(&self, event: ChangeEvent) {
+        if let Some(iii) = self.engine.lock().unwrap().clone() {
+            iii_cloud::ctx::IiiPlatform { iii }.emit(event.clone());
+        }
         self.events.lock().unwrap().push(event);
     }
 
     fn push(&self, function: &'static str, payload: serde_json::Value) {
+        // On a real engine it goes out as the product's does.
+        if let Some(iii) = self.engine.lock().unwrap().clone() {
+            iii_cloud::ctx::IiiPlatform { iii }.push(function, payload.clone());
+        }
         self.pushed.lock().unwrap().push((function.into(), payload));
+    }
+
+    fn is_heard(&self, function: &str, follow: &str) -> bool {
+        let real = self.engine.lock().unwrap().clone();
+        real.is_none_or(|iii| iii_cloud::ctx::IiiPlatform { iii }.is_heard(function, follow))
     }
 
     fn call<'a>(
@@ -224,7 +238,13 @@ impl Platform for Fake {
                 .unwrap()
                 .push((function.to_string(), payload.clone()));
             let real = self.engine.lock().unwrap().clone();
-            if let Some(iii) = real.filter(|_| function.starts_with("engine::workers::")) {
+            // What a test says of an observer goes before what the engine does.
+            let own = self.fns.lock().unwrap().contains_key(function);
+            if let Some(iii) = real.filter(|_| match function {
+                "engine::functions::info" => true,
+                _ if function.starts_with("engine::observers::") => !own,
+                _ => function.starts_with("engine::workers::"),
+            }) {
                 return iii_cloud::ctx::IiiPlatform { iii }
                     .call(function, payload)
                     .await;

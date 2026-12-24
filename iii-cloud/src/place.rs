@@ -9,6 +9,7 @@ use crate::check::{Selected, selected, selected_for, selected_of};
 use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
+use crate::pipe::Look;
 use crate::secret::Written;
 use crate::store::State;
 use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, Project, WorkspaceMode};
@@ -556,12 +557,55 @@ pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf>
     }
 }
 
-/// Bytes read of all the `.env` files of a project, how many of them, the folders in it that are looked in, and
-/// the names looked at in each.
+/// `here`, as far as this machine's own records say it: nobody is asked.
+pub fn here_known(ctx: &Ctx, environment: &str) -> Here {
+    if let Ok(sel) = selected(ctx)
+        && sel.env.id == environment
+    {
+        return Here {
+            folder: folder_of(ctx, environment),
+            run: Some(sel.workspace),
+            manifest: sel.env.manifest,
+        };
+    }
+    let path = |p: &str| (!p.is_empty()).then(|| PathBuf::from(p));
+    let own = ctx.store.read(|s| {
+        let mut worked = s.handoffs.iter().rev();
+        let h = worked.find(|h| h.environment_id == environment)?;
+        Some(Here {
+            folder: h
+                .live
+                .home
+                .as_ref()
+                .and_then(|p| path(p.checkout.as_deref()?)),
+            run: path(&h.workspace_path),
+            manifest: h.env.as_ref().and_then(|e| e.manifest.clone()),
+        })
+    });
+    let own = own.unwrap_or_default();
+    // Where a deployment of it was made from.
+    let made = || {
+        ctx.store.read(|s| {
+            let of = |d: &&crate::types::Deploy| d.environment_id == environment;
+            let from = |d: &crate::types::Deploy| path(&s.deploy_origins.get(&d.id)?.path);
+            s.deploys.iter().filter(of).find_map(from)
+        })
+    };
+    let folder = own.folder.or_else(|| folder_of(ctx, environment));
+    Here {
+        folder: folder.or_else(made),
+        ..own
+    }
+}
+
+/// Bytes read of all the `.env` files of a project, how many of them, the folders in it that are looked in, all that
+/// is looked at to find those, the names looked at in each, and how long all of that may take.
 const ENV_BYTES: u64 = 2 << 20;
 const ENV_FILES: usize = 200;
-const FOLDERS: usize = 100;
+const FOLDERS: usize = 1_000;
+const ENTRIES: usize = 10_000;
 const NAMES: usize = 5_000;
+const LOOKS: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What is hidden in the lines and the files of an environment.
 #[derive(Default)]
@@ -572,29 +616,56 @@ pub struct Hidden {
     pub unread: Option<String>,
 }
 
+/// How `Hidden::unread` ends: for the person, whose screens show what a log says all the same.
+pub(crate) const SHOWN: &str = "so a value kept there may be shown here.";
+
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
 /// those of the project's `.env` files (`.env.local`, `.env.production`), but for the ordinary ones (`LOG_LEVEL=info`), which would
-/// hide the words of half the lines. And what couldn't be read of them.
-pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
-    use crate::bounded::{Own, own};
+/// hide the words of half the lines. And what couldn't be read of them. `look`: whether a pipe is opened for it.
+pub fn hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
+    crate::pipe::waiting(|| look_for_hidden(ctx, here, look))
+}
+
+fn look_for_hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
+    use crate::bounded::{Own, held, own};
     let folder = here.folder.as_deref();
+    let until = std::time::Instant::now() + LOOKS;
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
     let mut unread: Vec<String> = Vec::new();
     let mut room = ENV_BYTES;
     let mut files = 0;
-    let (dirs, more) = env_dirs(ctx, here);
+    let (dirs, mut more) = env_dirs(ctx, here);
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in &dirs {
+        // A slow disk, or folders full of files: those that are left count as not read.
+        if std::time::Instant::now() >= until {
+            more = true;
+            break;
+        }
+        found.extend(env_files(dir));
+    }
     if more {
         unread.push(format!("`{EVERY_FOLDER}`"));
     }
-    for file in dirs.iter().flat_map(|dir| env_files(dir)) {
+    let mut secret = |text: &[u8]| {
+        let pairs = crate::local::parse_env(&String::from_utf8_lossy(text));
+        let secret = pairs.into_iter().filter(|(n, v)| !ordinary(n, v));
+        out.extend(secret.map(|(_, value)| value));
+    };
+    crate::pipe::read_all(&found[..found.len().min(ENV_FILES)], look);
+    for file in found {
         let max = room.min(crate::values::MAX_ENV_FILE);
         let (text, more) = match file.ends_with(EVERY) || files >= ENV_FILES {
             true => (Vec::new(), true),
-            false => match own(&file, max) {
-                Own::Absent => continue,
-                Own::Bytes(text, more) => (text, more),
-                Own::Unread => (Vec::new(), true),
-            },
+            false => {
+                let (now, before) = held(&file, max, look, own);
+                before.iter().for_each(|text| secret(text));
+                match now {
+                    Own::Absent => continue,
+                    Own::Bytes(text, more) => (text, more),
+                    Own::Unread => (Vec::new(), true),
+                }
+            }
         };
         files += 1;
         if more {
@@ -604,9 +675,7 @@ pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
             unread.push(crate::error::cut(&format!("`{name}`"), 100));
         }
         room -= text.len() as u64;
-        let pairs = crate::local::parse_env(&String::from_utf8_lossy(&text));
-        let secret = pairs.into_iter().filter(|(n, v)| !ordinary(n, v));
-        out.extend(secret.map(|(_, value)| value));
+        secret(&text);
     }
     out.sort();
     out.dedup();
@@ -617,7 +686,7 @@ pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
             0 => String::new(),
             n => format!(" and {n} more"),
         };
-        format!("{one}{more} couldn't be read whole, so a value kept there may be shown here.")
+        format!("{one}{more} couldn't be read whole, {SHOWN}")
     });
     Hidden {
         values: out,
@@ -684,7 +753,7 @@ fn env_dirs(ctx: &Ctx, here: &Here) -> (Vec<PathBuf>, bool) {
         let mut entries = std::fs::read_dir(folder).into_iter().flatten();
         let mut nested: Vec<PathBuf> = entries
             .by_ref()
-            .take(100 * FOLDERS)
+            .take(ENTRIES)
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())

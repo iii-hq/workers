@@ -2765,6 +2765,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
     }
     // Its environments are watched no more.
     crate::alerts::reconcile(ctx);
+    ctx.forget_pipes();
     out.removed = true;
     Ok(out)
 }

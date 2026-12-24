@@ -114,7 +114,7 @@ fn verb(m: HttpMethod) -> reqwest::Method {
 }
 
 /// `iii-cloud::api`: reads only, and never people's data. A change goes through the page, and so does that.
-pub async fn api(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
+pub async fn api(ctx: &Arc<Ctx>, mut request: ApiRequest) -> Res<ApiResponse> {
     if request.method != HttpMethod::Get {
         return Err(CloudError::new(
             "PERSON_ONLY",
@@ -125,13 +125,34 @@ pub async fn api(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
         return Err(CloudError::new("PERSONS_DATA", why));
     }
     let settings = is_settings(&request.path);
+    let route = route(&request.path);
+    let log = crate::agent_log::is_log(&route);
+    let closed = (settings || log) && !crate::settings::are_open(ctx).await;
+    let search = match log && closed {
+        true => crate::agent_log::search(&route, &mut request.query)?,
+        false => None,
+    };
     let mut answer = write(ctx, request).await?;
-    if settings && !crate::settings::are_open(ctx).await {
-        answer.hidden = Some(crate::settings::hide(&mut answer.body));
+    if closed {
+        let (body, search) = (&mut answer.body, search.as_deref());
+        answer.hidden = match settings {
+            true => Some(crate::settings::hide(body)),
+            // iii cloud's own words on what it refuses are no log.
+            false if !(200..300).contains(&answer.status) => None,
+            false => Box::pin(crate::agent_log::page(ctx, &route, body, search)).await?,
+        };
     }
     // Whatever route it came from: a signed link is enough by itself.
     without_signatures(&mut answer.body);
     Ok(answer)
+}
+
+/// A filter's value, as it goes in the address.
+pub(crate) fn plain(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        value => value.to_string(),
+    }
 }
 
 /// `iii-cloud::api::write`: the page's call, any method. Denied to agents.
@@ -148,17 +169,7 @@ pub async fn write(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
         ));
     }
     let query = match request.query {
-        Some(Value::Object(map)) => map
-            .into_iter()
-            .map(|(k, v)| {
-                (
-                    k,
-                    v.as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| v.to_string()),
-                )
-            })
-            .collect(),
+        Some(Value::Object(map)) => map.into_iter().map(|(k, v)| (k, plain(v))).collect(),
         Some(Value::Null) | None => vec![],
         Some(_) => return Err(CloudError::invalid("query must be an object")),
     };

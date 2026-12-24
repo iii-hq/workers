@@ -44,6 +44,10 @@ pub trait Platform: Send + Sync {
     fn emit(&self, event: ChangeEvent);
     /// Fire-and-forget call of an `on-*` function (`on-log`, `on-stream`), only when someone observes it.
     fn push(&self, function: &'static str, payload: Value);
+    /// Whether somebody hears what is pushed of this follow.
+    fn is_heard(&self, _function: &str, _follow: &str) -> bool {
+        true
+    }
     /// Call another function on the engine (the session and harness reads of a hand-off).
     fn call<'a>(&'a self, function: &'a str, payload: Value) -> Fut<'a, Res<Value>>;
 }
@@ -128,6 +132,14 @@ impl Platform for IiiPlatform {
         );
     }
 
+    fn is_heard(&self, function: &str, follow: &str) -> bool {
+        let heard = |o: &iii_sdk::Observer| {
+            let of = crate::observed::follow_of(o.filters());
+            of.is_none_or(|of| of == follow)
+        };
+        self.iii.observers(function).iter().any(heard)
+    }
+
     fn push(&self, function: &'static str, payload: Value) {
         if !self.iii.is_observed(function) {
             return;
@@ -191,6 +203,8 @@ pub struct Ctx {
     pub link: Mutex<Option<crate::cloud::Link>>,
     /// The open follows (`logs::follow`, `stream::follow`) by id: abort one to close it.
     pub follows: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The observers of the lines whose handler somebody else may observe, each with the follow it hears (None: all).
+    pub overheard: Mutex<HashMap<String, Option<String>>>,
     /// The alerts now (`alerts.rs`), and what the person dismissed.
     pub alerts: Mutex<crate::alerts::AlertBook>,
     /// Logs being read (`said.rs`): two at a time in the whole worker.
@@ -254,6 +268,7 @@ impl Ctx {
             searches: tokio::sync::Semaphore::new(2),
             crashes: Mutex::default(),
             follows: Mutex::new(HashMap::new()),
+            overheard: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
             confirms: Default::default(),
             told: Default::default(),
@@ -303,8 +318,28 @@ impl Ctx {
             .unwrap_or_else(|| Connection::signed_out(&cfg.cloud_url))
     }
 
+    /// Forgets what each `.env` that is a pipe gave, also what of it was kept to be hidden.
+    pub fn forget_pipes(&self) {
+        let gave: HashSet<String> = crate::pipe::forget()
+            .iter()
+            .flat_map(|text| crate::local::parse_env(&String::from_utf8_lossy(text)))
+            .map(|(_, value)| value)
+            .collect();
+        if !gave.is_empty() {
+            let mut known = self.known_secrets.lock().unwrap();
+            known.retain(|value| !gave.contains(value));
+        }
+    }
+
     /// Store the connection and emit `connection`; terminal unless waiting.
     pub fn set_connection(&self, connection: Connection) {
+        // Nobody's, or about to be somebody's else.
+        if matches!(
+            connection.status,
+            ConnStatus::SignedOut | ConnStatus::Waiting
+        ) {
+            self.forget_pipes();
+        }
         let terminal = connection.status != ConnStatus::Waiting;
         let summary = match connection.status {
             ConnStatus::Connected => "signed in to iii cloud".to_string(),

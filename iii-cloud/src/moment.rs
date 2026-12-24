@@ -16,6 +16,7 @@ use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res, cut};
 use crate::home::Site;
+use crate::pipe::Look;
 use crate::said::{Crashed, LogLevel, SaidGroup, SaidRequest, SaidState, said_apart, sentence_of};
 use crate::types::*;
 use crate::veil;
@@ -184,6 +185,15 @@ pub struct LogSeen {
     /// among the ordinary lines: `log.capped` says whether all of those were read.
     #[serde(default)]
     pub problems: bool,
+}
+
+/// What of `Evidence::unread` says that a value kept in a `.env` may be in its words.
+pub(crate) const UNHIDDEN: &str = "every value to hide";
+
+impl Evidence {
+    pub(crate) fn is_unhidden(&self) -> bool {
+        self.unread.iter().any(|u| u.what == UNHIDDEN)
+    }
 }
 
 /// Text from logs, requests and commits.
@@ -970,6 +980,7 @@ async fn log(
     m: &Moment,
     serving: Option<&Version>,
     secrets: &[String],
+    look: Look,
 ) -> Res<Log> {
     let (from, to) = m.span();
     // An instant is a window too.
@@ -983,7 +994,8 @@ async fn log(
         search: None,
         deployment_id: serving.map(|v| v.deployment_id.clone()),
     };
-    let read = || said_apart(ctx, request.clone(), READ_LOG_FOR, true, Crashed::UpToNow);
+    let crashes = Crashed::UpToNow;
+    let read = || said_apart(ctx, request.clone(), READ_LOG_FOR, true, crashes, look);
     let told = match read().await {
         // This worker reads two logs at a time. By the end of a second wait those are done.
         Err(e) if e.code == "LOGS_BUSY" => read().await,
@@ -1063,7 +1075,17 @@ async fn trace(
 }
 
 /// Everything iii cloud and the project's folder say about the moment. It never fails: what can't be read is said.
-pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> Evidence {
+/// `look`: whether a `.env` that is a pipe is opened for what is hidden.
+pub async fn gather(
+    ctx: &Ctx,
+    place: &Site,
+    m: &Moment,
+    secrets: &[String],
+    look: Look,
+) -> Evidence {
+    // All that `logs::said` hides, also in what doesn't come from there.
+    let hidden = crate::place::hidden(ctx, &place.here(ctx), look);
+    let secrets = &[secrets, &hidden.values].concat();
     let base = format!("/teams/{}/environments/{}", place.team_id, place.env.id);
     let window = m.span();
     let around = (window.0 - (window.1 - window.0), window.1);
@@ -1102,7 +1124,7 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
         within(usage(ctx, &base, around)),
         within(traffic(ctx, &base, window)),
         // It has a time of its own, and waits for its turn.
-        log(ctx, &place.env.id, m, v.serving.as_ref(), secrets),
+        log(ctx, &place.env.id, m, v.serving.as_ref(), secrets, look),
         traced,
         commits
     );
@@ -1165,14 +1187,15 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
         Ok(t) => out.traffic = Some(t),
         Err(e) => say("requests", why(&e)),
     }
+    let mut unhidden = hidden.unread;
     match log {
         Ok(l) => {
+            unhidden = l.unhidden.or(unhidden);
             out.written_by_others.said = l.said;
             out.log = Some(l.seen);
             for (what, why) in [
                 ("all of the log", l.short),
                 ("the log before this version", l.before),
-                ("every value to hide", l.unhidden),
             ] {
                 if let Some(why) = why {
                     say(what, why);
@@ -1180,6 +1203,9 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
             }
         }
         Err(e) => say("the log", why(&e)),
+    }
+    if let Some(why) = unhidden {
+        say(UNHIDDEN, why);
     }
     match traced {
         Some(Ok(lines)) => out.written_by_others.trace = lines,

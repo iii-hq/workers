@@ -397,6 +397,13 @@
       },
       "type": {
         "type": "string"
+      },
+      "unhidden": {
+        "description": "A `.env` of the project couldn't be read, so a value of it may be in a line of the log: which, in plain words. An agent gets no lines then.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

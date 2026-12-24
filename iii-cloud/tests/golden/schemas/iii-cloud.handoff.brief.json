@@ -271,6 +271,13 @@
               "null"
             ]
           },
+          "unhidden": {
+            "description": "Why `log_tail` is left out: a `.env` of the project couldn't be read, so a value of it may be in a line.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "worker": {
             "type": [
               "string",

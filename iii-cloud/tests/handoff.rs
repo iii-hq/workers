@@ -574,6 +574,12 @@ async fn when_the_agent_finishes_one_fast_check_runs_and_it_is_done() {
     let w = world();
     let created = create(&h.ctx, ready_req()).await.unwrap();
     seed_passed_run(&h, &ws);
+    // 1Password may ask the person when it is opened, and nobody asked for this check.
+    #[cfg(target_os = "linux")]
+    let mut opens = {
+        support::pipe::make(&ws.join(".env"));
+        support::pipe::Opens::of(&ws.join(".env"))
+    };
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
     until(&h, "working", |a| a.state == AgentPhase::Working).await;
     let before = h.ctx.store.read(|s| s.check.as_ref().map(|c| c.id.clone()));
@@ -597,6 +603,8 @@ async fn when_the_agent_finishes_one_fast_check_runs_and_it_is_done() {
     assert_eq!(h.ctx.store.read(|s| s.checks.len()), count, "only once");
     let kinds = h.fake.kinds();
     assert!(kinds.contains(&"agent:true".to_string()), "{kinds:?}");
+    #[cfg(target_os = "linux")]
+    assert_eq!(opens.count(), 0);
 }
 
 #[tokio::test]
@@ -4321,6 +4329,54 @@ async fn failed_deploy(h: &Harness) {
     h.ctx.store.update(|s| s.put_deploy(dep));
 }
 
+/// iii cloud's diagnosis quotes the log, in its own words too: an agent gets none of it when a value may be there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_diagnosis_that_may_hold_a_value_stays_from_the_agent() {
+    use support::live::{as_agent, as_person};
+    let (h, server, _r, ws) = setup().await;
+    let (cause, log) = ("copper-lantern is no key", "refused copper-lantern");
+    diagnose(&server, cause, log, &[]).await;
+    failed_deploy(&h).await;
+    std::os::unix::fs::symlink("/dev/zero", ws.join(".env.local")).unwrap();
+    let id = create(&h.ctx, fix_req()).await.unwrap().id;
+    let brief = async || {
+        let request = HandoffBriefRequest {
+            handoff_id: id.clone(),
+        };
+        let told = iii_cloud::handoff::brief_for(&h.ctx, request).await;
+        told.unwrap().brief.deploy.unwrap()
+    };
+    let status = || iii_cloud::status::status(&h.ctx, StatusRequest::default());
+    let agents = as_agent("a-chat", status()).await.unwrap();
+    assert!(!json!(agents).to_string().contains("copper-lantern"));
+    let told = brief().await;
+    let d = told.diagnosis.unwrap();
+    assert_eq!(
+        (d.cause.as_str(), d.next_step.as_str()),
+        ("[redacted]", "[redacted]")
+    );
+    assert_eq!(d.evidence[0], "[redacted]");
+    assert!(
+        d.evidence[1].starts_with("file: src/search/cache.ts:7-9"),
+        "{d:?}"
+    );
+    let why = told.unhidden.unwrap();
+    assert!(
+        why.starts_with("`.env.local` couldn't be read whole"),
+        "{why}"
+    );
+    // The person's page has all of it.
+    let whole = json!(as_person(status()).await.unwrap()).to_string();
+    assert!(whole.contains(cause) && whole.contains(log), "{whole}");
+    // Read again, now that it can be.
+    std::fs::remove_file(ws.join(".env.local")).unwrap();
+    std::fs::write(ws.join(".env.local"), "REDIS_KEY=copper-lantern\n").unwrap();
+    let told = brief().await;
+    assert_eq!(told.diagnosis.unwrap().cause, "[redacted] is no key");
+    assert_eq!(told.unhidden, None);
+}
+
 #[tokio::test]
 async fn a_retry_of_the_same_commit_going_live_ends_the_fix_hand_off() {
     let (h, _s, _r, _ws) = setup().await;
@@ -5933,6 +5989,19 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
         .store
         .read(|s| s.handoffs[0].agent.context.clone().unwrap());
     assert!(kept.excerpt.is_empty());
+    // A value that nobody knows may be in them: they stay here.
+    std::os::unix::fs::symlink("/dev/zero", ws.join(".env.local")).unwrap();
+    let logs = ChatContext {
+        place: ChatPlace::Logs,
+        excerpt: vec!["refused copper-lantern".into(), "GET /hello 200".into()],
+        ..Default::default()
+    };
+    let asks = says(&h, "Why this one?", Some(&created.id), Some(logs));
+    iii_cloud::minichat::send(&h.ctx, asks).await.unwrap();
+    let message = sends(&h).pop().unwrap()["message"].to_string();
+    assert!(!message.contains("refused") && !message.contains("GET"));
+    assert!(message.contains("`.env.local` couldn't be read whole"));
+    assert!(message.contains("Why this one?"), "{message}");
     // Secrets: the name and whether it is set, never its value.
     let secrets = ChatContext {
         place: ChatPlace::Secrets,

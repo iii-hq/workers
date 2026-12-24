@@ -176,7 +176,7 @@ const NAME_TRIES: u32 = 4;
 const NAME_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The name a connection registered with.
-async fn name_of(ctx: &Ctx, worker_id: &str) -> Option<String> {
+pub(crate) async fn name_of(ctx: &Ctx, worker_id: &str) -> Option<String> {
     for n in 0..NAME_TRIES {
         if n > 0 {
             tokio::time::sleep(NAME_WAIT).await;

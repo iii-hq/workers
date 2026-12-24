@@ -296,7 +296,8 @@ async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair
         .filter(|p| place::plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| place::folder(ctx, p));
-    let hidden = place::hidden(ctx, &place::here_of(ctx, &place, &environment).await);
+    let here = place::here_of(ctx, &place, &environment).await;
+    let hidden = place::hidden(ctx, &here, crate::pipe::Look::to_hide());
     let secrets = Hider::new(&hidden.values);
     let here = match folder {
         Some(folder) if have(&folder, [&from.commit, &to.commit]).await => {

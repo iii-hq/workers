@@ -59,7 +59,7 @@
     "properties": {
       "body": true,
       "hidden": {
-        "description": "Of an environment's variables or configuration, read by an agent: how many of the values are hidden, whole or in part. Each says `[redacted]` where the secret was, and is not to be saved like that.",
+        "description": "Of an environment's variables, configuration or log, read by an agent: how many of the values or the lines are hidden, whole or in part. Each says `[redacted]` where the secret was, and is not to be saved like that. Every line is, whole, when a `.env` of the project couldn't be read: `iii-cloud::logs::said` says which (`unhidden`). With `q`, of the lines that are left.",
         "format": "uint32",
         "minimum": 0.0,
         "type": [

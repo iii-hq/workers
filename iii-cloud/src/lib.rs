@@ -5,6 +5,7 @@
 //! shim; all logic lives here so `tests/` can exercise the contract.
 
 pub mod acts;
+pub(crate) mod agent_log;
 pub mod alerts;
 pub mod api;
 pub mod auto;
@@ -36,7 +37,9 @@ pub mod measure;
 pub mod minichat;
 pub mod moment;
 pub mod native_ui;
+pub(crate) mod observed;
 pub mod options;
+pub mod pipe;
 pub mod place;
 pub mod power;
 pub mod preview;
