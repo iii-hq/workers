@@ -2,8 +2,21 @@
 const AGAIN_MS = 100
 const OPENS_WITHIN_MS = 5000
 
+/** What is on its way to a chat that is still opening. */
+const onTheirWay = new Map()
+
 /** See `chat.d.mts`. */
-export async function sendInChat(chat, { sessionId, text }) {
+export function sendInChat(chat, { sessionId, text }) {
+  const message = JSON.stringify([sessionId, text])
+  let sent = onTheirWay.get(message)
+  if (!sent) {
+    sent = handOver(chat, sessionId, text).finally(() => onTheirWay.delete(message))
+    onTheirWay.set(message, sent)
+  }
+  return sent
+}
+
+async function handOver(chat, sessionId, text) {
   if (!chat?.compose) return false
   chat.selectConversation?.(sessionId)
   // The chat mounts a moment after it is selected; until then its composer

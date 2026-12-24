@@ -38,6 +38,22 @@ test('asks again until the chat has opened, and hands over once', async (t) => {
   assert.equal(chat.did.length, 5)
 })
 
+test('a second click while the chat is opening sends nothing more', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const chat = consoleWith(3)
+  const clicks = [sendInChat(chat, message), sendInChat(chat, message)]
+  for (let i = 0; i < 20; i += 1) {
+    await Promise.resolve()
+    t.mock.timers.tick(100)
+  }
+  assert.deepEqual(await Promise.all(clicks), [true, true])
+  assert.equal(chat.did.filter(([what]) => what === 'select').length, 1)
+  assert.equal(chat.did.length, 5)
+  // Once it is through, the person can ask again.
+  assert.equal(await sendInChat(chat, message), true)
+  assert.equal(chat.did.length, 7)
+})
+
 test('says so when the chat never opens, or there is none', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const sent = sendInChat(consoleWith(Number.POSITIVE_INFINITY), message)

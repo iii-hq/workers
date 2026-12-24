@@ -5,6 +5,7 @@ import type { Host } from './index.js'
  * the decision to send does. Waits for a chat that is just opening. `false`
  * when it could not be handed over (the chat did not open, or the console is
  * too old): nothing was sent then, and the page says so.
+ * Asked again for the same text while it waits, it is still sent once.
  */
 export declare function sendInChat(
   chat: Host['chat'] | undefined,
