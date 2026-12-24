@@ -6,7 +6,8 @@
 
 - **No password of a broker in the log.** The warning for an ignored
   `--config` adapter and the errors of a failed connect name the broker by host
-  and port only.
+  and port only. An error for a configuration that does not fit the schema can
+  still repeat the address.
 - **A RabbitMQ that does not end the handshake no longer hangs the worker.**
   Its connect has the 30 s limit of the reconnect; at boot the worker then exits
   with an error that names the broker, as when the broker refuses.

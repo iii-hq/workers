@@ -1238,13 +1238,13 @@ fn no_connection(amqp_url: &str) -> anyhow::Error {
     error
 }
 
-/// The client's error for a URL it cannot read holds the whole URL.
+/// The client's error for a URL it cannot read quotes the whole URL.
 fn connect_error(amqp_url: &str, error: lapin::Error) -> anyhow::Error {
-    let text = error.to_string();
-    anyhow::anyhow!(
-        "Failed to connect to RabbitMQ: {}",
-        text.replace(amqp_url, &broker_address(amqp_url))
-    )
+    let address = broker_address(amqp_url);
+    let text = error
+        .to_string()
+        .replace(&format!("'{amqp_url}'"), &format!("'{address}'"));
+    anyhow::anyhow!("Failed to connect to RabbitMQ at {address}: {text}")
 }
 
 /// One of the DLQs a name covers.
@@ -2811,9 +2811,27 @@ mod tests {
         let url = "amqp:user:made-up@host";
         let error = OpsConnection::connect(url).await.err().unwrap().to_string();
         assert!(
-            error.starts_with("Failed to connect to RabbitMQ: "),
+            error.starts_with("Failed to connect to RabbitMQ at "),
             "{error}"
         );
+        assert!(!error.contains("made-up"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_url_does_not_break_up_the_error() {
+        let error = OpsConnection::connect("").await.err().unwrap().to_string();
+        let start = "Failed to connect to RabbitMQ at the configured address: ";
+        let client = error.strip_prefix(start).expect(&error);
+        assert!(!client.contains("the configured address"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connect_names_the_broker() {
+        // Port 1: nothing listens.
+        let url = "amqp://user:made-up@127.0.0.1:1";
+        let error = OpsConnection::connect(url).await.err().unwrap().to_string();
+        let start = "Failed to connect to RabbitMQ at 127.0.0.1:1: ";
+        assert!(error.starts_with(start), "{error}");
         assert!(!error.contains("made-up"), "{error}");
     }
 
