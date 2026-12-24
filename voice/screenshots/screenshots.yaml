@@ -1,0 +1,42 @@
+# Store screenshots of the voice worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). Each comes from the iii app over the
+# real worker, dark on black. The speech is made by Piper, the shop is made up,
+# and the agent's replies and the two decisions are scripted test text. A
+# caption says what the person gets, in up to 28 letters and without a period
+# at its end.
+#
+# The iPhone's and the iPad's are still to come, and go after the Android
+# phone's and before the computer's. The first picture is the worker's cover: a
+# phone's, that can be read there.
+#
+# What each shows:
+#   say      a message being spoken: the words as they come, and hands-free on
+#   talk     a side chat out loud: the person cuts in, "Hearing you", what was
+#            read out and what was not, and the two lanes; on the computer the
+#            place in the code too
+#   decided  what came of the talk: the lanes, what was decided, each with the
+#            moment it goes by, and "Bring back"
+#   home     the phone's Home: a conversation to speak to, the replies that wait
+#            to be heard, and the talk that was had, with what it decided
+#
+- file: android-say.webp
+  platform: android
+  caption: Say it, and see it written
+- file: android-talk.webp
+  platform: android
+  caption: Talk it through, and cut in
+- file: android-decided.webp
+  platform: android
+  caption: Keep what you decided
+- file: android-home.webp
+  platform: android
+  caption: One tap from Home
+- file: mac-say.webp
+  platform: mac
+  caption: Say it, and see it written
+- file: mac-talk.webp
+  platform: mac
+  caption: Talk it through, and cut in
+- file: mac-decided.webp
+  platform: mac
+  caption: Keep what you decided

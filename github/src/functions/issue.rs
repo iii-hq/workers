@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{argv, push_each, push_opt};
+use super::{argv, push_bool, push_each, push_opt};
 use crate::repo::Repo;
 
 pub const LIST_ID: &str = "github::issue::list";
@@ -21,7 +21,7 @@ pub const CREATE_DESC: &str =
     "Open a new issue in a repository, with optional labels and assignees.";
 
 pub const EDIT_ID: &str = "github::issue::edit";
-pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, or assignees.";
+pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, assignees, or milestone.";
 
 pub const COMMENT_ID: &str = "github::issue::comment";
 pub const COMMENT_DESC: &str = "Comment on an issue. Returns the URL of the new comment.";
@@ -29,6 +29,9 @@ pub const COMMENT_DESC: &str = "Comment on an issue. Returns the URL of the new 
 pub const CLOSE_ID: &str = "github::issue::close";
 pub const CLOSE_DESC: &str =
     "Close an issue, optionally with a closing comment and a completed / not-planned reason.";
+
+pub const REOPEN_ID: &str = "github::issue::reopen";
+pub const REOPEN_DESC: &str = "Reopen a closed issue, optionally with a comment.";
 
 /// Issue state filter.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -160,8 +163,14 @@ pub struct EditRequest {
     pub add_labels: Option<Vec<String>>,
     /// Labels to remove.
     pub remove_labels: Option<Vec<String>>,
-    /// Assignee logins to add.
+    /// Assignee logins to add. `@me` is the signed-in person.
     pub add_assignees: Option<Vec<String>>,
+    /// Assignee logins to remove. `@me` is the signed-in person.
+    pub remove_assignees: Option<Vec<String>>,
+    /// Title of the milestone to put it in, in place of the one it has.
+    pub milestone: Option<String>,
+    /// Take it out of its milestone.
+    pub remove_milestone: Option<bool>,
 }
 
 pub fn edit_args(r: &EditRequest) -> Vec<String> {
@@ -177,6 +186,9 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
     push_each(&mut a, "--add-label", &r.add_labels);
     push_each(&mut a, "--remove-label", &r.remove_labels);
     push_each(&mut a, "--add-assignee", &r.add_assignees);
+    push_each(&mut a, "--remove-assignee", &r.remove_assignees);
+    push_opt(&mut a, "--milestone", r.milestone.as_deref());
+    push_bool(&mut a, "--remove-milestone", r.remove_milestone);
     a
 }
 
@@ -224,6 +236,28 @@ pub fn close_args(r: &CloseRequest) -> Vec<String> {
     ]);
     push_opt(&mut a, "--comment", r.comment.as_deref());
     push_opt(&mut a, "--reason", r.reason.map(|x| x.as_str()));
+    a
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReopenRequest {
+    /// Target repository, "owner/name".
+    pub repo: Repo,
+    /// Issue number.
+    pub number: u64,
+    /// Comment to reopen it with.
+    pub comment: Option<String>,
+}
+
+pub fn reopen_args(r: &ReopenRequest) -> Vec<String> {
+    let mut a = argv([
+        "issue",
+        "reopen",
+        r.number.to_string().as_str(),
+        "-R",
+        r.repo.as_str(),
+    ]);
+    push_opt(&mut a, "--comment", r.comment.as_deref());
     a
 }
 
@@ -276,6 +310,41 @@ mod tests {
                 "octocat",
                 "--assignee",
                 "hubot",
+            ]
+        );
+    }
+
+    #[test]
+    fn edit_takes_people_and_the_milestone_away() {
+        let r: EditRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 3, "remove_assignees": ["leo"], "remove_milestone": true
+        }))
+        .unwrap();
+        assert_eq!(
+            edit_args(&r)[5..],
+            ["--remove-assignee", "leo", "--remove-milestone"]
+        );
+        let r: EditRequest =
+            serde_json::from_value(json!({ "repo": "o/r", "number": 3, "milestone": "2.4" }))
+                .unwrap();
+        assert_eq!(edit_args(&r)[5..], ["--milestone", "2.4"]);
+    }
+
+    #[test]
+    fn reopen_says_why_when_asked() {
+        let r: ReopenRequest =
+            serde_json::from_value(json!({ "repo": "o/r", "number": 3, "comment": "Still here" }))
+                .unwrap();
+        assert_eq!(
+            reopen_args(&r),
+            [
+                "issue",
+                "reopen",
+                "3",
+                "-R",
+                "o/r",
+                "--comment",
+                "Still here"
             ]
         );
     }

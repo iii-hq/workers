@@ -468,6 +468,18 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
     assert_eq!(c.handoff_id.as_deref(), Some(b.id.as_str()));
 }
 
+/// What the model must never read is found also in a `.env` that is too long for a run, or that isn't all text.
+#[tokio::test]
+async fn the_values_to_hide_are_found_in_a_long_env_file_too() {
+    let (h, _s, _r, ws) = setup().await;
+    let line = [b"# caf\xe9 ".as_slice(), &[b'x'; 1_000], b"\n"].concat();
+    let mut text = line.repeat(5_000);
+    text.extend(b"TOKEN=hunter2hunter2\n");
+    std::fs::write(ws.join(".env"), text).unwrap();
+    let hidden = iii_cloud::handoff::env_values(&h.ctx);
+    assert!(hidden.contains(&"hunter2hunter2".to_string()));
+}
+
 #[tokio::test]
 async fn the_worker_finds_the_session_by_its_marker_and_reports_only_descriptions() {
     let (h, _s, _r, ws) = setup().await;
@@ -2083,8 +2095,10 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
     let (h, _s, repo, ws) = setup().await;
     create(&h.ctx, ready_req()).await.unwrap();
     let note = |h: &Harness| h.ctx.store.read(|s| s.handoffs[0].clone());
-    let brief =
-        |h: &Harness| iii_cloud::handoff::brief(&h.ctx.store.read(|s| s.clone()), &note(h), &[]);
+    let brief = |h: &Harness| {
+        let s = h.ctx.store.read(|s| s.clone());
+        iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &note(h), &[]))
+    };
     assert_eq!(brief(&h).remote_branch_note, None, "nothing on origin");
     // An earlier try's branch on origin, with a commit this worktree does not have.
     let t = tempfile::tempdir().unwrap();
@@ -2708,7 +2722,7 @@ async fn here() -> (Harness, MockServer, Repo) {
 
 fn brief_of(h: &Harness) -> HandoffBrief {
     let s = h.ctx.store.read(|s| s.clone());
-    iii_cloud::handoff::brief(&s, &s.handoffs[0], &[])
+    iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &s.handoffs[0], &[]))
 }
 
 #[tokio::test]

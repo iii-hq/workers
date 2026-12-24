@@ -140,24 +140,30 @@ fn the_workers_that_call_for_an_agent_refuse_the_same() {
     }
 }
 
-/// Whoever calls a function later for an agent does it with nothing that says so, and the person's functions would run.
+/// A hand-off's own chat has nothing called later: the mark would be gone, and with it what it may do here. Other chats
+/// are not this worker's to say, and it refuses what comes to it that way (`tests/who_engine.rs`).
 #[test]
-fn nobody_calls_later_for_an_agent() {
+fn the_chat_of_a_hand_off_has_nothing_called_later() {
     let policy = function_policy(Intent::Fix);
     let deny = policy["deny"].as_array().unwrap();
     for id in LATER {
         assert!(deny.iter().any(|x| x == id), "a turn: {id}");
-        for file in ["../fp/src/pipe.rs", "../code-runner/src/agent_dispatch.rs"] {
-            let named = text(file).contains(&format!("\"{id}\""));
-            let all = file.contains("fp") && id.starts_with("iii::");
-            assert!(named || all, "{file}: {id}");
-        }
-        // cron refuses an agent's schedule itself, unless the harness checked it.
-        if !id.starts_with("cron::") {
-            for file in FILES {
-                assert!(text(file).contains(&format!("- '!{id}'")), "{file}: {id}");
-            }
-        }
+    }
+    // The queue has each under two names.
+    let queue = std::fs::read_to_string("../queue/src/functions.rs").unwrap();
+    for own in [
+        "publish",
+        "redrive",
+        "redrive-message",
+        "redrive-messages",
+        "replace",
+    ] {
+        let id = format!("queue::{own}");
+        assert!(
+            queue.contains(&format!("\"{id}\"")),
+            "the queue has no {id}"
+        );
+        assert!(LATER.contains(&id.as_str()), "{id}");
     }
 }
 

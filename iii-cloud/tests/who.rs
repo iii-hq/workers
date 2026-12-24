@@ -645,11 +645,12 @@ async fn a_relay_is_one_whatever_it_is_called() {
             }
         }
     };
-    for name in [SCREEN, "anas-laptop:4242", "my-worker", "cron"] {
+    for name in [SCREEN, "anas-laptop:4242", "my-worker"] {
         for relay in [
             "engine::queue::enqueue",
             "queue::define",
             "code-runner::run",
+            "cron::schedules::list",
             "harness::send",
             "fp::pipe",
             "bridge.invoke",
@@ -658,9 +659,6 @@ async fn a_relay_is_one_whatever_it_is_called() {
             assert!(says.contains(relay) && says.contains(name), "{says}");
         }
     }
-    // The person's schedules are judged as such, whatever the cron worker is called.
-    let says = can("anas-laptop:4242", &["cron::schedules::list"]).await;
-    assert!(says.contains("a schedule nobody can read now"), "{says}");
     // As it always was: a page before it follows anything, the CLI, and a worker of the person's own.
     assert_eq!(can(SCREEN, &[]).await, "yes");
     assert_eq!(can("anas-laptop:4242", &[]).await, "yes");
@@ -689,6 +687,7 @@ async fn a_relay_never_reaches_what_is_the_persons() {
         for name in [
             "queue",
             "iii-queue",
+            "cron",
             "sandbox-code-runner:8c2f",
             "code-runner",
             "fp",
@@ -704,7 +703,11 @@ async fn a_relay_never_reaches_what_is_the_persons() {
                 Err(e) => {
                     assert!(!less.contains(&id) && !hook, "{id} from {name}");
                     assert_eq!(e.code, "PERSON_ONLY");
-                    assert!(e.message.contains(name), "{}", e.message);
+                    let schedule = "A schedule can't show who made it, so it can't change anything in iii cloud. Do this on the screen.";
+                    match name {
+                        "cron" => assert_eq!(e.message, schedule),
+                        _ => assert!(e.message.contains(name), "{}", e.message),
+                    }
                 }
             }
         }
@@ -749,6 +752,7 @@ async fn an_observer_is_whoever_made_it() {
     for relay in [
         "harness",
         "queue",
+        "cron",
         "code-runner",
         "sandbox-code-runner:8c2f",
         "",
@@ -765,45 +769,6 @@ async fn an_observer_is_whoever_made_it() {
         Err(CloudError::new("ENGINE_CALL_FAILED", "no such worker"))
     });
     assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY");
-}
-
-#[tokio::test]
-async fn a_schedule_deploys_when_the_person_made_it() {
-    let s = setup().await;
-    let cron = Caller::Other(Some("cron".into()));
-    let ask = || persons_call(&s.h.ctx, "iii-cloud::deploy", &cron);
-    assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY", "unreadable");
-    let schedule = |origin: &str, target: &str, kind: &str, by: &str| json!({"origin": origin, "target": {"function_id": target}, "owner": {"kind": kind}, "created_by": by});
-    let person = schedule("saved", "iii-cloud::deploy", "person", SCREEN);
-    let has = |all: Vec<Value>| {
-        let all = json!({ "schedules": all });
-        s.h.fake
-            .on("cron::schedules::list", move |_| Ok(all.clone()));
-    };
-    has(vec![person.clone()]);
-    ask().await.unwrap();
-    for other in [
-        schedule("saved", "iii-cloud::deploy", "chat", "agent"),
-        schedule("saved", "iii-cloud::deploy", "person", "code-runner"),
-        schedule(
-            "saved",
-            "iii-cloud::deploy",
-            "person",
-            "sandbox-code-runner:8c2f",
-        ),
-        schedule("saved", "iii-cloud::deploy", "person", "queue"),
-    ] {
-        // One of an agent's is enough: cron calls in its own name, and nobody can tell which one it is.
-        has(vec![person.clone(), other]);
-        assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY");
-    }
-    for none in [
-        vec![],
-        vec![schedule("saved", "iii-cloud::check", "person", SCREEN)],
-    ] {
-        has(none);
-        assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY");
-    }
 }
 
 // ------------------------------------------------------------- whose chat it is

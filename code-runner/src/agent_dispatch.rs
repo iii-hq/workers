@@ -53,22 +53,6 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::native-ui",
 ];
 
-/// What calls a function later, or somewhere else, in its own name. A guest's calls carry no mark that says an agent
-/// asked, and what these call carries none either: through them a guest would reach every function refused below. A
-/// schedule made from here would read as the person's. And what names a connection: every guest shares this worker's,
-/// which would look like somebody else's.
-const LATER: [&str; 9] = [
-    "engine::workers::register",
-    "engine::queue::enqueue",
-    "iii::durable::publish",
-    "iii::queue::redrive",
-    "iii::queue::redrive_message",
-    "cron::schedules::create",
-    "cron::schedules::update",
-    "cron::schedules::resume",
-    "cron::schedules::run",
-];
-
 fn validate_function(function_id: &str) -> Result<(), String> {
     // Match the harness agent-call boundary. Scope guards on private state do
     // not authenticate the caller, and `internal` metadata is not authorization.
@@ -155,7 +139,7 @@ pub(crate) fn validate_observe(source: &str, target: &str) -> Result<(), String>
 /// in the namespace the observer's creator chose and does not disclose, so a
 /// `session::get` from here could read the wrong store.
 pub fn validate_observer_call(target: &str) -> Result<(), String> {
-    validate_call(target)?;
+    validate_function(target)?;
     // A target receives what its source captured, which a guest that owns the
     // source chooses and this worker never sees: no send check could run.
     if target == SEND_ID {
@@ -176,12 +160,6 @@ pub fn validate_observer_call(target: &str) -> Result<(), String> {
 }
 
 pub(crate) fn validate_call(function_id: &str) -> Result<(), String> {
-    if LATER.contains(&function_id) {
-        return Err(format!(
-            "`{function_id}` is not available through code-runner: what it does would carry nothing \
-             that says an agent asked. Call it from the turn"
-        ));
-    }
     validate_function(function_id)
 }
 

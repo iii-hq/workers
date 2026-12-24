@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
   stop: vi.fn(),
 }))
-vi.mock('./capture', () => ({ startCapture: mocks.capture }))
+vi.mock('./capture', () => ({ startCapture: mocks.capture, MIC_DENIED: 'denied', MIC_INSECURE: 'insecure' }))
 vi.mock('./client', () => ({ dictationStart: mocks.start, dictationStop: mocks.stop }))
 
 import { DictationController } from './dictation'

@@ -5,40 +5,52 @@ use serde::{Deserialize, Serialize};
 
 use base64::Engine as _;
 
-use super::AppState;
-use crate::config::TtsBackend;
+use super::{AppState, agreed_to};
+use crate::config::{TtsBackend, WorkerConfig};
+use crate::problem::Side;
 use crate::tts::Spoken;
 
 pub const ID: &str = "voice::speak";
 pub const DESC: &str = "Synthesize text and return audio_base64 plus mime to the requesting caller. \
                         Every backend (host, piper, openai, router) returns audio for client-side playback; \
                         nothing plays on the worker machine. Markdown formatting is omitted by default; \
-                        set text_format=plain for literal text. host uses say/espeak; piper uses a local neural voice.";
+                        set text_format=plain for literal text. host uses say/espeak; piper uses a local neural voice, \
+                        the one in voice or an installed one of language. duration_secs is the length of the audio.";
 
 pub const STOP_ID: &str = "voice::speak::stop";
 pub const STOP_DESC: &str = "Legacy server-playback stop (returns stopped=0). Audio is now returned \
                             to the caller; stop its local audio element to stop browser playback.";
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct Request {
     /// What to say. Markdown is converted to prose before tts.max_speak_chars is applied.
     pub text: String,
     /// `markdown` (default) removes presentation syntax; `plain` keeps literal symbols.
     #[serde(default)]
     pub text_format: crate::speech_text::TextFormat,
-    /// Voice name for the backend; empty uses the configured default.
+    /// Voice name for the backend; empty uses the configured default. On
+    /// Piper, the id of a voice in `voice::models::list`, refused with that
+    /// voice to download when it is not installed.
     #[serde(default)]
     pub voice: Option<String>,
     /// Speaking rate in words per minute (host backend).
     #[serde(default)]
     pub rate_wpm: Option<u32>,
-    /// BCP-47 language of the text, for multilingual voices (router backend).
+    /// BCP-47 language of the text. Piper keeps the configured voice when it
+    /// speaks the language, else reads with an installed one that does, and
+    /// refuses with the voice to download when there is none. On the router
+    /// backend it reaches the provider, for multilingual voices.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own
     /// pace (router backend).
     #[serde(default)]
     pub speed: Option<f64>,
+    /// Who the person said yes to: the text goes to no other service, and is
+    /// refused with `not_agreed` and that service. As in
+    /// `voice::dictation::start`; absent, nothing is refused.
+    #[serde(default)]
+    pub agreed: Option<Vec<String>>,
 }
 
 /// The slowest and fastest speaking rates a caller may ask for.
@@ -60,26 +72,73 @@ pub type Response = Spoken;
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
+    state.refuse_paid_step(ID, &cfg, Side::Reading).await?;
     check_speed(req.speed)?;
+    let agreed = req.agreed.clone().into();
+    let cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
+    read(state, &cfg, req).await
+}
+
+/// Read it with what `cfg` names.
+pub(crate) async fn read(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    req: Request,
+) -> Result<Response, String> {
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
+    let say = Say {
+        text: &text,
+        voice: req.voice.as_deref(),
+        language: req.language.as_deref(),
+        speed: req.speed,
+        rate_wpm: req.rate_wpm,
+    };
+    say_with(state, cfg, say).await
+}
+
+/// One text, ready to be read.
+pub(super) struct Say<'a> {
+    pub text: &'a str,
+    pub voice: Option<&'a str>,
+    pub language: Option<&'a str>,
+    pub speed: Option<f64>,
+    pub rate_wpm: Option<u32>,
+}
+
+/// Read it with the voice that `cfg` names.
+pub(super) async fn say_with(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    req: Say<'_>,
+) -> Result<Spoken, String> {
+    let text = req.text;
     if cfg.tts.backend == TtsBackend::Router {
         let opts = crate::router::SpeakOptions {
-            voice: req.voice.as_deref(),
-            language: req.language.as_deref(),
+            voice: req.voice,
+            language: req.language,
             speed: req.speed,
         };
-        let (audio, mime, _model) = crate::router::speak(&state.iii, &cfg, &text, opts).await?;
+        let (audio, mime, _model) = crate::router::speak(&state.iii, cfg, text, opts).await?;
         return Ok(Spoken {
+            duration_secs: crate::audio::encoded_secs(&audio),
             backend: "router".into(),
             speech_id: format!("s_{}", uuid::Uuid::new_v4().simple()),
             played: false,
             audio_base64: Some(base64::engine::general_purpose::STANDARD.encode(audio)),
             mime: Some(mime),
+            ..Spoken::default()
         });
     }
+    let cfg = match cfg.tts.backend {
+        TtsBackend::Piper => {
+            let language = crate::language_choice::tag(req.language)?;
+            crate::language_choice::reader(cfg, req.voice, language.as_deref())?
+        }
+        _ => crate::address::with_key(&state.iii, cfg, Side::Reading).await?,
+    };
     state
         .speaker
-        .speak(&cfg, &text, req.voice.as_deref(), req.rate_wpm)
+        .speak(&cfg, text, req.voice, req.rate_wpm)
         .await
 }
 

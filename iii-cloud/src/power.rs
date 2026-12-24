@@ -120,9 +120,12 @@ pub const NOTHING: &str = "none";
 /// the harness; code that connects to the engine by itself can.
 const SESSION_STAMP: &str = "__harness_session";
 
+/// The worker of the schedules.
+const CRON: &str = "cron";
+
 /// Workers that call whatever function somebody else names, in their own name: their call says nothing of who asked.
 /// `*` ends a name that goes on.
-const RELAYS: [&str; 11] = [
+const RELAYS: [&str; 12] = [
     // `engine::queue::enqueue` and what a message starts.
     "queue",
     "iii-queue",
@@ -138,6 +141,9 @@ const RELAYS: [&str; 11] = [
     "mesh*",
     "http",
     "workflow",
+    // What a schedule calls. It keeps the name that whoever made it typed, and an agent can have one made through the
+    // queue: the person's name on it proves nothing.
+    CRON,
 ];
 
 /// Whose call is being served.
@@ -277,8 +283,6 @@ impl Caller {
 
 /// The name the engine calls an observer's target in.
 const ENGINE: &str = "iii-engine";
-/// The worker that runs the person's schedules, in its own name.
-const CRON: &str = "cron";
 
 /// What is the person's to do, on a screen: no agent's call, and nothing that calls for one. Every function of this
 /// worker is here or in `AGENTS`: one that is in neither is refused to agents, and fails `tests/permissions.rs`. The
@@ -376,8 +380,8 @@ fn is_hook(id: &str) -> bool {
 }
 
 /// Refuses what is not in `AGENTS` to an agent, and to a worker that hides who asked, whatever name it has now: the
-/// permissions do the first, and somebody may have changed them. The CLI, a script and a schedule of the person's go on
-/// as they always did.
+/// permissions do the first, and somebody may have changed them. The CLI and a script of the person's go on as they
+/// always did.
 pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
     if AGENTS.contains(&id) || LESS.contains(&id) {
         return Ok(());
@@ -399,8 +403,6 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
         Caller::Screen(name) | Caller::Other(Some(name)) => {
             let asked = match behind(ctx, name, None).await {
                 Behind::Relay(what) => Err(what),
-                Behind::Cron => schedules_of(ctx, id).await,
-                _ if name == CRON => schedules_of(ctx, id).await,
                 // The engine not saying changes nothing here: anybody at this machine could always call these, and
                 // only what is seen to be a relay is refused.
                 Behind::ItsName | Behind::Unknown => Ok(()),
@@ -411,13 +413,19 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
             }
         }
     };
-    Err(CloudError::new(
-        "PERSON_ONLY",
-        format!(
+    let schedule =
+        matches!(caller, Caller::Relay(name) if name.split(':').any(|part| part == CRON));
+    let why = match schedule {
+        true => SCHEDULED.to_string(),
+        false => format!(
             "Only the person calls {id}, and this came through {hidden}, which does not say who asked. Do it on the screen."
         ),
-    ))
+    };
+    Err(CloudError::new("PERSON_ONLY", why))
 }
+
+/// The person reads it in the runs of a schedule of theirs.
+const SCHEDULED: &str = "A schedule can't show who made it, so it can't change anything in iii cloud. Do this on the screen.";
 
 /// Whoever made this observer is a worker of the person's: not one that makes them for others.
 async fn observer_of(ctx: &Ctx, id: &str) -> Result<(), String> {
@@ -441,41 +449,7 @@ async fn observer_of(ctx: &Ctx, id: &str) -> Result<(), String> {
         Behind::Relay(what) => Err(format!("an observer that {what} made")),
         // Its maker is gone, and with it what would say who that was.
         Behind::Unknown => Err(unknown()),
-        Behind::Cron | Behind::ItsName => Ok(()),
-    }
-}
-
-/// Every schedule that calls this function is one the person made. The cron worker calls in its own name and says no
-/// schedule, so one of an agent's among them is enough to refuse. What it can't tell: `created_by` is what the maker
-/// typed, and a change keeps it, so one made or changed through a relay can read as the person's.
-async fn schedules_of(ctx: &Ctx, id: &str) -> Result<(), String> {
-    let list = ctx
-        .plat
-        .call("cron::schedules::list", serde_json::json!({}))
-        .await
-        .map_err(|_| "a schedule nobody can read now".to_string())?;
-    let all = list
-        .get("schedules")
-        .and_then(Value::as_array)
-        .ok_or("a schedule nobody can read now")?;
-    let text = |s: &Value, at: &str| s.pointer(at).and_then(Value::as_str).map(str::to_owned);
-    // The others are observers of a worker's or a chat's: the engine calls for those.
-    let mut saved = all
-        .iter()
-        .filter(|s| text(s, "/origin").as_deref() == Some("saved"))
-        .filter(|s| text(s, "/target/function_id").as_deref() == Some(id))
-        .peekable();
-    if saved.peek().is_none() {
-        // It was deleted, or it is another worker with that name.
-        return Err("a schedule nobody can find".into());
-    }
-    let of_person = |s: &Value| {
-        text(s, "/owner/kind").as_deref() == Some("person")
-            && text(s, "/created_by").is_some_and(|by| by != "agent" && !is_relay(&by))
-    };
-    match saved.all(of_person) {
-        true => Ok(()),
-        false => Err("a schedule that the person did not make".into()),
+        Behind::ItsName => Ok(()),
     }
 }
 
@@ -1128,6 +1102,8 @@ pub(crate) struct Serving {
     /// The serving deployment as iii cloud lists it.
     pub raw: Option<Value>,
     pub moving: Option<Version>,
+    /// All that iii cloud lists of those that were live.
+    pub went: Vec<Version>,
 }
 
 pub(crate) async fn serving(ctx: &Ctx, sel: &Selected) -> Res<Serving> {
@@ -1181,10 +1157,12 @@ pub(crate) async fn serves(ctx: &Ctx, team: &str, environment: &str) -> Res<Serv
             )
         })
         .find_map(version_of);
+    let went = all.iter().filter(|d| crate::moment::was_live(d));
     Ok(Serving {
         version,
         raw,
         moving,
+        went: went.filter_map(version_of).collect(),
     })
 }
 

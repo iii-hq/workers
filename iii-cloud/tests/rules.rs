@@ -281,6 +281,7 @@ fn remote_urls_parse_in_every_github_form() {
         "https://www.github.com/ada/hello-iii",
         "ssh://git@github.com:22/ada/hello-iii.git",
         "git+ssh://git@github.com/ada/hello-iii.git",
+        "ssh://git@ssh.github.com:443/ada/hello-iii.git",
         "https://GitHub.com/ada/hello-iii",
         "git@GitHub.com:ada/hello-iii.git",
         "  https://github.com:443/ada/hello-iii\n",
@@ -295,6 +296,7 @@ fn remote_urls_parse_in_every_github_form() {
         "https://github.company.com/ada/x",
         // An SSH alias is SSH's: in a URL another host is another host.
         "https://github-work.com/ada/x",
+        "https://ssh.github.com/ada/x",
         "https://github.com-evil.io/ada/x",
         "git@github.company.com:ada/x.git",
         "https://notgithub.com/ada/x",

@@ -319,7 +319,7 @@ pub struct Hole {
     /// Where a part or a thing is named (`host=`, `key=`, `url`): the values that were never there before the
     /// deployment, with how often they were since. The sentence is not new, what it is about is. Told when they are
     /// five or fewer and all of the sentence's level was read on both sides.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new: Vec<HoleValue>,
 }
 
@@ -400,7 +400,8 @@ pub struct SaidLines {
     pub lines: Vec<SaidLine>,
     /// Set when there may be older ones: send it for them.
     pub cursor: Option<String>,
-    /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from there.
+    /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from
+    /// there. Without one, what is older can't be looked through. Also when a moment has more lines than can be read.
     pub capped: Option<Capped>,
     /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -484,6 +485,19 @@ struct Found {
 enum Side {
     Since,
     Before,
+}
+
+/// The errors of a window once they are read: when each was written, and whether it may have a cause in another line.
+type Errors = watch::Receiver<Option<Vec<(i64, bool)>>>;
+
+/// Whether the crashes of a window are looked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asking {
+    /// Those known are enough.
+    No,
+    /// Its end may wait for a later call.
+    ButTheEnd,
+    All,
 }
 
 /// Which lines of a window are read.
@@ -1025,7 +1039,7 @@ impl<'a> Reader<'a> {
                 }
             };
             let Some(next) = next else {
-                read.lines.extend(page.lines);
+                read.take(page);
                 return read;
             };
             bytes += size(&page.lines);
@@ -1059,7 +1073,7 @@ impl<'a> Reader<'a> {
                 }
             };
             let Some(next) = next else {
-                read.lines.extend(page.lines);
+                read.take(page);
                 break;
             };
             let (count, raw) = (page.lines.len(), page.raw);
@@ -1195,7 +1209,7 @@ impl<'a> Reader<'a> {
             },
             async {
                 let (first, more) = self.first(window, quiet).await;
-                let looked = self.look(window, &first, side, known).await;
+                let looked = self.look(window, &first, side, Some(known)).await;
                 (first, more, looked)
             }
         );
@@ -1333,7 +1347,7 @@ impl<'a> Reader<'a> {
         window: Window,
         first: &Newest,
         side: Side,
-        errors: watch::Receiver<Option<Vec<(i64, bool)>>>,
+        errors: Option<Errors>,
     ) -> Looked {
         if side == Side::Before {
             // A crash that wasn't found since the version has nothing to be compared with.
@@ -1398,7 +1412,7 @@ impl<'a> Reader<'a> {
         window: Window,
         first: &Newest,
         side: Side,
-        errors: watch::Receiver<Option<Vec<(i64, bool)>>>,
+        errors: Option<Errors>,
     ) -> Looked {
         // Another call that looks through the same log finds most of it for this one.
         let turn = self.turn();
@@ -1417,7 +1431,9 @@ impl<'a> Reader<'a> {
             ..window
         };
         let mut until = None;
-        if side == Side::Since {
+        if side == Side::Since
+            && let Some(errors) = errors
+        {
             until = self.later(rest, errors).await;
         }
         let asked = Window {
@@ -1472,14 +1488,14 @@ impl<'a> Reader<'a> {
         let mut lines = page.lines.clone();
         oldest(&mut lines);
         crash::raise(&mut lines, Among::All);
-        let times = Look::times(&lines);
+        let seen = Look::seen(&lines);
         lines.retain(|l| l.raised && window.holds(l.at));
         self.saw(Look {
             environment: self.place.environment.clone(),
             window,
             worker: self.asked("worker").map(str::to_owned),
             lines,
-            times,
+            seen,
             read: self.now,
         });
     }
@@ -1508,11 +1524,7 @@ impl<'a> Reader<'a> {
     /// Since when `window` was never looked through, when that can wait: for a minute, unless a version went live since;
     /// in a quiet app, whose version is no longer new, where no worker left, hardly an error was written and no crash was
     /// found, for a quarter of an hour.
-    async fn later(
-        &self,
-        window: Window,
-        mut errors: watch::Receiver<Option<Vec<(i64, bool)>>>,
-    ) -> Option<i64> {
+    async fn later(&self, window: Window, mut errors: Errors) -> Option<i64> {
         if self.how.crashes != Crashed::Kept {
             return None;
         }
@@ -1720,10 +1732,14 @@ impl<'a> Reader<'a> {
             .map(|(look, worker)| async move {
                 let which = Which::Around(worker.as_deref());
                 let read = match last {
-                    true => self.newest(look, which).await.map(|(page, left)| Read {
-                        lines: page.lines,
-                        stop: left.map(|left| Stop::lines(left.to)),
-                        ..Read::default()
+                    true => self.newest(look, which).await.map(|(page, left)| {
+                        // A moment with more lines than the page is left with what is before it.
+                        let from = page.lost.map(|lost| lost.to);
+                        Read {
+                            lines: page.lines,
+                            stop: from.or(left.map(|left| left.to)).map(Stop::lines),
+                            ..Read::default()
+                        }
                     }),
                     false => Ok(self.part(look, which, room).await),
                 };
@@ -1739,14 +1755,14 @@ impl<'a> Reader<'a> {
             }
             oldest(&mut read.lines);
             crash::raise(&mut read.lines, Among::All);
-            let times = Look::times(&read.lines);
+            let seen = Look::seen(&read.lines);
             read.lines.retain(|l| l.raised && look.holds(l.at));
             self.saw(Look {
                 environment: self.place.environment.clone(),
                 window: look,
                 worker,
                 lines: read.lines,
-                times,
+                seen,
                 read: self.now,
             });
         }
@@ -1777,8 +1793,8 @@ impl<'a> Reader<'a> {
     }
 
     /// The crashes of `window` for the lines of one sentence: those known already, or, to `ask`, those looked for now.
-    async fn crashes(&self, window: Window, ask: bool, lines: &[Line]) -> Crashes {
-        if !ask {
+    async fn crashes(&self, window: Window, ask: Asking, lines: &[Line]) -> Crashes {
+        if ask == Asking::No {
             return self.told(window, None).await;
         }
         let first = self.newest(window, Which::Level(None)).await;
@@ -1795,10 +1811,9 @@ impl<'a> Reader<'a> {
             };
         }
         self.live.send_replace(Some(None));
-        let errors = watch::Sender::new(Some(Vec::new()));
-        let looked = self
-            .look(window, &first, Side::Since, errors.subscribe())
-            .await;
+        let none = watch::Sender::new(Some(Vec::new()));
+        let errors = (ask == Asking::ButTheEnd).then(|| none.subscribe());
+        let looked = self.look(window, &first, Side::Since, errors).await;
         let problems: Vec<Line> = lines.iter().rev().cloned().collect();
         self.around(window, Side::Since, &looked, &problems).await;
         self.told(window, looked.until).await
@@ -2006,10 +2021,17 @@ impl Crashes {
             l.raised && !(left && told.contains(&began(l)))
         });
         join(&mut lines, &mut around);
-        // A secret may be known since they were read.
-        lines
-            .iter_mut()
-            .for_each(|l| l.text = secrets.hide(&l.text));
+        // A secret may be known since they were read. A line that was read again since then is there twice until now.
+        let mut again = false;
+        for line in &mut lines {
+            let hidden = secrets.hide(&line.text);
+            again |= hidden != line.text;
+            line.text = hidden;
+        }
+        if again {
+            let mut all = std::mem::take(&mut lines);
+            join(&mut lines, &mut all);
+        }
         lines.reverse();
         Crashes {
             lines,
@@ -2487,8 +2509,7 @@ async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<Known> {
     let signed = ctx.crashes.lock().unwrap().signed;
     let known = async {
         let place = place::find(ctx, environment).await?;
-        let folder = place::home(ctx, &place).await?;
-        let hidden = place::hidden(ctx, folder.as_deref());
+        let hidden = place::hidden(ctx, &place::here(ctx, &place).await?);
         Ok(Known {
             signed,
             place,
@@ -3252,7 +3273,7 @@ fn logged_keys(lines: &[Line]) -> Vec<&str> {
 fn secrets(text: &str, keys: &HashSet<&str>) -> Vec<Span> {
     let mut found = veil::logged(text);
     if !keys.is_empty() {
-        let own = veil::key_lines(text).filter(|run| keys.contains(run));
+        let own = veil::runs(text).filter(|run| keys.contains(run));
         found.extend(own.map(|run| veil::span(text, run)));
         found = veil::apart(found);
     }
@@ -3337,16 +3358,35 @@ fn body(entry: &Entry, max: usize) -> Option<String> {
 
 // ── The lines of one sentence ───────────────────────────────────────────────────────────────────
 
-/// Where an answer ended: that many lines of that moment were told. `.l` after it: the sentence was found among
-/// the lines of its own level, so the others need not be read.
-fn cursor(text: &str) -> Option<(i64, usize, bool)> {
-    let own = text.strip_suffix(".l");
-    let (at, told) = own.unwrap_or(text).split_once('.')?;
+/// Among which lines a sentence is looked for, when it is asked for with a level: a worker may write a level that iii
+/// cloud doesn't mark the line with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// Those iii cloud marks: it was found there.
+    Marked,
+    /// Those as well, and it wasn't found there yet: where they end, all of them are looked through, from the newest.
+    Yet,
+    /// All of them.
+    All,
+}
+
+/// Where an answer ended: that many lines of that moment were told. A letter after it says which way to go on.
+fn cursor(text: &str) -> Option<(i64, usize, Option<Way>)> {
+    let ways = [(".l", Way::Marked), (".m", Way::Yet), (".a", Way::All)];
+    let way = ways.iter().find(|(end, _)| text.ends_with(end));
+    let place = way.map_or(text, |(end, _)| &text[..text.len() - end.len()]);
+    let (at, told) = place.split_once('.')?;
     let digits = |s: &str, max: usize| {
         !s.is_empty() && s.len() <= max && s.bytes().all(|c| c.is_ascii_digit())
     };
     (digits(at, 19) && digits(told, 6))
-        .then(|| Some((at.parse().ok()?, told.parse().ok()?, own.is_some())))
+        .then(|| {
+            Some((
+                at.parse().ok()?,
+                told.parse().ok()?,
+                way.map(|(_, way)| *way),
+            ))
+        })
         .flatten()
 }
 
@@ -3453,6 +3493,23 @@ fn tell_lines(
     (found, more, last)
 }
 
+/// Where to go on reading from after `stop`, when the last line told was at `last`: from where it stopped, or from the
+/// same place when it got no further. Not where it would stop there again: nothing is older, for all that can be read.
+fn onward(
+    stop: &Stop,
+    last: Option<(i64, usize)>,
+    (at, told): (i64, usize),
+    from: i64,
+) -> Option<(i64, usize)> {
+    match last {
+        Some((l, n)) if l <= stop.at => Some((l, n)),
+        _ if stop.at < at => Some((stop.at, 0)),
+        // All of that moment was read.
+        _ if stop.at == at && at > from => Some((at - 1, 0)),
+        _ => (!stop.full()).then_some((at, told)),
+    }
+}
+
 /// `lines`, in at most `limit`.
 pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration) -> Res<SaidLines> {
     let limits = Limits::new(limit);
@@ -3466,8 +3523,8 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     if wanted.len() != 16 || !wanted.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(CloudError::invalid("group is not the id of a sentence"));
     }
-    let (at, told, own) = match request.cursor.as_deref().map(cursor) {
-        None => (window.to, 0, false),
+    let (mut at, mut told, mut way) = match request.cursor.as_deref().map(cursor) {
+        None => (window.to, 0, None),
         Some(Some(found)) if window.from <= found.0 && found.0 <= window.to => found,
         Some(_) => return Err(CloudError::invalid("cursor is not one this worker gave")),
     };
@@ -3475,16 +3532,16 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     let known = known(ctx, &request.environment_id, limits.read).await?;
     let reader = Reader::new(ctx, &known, query, limits);
     let loose = request.search.is_some();
-    // Two seconds more: the frames of the first trace come after it.
-    let newest = Window {
-        from: window.from,
-        to: at.saturating_add(2 * SECOND).min(window.to),
-    };
-    let mut level = request.level;
-    let (sought, stop) = loop {
+    let mut level = request.level.filter(|_| way != Some(Way::All));
+    let (sought, stop, lost) = loop {
+        // Two seconds more: the frames of the first trace come after it.
+        let mut newest = Window {
+            from: window.from,
+            to: at.saturating_add(2 * SECOND).min(window.to),
+        };
         let enough = (wanted.as_str(), at, LINES + told + 1);
-        let (mut sought, mut stop) =
-            seek(&reader, newest, level, enough, loose, limits.before).await?;
+        let (mut sought, mut stop, lost) =
+            seek(&reader, &mut newest, level, enough, loose, limits.before).await?;
         let read = Window {
             from: stop.as_ref().map_or(window.from, |s| s.at),
             ..newest
@@ -3492,9 +3549,14 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         if level >= Some(LogLevel::Warn) && !read.is_empty() {
             // A crash that says no level isn't among them, nor the cause of one that does: they are known from the
             // answer that told the sentence, or else looked for.
-            for ask in [false, true] {
-                let missing = || sought.say(&wanted).is_empty();
-                if ask && !missing() {
+            let marked = !sought.say(&wanted).is_empty();
+            let mut more = false;
+            // What is asked for ends now: of its last minute, a later call tells more. Nobody comes back for another part.
+            let new = read.to >= window.to && reader.now - window.to <= MINUTE;
+            let all = if new { Asking::ButTheEnd } else { Asking::All };
+            for ask in [Asking::No, all] {
+                let asks = ask != Asking::No;
+                if asks && !more && !sought.say(&wanted).is_empty() {
                     break;
                 }
                 let mut crashes = reader.crashes(read, ask, &sought.lines).await;
@@ -3502,65 +3564,105 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                 let mut lines = std::mem::take(&mut sought.lines);
                 join(&mut lines, &mut crashes.lines);
                 sought = Sought::new(lines, loose, limits.before).await?;
-                // They matter only for a sentence that isn't found without them.
-                let gaps = crashes.covers[..ASKED].iter().filter(|c| !c.whole());
-                let last = gaps.max_by_key(|c| c.since(read));
-                let last = last.filter(|_| ask && sought.say(&wanted).is_empty());
-                if let Some(cover) = last {
-                    let reason = cover.stop.as_ref().map_or(CapReason::Time, |s| s.reason);
-                    stop = Some(Stop::new(cover.since(read), reason));
+                // They matter only for a sentence that iii cloud marks no line of. One that is found among those known
+                // may be in what wasn't looked through too, but for the last minute, which waits for a later call. Once
+                // they are looked for, what is left is what couldn't be.
+                let waits = |g: &Window| new && g.to >= read.to && g.len() <= MINUTE + LATE;
+                let counts = |g: &&Window| !marked && (asks || !waits(g));
+                let last = crashes.covers[..ASKED].iter().filter_map(|c| {
+                    let to = c.gaps.iter().filter(counts).map(|g| g.to).max()?;
+                    let reason = c.stop.as_ref().map_or(CapReason::Time, |s| s.reason);
+                    Some(Stop::new(to.min(read.to), reason))
+                });
+                let last = last.max_by_key(|s| s.at);
+                more = last.is_some();
+                if asks && last.is_some() {
+                    stop = last;
                 }
                 if let Some(at) = sought.cut {
                     stop = Some(Stop::late(at));
                 }
             }
         }
-        // A trace may have its cause on a line of another level: then it is found among all of them.
-        let missing = !own && sought.say(&wanted).is_empty();
-        if stop.is_none() && level >= Some(LogLevel::Warn) && missing {
-            level = None;
-            continue;
+        if level >= Some(LogLevel::Warn) && way != Some(Way::Marked) {
+            let missing = sought.say(&wanted).is_empty();
+            let further = (stop.as_ref()).and_then(|s| onward(s, None, (at, told), window.from));
+            if missing && further.is_none() {
+                // A trace may have its cause on a line of another level, and a worker writes levels of its own: then
+                // it is found among all of them. None was told so far.
+                if way == Some(Way::Yet) {
+                    (at, told) = (window.to, 0);
+                }
+                (level, way) = (None, Some(Way::All));
+                continue;
+            }
         }
-        break (sought, stop);
+        break (sought, stop, lost);
     };
     // Looking through them for secrets is work for a thread of its own too.
     let telling = move || tell_lines(&sought, &wanted, window, (at, told), limits.told);
     let (found, more, last) = tokio::task::spawn_blocking(telling)
         .await
         .map_err(|_| CloudError::new("INTERNAL", "The lines could not be told."))?;
-    // Read again from where it stopped, or from the same place when it got no further.
-    let next = if more {
-        last
-    } else {
-        stop.as_ref().map(|s| match last {
-            Some((l, n)) if l <= s.at => (l, n),
-            _ if s.at < at => (s.at, 0),
-            _ => (at, told),
-        })
+    let next = match more {
+        true => last,
+        false => (stop.as_ref()).and_then(|s| onward(s, last, (at, told), window.from)),
     };
-    let capped = stop.filter(|_| !more);
-    let own = own || level >= Some(LogLevel::Warn) && !found.is_empty();
-    let own = if own { ".l" } else { "" };
+    let stop = stop.filter(|_| !more);
+    // The newest of the moments this answer passes. It is told also where the reading stopped further back: the call that
+    // goes on from there doesn't come back to it.
+    let end = next.map_or(window.from, |(at, _)| at);
+    let lost = lost.iter().filter(|g| end <= g.from && g.from <= at);
+    let capped = match (stop, lost.max_by_key(|g| g.to)) {
+        (None, None) => None,
+        (Some(stop), None) => Some(stop.told(false, PROBLEMS)),
+        (None, Some(moment)) => Some(Capped {
+            at: Some(stamp(moment.to)),
+            reason: CapReason::Lines,
+            message: ONE_MOMENT.into(),
+        }),
+        (Some(stop), Some(moment)) => {
+            let told = stop.told(false, PROBLEMS);
+            Some(Capped {
+                at: Some(stamp(moment.to.max(stop.at))),
+                message: format!("{ONE_MOMENT} {}", told.message),
+                ..told
+            })
+        }
+    };
+    let way = match way {
+        Some(Way::Marked) => ".l",
+        Some(Way::All) => ".a",
+        _ if level < Some(LogLevel::Warn) => "",
+        _ if found.is_empty() => ".m",
+        _ => ".l",
+    };
     Ok(SaidLines {
         lines: found,
-        cursor: next.map(|(at, n)| format!("{at}.{n}{own}")),
-        capped: capped.map(|s| s.told(false, PROBLEMS)),
+        cursor: next.map(|(at, n)| format!("{at}.{n}{way}")),
+        capped,
         unhidden: known.unhidden,
     })
 }
 
-/// The lines of `window`, from the newest back, until enough of those until `at` say `wanted`; and where
-/// that stopped, when it isn't the window's beginning.
+const ONE_MOMENT: &str =
+    "One moment has more lines than iii cloud gives at once, so some of them can't be shown.";
+
+/// The lines of `window`, from the newest back, until enough of those until `at` say `wanted`; where that stopped, when
+/// it isn't the window's beginning; and the moments with more lines than a page. `window` ends sooner after `at` where
+/// the log is so thick that what is there would leave no room for the rest.
 async fn seek(
     reader: &Reader<'_>,
-    window: Window,
+    window: &mut Window,
     level: Option<LogLevel>,
     (wanted, at, enough): (&str, i64, usize),
     loose: bool,
     until: std::time::Instant,
-) -> Res<(Sought, Option<Stop>)> {
-    let mut left = window;
+) -> Res<(Sought, Option<Stop>, Vec<Window>)> {
+    let mut left = *window;
     let mut lines: Vec<Line> = Vec::new();
+    let mut lost: Vec<Window> = Vec::new();
+    let mut nearer = [4, i64::MAX].into_iter();
     // A few lines first: a sentence said often is on the first pages.
     let mut room = 2_000;
     let mut more = [6_000, SOUGHT - 8_000].into_iter();
@@ -3581,6 +3683,15 @@ async fn seek(
                 ..Read::default()
             },
         };
+        let past = part.stop.as_ref().filter(|s| s.full() && s.at > at);
+        if let Some(stop) = past.filter(|_| lines.is_empty() && left.to > at + 1)
+            && let Some(of) = nearer.next()
+        {
+            window.to = at + 1 + (left.to - stop.at) / of;
+            left = *window;
+            continue;
+        }
+        lost.extend(part.gaps.iter().filter(|g| g.len() == 1));
         // Oldest first, before what was read already.
         let mut older = part.lines;
         older.reverse();
@@ -3589,7 +3700,7 @@ async fn seek(
         group::in_order(&mut lines);
         let sought = Sought::new(lines, loose, until).await?;
         if let Some(at) = sought.cut {
-            return Ok((sought, Some(Stop::new(at, CapReason::Time))));
+            return Ok((sought, Some(Stop::new(at, CapReason::Time)), lost));
         }
         let full = part.stop.as_ref().filter(|s| s.reason == CapReason::Lines);
         let said = |e: &&&Entry| sought.lines[e.line].at <= at;
@@ -3599,7 +3710,7 @@ async fn seek(
                 room = next;
                 lines = sought.lines;
             }
-            _ => return Ok((sought, part.stop)),
+            _ => return Ok((sought, part.stop, lost)),
         }
     }
 }
@@ -3607,6 +3718,24 @@ async fn seek(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_lines_are_read_from_further_back_or_there_are_none() {
+        let stop = |at, reason| Stop::new(at, reason);
+        let next = |stop: Stop, last| onward(&stop, last, (50, 3), 10);
+        use CapReason::{Lines, Time};
+        assert_eq!(next(stop(40, Lines), None), Some((40, 0)));
+        // The last line told is older than what was read of the others, or of the same moment.
+        assert_eq!(next(stop(40, Lines), Some((30, 2))), Some((30, 2)));
+        assert_eq!(next(stop(40, Lines), Some((45, 2))), Some((40, 0)));
+        assert_eq!(next(stop(50, Lines), None), Some((49, 0)));
+        assert_eq!(next(stop(50, Time), None), Some((49, 0)));
+        // It got no further: once more when it was only late, and no more when it would end there again.
+        assert_eq!(next(stop(60, Time), None), Some((50, 3)));
+        assert_eq!(next(stop(60, Lines), None), None);
+        let first = |reason| onward(&stop(10, reason), None, (10, 3), 10);
+        assert_eq!((first(Time), first(Lines)), (Some((10, 3)), None));
+    }
 
     fn gap(from: i64, to: i64, page: i64) -> Gap {
         Gap {
@@ -3655,6 +3784,36 @@ mod tests {
         // No shorter than a moment.
         let mut gaps = vec![gap(0, 3, 1)];
         assert_eq!(pieces(&mut gaps, 50).len(), 3);
+    }
+
+    /// The same line read again once a value in it is known to be a secret: told once.
+    #[test]
+    fn a_line_read_before_and_after_a_secret_is_known_is_one() {
+        let line = |text: &str| Line {
+            at: 5,
+            source: "worker".into(),
+            worker: None,
+            group: None,
+            deployment: None,
+            level: Level::Error,
+            raised: true,
+            text: text.into(),
+            trace: None,
+        };
+        let look = |text: &str| Look {
+            environment: "e".into(),
+            window: Window { from: 0, to: 10 },
+            worker: None,
+            lines: vec![line(text)],
+            seen: Look::seen(&[line(text)]),
+            read: 10,
+        };
+        let secrets = Hider::new(&["quietheron".into()]);
+        let read = ["TypeError: quietheron", "TypeError: [redacted]"].map(look);
+        let covers: [Cover; WORDS.len()] = Default::default();
+        let told = Crashes::new(vec![], read.into(), covers, false, &secrets);
+        let texts: Vec<_> = told.lines.into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["TypeError: [redacted]"]);
     }
 
     /// Without the time to look through a sentence for secrets, it is one of the rest: it is never told as it is.

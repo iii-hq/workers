@@ -32,6 +32,12 @@ pub enum SentinelError {
     /// retry; the queue redelivers.
     #[error("sentinel/not_ready: {0}")]
     NotReady(String),
+    /// A person's decision, asked for by an agent without the person.
+    #[error("sentinel/forbidden: {0}")]
+    Forbidden(String),
+    /// More than an agent may ask for: see `asker`.
+    #[error("sentinel/too_many: {0}")]
+    TooMany(String),
     #[error("sentinel/dependency: {0}")]
     Dependency(String),
 }
@@ -49,6 +55,8 @@ impl SentinelError {
             Self::NoEvidence(_) => "no_evidence",
             Self::HarnessUnavailable(_) => "harness_unavailable",
             Self::NotReady(_) => "not_ready",
+            Self::Forbidden(_) => "forbidden",
+            Self::TooMany(_) => "too_many",
             Self::Dependency(_) => "dependency",
         }
     }
@@ -87,6 +95,8 @@ mod tests {
             SentinelError::NoEvidence("occ_x".into()),
             SentinelError::HarnessUnavailable("send failed".into()),
             SentinelError::NotReady("queue".into()),
+            SentinelError::Forbidden("ask the person".into()),
+            SentinelError::TooMany("3 at once".into()),
             SentinelError::dependency("database"),
         ] {
             let rendered = error.to_string();

@@ -324,7 +324,9 @@ pub fn dirs_of(roots: &[Option<&str>], manifest: Option<&str>) -> Vec<PathBuf> {
 pub fn secrets(ctx: &Ctx, dirs: &[PathBuf]) -> Vec<String> {
     let mut out = crate::handoff::env_values(ctx);
     for dir in dirs {
-        if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
+        // A long one too, and one that isn't all text: the agent can write there.
+        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
+            let text = String::from_utf8_lossy(&text);
             out.extend(crate::local::parse_env(&text).into_iter().map(|(_, v)| v));
         }
     }

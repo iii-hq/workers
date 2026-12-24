@@ -76,5 +76,5 @@ type Story = StoryObj<typeof meta>
 /** Off, the default (D1). */
 export const Off: Story = { beforeEach: () => engineWith(false) }
 
-/** On: Claude Code runs with --dangerously-skip-permissions. */
+/** On: Claude Code runs without asking. */
 export const On: Story = { beforeEach: () => engineWith(true) }

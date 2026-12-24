@@ -3,12 +3,10 @@
 //! machine, else from GitHub through the person's `gh`. The repository's text is never run: no
 //! shell, no hook, no filter, no diff driver of its own.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
-use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,14 +15,13 @@ use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::place::{self, Place, owner};
-use crate::redact::{HIDDEN, Hider};
+use crate::redact::Hider;
 
 /// Bytes of one text shown, and read past them: where it is cut there may be a secret.
 const TEXT: usize = 200 << 10;
 const PAST: usize = 16 << 10;
-/// Bytes of a compose file read, and what it may come to once the parts it repeats are written out.
+/// Bytes of a compose file read.
 const COMPOSE: usize = 512 << 10;
-const WRITTEN: usize = 4 << 20;
 const COMMITS: usize = 200;
 const FILES: usize = 1_000;
 const CHANGES: usize = 200;
@@ -97,7 +94,8 @@ pub struct VersionFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_path: Option<String>,
     pub status: FileStatus,
-    /// Lines; null for a binary.
+    /// Lines; null for a binary, and where they aren't known: GitHub was read, and both versions changed the file
+    /// since they parted.
     pub added: Option<u64>,
     pub removed: Option<u64>,
     /// It holds secrets by its name: never opened.
@@ -176,7 +174,7 @@ pub struct FileText {
     /// is there.
     pub hidden: u64,
     /// The text goes on after what is here.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
 }
 
@@ -298,7 +296,7 @@ async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair
         .filter(|p| place::plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| place::folder(ctx, p));
-    let hidden = place::hidden(ctx, folder.as_deref());
+    let hidden = place::hidden(ctx, &place::here_of(ctx, &place, &environment).await);
     let secrets = Hider::new(&hidden.values);
     let here = match folder {
         Some(folder) if have(&folder, [&from.commit, &to.commit]).await => {
@@ -560,21 +558,27 @@ pub(crate) async fn changes_of(pair: Pair) -> Res<VersionChanges> {
             file.workers.dedup();
         }
     }
+    // Somebody's words, as those of a page: a secret in them is told by its look too.
+    let words = |text: &str| hide(&crate::veil::veil("commit.md", text));
     for commit in read.commits.iter_mut().chain(&mut read.undone) {
-        commit.message = cut(&hide(&commit.message), 300);
-        commit.author = commit.author.take().map(|a| cut(&hide(&a), 100));
+        commit.message = cut(&words(&commit.message), 300);
+        commit.author = commit.author.take().map(|a| cut(&words(&a), 100));
     }
-    let mut settings = match unread {
-        Some(_) => Vec::new(),
-        None => differences(before.as_ref(), after.as_ref(), &hide),
+    // A program's own thread, for as long as reading them takes: a setting may be written to take a while.
+    let (pair, settings, others) = match unread {
+        Some(_) => (pair, Vec::new(), false),
+        None => tokio::task::spawn_blocking(move || {
+            let until = std::time::Instant::now() + COMPARING;
+            let hide = |text: &str| pair.secrets.hide(text);
+            let (settings, others) = differences(before.as_ref(), after.as_ref(), &hide, until);
+            (pair, settings, others)
+        })
+        .await
+        .map_err(|_| CloudError::new("INTERNAL", "The compose files could not be compared."))?,
     };
-    let more = more
-        || read.commits.len() > COMMITS
-        || read.undone.len() > COMMITS
-        || settings.len() > CHANGES;
+    let more = more || others || read.commits.len() > COMMITS || read.undone.len() > COMMITS;
     read.commits.truncate(COMMITS);
     read.undone.truncate(COMMITS);
-    settings.truncate(CHANGES);
     Ok(VersionChanges {
         read_from: match pair.repository {
             Repository::Folder(_) => ReadFrom::Folder,
@@ -778,8 +782,41 @@ async fn github_changes(gh: &str, name: &str, pair: &Pair) -> Res<Found> {
     if from == to {
         return Ok(Found::default());
     }
-    let compare = |a: &str, b: &str| {
-        let route = format!("repos/{name}/compare/{a}...{b}?per_page=250");
+    let forth = compare(gh, name, from, to).await?;
+    let behind = forth.answer.get("behind_by").and_then(Value::as_u64);
+    let back = match behind.unwrap_or(0) > 0 {
+        true => compare(gh, name, to, from).await?,
+        false => Compared::default(),
+    };
+    // GitHub lists 300 files at most.
+    let many = |c: &Compared| list(&c.answer, "files").len() >= 300;
+    Ok(Found {
+        cut: forth.cut || back.cut || many(&forth) || many(&back),
+        files: differ(list(&forth.answer, "files"), list(&back.answer, "files")),
+        commits: forth.commits,
+        undone: back.commits,
+    })
+}
+
+/// What GitHub tells of a commit's own since it parted from another.
+#[derive(Default)]
+struct Compared {
+    /// The first page, which has the files.
+    answer: Value,
+    /// The newest of them, that one first.
+    commits: Vec<VersionCommit>,
+    /// There are more.
+    cut: bool,
+}
+
+/// GitHub lists the oldest commits first, `PAGE` at a time: the newest are on the last pages.
+async fn compare(gh: &str, name: &str, from: &str, to: &str) -> Res<Compared> {
+    const PAGE: usize = 100;
+    let page = |n: usize| {
+        let mut route = format!("repos/{name}/compare/{from}...{to}?per_page={PAGE}");
+        if n > 1 {
+            route.push_str(&format!("&page={n}"));
+        }
         async move {
             let done = gh_api(gh, &route, "application/vnd.github+json", 16 << 20).await?;
             if !done.ok() {
@@ -788,70 +825,112 @@ async fn github_changes(gh: &str, name: &str, pair: &Pair) -> Res<Found> {
             serde_json::from_slice::<Value>(&done.stdout).map_err(|_| gh_failed(&done))
         }
     };
-    let forth = compare(from, to).await?;
-    let behind = forth.get("behind_by").and_then(Value::as_u64).unwrap_or(0) > 0;
-    let back = if behind {
-        Some(compare(to, from).await?)
-    } else {
-        None
+    let answer = page(1).await?;
+    let total = answer.get("total_commits").and_then(Value::as_u64);
+    let total = usize::try_from(total.unwrap_or(0)).unwrap_or(usize::MAX);
+    let first = total.saturating_sub(COMMITS) / PAGE + 1;
+    let later = (first.max(2)..=total.div_ceil(PAGE)).map(page);
+    let mut commits = match first {
+        1 => github_commits(&answer),
+        _ => Vec::new(),
     };
-    let commits = |answer: &Value| -> Vec<VersionCommit> {
-        let mut all: Vec<VersionCommit> = list(answer, "commits")
-            .iter()
-            .filter_map(|c| {
-                let text = |p: &str| c.pointer(p).and_then(Value::as_str).map(str::to_owned);
-                Some(VersionCommit {
-                    sha: text("/sha").filter(|s| full_sha(s))?,
-                    message: text("/commit/message")
-                        .unwrap_or_default()
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string(),
-                    author: text("/commit/author/name"),
-                    at: text("/commit/committer/date"),
-                })
-            })
-            .collect();
-        // GitHub lists the oldest first.
-        all.reverse();
-        all
+    for page in futures_util::future::try_join_all(later).await? {
+        commits.extend(github_commits(&page));
+    }
+    commits.reverse();
+    commits.truncate(COMMITS);
+    Ok(Compared {
+        cut: total > commits.len(),
+        commits,
+        answer,
+    })
+}
+
+fn github_commits(answer: &Value) -> Vec<VersionCommit> {
+    let commit = |c: &Value| {
+        let text = |p: &str| c.pointer(p).and_then(Value::as_str).map(str::to_owned);
+        let message = text("/commit/message").unwrap_or_default();
+        Some(VersionCommit {
+            sha: text("/sha").filter(|s| full_sha(s))?,
+            message: message.lines().next().unwrap_or("").to_string(),
+            author: text("/commit/author/name"),
+            at: text("/commit/committer/date"),
+        })
     };
-    let total = |answer: &Value| {
-        answer
-            .get("total_commits")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize
-    };
-    let mut found = Found {
-        commits: commits(&forth),
-        undone: back.as_ref().map(commits).unwrap_or_default(),
-        ..Found::default()
-    };
-    let mut files: BTreeMap<String, VersionFile> = BTreeMap::new();
-    for (answer, undo) in [(Some(&forth), false), (back.as_ref(), true)] {
-        let Some(answer) = answer else { continue };
-        let listed = list(answer, "files");
-        // GitHub lists 300 files at most.
-        found.cut |= listed.len() >= 300 || total(answer) > list(answer, "commits").len();
-        for file in listed {
-            let Some(file) = github_file(file, undo) else {
-                continue;
-            };
-            files
-                .entry(file.path.clone())
-                .and_modify(|known| {
-                    // Changed on both sides: the lines of both.
-                    let sum = |a: Option<u64>, b: Option<u64>| Some(a? + b?);
-                    known.added = sum(known.added, file.added);
-                    known.removed = sum(known.removed, file.removed);
-                    known.status = FileStatus::Changed;
-                })
-                .or_insert(file);
+    list(answer, "commits").iter().filter_map(commit).collect()
+}
+
+/// What was done to a path since the two parted.
+#[derive(Default)]
+struct Touched<'v> {
+    /// It was there then.
+    was: bool,
+    /// The blob it has now, none when it is gone.
+    now: Option<&'v str>,
+}
+
+fn touched(files: &[Value]) -> HashMap<&str, Touched<'_>> {
+    let mut all: HashMap<&str, Touched> = HashMap::new();
+    for file in files {
+        let text = |k: &str| file.get(k).and_then(Value::as_str);
+        let Some(path) = text("filename") else {
+            continue;
+        };
+        let status = text("status").unwrap_or("");
+        let here = all.entry(path).or_default();
+        here.was |= !matches!(status, "added" | "renamed" | "copied");
+        if status != "removed" {
+            here.now = Some(text("sha").unwrap_or(""));
+        }
+        if let Some(old) = text("previous_filename").filter(|_| status == "renamed") {
+            all.entry(old).or_default().was = true;
         }
     }
-    found.files = files.into_values().collect();
-    Ok(found)
+    all
+}
+
+/// The files that differ between two commits, from what each changed since they parted: `forth` is of the one gone
+/// to, `back` of the other. A file only one of them touched differs by that. One that both did is told by what each
+/// has now, and isn't where that is the same; how many of its lines differ isn't known.
+fn differ(forth: &[Value], back: &[Value]) -> Vec<VersionFile> {
+    let (ours, theirs) = (touched(forth), touched(back));
+    let mut files: BTreeMap<String, VersionFile> = BTreeMap::new();
+    for (listed, undo, other) in [(forth, false, &theirs), (back, true, &ours)] {
+        for file in listed {
+            let paths = ["filename", "previous_filename"].map(|k| file.get(k)?.as_str());
+            let paths: Vec<&str> = paths.into_iter().flatten().collect();
+            if !paths.iter().any(|p| other.contains_key(p)) {
+                files.extend(github_file(file, undo).map(|f| (f.path.clone(), f)));
+                continue;
+            }
+            for path in paths {
+                let (to, from) = (ours.get(path), theirs.get(path));
+                // Untouched, it is as it was.
+                let has = |this: Option<&Touched>, that: Option<&Touched>| match this {
+                    Some(this) => this.now.map(str::to_owned),
+                    None => that.is_some_and(|that| that.was).then(String::new),
+                };
+                let status = match (has(from, to), has(to, from)) {
+                    (None, None) => continue,
+                    (Some(a), Some(b)) if a == b && !a.is_empty() => continue,
+                    (None, _) => FileStatus::Added,
+                    (_, None) => FileStatus::Removed,
+                    _ => FileStatus::Changed,
+                };
+                let file = VersionFile {
+                    path: path.to_string(),
+                    from_path: None,
+                    status,
+                    added: None,
+                    removed: None,
+                    secret: holds_secrets(path),
+                    workers: Vec::new(),
+                };
+                files.insert(file.path.clone(), file);
+            }
+        }
+    }
+    files.into_values().collect()
 }
 
 fn list<'v>(answer: &'v Value, key: &str) -> &'v [Value] {
@@ -866,11 +945,12 @@ fn github_file(file: &Value, undo: bool) -> Option<VersionFile> {
     let count = |k: &str| file.get(k).and_then(Value::as_u64);
     let (mut path, mut from_path) = (text("filename")?, text("previous_filename"));
     let mut status = match text("status").as_deref() {
-        Some("added") => FileStatus::Added,
+        Some("added" | "copied") => FileStatus::Added,
         Some("removed") => FileStatus::Removed,
         Some("renamed") => FileStatus::Moved,
         _ => FileStatus::Changed,
     };
+    from_path = from_path.filter(|_| status == FileStatus::Moved);
     let (mut added, mut removed) = (count("additions"), count("deletions"));
     if undo {
         (added, removed) = (removed, added);
@@ -914,169 +994,10 @@ async fn compose(pair: &Pair, commit: &str) -> Result<Option<Value>, String> {
         Blob::Bytes(bytes, false) => bytes,
     };
     // A program's own thread: the largest takes a while.
-    match tokio::task::spawn_blocking(move || settings(&bytes)).await {
+    match tokio::task::spawn_blocking(move || crate::yaml::read(&bytes)).await {
         Ok(Ok(settings)) => Ok(Some(settings)),
         Ok(Err(why)) => told(why),
         Err(_) => told("couldn't be read."),
-    }
-}
-
-/// How deep a compose file goes, at most, and for how long it is read.
-const DEEP: usize = 100;
-const READING: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Its parts stand one in the other more than `DEEP` times. The reader takes a time that grows with
-/// the square of that, so it is asked first. Brackets in a text count too: no compose file has as many.
-fn deep(bytes: &[u8]) -> bool {
-    let mut brackets = 0usize;
-    let mut above: Vec<usize> = Vec::new();
-    for line in bytes.split(|b| *b == b'\n') {
-        let blank = line.iter().take_while(|b| **b == b' ').count();
-        let rest = &line[blank..];
-        if rest.is_empty() || rest[0] == b'#' {
-            continue;
-        }
-        while above.last().is_some_and(|a| *a >= blank) {
-            above.pop();
-        }
-        above.push(blank);
-        // `- - - x` is a list in a list in a list; so is `? ? x` a name of names.
-        let marks = rest
-            .chunks(2)
-            .take_while(|m| matches!(m, [b'-' | b'?' | b':', b' ' | b'\t']))
-            .count();
-        for b in rest {
-            match b {
-                b'[' | b'{' => brackets += 1,
-                b']' | b'}' => brackets = brackets.saturating_sub(1),
-                _ => {}
-            }
-            if brackets > DEEP {
-                return true;
-            }
-        }
-        if above.len() + marks + brackets > DEEP {
-            return true;
-        }
-    }
-    false
-}
-
-/// A compose file as a value. A part that it names again and again (`*anchor`) is written out each
-/// time, so a small file may stand for a huge one: what is written out has a limit of its own.
-fn settings(bytes: &[u8]) -> Result<Value, &'static str> {
-    if deep(bytes) {
-        return Err("has too many parts one inside the other to be compared.");
-    }
-    // Nothing yet, or only comments.
-    let says = |line: &[u8]| {
-        let line = line.trim_ascii();
-        !line.is_empty() && !line.starts_with(b"#") && line != b"---"
-    };
-    if !bytes.split(|b| *b == b'\n').any(says) {
-        return Ok(Value::Null);
-    }
-    let left = Cell::new(WRITTEN);
-    let part = Part {
-        left: &left,
-        above: 0,
-        until: std::time::Instant::now() + READING,
-    };
-    part.deserialize(serde_yaml_ng::Deserializer::from_slice(bytes))
-        .map_err(|e| {
-            // The reader has a limit of its own, on how often parts are named.
-            if left.get() == 0 || e.to_string().contains("repetition limit") {
-                "is too large to compare."
-            } else {
-                "is not a file this worker can read."
-            }
-        })
-}
-
-/// A value of the file, while there is something `left` of the limit. `above`: how long the names it
-/// stands under are, which are written again for each of its settings.
-#[derive(Clone, Copy)]
-struct Part<'a> {
-    left: &'a Cell<usize>,
-    above: usize,
-    until: std::time::Instant,
-}
-
-impl Part<'_> {
-    fn take<E: Error>(&self, bytes: usize) -> Result<(), E> {
-        match self.left.get().checked_sub(bytes + self.above + 16) {
-            Some(left) if left > 0 && std::time::Instant::now() < self.until => {
-                self.left.set(left);
-                Ok(())
-            }
-            _ => {
-                self.left.set(0);
-                Err(E::custom("too large"))
-            }
-        }
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Part<'_> {
-    type Value = Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
-        from.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Part<'_> {
-    type Value = Value;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a setting")
-    }
-
-    fn visit_bool<E: Error>(self, v: bool) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_i64<E: Error>(self, v: i64) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_u64<E: Error>(self, v: u64) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_str<E: Error>(self, v: &str) -> Result<Value, E> {
-        self.take(v.len()).map(|()| v.into())
-    }
-
-    fn visit_unit<E: Error>(self) -> Result<Value, E> {
-        self.take(0).map(|()| Value::Null)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
-        self.take(0)?;
-        let mut out = Vec::new();
-        while let Some(item) = items.next_element_seed(self)? {
-            out.push(item);
-        }
-        Ok(Value::Array(out))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Value, A::Error> {
-        self.take(0)?;
-        let mut out = serde_json::Map::new();
-        while let Some(key) = fields.next_key::<String>()? {
-            self.take(key.len())?;
-            let inner = Part {
-                above: self.above + key.len() + 1,
-                ..self
-            };
-            out.insert(key, fields.next_value_seed(inner)?);
-        }
-        Ok(Value::Object(out))
     }
 }
 
@@ -1133,11 +1054,16 @@ fn workers_of(dirs: &BTreeSet<(Vec<String>, String)>, path: &str) -> Vec<String>
     out
 }
 
+/// For how long two compose files are compared: what is left then isn't told, only that there is more.
+const COMPARING: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The settings that aren't the same, as many as are told, and whether there are others.
 fn differences(
     before: Option<&Value>,
     after: Option<&Value>,
     hide: &impl Fn(&str) -> String,
-) -> Vec<ComposeChange> {
+    until: std::time::Instant,
+) -> (Vec<ComposeChange>, bool) {
     let leaves = |compose: Option<&Value>| {
         let mut out = Vec::new();
         if let Some(compose) = compose {
@@ -1151,40 +1077,72 @@ fn differences(
         other => other.to_string(),
     };
     let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-    keys.into_iter()
+    let mut keys = keys
+        .into_iter()
         .filter(|k| before.get(*k) != after.get(*k))
-        .map(|key| {
-            let (a, b) = (before.get(key), after.get(key));
-            let secret = [a, b]
-                .into_iter()
-                .flatten()
-                .any(|v| secret_value(key, v) || hide(&text(v)) != text(v));
-            let shown = |v: Option<&Value>| v.filter(|_| !secret).map(|v| cut(&text(v), 500));
-            ComposeChange {
-                container: key
-                    .strip_prefix("containers.")
-                    .and_then(|k| k.split('.').next())
-                    .map(str::to_owned),
-                before: shown(a),
-                after: shown(b),
-                hidden: secret,
-                key: cut(&hide(key), 500),
-            }
-        })
-        .collect()
+        .peekable();
+    let told = std::iter::from_fn(|| keys.next_if(|_| std::time::Instant::now() < until));
+    let told = told.take(CHANGES).map(|key| {
+        let (a, b) = (before.get(key), after.get(key));
+        let secret = [a, b]
+            .into_iter()
+            .flatten()
+            .any(|v| secret_value(key, v) || hide(&text(v)) != text(v));
+        let shown = |v: Option<&Value>| v.filter(|_| !secret).map(|v| cut(&text(v), 500));
+        ComposeChange {
+            container: key
+                .strip_prefix("containers.")
+                .and_then(|k| k.split('.').next())
+                .map(str::to_owned),
+            before: shown(a),
+            after: shown(b),
+            hidden: secret,
+            key: cut(&hide(key), 500),
+        }
+    });
+    let told = told.collect();
+    (told, keys.peek().is_some())
 }
 
-/// A value that is a secret by its name or its shape; `${NAME}` and `secret://NAME` only name one.
+/// How many values one in the other are looked through: `${CITY:-${TOWN:-Natal}}` is two.
+const NESTED: usize = 20;
+
+/// A value that is a secret by its name or its shape; `${NAME}` and `secret://NAME` only name one, and
+/// `${NAME:-natal57}` says one too. So does one with more in it than is looked through: what it says isn't known.
 fn secret_value(key: &str, value: &Value) -> bool {
+    let mut names = vec![key];
+    let mut last = value.as_str();
+    while let Some((name, given)) = last.and_then(crate::veil::fallback) {
+        if names.len() > NESTED {
+            return true;
+        }
+        names.push(name);
+        last = Some(given);
+    }
+    if names.len() == 1 {
+        return one_secret(key, value);
+    }
+    let last = Value::from(last);
+    names.iter().any(|name| one_secret(name, &last))
+}
+
+/// The same of a value that is no such chain.
+fn one_secret(key: &str, value: &Value) -> bool {
     let named = |s: &str| {
         s.starts_with("secret://")
             || s.starts_with("env://")
-            || s.starts_with("${") && s.ends_with('}') && !s[2..].contains("${")
+            || s.starts_with("${")
+                && s.ends_with('}')
+                && !s[2..].contains("${")
+                && crate::veil::fallback(s).is_none()
     };
     if value.as_str().is_some_and(named) {
         return false;
     }
     let last = key.rsplit('.').next().unwrap_or(key);
+    let ordinary = |name: &str, value: &str| {
+        place::ordinary(name, value) && !crate::veil::numbered(name, value)
+    };
     let given = value.is_string() || value.is_number() && key.contains(".environment.");
     // `['API_KEY=…']`, `['--db-password', '…']`, and the same as one text.
     let words = |text: &str| {
@@ -1199,7 +1157,7 @@ fn secret_value(key: &str, value: &Value) -> bool {
             asked = flag && !rest.contains('=') && place::secret_name(&name(rest));
             let pair = rest.split_once('=').is_some_and(|(n, v)| {
                 let v = v.trim_matches(['"', '\'']);
-                !v.is_empty() && !named(v) && !place::ordinary(&name(n), v)
+                !v.is_empty() && !named(v) && !ordinary(&name(n), v)
             });
             secret || pair
         })
@@ -1223,7 +1181,7 @@ fn secret_value(key: &str, value: &Value) -> bool {
     // In an environment a value that looks like a secret is one, whatever its name.
     let known = place::secret_name(last) || key.contains(".environment.");
     listed
-        || given && known && !place::ordinary(last, &text)
+        || given && known && !ordinary(last, &text)
         || crate::console::credential_like(value)
         || crate::veil::tells(&text)
 }
@@ -1355,8 +1313,20 @@ async fn folder_blob(folder: &Path, commit: &str, path: &str, max: usize) -> Res
         ));
     };
     let text = &done.stdout[end + 1..];
-    let text = text[..text.len().min(size).min(max)].to_vec();
-    Ok(Blob::Bytes(text, size > max))
+    // Its first line says how long it is before the file is read: git may have stopped there, or found at the end that
+    // the file isn't what it was.
+    let whole = text.get(..size.min(max)).filter(|_| done.ok() || done.cut);
+    let Some(text) = whole else {
+        return Err(CloudError::new(
+            "GIT_FAILED",
+            format!(
+                "git couldn't read {}: {}",
+                cut(path, 300),
+                cut(done.why(), 300)
+            ),
+        ));
+    };
+    Ok(Blob::Bytes(text.to_vec(), size > max))
 }
 
 /// GitHub answers a link with the text of the file it names, and a repository `gh` may not read as
@@ -1433,21 +1403,21 @@ async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText
         return Ok(only(FileState::Binary));
     }
     let text = String::from_utf8_lossy(&bytes);
-    // What it says already isn't counted.
-    let marks = |text: &str| text.matches(HIDDEN).count();
-    let mut text = pair.secrets.hide(&crate::veil::veil(path, &text));
+    let veiled = crate::veil::veiled(path, &text);
+    let secrets = pair.secrets.spans(&veiled.text);
+    let mut veiled = veiled.and(&secrets);
+    let mut told = std::mem::take(&mut veiled.text);
     if more {
         // Its end may be the beginning of a secret, or the half of a character.
-        let end = text.len().saturating_sub(past);
-        text.truncate(text.floor_char_boundary(end));
+        let end = told.len().saturating_sub(past);
+        told.truncate(told.floor_char_boundary(end));
     }
-    let cut = more || text.len() > max;
-    text.truncate(text.floor_char_boundary(max));
-    let written = marks(&String::from_utf8_lossy(&bytes));
+    let cut = more || told.len() > max;
+    told.truncate(told.floor_char_boundary(max));
     Ok(FileText {
         state: FileState::Text,
-        hidden: marks(&text).saturating_sub(written) as u64,
-        text: Some(text),
+        hidden: veiled.hidden(told.len()) as u64,
+        text: Some(told),
         cut,
     })
 }
@@ -1619,7 +1589,9 @@ mod tests {
         let b = read(
             "containers:\n  courier:\n    scale: 2\n    environment: {API_KEY: def, CITY: Natal, TOKEN: '${COURIER_TOKEN}', URL: 'postgres://a:b@db/x'}\n",
         );
-        let told = differences(Some(&a), Some(&b), &|t| t.to_string());
+        let soon = std::time::Instant::now() + COMPARING;
+        let (told, more) = differences(Some(&a), Some(&b), &|t| t.to_string(), soon);
+        assert!(!more);
         let told: Vec<_> = told
             .iter()
             .map(|c| {
@@ -1647,58 +1619,54 @@ mod tests {
         );
     }
 
-    /// The reader takes a time that grows with the square of the depth: it isn't asked.
+    /// `${CITY:-${CITY:-…}}` is a few letters for each more that it says; it takes no longer than its length.
     #[test]
-    fn a_compose_file_made_to_be_deep_is_refused_before_it_is_read() {
+    fn values_one_in_the_other_are_looked_through_once_each() {
+        let env = |name: &str| format!("containers.courier.environment.{name}");
+        let nested = |name: &str, deep: usize, last: &str| {
+            let text = format!("${{{name}:-").repeat(deep) + last + &"}".repeat(deep);
+            Value::from(text)
+        };
         let started = std::time::Instant::now();
-        let steps = |n: usize, text: &dyn Fn(usize) -> String| (0..n).map(text).collect::<String>();
-        for (what, text) in [
-            (
-                "lists",
-                format!("a: {}{}", "[".repeat(200_000), "]".repeat(200_000)),
-            ),
-            ("open lists", format!("a: {}", "[".repeat(400_000))),
-            (
-                "names",
-                format!("a: {}{}", "{a: ".repeat(90_000), "}".repeat(90_000)),
-            ),
-            ("one line", format!("a:\n{}x", "- ".repeat(200_000))),
-            ("names of names", format!("{}x", "? ".repeat(200_000))),
-            ("tabs", format!("a:\n{}x", "-\t".repeat(200_000))),
-            ("lines", steps(700, &|n| format!("{}k:\n", " ".repeat(n)))),
-            (
-                "lines of lists",
-                steps(700, &|n| format!("{}-\n", " ".repeat(n))),
-            ),
-            (
-                "lists in lines",
-                steps(60, &|n| format!("{}k: [\n", " ".repeat(n))),
-            ),
-        ] {
-            let told = settings(text.as_bytes());
+        assert!(!secret_value(
+            &env("CITY"),
+            &nested("CITY", NESTED, "Natal")
+        ));
+        for deep in [NESTED + 1, 40, 20_000] {
+            // More than is looked through: what it says isn't known.
             assert!(
-                told.is_err_and(|why| why.contains("one inside the other")),
-                "{what}"
+                secret_value(&env("CITY"), &nested("CITY", deep, "Natal")),
+                "{deep}"
             );
         }
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
-        // What a large project writes is read: many lines, few levels.
-        let container = |n: usize| {
-            let settings = steps(60, &|k| format!("      SETTING_{k}: \"[{k}\"\n"));
-            format!("  worker{n}:\n    ports: [80, {{a: [1]}}]\n    environment:\n{settings}")
-        };
-        let text = format!(
-            "containers:\n{}",
-            steps(1, &container).replace("\"[", "\"")
-                + &steps(150, &container)
-                    .replace("\"[", "\"")
-                    .replace("worker", "w")
-        );
-        assert!(settings(text.as_bytes()).is_ok());
-        // Nothing in it yet is a file without settings.
-        for text in ["", "\n\n", "# nothing yet\n", "---\n# later\n"] {
-            assert_eq!(settings(text.as_bytes()), Ok(Value::Null), "{text:?}");
+        // Each name on the way tells what the last one is.
+        for (key, value, secret) in [
+            ("CITY", "${CITY:-${TOWN:-${PLACE:-Natal}}}", false),
+            ("DB_PASSWORD", "${CITY:-${TOWN:-${PLACE:-natal57}}}", true),
+            ("CITY", "${DB_PASSWORD:-${TOWN:-${PLACE:-natal57}}}", true),
+            ("CITY", "${CITY:-${DB_PASSWORD:-${PLACE:-natal57}}}", true),
+            ("CITY", "${CITY:-${TOWN:-${DB_PASSWORD:-natal57}}}", true),
+            ("DB_PASSWORD", "${CITY:-${TOWN:-${PLACE}}}", false),
+        ] {
+            assert_eq!(
+                secret_value(&env(key), &json!(value)),
+                secret,
+                "{key} {value}"
+            );
         }
+    }
+
+    #[test]
+    fn what_there_was_no_time_to_compare_is_told_as_more() {
+        let file = |scale: u32| json!({"containers": {"courier": {"scale": scale}}});
+        let (a, b) = (file(1), file(2));
+        let hide = |t: &str| t.to_string();
+        let now = std::time::Instant::now();
+        assert_eq!(differences(Some(&a), Some(&b), &hide, now), (vec![], true));
+        assert_eq!(differences(Some(&a), Some(&a), &hide, now), (vec![], false));
+        let (told, more) = differences(Some(&a), Some(&b), &hide, now + COMPARING);
+        assert_eq!((told.len(), more), (1, false));
     }
 
     #[test]
@@ -1725,6 +1693,37 @@ mod tests {
                 json!(["CMD", "curl", "--user", "ana:natal", "http://localhost"]),
             ),
             (env("VAULT_PIN"), json!(482913)),
+            (env("DOOR_PIN"), json!(4829)),
+            (env("DB_PASSWORD"), json!("4829")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:-natal57}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD-natal}")),
+            (env("COURIER"), json!("${DB_PASSWORD:-natal57}")),
+            // A signed link, whatever it is the link of.
+            (
+                "containers.shop.image".into(),
+                json!("https://files.acme.example/a.png?se=2027-01-01&sig=plainwords"),
+            ),
+            (
+                env("QUEUE"),
+                json!("https://acme.example/jobs?X-Amz-Signature=plainwords"),
+            ),
+            (
+                env("BUCKET"),
+                json!("https://acme.example/#access_token=plainwords"),
+            ),
+            (env("STRIPE"), json!("${STRIPE:-Zx81qmLeRcPa57Vb}")),
+            (
+                "containers.db.config_override.password".into(),
+                json!("${DB_PASSWORD:natal57}"),
+            ),
+            (
+                "containers.db.command".into(),
+                json!("serve --token=${TOKEN:-natal}"),
+            ),
+            (
+                "containers.db.environment".into(),
+                json!(["PORT=5432", "DOOR_PIN=4829"]),
+            ),
             (
                 "containers.db.environment".into(),
                 json!(["CITY=Natal", "API_KEY=natal"]),
@@ -1746,6 +1745,15 @@ mod tests {
         }
         for (key, value) in [
             (env("CITY"), json!("Natal")),
+            (env("CITY"), json!("${CITY:-Natal}")),
+            (
+                "containers.shop.image".into(),
+                json!("https://acme.example/sig=1/a.png?design=flat&sig=&signatures=on"),
+            ),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:-}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:?give it one}")),
+            (env("DB_PASSWORD"), json!("${DB_PASSWORD:-${OTHER}}")),
             (env("AUTHOR"), json!("ana")),
             (env("AUTH_ENABLED"), json!(true)),
             (env("SESSION_DRIVER"), json!("redis")),
@@ -1765,6 +1773,15 @@ mod tests {
             (
                 "containers.db.command".into(),
                 json!(["serve", "--no-password", "--port", "80"]),
+            ),
+            (
+                "containers.db.environment".into(),
+                json!([
+                    "PORT=5432",
+                    "TOKEN_TTL=3600",
+                    "DOOR_PIN_PORT=8080",
+                    "MAX_TOKENS=8000"
+                ]),
             ),
             ("containers.db.scale".into(), json!(2)),
         ] {

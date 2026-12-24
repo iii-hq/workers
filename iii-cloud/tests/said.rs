@@ -758,17 +758,97 @@ async fn a_moment_longer_than_a_page_is_no_end_and_is_not_whole() {
         assert_eq!(said.capped.unwrap().reason, CapReason::Lines);
         // Its lines go on past it.
         let id = &said.groups[0].id;
-        let (mut cursor, mut seen) = (None, 0);
+        let (mut cursor, mut seen, mut passed) = (None, 0, 0);
         for _ in 0..3 {
             let page = lines_within(&w.h.ctx, ask_lines(&w, id, 3000.0, cursor), LONG);
             let page = page.await.unwrap();
             seen += page.lines.len();
+            // The answer that goes past it says that some aren't shown.
+            if let Some(capped) = page.capped {
+                assert!(capped.message.starts_with("One moment"), "{capped:?}");
+                passed += 1;
+            }
             cursor = page.cursor;
             if cursor.is_none() {
                 break;
             }
         }
-        assert_eq!((seen, cursor), (150, None), "{level}");
+        assert_eq!((seen, cursor, passed), (150, None, 1), "{level}");
+    }
+}
+
+/// The same where the window begins in that moment: nothing is left before it, and it isn't whole.
+#[tokio::test]
+async fn a_moment_longer_than_a_page_where_the_window_begins_is_not_whole() {
+    for (level, newer) in [
+        ("info", 20),
+        ("info", 2_000),
+        ("error", 20),
+        ("error", 2_000),
+    ] {
+        let many = (0..70).map(|i| (50.0, i));
+        let newer = (0..newer).map(|i| (1.0 + 40.0 * f64::from(i) / f64::from(newer), 100 + i));
+        let lines = many.chain(newer);
+        let lines = lines.map(|(ago, i)| by(ago, "courier", level, &format!("Order {i} accepted")));
+        let w = world(5_000.0, 50, lines.collect()).await;
+        let said = w.said(50.0, 0.0).await;
+        assert_eq!(said.whole.problems, level == "info", "{level}: {said:?}");
+        assert!(!said.whole.others, "{level}");
+        assert_eq!(said.capped.unwrap().reason, CapReason::Lines);
+        // Nor are its lines all told: the last answer says so.
+        let mut ask = ask_lines(&w, &said.groups[0].id, 50.0, None);
+        let last = loop {
+            let page = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
+            match page.cursor {
+                Some(next) => ask.cursor = Some(next),
+                None => break page,
+            }
+        };
+        let capped = last.capped.expect("some of that moment aren't shown");
+        assert!(capped.message.starts_with("One moment"), "{capped:?}");
+    }
+}
+
+/// The same, and iii cloud answers no further back: the answer that goes past that moment says both, and that every line
+/// was read only since the moment. The next call doesn't come back to it.
+#[tokio::test]
+async fn a_moment_longer_than_a_page_is_told_also_where_the_reading_stopped_before_it() {
+    // Two of them: the newest is told.
+    let many = (0..60).map(|i| (if i < 30 { 50.0 } else { 55.0 }, i));
+    let older = (0..45).map(|i| (60.0 + 5.0 * f64::from(i), 200 + i));
+    let lines = many.chain(older);
+    let lines = lines.map(|(ago, i)| by(ago, "courier", "error", &format!("Order {i} accepted")));
+    let w = world_with(5_000.0, 20, lines.collect(), Some(100.0), Duration::ZERO).await;
+    let id = w.said(90.0, 0.0).await.groups[0].id.clone();
+    let page = lines_within(&w.h.ctx, ask_lines(&w, &id, 3_000.0, None), LONG);
+    let page = page.await.unwrap();
+    assert!(page.cursor.is_some());
+    let capped = page.capped.unwrap();
+    assert_eq!(capped.reason, CapReason::Failed);
+    assert!(capped.message.starts_with("One moment"), "{capped:?}");
+    assert!(capped.message.contains("didn't answer"), "{capped:?}");
+    assert!(capped.at.unwrap() > w.search.time(50.1));
+}
+
+/// A part of a time that is long over was looked through, and the rest of it, shorter than a minute, never was: nothing
+/// is added to it any more, so it is looked through now, at its end too.
+#[tokio::test]
+async fn a_short_time_that_is_long_over_is_looked_through_to_its_end() {
+    for (first, then) in [((1_000.0, 990.0), 1_030.0), ((1_050.0, 1_040.0), 1_000.0)] {
+        let labels = (0..600).map(|i| l(990.0 + f64::from(i) * 0.1, format!("Label {i} printed")));
+        let mut lines: Vec<L> = labels.collect();
+        lines.push(l(first.1 + 5.0, "TypeError: no van 1"));
+        lines.push(l(then, "TypeError: no van 2"));
+        let w = world(3_600.0, 200, lines).await;
+        let said = errors(&w, first.0, first.1).await;
+        assert_eq!(said.groups[0].count, 1);
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            to: w.search.time(990.0),
+            ..ask_lines(&w, &said.groups[0].id, 1_050.0, None)
+        };
+        let (lines, _, capped) = walk(&w, ask).await;
+        assert_eq!((lines.len(), capped), (2, None), "{first:?}");
     }
 }
 
@@ -1088,6 +1168,181 @@ async fn a_rare_line_is_found_past_what_one_call_reads() {
         .unwrap();
     assert_eq!(second.lines.len(), 1);
     assert_eq!((second.cursor, second.capped), (None, None));
+}
+
+/// The newest second alone has more lines than one call reads: the calls go on past it.
+#[tokio::test]
+async fn a_burst_longer_than_one_call_reads_is_passed() {
+    let mut lines: Vec<L> = (0..45_000)
+        .map(|i| {
+            l(
+                f64::from(i) * 0.000_02 + 0.01,
+                format!("Order {i} accepted"),
+            )
+        })
+        .collect();
+    lines.push(l(30.0, "The van is gone"));
+    let w = world(3_600.0, 1_000, lines).await;
+    let said = w.said(31.0, 29.0).await;
+    let id = said.groups[0].id.clone();
+    let (mut cursor, mut found, mut before) = (None, 0, i64::MAX);
+    for call in 0..8 {
+        let page = lines_within(&w.h.ctx, ask_lines(&w, &id, 31.0, cursor), LONG);
+        let page = page.await.unwrap();
+        found += page.lines.len();
+        cursor = page.cursor;
+        let Some(next) = &cursor else { break };
+        let at: i64 = next.split('.').next().unwrap().parse().unwrap();
+        assert!(at < before, "call {call} got no further: {next}");
+        before = at;
+    }
+    assert_eq!((found, cursor), (1, None));
+}
+
+/// More crashes that say no level than are kept, and the one asked for is before them: the calls end, and say so.
+#[tokio::test]
+async fn a_crash_before_all_that_can_be_kept_ends_the_calls() {
+    let mut lines: Vec<L> = (0..12_000)
+        .map(|i| l(f64::from(i) * 0.01 + 1.0, format!("TypeError: no van {i}")))
+        .collect();
+    lines.push(l(900.0, "RangeError: too much ink"));
+    let w = world(3_600.0, 1_000, lines).await;
+    let said = w.said(901.0, 899.0).await;
+    let id = said.groups[0].id.clone();
+    let (mut cursor, mut ended) = (None, None);
+    let mut found = 0;
+    for _ in 0..12 {
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            ..ask_lines(&w, &id, 1_000.0, cursor)
+        };
+        let page = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+        cursor = page.cursor;
+        found += page.lines.len();
+        if cursor.is_none() {
+            ended = Some((found, page.capped.map(|c| c.reason)));
+            break;
+        }
+    }
+    assert!(
+        matches!(ended, Some((1, _) | (0, Some(CapReason::Lines)))),
+        "{ended:?} {cursor:?}"
+    );
+}
+
+/// All the lines a sentence is told with, one call after the other; how many calls; and what the last said.
+async fn walk(w: &World, mut ask: SaidLinesRequest) -> (Vec<SaidLine>, usize, Option<Capped>) {
+    let mut lines = Vec::new();
+    for calls in 1..60 {
+        let page = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
+        lines.extend(page.lines);
+        if page.cursor.is_none() {
+            return (lines, calls, page.capped);
+        }
+        ask.cursor = page.cursor;
+    }
+    panic!("no end: {:?}", ask.cursor);
+}
+
+/// Crashes that say no level, asked for in a longer time than the answer that told them: the rest are looked for, and
+/// when iii cloud won't, the answer says that some may be missing.
+#[tokio::test]
+async fn crashes_of_a_longer_time_than_was_told_are_all_found() {
+    // The times that were told before, the last one with its number of them; and one whose search is refused.
+    for (told, count, refused) in [
+        (vec![(300.0, 0.0)], 3, None),
+        // Less than a minute between them, which nobody comes back for.
+        (vec![(3_050.0, 180.0), (130.0, 0.0)], 1, None),
+        (vec![(300.0, 0.0)], 3, Some(300.0)),
+        (vec![(300.0, 30.0)], 3, Some(0.0)),
+    ] {
+        let orders =
+            (0..6_000).map(|i| l(f64::from(i) * 0.5 + 0.01, format!("Order {i} accepted")));
+        let ink = |i| {
+            l(
+                100.0 + 70.0 * f64::from(i),
+                format!("RangeError: too much ink {i}"),
+            )
+        };
+        let w = world(3_600.0, PAGE, orders.chain((0..40).map(ink)).collect()).await;
+        let mut last = None;
+        for (from, to) in told {
+            last = Some(errors(&w, from, to).await);
+        }
+        let said = last.unwrap();
+        assert_eq!(said.groups[0].count, count);
+        if refused.is_some() {
+            *w.search.texts.lock().unwrap() = Some((503, Duration::ZERO, 0.0));
+        }
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            ..ask_lines(&w, &said.groups[0].id, 3_050.0, None)
+        };
+        let first = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
+        if let Some(ago) = refused {
+            assert!(first.lines.len() >= 3, "those known are told");
+            assert!(first.cursor.is_some());
+            let at = back(&w, &first.capped.unwrap().at.unwrap());
+            assert!((at - ago).abs() < 15.0, "{at} {ago}");
+            *w.search.texts.lock().unwrap() = None;
+            continue;
+        }
+        let (lines, _, capped) = walk(&w, ask).await;
+        assert_eq!((lines.len(), capped), (40, None));
+    }
+}
+
+/// The lines of a sentence that iii cloud marks as an error are all among the marked ones: no crash is looked for.
+#[tokio::test]
+async fn the_lines_of_a_marked_sentence_cost_no_search() {
+    let error = |ago| by(ago, "courier", "error", "No van for the order");
+    let w = steady(3_600.0, 1_200, vec![error(1_000.0), error(100.0)]).await;
+    let said = errors(&w, 300.0, 0.0).await;
+    assert_eq!(said.groups[0].count, 1);
+    w.search.searches();
+    let ask = SaidLinesRequest {
+        level: Some(LogLevel::Error),
+        ..ask_lines(&w, &said.groups[0].id, 1_100.0, None)
+    };
+    let (lines, _, capped) = walk(&w, ask).await;
+    assert_eq!((lines.len(), capped), (2, None));
+    assert_eq!(w.search.searches().len(), 0);
+}
+
+/// A worker's own word for an error, in a line that iii cloud doesn't mark: more marked ones than a call reads don't
+/// make the calls pass it. A sentence of the marked ones is found among them, however far back.
+#[tokio::test]
+async fn a_level_only_the_line_says_is_found_among_more_errors_than_a_call_reads() {
+    let marked = (0..30_000).map(|i| {
+        let text = format!("Order {i} failed");
+        by(f64::from(i) * 0.1 + 0.05, "courier", "error", &text)
+    });
+    let mut lines: Vec<L> = marked.collect();
+    lines.extend((0..3).map(|i| {
+        l(
+            600.0 + f64::from(i),
+            r#"{"level":50,"msg":"the van is late"}"#,
+        )
+    }));
+    lines.push(by(2_999.0, "courier", "error", "The van is gone"));
+    lines.extend((30_000..90_000).map(|i| l(f64::from(i) / 30.0 + 0.01, "Label printed")));
+    let w = world(3_600.0, PAGE, lines).await;
+    for (from, to, say, count, most) in [
+        (603.0, 599.0, "the van is late", 3, 6),
+        // It is among those that are marked, further back than one call reads: the others aren't gone through for it.
+        (2_999.5, 2_998.5, "The van is gone", 1, 3),
+    ] {
+        let said = errors(&w, from, to).await;
+        let g = said.groups.iter().find(|g| g.say == say).unwrap();
+        assert_eq!((g.level, g.count), (LogLevel::Error, count));
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            ..ask_lines(&w, &g.id, 3_001.0, None)
+        };
+        let (lines, calls, _) = walk(&w, ask).await;
+        assert_eq!(lines.len(), count as usize, "{say}");
+        assert!(calls <= most, "{say}: {calls} calls");
+    }
 }
 
 #[tokio::test]
@@ -1542,7 +1797,11 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
         make(dir.path());
         used(&w, dir.path(), ENV);
         let started = Instant::now();
-        let found = iii_cloud::place::hidden(&w.h.ctx, Some(dir.path()));
+        let here = iii_cloud::place::Here {
+            folder: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let found = iii_cloud::place::hidden(&w.h.ctx, &here);
         let took = started.elapsed();
         // A build without optimization, on a machine that is busy, takes some seconds.
         let most = if cfg!(debug_assertions) { 10 } else { 2 };
@@ -2507,16 +2766,18 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         );
         capped.reason
     };
+    // Its own time, for a machine with much else to do: half of it goes to the searches, and one that takes an eighth of
+    // it is slow.
+    let limit = Duration::from_secs(32);
     for (status, long, reason) in [
         (503, Duration::ZERO, CapReason::Failed),
         (429, Duration::ZERO, CapReason::Failed),
         (200, Duration::from_secs(60), CapReason::Time),
         // It answers, slowly.
-        (200, Duration::from_secs(2), CapReason::Time),
+        (200, Duration::from_secs(5), CapReason::Time),
     ] {
         w.h.ctx.unlink();
         *w.search.texts.lock().unwrap() = Some((status, long, 0.0));
-        let limit = Duration::from_secs(12);
         let started = Instant::now();
         let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), limit)
             .await
@@ -2537,7 +2798,7 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         assert_eq!(state(&said, "pay failed: no key"), (SaidState::New, 1));
         assert_eq!(crashes(&said.capped), reason);
         // The other lines had their time.
-        assert!(said.read > 20_000, "{}", said.read);
+        assert!(said.read > 10_000, "{}", said.read);
         // Errors alone, and none of them before the version. iii cloud is left alone meanwhile.
         let mut request = w.request(3000.0, 0.0);
         request.level = Some(LogLevel::Error);
@@ -3035,6 +3296,34 @@ async fn a_crash_that_comes_late_is_told_though_its_time_was_read() {
     assert_eq!(told(said), (all, None));
 }
 
+/// What a worker wrote last, where one moment has more lines than a page: a panic whose reason isn't among those read
+/// isn't told as if all of it was.
+#[tokio::test]
+async fn the_last_words_of_a_moment_longer_than_a_page_are_not_all_known() {
+    // In the newest page, and far from any page that is read.
+    for (many, at) in [(false, 3.0), (true, 3.0), (false, 503.0), (true, 503.0)] {
+        let labels =
+            (0..70_000).map(|i| l(f64::from(i) * 0.1 + 0.05, format!("Label {i} printed")));
+        let mut lines: Vec<L> = labels
+            .map(|l| L {
+                worker: "support",
+                ..l
+            })
+            .collect();
+        lines.push(l(at, "thread 'main' panicked at src/main.rs:57:5:"));
+        lines.extend(
+            (0..if many { 120 } else { 0 })
+                .map(|i| by(at, "courier", "debug", &format!("Van {i} left"))),
+        );
+        lines.push(l(at, "no driver for the van"));
+        let w = world(6_000.0, 100, lines).await;
+        *w.search.exits.lock().unwrap() = Some(vec![(at - 0.5, "courier")]);
+        let said = errors(&w, 5_000.0, 0.0).await;
+        assert_eq!(said.groups.len(), 1);
+        assert_eq!(said.capped.is_some(), many, "{said:?}");
+    }
+}
+
 /// Of a time that ends later than now, as today does, what was counted is what there was: the rest is counted later.
 #[tokio::test]
 async fn the_total_of_a_day_that_goes_on_is_counted_again() {
@@ -3309,6 +3598,154 @@ async fn a_private_key_that_is_logged_line_by_line_is_told_nowhere() {
             assert!(all.contains(&format!("again {ID}")) || key.len() == 3);
         }
     }
+}
+
+/// A key may be cut in shorter lines than most: between its first and its last line each is hidden, and not the words
+/// of the program that wrote them.
+#[tokio::test]
+async fn a_private_key_in_short_lines_is_told_nowhere() {
+    let begin = "-----BEGIN PRIVATE KEY-----";
+    let end = "-----END PRIVATE KEY-----";
+    // One of them is letters alone, and the last is a short one.
+    let body = format!("{}{}QbvxrtypLmncwszaq81mzx57na==", keys::BODY, keys::TAIL);
+    for wide in [16, 20] {
+        for before in ["", "INFO OrderService [9f8e7d6c] ", "J"] {
+            let mut key = vec![begin.to_string()];
+            let parts = body.as_bytes().chunks(wide);
+            key.extend(parts.map(|p| String::from_utf8(p.to_vec()).unwrap()));
+            key.push(end.into());
+            let mut lines = vec![
+                l(1_100.0, "OrderService started in Natal57 for Connection 12"),
+                l(900.0, "OrderService took Order57A at Connection 12"),
+            ];
+            for (n, line) in key.iter().enumerate() {
+                let at = 1_000.0 - n as f64 * 0.001;
+                let text = match before {
+                    "J" => json!({"level": "info", "msg": line, "n": n}).to_string(),
+                    _ => format!("{before}{line}"),
+                };
+                lines.push(l(at, text));
+                // Its own, meanwhile.
+                lines.push(l(at - 0.000_5, "OrderService waits for Connection 12"));
+            }
+            let w = world(3_600.0, 50, lines).await;
+            let said = w.said(3_600.0, 0.0).await;
+            let mut all = serde_json::to_string_pretty(&said).unwrap();
+            for g in &said.groups {
+                let ask = ask_lines(&w, &g.id, 3_600.0, None);
+                let found = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+                all.push_str(&serde_json::to_string_pretty(&found).unwrap());
+            }
+            for line in &key[1..key.len() - 1] {
+                assert!(
+                    !all.contains(line.as_str()),
+                    "{wide} {before:?} {line}: {all}"
+                );
+            }
+            for told in [
+                "OrderService started in",
+                "OrderService took",
+                "OrderService waits for Connection",
+            ] {
+                assert!(all.contains(told), "{wide} {before:?} {told}: {all}");
+            }
+        }
+    }
+}
+
+/// The `.env` beside the compose file is the one of the environment that is asked about, wherever in the project that
+/// is, and also when another environment is in use.
+#[tokio::test]
+async fn the_values_beside_the_compose_file_of_the_environment_are_hidden() {
+    let line = "it is beside-the-compose now";
+    let w = world(3_600.0, 50, vec![l(1.0, line)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let inner = dir.path().join("services/api");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join(".env"), "X_KEY=beside-the-compose\n").unwrap();
+    let manifest = |manifest: &str| {
+        let body = json!({"id": ENV, "name": "production", "project_id": "p", "production": true, "branch": "main", "manifest": manifest});
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .with_priority(1)
+            .mount(&w.server)
+    };
+    // The environment in use is another one of the project, with its compose file at the root.
+    let other = "55555555-5555-4555-8555-555555555555";
+    let project: Project = serde_json::from_value(json!({
+        "path": dir.path(), "repository": "acme/shop",
+        "checkout": {"branch": "main", "head": "h", "changed_files": [], "ahead": 0},
+        "team": {"id": TEAM, "name": "Acme", "slug": "acme"}, "teams": [],
+        "cloud_project": {"id": "p", "name": "shop", "slug": "shop"},
+        "environment": {"id": other, "name": "test", "production": false, "branch": "main", "manifest": "worker-compose.yaml", "url": null},
+        "environments": [{"id": other, "name": "test", "production": false, "branch": "main"}, {"id": ENV, "name": "production", "production": true, "branch": "main"}],
+        "importable": null, "github_access": true,
+        "workspace": {"mode": "checkout", "path": dir.path(), "branch": "main"}
+    }))
+    .unwrap();
+    manifest("services/api/worker-compose.yaml").await;
+    for in_use in [false, true] {
+        used(&w, dir.path(), other);
+        w.h.ctx
+            .store
+            .update(|s| s.project = in_use.then(|| project.clone()));
+        let said = w.said(3_600.0, 0.0).await;
+        assert_eq!(
+            said.groups[0].sample.text, "it is [redacted] now",
+            "{in_use}"
+        );
+        assert_eq!(said.unhidden, None);
+    }
+    // And what an agent's worktree of that environment has, beside the compose file there.
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tree.path().join("services/api")).unwrap();
+    std::fs::write(
+        tree.path().join("services/api/.env"),
+        "X_KEY=in-the-worktree\n",
+    )
+    .unwrap();
+    git(tree.path(), &["init", "-q", "-b", "iii-cloud/fix"]);
+    git(tree.path(), &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let handoff = serde_json::from_value(json!({
+        "id": "h1", "marker": "m", "environment_id": ENV, "team_id": TEAM, "kind": "ready",
+        "check_id": null, "deployment_id": null, "asked_at_ms": 0,
+        "agent": {"handoff_id": "h1", "session_id": null, "state": "done", "started_at": "t", "last_activity_at": null, "steps": 0, "current": null, "question": null},
+        "workspace_path": tree.path(), "branch": "iii-cloud/fix",
+        "env": {"id": ENV, "name": "production", "production": true, "branch": "main", "manifest": null, "url": null}
+    }))
+    .unwrap();
+    w.h.ctx.store.update(|s| s.handoffs = vec![handoff]);
+    w.search
+        .lines
+        .lock()
+        .unwrap()
+        .push(l(1.5, "or in-the-worktree"));
+    let said = serde_json::to_string(&w.said(3_600.0, 0.0).await).unwrap();
+    assert!(!said.contains("in-the-worktree"), "{said}");
+    w.search.lines.lock().unwrap().pop();
+    // One that can't be read is told.
+    std::fs::remove_file(inner.join(".env")).unwrap();
+    std::os::unix::fs::symlink("gone", inner.join(".env")).unwrap();
+    let said = w.said(3_600.0, 0.0).await;
+    let why =
+        "`services/api/.env` couldn't be read whole, so a value kept there may be shown here.";
+    assert_eq!(said.unhidden.as_deref(), Some(why));
+    // A folder outside the project's isn't its own, whatever the compose file's path says.
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join(".env"), "X_KEY=beside-the-compose\n").unwrap();
+    std::os::unix::fs::symlink(out.path(), dir.path().join("services/web")).unwrap();
+    w.server.reset().await;
+    Mock::given(method("GET"))
+        .and(path_regex("/(logs|logs/facets|health)$"))
+        .respond_with(Answers(w.search.clone()))
+        .mount(&w.server)
+        .await;
+    deployments(&w.server, &w.search.time(3_600.0), 57, true).await;
+    manifest("services/web/worker-compose.yaml").await;
+    let said = w.said(3_600.0, 0.0).await;
+    assert_eq!(said.groups[0].sample.text, line);
 }
 
 /// The smallest and the largest number are told of more values than are: none of them is a secret.

@@ -320,6 +320,36 @@ async fn one_file_in_both_versions() {
     );
 }
 
+/// git says how long a file is, then stops: what came of it is not the file.
+#[tokio::test]
+async fn a_file_that_git_reads_in_part_is_refused() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    let a = commit(root, "First version");
+    // Of a hash each, so that git can't make it small.
+    let line = |n: u64| {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(n.to_be_bytes())) + "\n"
+    };
+    let text: String = (0..2000).map(line).collect();
+    write(root, "docs/ids.txt", &text[..64 << 10]);
+    let b = commit(root, "Say which orders");
+    w.versions(&a, &b).await;
+    assert!(w.file("docs/ids.txt").await.unwrap().to.text.is_some());
+
+    let sha = git(root, &["rev-parse", "HEAD:docs/ids.txt"]);
+    let kept = root.join(".git/objects").join(&sha[..2]).join(&sha[2..]);
+    let whole = std::fs::read(&kept).unwrap();
+    // Without the last byte git gives all of this text, 4 of its 16 KB, and only then says that it isn't right.
+    for left in [whole.len() / 2, whole.len() - 1] {
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::write(&kept, &whole[..left]).unwrap();
+        let e = w.file("docs/ids.txt").await.unwrap_err();
+        assert_eq!(e.code, "GIT_FAILED", "{left}: {e}");
+        assert!(e.message.contains("docs/ids.txt"), "{e}");
+    }
+}
+
 #[tokio::test]
 async fn a_file_that_holds_secrets_is_named_and_never_opened_and_a_path_stays_inside() {
     let w = world().await;
@@ -568,7 +598,7 @@ async fn without_the_folder_github_tells_through_gh() {
     let one = |sha: char, message: &str| json!({"sha": sha.to_string().repeat(40), "commit": {"message": format!("{message}\n\nbody"), "author": {"name": "Ana"}, "committer": {"date": "2026-12-23T10:00:00Z"}}});
     // The two went apart: `to` has two commits of its own, `from` one.
     put(
-        &format!("repos/acme/courier/compare/{a}...{b}?per_page=250"),
+        &format!("repos/acme/courier/compare/{a}...{b}?per_page=100"),
         &json!({"status": "diverged", "ahead_by": 2, "behind_by": 1, "total_commits": 2, "commits": [one('1', "First"), one('b', "Second")], "files": [
             {"filename": "courier/a b.ts", "status": "added", "additions": 5, "deletions": 0, "patch": "@@"},
             {"filename": "shop/new.ts", "previous_filename": "shop/old.ts", "status": "renamed", "additions": 1, "deletions": 1, "patch": "@@"},
@@ -578,7 +608,7 @@ async fn without_the_folder_github_tells_through_gh() {
         .to_string(),
     );
     put(
-        &format!("repos/acme/courier/compare/{b}...{a}?per_page=250"),
+        &format!("repos/acme/courier/compare/{b}...{a}?per_page=100"),
         &json!({"status": "diverged", "ahead_by": 1, "behind_by": 2, "total_commits": 1, "commits": [one('a', "Only before")], "files": [
             {"filename": "README.md", "status": "modified", "additions": 3, "deletions": 1, "patch": "@@"},
             {"filename": "gone.ts", "status": "added", "additions": 7, "deletions": 0, "patch": "@@"}
@@ -607,7 +637,7 @@ async fn without_the_folder_github_tells_through_gh() {
     assert_eq!(
         files,
         [
-            ("README.md", FileStatus::Changed, Some(2), Some(3)),
+            ("README.md", FileStatus::Changed, None, None),
             ("courier/a b.ts", FileStatus::Added, Some(5), Some(0)),
             ("gone.ts", FileStatus::Removed, Some(0), Some(7)),
             ("shop/logo.png", FileStatus::Changed, None, None),
@@ -647,6 +677,123 @@ async fn without_the_folder_github_tells_through_gh() {
     assert!(e.fix.unwrap().contains("HTTP 404"));
 }
 
+/// GitHub lists the oldest commits first, a hundred a page: the newest are told, whatever how many there are.
+#[tokio::test]
+async fn the_newest_commits_of_a_long_comparison_are_told() {
+    let w = world().await;
+    let gh = FakeGh::of(&w).await;
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    w.versions(&a, &b).await;
+    let one = |n: usize| json!({"sha": format!("{n:040x}"), "commit": {"message": format!("Commit {n}"), "author": {"name": "Ana"}, "committer": {"date": "2026-12-23T10:00:00Z"}}});
+    gh.file(&a, "worker-compose.yaml", PLAIN, COMPOSE);
+    gh.file(&b, "worker-compose.yaml", PLAIN, COMPOSE);
+    for (total, cut) in [
+        (100, false),
+        (101, false),
+        (200, false),
+        (201, true),
+        (730, true),
+    ] {
+        let route = format!("repos/acme/courier/compare/{a}...{b}?per_page=100");
+        for (n, page) in (1..=total).collect::<Vec<usize>>().chunks(100).enumerate() {
+            // A page that has none of the newest isn't asked for.
+            if n > 0 && page.last().unwrap() + 200 <= total {
+                continue;
+            }
+            let commits: Vec<_> = page.iter().map(|n| one(*n)).collect();
+            let files = match n {
+                0 => {
+                    json!([{"filename": "README.md", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@"}])
+                }
+                _ => json!([]),
+            };
+            let answer =
+                json!({"behind_by": 0, "total_commits": total, "commits": commits, "files": files});
+            let route = match n {
+                0 => route.clone(),
+                _ => format!("{route}&page={}", n + 1),
+            };
+            gh.put(&route, answer.to_string());
+        }
+        let told = w.changes(A, B).await.unwrap();
+        assert_eq!(told.cut, cut, "{total}");
+        assert_eq!(told.files.len(), 1);
+        let messages: Vec<_> = told.commits.iter().map(|c| c.message.clone()).collect();
+        let newest = (1..=total).rev().take(200);
+        let want: Vec<_> = newest.map(|n| format!("Commit {n}")).collect();
+        assert_eq!(messages, want, "{total}");
+    }
+}
+
+/// What both versions changed since they parted is told by what each has now, not by the two changes.
+#[tokio::test]
+async fn a_file_both_versions_changed_is_compared_as_each_has_it() {
+    let w = world().await;
+    let gh = FakeGh::of(&w).await;
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    w.versions(&a, &b).await;
+    let file = |path: &str, status: &str, sha: &str, from: Option<&str>| json!({"filename": path, "status": status, "sha": sha, "previous_filename": from, "additions": 3, "deletions": 1, "patch": "@@"});
+    let put = |from: &str, to: &str, files: Vec<Value>| {
+        let route = format!("repos/acme/courier/compare/{from}...{to}?per_page=100");
+        let answer = json!({"behind_by": 1, "total_commits": 0, "commits": [], "files": files});
+        gh.put(&route, answer.to_string());
+    };
+    put(
+        &a,
+        &b,
+        vec![
+            file("both-the-same.ts", "modified", "1", None),
+            file("both-new-the-same.ts", "added", "1", None),
+            file("both-gone.ts", "removed", "1", None),
+            file("both-moved.ts", "renamed", "1", Some("moved-from.ts")),
+            file("apart.ts", "modified", "1", None),
+            file("gone-here.ts", "removed", "1", None),
+            file("gone-there.ts", "modified", "1", None),
+            file("moved-here.ts", "renamed", "1", Some("changed-there.ts")),
+            file("moved-over.ts", "renamed", "1", Some("only-moved-here.ts")),
+            file("only-here.ts", "added", "1", None),
+        ],
+    );
+    put(
+        &b,
+        &a,
+        vec![
+            file("both-the-same.ts", "modified", "1", None),
+            file("both-new-the-same.ts", "added", "1", None),
+            file("both-gone.ts", "removed", "1", None),
+            file("both-moved.ts", "renamed", "1", Some("moved-from.ts")),
+            file("apart.ts", "modified", "2", None),
+            file("gone-here.ts", "modified", "2", None),
+            file("gone-there.ts", "removed", "2", None),
+            file("changed-there.ts", "modified", "2", None),
+            file("moved-over.ts", "added", "2", None),
+            file("only-there.ts", "added", "2", None),
+        ],
+    );
+    gh.file(&a, "worker-compose.yaml", PLAIN, COMPOSE);
+    gh.file(&b, "worker-compose.yaml", PLAIN, COMPOSE);
+    let told = w.changes(A, B).await.unwrap();
+    let files: Vec<_> = told
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status, f.added, f.removed))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("apart.ts", FileStatus::Changed, None, None),
+            ("changed-there.ts", FileStatus::Removed, None, None),
+            ("gone-here.ts", FileStatus::Removed, None, None),
+            ("gone-there.ts", FileStatus::Added, None, None),
+            ("moved-here.ts", FileStatus::Added, None, None),
+            ("moved-over.ts", FileStatus::Changed, None, None),
+            ("only-here.ts", FileStatus::Added, Some(3), Some(1)),
+            ("only-moved-here.ts", FileStatus::Removed, None, None),
+            ("only-there.ts", FileStatus::Removed, Some(1), Some(3)),
+        ]
+    );
+}
+
 /// A folder cloned in part tells less than what changed, so GitHub is asked.
 #[tokio::test]
 async fn a_shallow_folder_is_not_trusted() {
@@ -667,7 +814,7 @@ async fn through_github_a_link_is_named_and_a_refusal_is_no_absence() {
     let (a, b) = ("a".repeat(40), "b".repeat(40));
     w.versions(&a, &b).await;
     gh.put(
-        &format!("repos/acme/courier/compare/{a}...{b}?per_page=250"),
+        &format!("repos/acme/courier/compare/{a}...{b}?per_page=100"),
         json!({"behind_by": 0, "total_commits": 0, "commits": [], "files": []}).to_string(),
     );
     for commit in [&a, &b] {
@@ -977,6 +1124,97 @@ async fn an_ordinary_value_of_the_env_file_hides_no_word() {
     assert_eq!(told.unhidden.as_deref(), Some(why));
 }
 
+/// What somebody wrote in a commit: a secret in it is one, whether the project knows it or not, also where it is cut.
+#[tokio::test]
+async fn a_secret_in_a_commit_is_hidden_by_its_look() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    let a = commit(root, "a");
+    let token = "ghp_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7";
+    let long = format!("{}{token} and so on", "it was so. ".repeat(26));
+    commit(
+        root,
+        &format!("rotate {token} and API_KEY=Zx81qmLeRcPa57Vb"),
+    );
+    commit(
+        root,
+        "Print labels, set the password field to 8 letters (#57)",
+    );
+    let b = commit(root, &long);
+    w.versions(&a, &b).await;
+    // Once as it goes on, once as it is undone.
+    for (from, to) in [(A, B), (B, A)] {
+        let told = w.changes(from, to).await.unwrap();
+        let commits = if from == A {
+            &told.commits
+        } else {
+            &told.undone
+        };
+        assert_eq!(commits.len(), 3);
+        assert_eq!(
+            commits[2].message,
+            "rotate [redacted] and API_KEY=[redacted]"
+        );
+        assert_eq!(
+            commits[1].message,
+            "Print labels, set the password field to 8 letters (#57)"
+        );
+        assert!(
+            !commits[0].message.contains("ghp"),
+            "{}",
+            commits[0].message
+        );
+    }
+}
+
+/// How many were hidden is told of what is answered: not of what is after it, nor of what the file says already.
+#[tokio::test]
+async fn what_is_hidden_is_counted_where_it_is_shown() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    let secret = "const apiKey = \"Zx81qmLeRcPa57Vb\";\n";
+    let own = "// api_key=[redacted] here\n";
+    let fill = |to: usize| "// the van\n".repeat(to / 11);
+    let key = "const k = `-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----`;\n";
+    let files = [
+        (
+            "after.ts",
+            format!("{secret}{}{}", fill(200 << 10), own.repeat(9)),
+            1,
+        ),
+        (
+            "own.ts",
+            format!("{own}{secret}{own}{secret}{}", fill(100)),
+            2,
+        ),
+        (
+            "both.ts",
+            format!("{own}{key}{own}{}{}", fill(200 << 10), secret.repeat(9)),
+            1,
+        ),
+        ("none.ts", format!("{own}{own}{}{own}", fill(200 << 10)), 0),
+    ];
+    files
+        .iter()
+        .for_each(|(name, ..)| write(root, name, "one\n"));
+    let a = commit(root, "a");
+    files
+        .iter()
+        .for_each(|(name, text, _)| write(root, name, text));
+    let b = commit(root, "b");
+    w.versions(&a, &b).await;
+    for (name, text, hidden) in &files {
+        let told = w.file(name).await.unwrap().to;
+        assert_eq!(
+            told.hidden,
+            *hidden,
+            "{name}: {}",
+            &told.text.unwrap()[..80]
+        );
+        assert_eq!(told.cut, text.len() > 200 << 10, "{name}");
+    }
+}
+
 /// A file that is a secret by its name, one whose cut falls in a secret, one with a key far in it,
 /// and a link.
 #[tokio::test]
@@ -1124,8 +1362,13 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
         ("lists of lists", format!("a0: &a0 x\n{deep}"), "too large"),
         (
             "a list in a list, and so on",
-            format!("a: {}{}\n", "[".repeat(60_000), "]".repeat(60_000)),
+            format!("a: {}{}\n", "[".repeat(9_000), "]".repeat(9_000)),
             "one inside the other",
+        ),
+        (
+            "more of them",
+            format!("a: {}{}\n", "[".repeat(60_000), "]".repeat(60_000)),
+            "too many lists",
         ),
         (
             "a long name over many settings",
@@ -1154,6 +1397,34 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
             "{what}: {said}"
         );
     }
+    // Settings that say little and take long to look through: they are told, and none of what they say is.
+    let nested = |deep: usize| "${CITY:-".repeat(deep) + "Natal" + &"}".repeat(deep);
+    let city = |n: usize, text: &str| format!("      CITY{n}: \"{text}\"\n");
+    let settings = |all: String| format!("containers:\n  courier:\n    environment:\n{all}");
+    for (what, file, count) in [
+        ("forty in each other", settings(city(0, &nested(40))), 1),
+        ("a long chain", settings(city(0, &nested(40_000))), 1),
+        (
+            "many chains",
+            settings((0..150).map(|n| city(n, &nested(90))).collect()),
+            150,
+        ),
+    ] {
+        let started = std::time::Instant::now();
+        let told = text(&file).await;
+        assert!(started.elapsed().as_secs() < 10, "{what}");
+        let mut changes = told.compose.unwrap().changes;
+        changes.retain(|c| c.key.contains(".CITY"));
+        assert_eq!((changes.len(), told.cut), (count, false), "{what}");
+        assert!(
+            changes.iter().all(|c| c.hidden && c.after.is_none()),
+            "{what}"
+        );
+    }
+    // More of them than an answer has.
+    let told = text(&settings((0..300).map(|n| city(n, "Natal")).collect())).await;
+    let changes = told.compose.unwrap().changes;
+    assert_eq!((changes.len(), told.cut), (200, true));
     // A link in its place, and none at all: the first can't be told, the second has no settings.
     let link = |root: &Path| {
         std::os::unix::fs::symlink("other.yaml", root.join("worker-compose.yaml")).unwrap()
@@ -1200,7 +1471,7 @@ async fn a_name_with_separators_in_it_moves_nothing() {
         .unwrap()
         .push("n4t4l-57".into());
     let author = format!(
-        "--author=Ana n4t4l-57 {} <ana@acme.test>",
+        "--author=Ana n4t4l-57 ghp_0123456789abcdefghij {} <ana@acme.test>",
         "a".repeat(90_000)
     );
     git(
@@ -1212,6 +1483,9 @@ async fn a_name_with_separators_in_it_moves_nothing() {
         .await;
     let told = w.changes(A, C).await.unwrap();
     let author = told.commits[0].author.clone().unwrap();
-    assert!(author.starts_with("Ana [redacted] a"), "{author}");
+    assert!(
+        author.starts_with("Ana [redacted] [redacted] a"),
+        "{author}"
+    );
     assert!(author.chars().count() <= 103, "{}", author.len());
 }

@@ -98,20 +98,30 @@ pub(crate) fn kind_of(name: &str) -> Option<ScreenKind> {
 /// its handlers' ids in what only that one connection is called, and there is always one: a connection that hosts
 /// nothing is no screen, only something with a screen's name.
 fn not_its_own<'a>(name: &str, functions: &'a [String]) -> Option<&'a str> {
-    // The apps on a phone: `iii::<ui>::<event>[::…]::console-android-<device>-<8 hex>`, the end of its own name.
+    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    // The apps on a phone: `iii::<ui>::<event>[::…]::console-android-<device>-<8 hex>`, the end of its own name. While
+    // it hears the person, Android's also has `app::voice-<word>::android-<device>-<8 hex>-<n>`.
     if let Some(device) = name.strip_prefix("ide-") {
         let end = format!("::console-{device}");
-        let own = |f: &str| f.starts_with("iii::") && f.ends_with(&end);
+        let hears = |f: &str| {
+            let (what, whose) = f.strip_prefix("app::voice-")?.split_once("::")?;
+            let n = whose.strip_prefix(device)?.strip_prefix('-')?;
+            Some(word(what) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let own = |f: &str| f.starts_with("iii::") && f.ends_with(&end) || hears(f) == Some(true);
         return functions.iter().map(String::as_str).find(|f| !own(f));
     }
-    // The app for the computer: where its events arrive, and a terminal's output.
+    // The app for the computer: where its events arrive, what it hears of a voice, and a terminal's output.
     if name.starts_with("iii-desktop-") {
         let own = |f: &str| {
-            f.strip_prefix("iii-desktop::on-event::")
-                .is_some_and(|id| hex(id, 12))
-                || (f.starts_with("iii::")
-                    && f.rsplit_once("::console-desktop-")
-                        .is_some_and(|(_, id)| hex(id, 8)))
+            let its = f
+                .strip_prefix("iii-desktop::")
+                .and_then(|f| f.split_once("::"));
+            its.is_some_and(|(what, id)| {
+                word(what) && (hex(id, 32) || what == "on-event" && hex(id, 12))
+            }) || (f.starts_with("iii::")
+                && f.rsplit_once("::console-desktop-")
+                    .is_some_and(|(_, id)| hex(id, 8)))
         };
         return functions.iter().map(String::as_str).find(|f| !own(f));
     }
@@ -278,8 +288,6 @@ fn machines(name: &str) -> bool {
 pub(crate) enum Behind {
     /// What its name says.
     ItsName,
-    /// The worker that runs the person's schedules.
-    Cron,
     /// Something that calls for others. In words, for the person.
     Relay(String),
     /// The engine did not say.
@@ -325,9 +333,6 @@ pub(crate) async fn behind(ctx: &Ctx, name: &str, id: Option<&str>) -> Behind {
     };
     if let Some(f) = functions.iter().find(|f| is_relays(f)) {
         return Behind::Relay(is(f));
-    }
-    if functions.iter().any(|f| f.starts_with("cron::")) {
-        return Behind::Cron;
     }
     // With a screen's name, and something of its own that others call.
     match is_screen(name).then(|| not_its_own(name, &functions)) {
@@ -443,39 +448,70 @@ mod tests {
         not_its_own(name, &all).is_none()
     }
 
-    /// What each screen registers, copied from it: `EngineSession.kt`, `EngineSession.swift`, the desktop's `engine.rs`
-    /// and `term/mod.rs`, and the ADE's `iii-client.ts`.
+    /// All that each screen registers, copied from its source on 23 December 2026. Look there for every
+    /// `registerFunction` and `register_function` when an app is changed: one that isn't known here has the person's own
+    /// presses refused for as long as it is registered.
     #[test]
     fn each_screens_own_handlers_are_known() {
-        let android = "ide-android-4f2a9c1e7b30-0a1b2c3d";
-        assert!(own(
-            android,
-            &[
-                "iii::shell-ui::pty-output::console-android-4f2a9c1e7b30-0a1b2c3d",
-                "iii::agent-ui::on-created::android-12::console-android-4f2a9c1e7b30-0a1b2c3d",
-            ]
-        ));
-        assert!(own(
-            "ide-apple-4F2A9C1E7B30-0a1b2c3d",
-            &["iii::ide-apple-ui::pty-output::console-apple-4F2A9C1E7B30-0a1b2c3d"]
-        ));
-        assert!(own(
-            "iii-desktop-0a1b2c3d",
-            &[
-                "iii-desktop::on-event::0a1b2c3d4e5f",
-                "iii::tmux-ui::pty-output::console-desktop-99aabbcc",
-            ]
-        ));
-        assert!(own(
-            "browser:0a1b2c3d",
-            &[
-                "iii-cloud::ui::on-change::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11",
-                "traces::live::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11",
-            ]
-        ));
-        assert!(own("browser:0a1b2c3d", &["x::console-mb2k1x9q-8f3k2a"]));
+        let all: &[(&str, &[&str])] = &[
+            // `EngineSession.kt`: its terminals, tmux's, and what it watches (`watchFunctionId`). `VoiceApi.kt`: what it
+            // hears, for a dictation and for a call.
+            (
+                "ide-android-4f2a9c1e7b30-0a1b2c3d",
+                &[
+                    "iii::shell-ui::pty-output::console-android-4f2a9c1e7b30-0a1b2c3d",
+                    "iii::tmux-ui::pty-output::console-android-4f2a9c1e7b30-0a1b2c3d",
+                    "iii::shell-ui::on-change::android-7::console-android-4f2a9c1e7b30-0a1b2c3d",
+                    "iii::tmux-ui::on-changed::android-1::console-android-4f2a9c1e7b30-0a1b2c3d",
+                    "iii::agent-ui::on-created::android-12::console-android-4f2a9c1e7b30-0a1b2c3d",
+                    "iii::db-ui::on-row-changed::android-3::console-android-4f2a9c1e7b30-0a1b2c3d",
+                    "app::voice-words::android-4f2a9c1e7b30-0a1b2c3d-1",
+                    "app::voice-call::android-4f2a9c1e7b30-0a1b2c3d-12",
+                ],
+            ),
+            // `EngineSession.swift`: the same, and the terminals of the Viewer. `ChatVoice.swift`.
+            (
+                "ide-apple-4F2A9C1E7B30-0a1b2c3d",
+                &[
+                    "iii::shell-ui::pty-output::console-apple-4F2A9C1E7B30-0a1b2c3d",
+                    "iii::app-viewer-4F2A9C1E7B30-ui::pty-output::console-apple-4F2A9C1E7B30-0a1b2c3d",
+                    "iii::tmux-ui::pty-output::console-apple-4F2A9C1E7B30-0a1b2c3d",
+                    "iii::agent-ui::on-created::apple-12::console-apple-4F2A9C1E7B30-0a1b2c3d",
+                    "iii::voice::dictation::apple-1::console-apple-4F2A9C1E7B30-0a1b2c3d",
+                    "iii::voice::call::apple-2::console-apple-4F2A9C1E7B30-0a1b2c3d",
+                ],
+            ),
+            // The desktop's `engine.rs`, `terminal_area.rs` (tmux), `term/mod.rs` (the IDE's terminals) and
+            // `backend.rs` (`listen`: a dictation, a call).
+            (
+                "iii-desktop-0a1b2c3d",
+                &[
+                    "iii-desktop::on-event::0a1b2c3d4e5f",
+                    "iii::tmux-ui::pty-output::console-desktop-99aabbcc",
+                    "iii::ide-desktop-4f2a9c1e7b30-ui::pty-output::console-desktop-77aabbcc",
+                    "iii-desktop::dictation::0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+                    "iii-desktop::call::ffeeddccbbaa99887766554433221100",
+                ],
+            ),
+            // The ADE's `iii-client.ts` (`on`), with either of its ids.
+            (
+                "browser:0a1b2c3d",
+                &[
+                    "iii-cloud::ui::on-change::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11",
+                    "traces::live::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11",
+                ],
+            ),
+            ("browser:0a1b2c3d", &["x::console-mb2k1x9q-8f3k2a"]),
+        ];
+        for (name, functions) in all {
+            assert!(own(name, functions), "{name}");
+            for f in *functions {
+                assert!(own(name, &[f]), "{name}: {f}");
+            }
+        }
 
         // Another's, or one that others call.
+        let android = "ide-android-4f2a9c1e7b30-0a1b2c3d";
         for (name, functions) in [
             (
                 android,
@@ -486,8 +522,30 @@ mod tests {
                 vec!["app::run::console-android-4f2a9c1e7b30-0a1b2c3d"],
             ),
             (
+                android,
+                vec!["app::voice-words::android-4f2a9c1e7b30-ffffffff-1"],
+            ),
+            (
+                android,
+                vec!["app::voice-words::android-4f2a9c1e7b30-0a1b2c3d-x"],
+            ),
+            (
+                android,
+                vec!["app::voice-words::run::android-4f2a9c1e7b30-0a1b2c3d-1"],
+            ),
+            (android, vec!["app::run::android-4f2a9c1e7b30-0a1b2c3d-1"]),
+            ("ide-apple-4F2A9C1E7B30-0a1b2c3d", vec!["app::voice-words"]),
+            (
                 "iii-desktop-0a1b2c3d",
                 vec!["iii-desktop::on-event::0a1b2c3d4e5f", "x::y"],
+            ),
+            (
+                "iii-desktop-0a1b2c3d",
+                vec!["iii-desktop::call::0a1b2c3d4e5f"],
+            ),
+            (
+                "iii-desktop-0a1b2c3d",
+                vec!["iii-desktop::a::b::0a1b2c3d4e5f60718293a4b5c6d7e8f9"],
             ),
             ("iii-desktop-0a1b2c3d", vec!["iii-desktop::on-event::x"]),
             ("browser:0a1b2c3d", vec!["engine::queue::enqueue"]),

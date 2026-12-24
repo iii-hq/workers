@@ -1554,7 +1554,7 @@
             "$ref": "#/definitions/DoubtKind"
           },
           "text": {
-            "description": "One or two sentences, ready to show. In `new_error` they quote the log: an agent gets them without its words.",
+            "description": "One or two sentences, ready to show: in the past, with when it was so. In `new_error` they quote the log: an agent gets them without its words.",
             "type": "string"
           }
         },
@@ -1565,7 +1565,7 @@
         "type": "object"
       },
       "DoubtKind": {
-        "description": "In the order they are told in. The second, third and fourth are worked out from `seen` when it is answered, so they go once it was watched for long enough. The others are of the first watch, and stay as they were then.",
+        "description": "In the order they are told in. The second, third and fourth are worked out from `seen` when it is answered, so they go once it was watched for long enough. The last is of the newest look, and so is what waits in a queue. The others are of the first watch, and stay as they were then.",
         "oneOf": [
           {
             "description": "Another version, or another value, took the place of what the agent changed: it is not looked at any more.",
@@ -1575,21 +1575,21 @@
             "type": "string"
           },
           {
-            "description": "It took longer to show the first time than it was looked at now.",
+            "description": "It took longer to show than it was looked at now.",
             "enum": [
               "took_longer"
             ],
             "type": "string"
           },
           {
-            "description": "It shows so seldom that it may only not have shown yet.",
+            "description": "It shows so seldom that it may only not have shown yet, or it had stopped before the change.",
             "enum": [
               "rare"
             ],
             "type": "string"
           },
           {
-            "description": "Requests fail, or messages of its queue wait.",
+            "description": "Requests failed, or messages of its queue did or wait.",
             "enum": [
               "still_failing"
             ],
@@ -1610,14 +1610,14 @@
             "type": "string"
           },
           {
-            "description": "Something restarted, and the agent did not ask for it.",
+            "description": "Something restarted, and the agent did not ask for it; or another worker is not ready.",
             "enum": [
               "restarted"
             ],
             "type": "string"
           },
           {
-            "description": "The newest line of the log was old: it comes late, or nothing was written for a while.",
+            "description": "The newest line of the log is old: it comes late, or nothing was written for a while.",
             "enum": [
               "late_log"
             ],
@@ -3951,7 +3951,7 @@
         "type": "object"
       },
       "SeenRequests": {
-        "description": "The requests of the minutes that iii cloud counted wholly after the change. It counts every 5 minutes, so `from` is later than the change, and `to` is when it last counted.",
+        "description": "The requests that iii cloud surely counted after the change. It counts every 5 minutes, and tells a count a little later: `from` is up to 15 minutes after the change, and `to` 5 to 10 minutes before the last look.",
         "properties": {
           "before": {
             "anyOf": [
@@ -3962,7 +3962,7 @@
                 "type": "null"
               }
             ],
-            "description": "The hour before the version that had the problem went live. Absent when that is not known."
+            "description": "The hour before the version that had the problem went live, or two when that is a day ago. Absent when that is not known."
           },
           "counted": {
             "format": "uint64",
@@ -3977,6 +3977,13 @@
           },
           "from": {
             "type": "string"
+          },
+          "last_failed_at": {
+            "description": "When the last of them failed, to the 5 or 15 minutes that iii cloud tells them in.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "to": {
             "type": "string"
@@ -4319,7 +4326,7 @@
             "type": "array"
           },
           "next_look_at": {
-            "description": "It is looked at again then, for a day at most. The next look can still find it: `came_back`.",
+            "description": "It is looked at again then: for a day at most, and once more for the lines that came late. The next look can still find it: `came_back`.",
             "type": [
               "string",
               "null"
@@ -4352,7 +4359,7 @@
                 "type": "null"
               }
             ],
-            "description": "What was seen, and from when to when. With `verifying`, so far. With `not_known` only when failed requests are all that showed the problem: some still fail, and iii cloud doesn't say which."
+            "description": "What was seen, and from when to when. With `verifying`, so far. With `not_known` only when failed requests are all that showed the problem: some failed since the change, and iii cloud doesn't say which."
           },
           "since": {
             "description": "When what the agent changed went live.",
@@ -4362,7 +4369,7 @@
             "$ref": "#/definitions/VerifyState"
           },
           "until": {
-            "description": "The end of the first watch: it is as long as the problem took to show, from 5 to 30 minutes.",
+            "description": "The end of the first watch: it is as long as the problem took to show, from 5 to 30 minutes. At least 25 when failed requests are all that showed it.",
             "type": "string"
           }
         },
@@ -4389,7 +4396,7 @@
             "type": "string"
           },
           {
-            "description": "The problem is there again, or what runs there is worse than before the change. `note` says which.",
+            "description": "The problem is there again, or the worker it is about is not ready. `note` says which.",
             "enum": [
               "came_back"
             ],

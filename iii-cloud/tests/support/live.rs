@@ -158,7 +158,16 @@ impl Cloud {
             ["health"] => ok(self.now(&self.health, "checked_at")),
             ["machines"] => ok(self.machines.clone()),
             ["machines", "usage"] => ok(self.usage.clone()),
-            ["traffic"] => ok(self.now(&self.traffic, "as_of")),
+            ["traffic"] => {
+                // Read every 5 minutes, half a minute after they began: every 3 s here.
+                let mut of = self.traffic.clone();
+                if of.get("as_of").is_none() {
+                    let last = (Utc::now() + self.ahead).timestamp_millis() - 300;
+                    let last = last.div_euclid(3000) * 3000 + 300;
+                    of["as_of"] = json!(text_of(DateTime::from_timestamp_millis(last).unwrap()));
+                }
+                ok(of)
+            }
             ["variables"] => ok(json!({"variables": self.variables})),
             ["plan"] => ok(
                 json!({"can_deploy": true, "fingerprint": "fp-1", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}),
@@ -758,16 +767,21 @@ pub fn called_by(name: Option<&str>) -> iii_sdk::InvocationCtx {
     }
 }
 
-/// What a screen of this name hosts: the handlers it registers for itself, as each one names them.
+/// What a screen of this name hosts: the handlers it registers for itself, as each one names them. The person dictates.
 pub fn handlers(name: &str) -> Vec<String> {
     match (name.strip_prefix("ide-"), name.starts_with("iii-desktop-")) {
         (Some(device), _) => vec![
             format!("iii::shell-ui::pty-output::console-{device}"),
             format!("iii::agent-ui::on-created::android-3::console-{device}"),
+            match device.starts_with("android-") {
+                true => format!("app::voice-words::{device}-1"),
+                false => format!("iii::voice::dictation::apple-4::console-{device}"),
+            },
         ],
         (_, true) => vec![
             "iii-desktop::on-event::0a1b2c3d4e5f".into(),
             "iii::tmux-ui::pty-output::console-desktop-99aabbcc".into(),
+            "iii-desktop::dictation::0a1b2c3d4e5f60718293a4b5c6d7e8f9".into(),
         ],
         // A page's id is its own, and no part of its name: here each has one all the same.
         _ => {

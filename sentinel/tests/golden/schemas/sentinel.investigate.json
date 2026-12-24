@@ -29,6 +29,15 @@
       "group_id": {
         "type": "string"
       },
+      "hypothesis": {
+        "default": null,
+        "description": "Something the person asking already knows or suspects, at most 2000 bytes. The agent reads it as unverified. Ignored when `existing`.",
+        "maxLength": 2000,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "mode": {
         "anyOf": [
           {

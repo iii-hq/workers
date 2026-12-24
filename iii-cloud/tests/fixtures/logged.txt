@@ -21,6 +21,20 @@
 + {"body":"{\"inner\":\"{\\\"token\\\":\\\"[*]\\\"}\"}"}
 - {"msg":"env\nDB_PASSWORD=natal57\nPORT=3000"}
 + {"msg":"env\nDB_PASSWORD=[*]\nPORT=3000"}
+- door pin: 4829 for ana
++ door pin: [*] for ana
+- door pin=4829 attempts=3 port=5432
++ door pin=[*] attempts=3 port=5432
+- {"user":"ana","pin":4829,"attempts":3,"port":5432}
++ {"user":"ana","pin":[*],"attempts":3,"port":5432}
+- {"user":"ana","password":"90210","year":2026}
++ {"user":"ana","password":"[*]","year":2026}
+- signed in with password: 4829
++ signed in with password: [*]
+- user=ana pass=4829 host=db1
++ user=ana pass=[*] host=db1
+- run: migrate --password 4829 --port 5432
++ run: migrate --password [*] --port 5432
 - can't sign in as ana: password='natal57'
 + can't sign in as ana: password='[*]'
 - refreshed token: 9f8e7d6c5b4a for ana
@@ -84,6 +98,27 @@
 + Cookie: sid=[*] user=57; order=9157
 - curl -H 'Cookie: sid=s57a9b2c4d6e; theme=dark' http://shop.test/orders?page=57
 + curl -H 'Cookie: sid=[*]; theme=[*]' http://shop.test/orders?page=57
+# By a part of the name
+- apiKeys.acme=natal57 ready
++ apiKeys.acme=[*] ready
+- signing_keys.current=natal57 cookieKeys=natal57 port=5432
++ signing_keys.current=[*] cookieKeys=[*] port=5432
+- {"apiKeys":{"acme":"natal57","id":"key-57"},"city":"natal57"}
++ {"apiKeys":{"acme":"[*]","id":"key-57"},"city":"natal57"}
+- {"body":"{\"apiKeys\":{\"acme\":\"natal57\"},\"city\":\"natal57\"}"}
++ {"body":"{\"apiKeys\":{\"acme\":\"[*]\"},\"city\":\"natal57\"}"}
+- { apiKeys: { acme: 'natal57', shop: 'natal57' }, city: 'natal57' }
++ { apiKeys: { acme: '[*]', shop: '[*]' }, city: 'natal57' }
+- {⏎  tokens: {⏎    acme: 'natal57'⏎  },⏎  city: 'natal57'⏎}
++ {⏎  tokens: {⏎    acme: '[*]'⏎  },⏎  city: 'natal57'⏎}
+- tokens.acme=natal57 tokens.input=1532
++ tokens.acme=[*] tokens.input=1532
+- tokens=Zx81qmLeRcPa57Vb loaded
++ tokens=[*] loaded
+- authHeader=Zx81qmLeRcPa57Vb sent
++ authHeader=[*] sent
+- acme=Zx81qmLeRcPa57VbZx81qmLeRcPa57Vb sent
++ acme=[*] sent
 # By place
 - Authorization: Bearer q81mzx57natal
 + Authorization: Bearer [*]
@@ -126,6 +161,20 @@
 + [*]
 - stored $2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy
 + stored [*]
+- password2=natal57 token2=natal57
++ password2=[*] token2=[*]
+- {"password2":"natal57","pin2":4829}
++ {"password2":"[*]","pin2":[*]}
+- password_sent=natal57 password2=48391570
++ password_sent=[*] password2=[*]
+- GET https://files.acme.example/a.png?se=2027-01-01&sig=plainwords&sp=r 200 in 12ms
++ GET https://files.acme.example/a.png?se=2027-01-01&sig=[*]&sp=r 200 in 12ms
+- {"image":"https://acme.s3.example/a?X-Amz-Date=20261223&X-Amz-Signature=plainwords","size":57}
++ {"image":"https://acme.s3.example/a?X-Amz-Date=20261223&X-Amz-Signature=[*]","size":57}
+- GET https://acme.example/in?page_token=test 200
++ GET https://acme.example/in?page_token=[*] 200
+- opened https://acme.example/#access_token=plainwords
++ opened https://acme.example/#access_token=[*]
 # Ordinary lines: ids, hashes, traces, counts, places
 Order 48213 accepted for van 7
 Order 0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b accepted
@@ -256,6 +305,43 @@ key "orders" not found in bucket "labels"
 accessKeyId is not set
 signature mismatch for order 57
 keycloak ready
+pass=1570 fail=3
+{"pass":1570,"fail":3}
+pass: 1570 tests in 1500ms
+pin: 57 board 3
+token: 12 of 57
+attempts=3 port=5432
 passenger=57 seat=12A
 passed: 57, failed: 3
 compass: 157deg
+tokens={"input":1532,"output":57}
+{"usage":{"tokens":{"input":1532,"output":57,"kind":"cached"}}}
+{"tokens":{"id":"9f8e7d6c5b4a3b2c","user":"ana"}}
+{ tokens: 1532, model: 'small' }
+tokens=1.5k took=57ms
+tokens=the tokens=van n=2
+usage.tokens.kind=cached usage.tokens.output=57
+api_keys=1200 loaded
+webhooks: 3 sent
+webhooks=orders,labels
+keys: acme, support
+hotkeys=on
+cookies: none
+authHeader=missing
+session_key=ana:orders:57 opened
+{"request":"req_011CSHoEeqs5C35K2UUqFy7R","message_id":"msg_01NFDUDYJgAACzvnptvVoYEL"}
+payment_intent=pi_3NkQa2eZvKYlo2C1kYp8mWq paid
+pod=shop-7f9c8d6b5-x2x9k node=ip-10-0-3-57
+ssh key fingerprint SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU
+class=Label57PrinterFor2Pages loaded
+access_token_expires_in=3600 scope=read
+secrets_loaded=1204 took=57ms
+{"tokens_in":153200,"tokens_out":57}
+otp_sent=1204
+apiKeys.total=1570
+sha256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+x-amz-id-2: eftixk72aD6Ap51TnqcoF8eFidJG9Z
+oauth2 client ready
+token_last_used_on=20261223
+content_md5=XrY7u+Ae7tCTyyK7j1rNww== size=57
+GET https://acme.example/sig=1/a.png?size=2&design=flat&sig=&signatures=on 200

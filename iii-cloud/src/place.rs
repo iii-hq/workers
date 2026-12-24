@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::check::{Selected, selected, selected_for};
+use crate::check::{Selected, selected, selected_for, selected_of};
 use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::secret::Written;
-use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, WorkspaceMode};
+use crate::store::State;
+use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, Project, WorkspaceMode};
 use crate::veil;
 
 /// An environment one of the person's teams has.
@@ -169,6 +170,18 @@ pub async fn environment(ctx: &Ctx, place: &Place) -> Res<Value> {
         {
             Err(unreadable())
         }
+        Ok(found) => {
+            let file = found.get("manifest").and_then(Value::as_str);
+            let known = |s: &State| {
+                let known = s.compose_files.get(&place.environment);
+                known.is_some_and(|known| known == file.unwrap_or_default())
+            };
+            if !ctx.store.read(known) {
+                ctx.store
+                    .update(|s| s.note_compose_file(&place.environment, file));
+            }
+            Ok(found)
+        }
         Err(e) if matches!(e.status, Some(403 | 404)) => Err(no_environment()),
         answer => answer,
     }
@@ -210,19 +223,28 @@ impl Chosen {
         written
     }
 
+    /// The one in use, from one reading: another project may be taken into use at any moment.
+    pub fn here(ctx: &Ctx) -> Res<Chosen> {
+        let project = ctx.store.read(|s| s.project.clone());
+        let project = project.ok_or_else(CloudError::no_project)?;
+        let sel = selected_of(ctx, &project)?;
+        Ok(Chosen::of(project, sel))
+    }
+
     /// The one in use (or a hand-off's), of the project in use.
     pub fn in_use(ctx: &Ctx, sel: Selected) -> Res<Chosen> {
-        let project = ctx
-            .store
-            .read(|s| s.project.clone())
-            .ok_or_else(CloudError::no_project)?;
-        Ok(Chosen {
+        let project = ctx.store.read(|s| s.project.clone());
+        Ok(Chosen::of(project.ok_or_else(CloudError::no_project)?, sel))
+    }
+
+    fn of(project: Project, sel: Selected) -> Chosen {
+        Chosen {
             sel,
             folder: Some(PathBuf::from(project.path)),
             known: Some(project.environments),
             project: project.cloud_project.map(|p| p.id),
             in_use: true,
-        })
+        }
     }
 
     /// The environments of its project, this one included.
@@ -249,10 +271,13 @@ impl Chosen {
 /// The environment `environment_id` names, as iii cloud has it now; without one, or when it is the
 /// one in use, what is in use.
 pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
-    let here = selected(ctx);
+    chosen_from(ctx, environment_id, Chosen::here(ctx)).await
+}
+
+async fn chosen_from(ctx: &Ctx, environment_id: Option<&str>, here: Res<Chosen>) -> Res<Chosen> {
     let named = match (environment_id, here) {
-        (None, here) => return Chosen::in_use(ctx, here?),
-        (Some(id), Ok(here)) if id == here.env.id => return Chosen::in_use(ctx, here),
+        (None, here) => return here,
+        (Some(id), Ok(here)) if id == here.sel.env.id => return Ok(here),
         (Some(id), _) => id,
     };
     let place = find(ctx, named).await?;
@@ -268,10 +293,17 @@ pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
         .filter(|p| plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| folder(ctx, p));
-    let workspace = match &folder {
-        Some(folder) => run_of(ctx, named, folder).await.unwrap_or_default(),
-        None => PathBuf::new(),
-    };
+    // One value goes beside the environment's compose file, and those saved together beside the one its last check named.
+    let file = env.manifest.as_deref();
+    let work = ctx.store.read(|s| s.work_file(named, file));
+    let mut run = None;
+    if let Some(folder) = &folder {
+        run = run_of(ctx, named, file, folder).await;
+        if let (None, Some(_)) = (&run, &work) {
+            run = run_of(ctx, named, work.as_deref(), folder).await;
+        }
+    }
+    let workspace = run.unwrap_or_default();
     Ok(Chosen {
         sel: Selected {
             workspace,
@@ -286,9 +318,14 @@ pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
 }
 
 /// Where this machine runs an environment that isn't in use: its hand-off's worktree, else the
-/// person's own folder when they chose to work in it for this environment. A folder used for another
-/// environment is not one: production's key would replace the one the person develops with.
-async fn run_of(ctx: &Ctx, environment: &str, folder: &Path) -> Option<PathBuf> {
+/// person's own folder when they chose to work in it for this environment. A folder whose `.env` is another
+/// environment's by now is not one: production's key would replace the one the person develops with.
+async fn run_of(
+    ctx: &Ctx,
+    environment: &str,
+    manifest: Option<&str>,
+    folder: &Path,
+) -> Option<PathBuf> {
     let handoff = ctx.store.read(|s| {
         let mut all = s.handoffs.iter().rev();
         all.find(|h| h.environment_id == environment && !h.workspace_path.is_empty())
@@ -298,18 +335,134 @@ async fn run_of(ctx: &Ctx, environment: &str, folder: &Path) -> Option<PathBuf> 
         && let Ok(sel) = selected_for(ctx, Some(&id)).await
         && sel.env.id == environment
         && sel.workspace.is_dir()
+        && !runs_another(ctx, environment, manifest, &sel.workspace).await
     {
         return Some(sel.workspace);
     }
-    let path = folder.to_string_lossy();
-    let own = ctx.store.read(|s| {
-        s.recent_projects.iter().any(|r| {
-            r.environment_id.as_deref() == Some(environment)
-                && r.mode == WorkspaceMode::Checkout
-                && r.path == path
-        })
-    });
+    let owner = owner_of(ctx, environment, manifest, folder).await;
+    let own = owner.is_some_and(|id| id == environment);
     own.then(|| folder.to_path_buf())
+}
+
+/// Where this machine runs an environment: the workspace in use, else [`run_of`].
+pub async fn run_here(
+    ctx: &Ctx,
+    environment: &str,
+    manifest: Option<&str>,
+    folder: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Ok(sel) = selected(ctx)
+        && sel.env.id == environment
+    {
+        return Some(sel.workspace);
+    }
+    run_of(ctx, environment, manifest, folder?).await
+}
+
+/// The `.env` of what runs in `dir`: next to its compose file.
+pub fn env_file(dir: &Path, manifest: Option<&str>) -> PathBuf {
+    let manifest = manifest.and_then(crate::local::confined).map(Path::new);
+    let at = manifest.and_then(Path::parent).unwrap_or(Path::new(""));
+    dir.join(at).join(".env")
+}
+
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// What whose a `.env` is rests on, as the records have it: the folders here that were used for an environment, the last
+/// one first. The one in use, then the ones the person chose to work in. One folder may have been used for several:
+/// another project's of the same repository, or before a key's. Taken out of the records, to be asked about without
+/// holding them: that reads the disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Used(Vec<Use>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Use {
+    folder: String,
+    environment: String,
+    /// The compose files beside which its values are written, each alone or several together ([`chosen`]): the one iii
+    /// cloud said it has, and the one its last check named. None when neither is known.
+    files: Option<[String; 2]>,
+}
+
+impl Used {
+    pub fn of(s: &State) -> Used {
+        let here = s.project.as_ref().and_then(|p| {
+            let workspace = p.workspace.as_ref()?;
+            Some((&workspace.path, &p.environment.as_ref()?.id))
+        });
+        let recent = s.recent_projects.iter();
+        let recent = recent.filter(|r| r.mode == WorkspaceMode::Checkout);
+        let recent = recent.filter_map(|r| Some((&r.path, r.environment_id.as_ref()?)));
+        let used = here.into_iter().chain(recent);
+        let used = used.map(|(folder, environment)| Use {
+            folder: folder.clone(),
+            environment: environment.clone(),
+            files: s.compose_files.get(environment).map(|file| {
+                let now = Some(file.as_str()).filter(|f| !f.is_empty());
+                let written = s.work_file(environment, now);
+                [file.clone(), written.unwrap_or_else(|| file.clone())]
+            }),
+        });
+        Used(used.collect())
+    }
+
+    /// Those of `dir`.
+    fn in_folder(&self, dir: &Path) -> impl Iterator<Item = &Use> {
+        let dir = real(dir);
+        let here = move |u: &&Use| real(Path::new(&u.folder)) == dir;
+        self.0.iter().filter(here)
+    }
+
+    /// Whose the `.env` is that `environment` has in `dir`: the last one that was used there and has the same file. One
+    /// whose compose file isn't known counts as having it.
+    fn owner(&self, environment: &str, manifest: Option<&str>, dir: &Path) -> Option<&str> {
+        let file = |manifest: Option<&str>| real(&env_file(&real(dir), manifest));
+        let own = file(manifest);
+        let has = |files: &[String; 2]| files.iter().any(|other| file(Some(other)) == own);
+        let mut here = self.in_folder(dir);
+        here.find(|u| u.environment == environment || u.files.as_ref().is_none_or(has))
+            .map(|u| u.environment.as_str())
+    }
+
+    /// The `.env` that `environment` has in `dir` is another one's.
+    pub fn is_anothers(&self, environment: &str, manifest: Option<&str>, dir: &Path) -> bool {
+        self.owner(environment, manifest, dir)
+            .is_some_and(|id| id != environment)
+    }
+}
+
+/// [`Used::owner`], once iii cloud was asked for the compose files of those that were used later: they may have another
+/// one by now.
+async fn owner_of(
+    ctx: &Ctx,
+    environment: &str,
+    manifest: Option<&str>,
+    dir: &Path,
+) -> Option<String> {
+    let used = ctx.store.read(Used::of);
+    let before = used.in_folder(dir);
+    let before = before.take_while(|u| u.environment != environment);
+    for other in before {
+        // Of one that isn't answered, what was known stays.
+        if let Ok(place) = find(ctx, &other.environment).await {
+            let _ = self::environment(ctx, &place).await;
+        }
+    }
+    let used = ctx.store.read(Used::of);
+    used.owner(environment, manifest, dir).map(str::to_owned)
+}
+
+/// The `.env` in `dir` is another environment's by now: what is given for `environment` stays out of it.
+pub async fn runs_another(
+    ctx: &Ctx,
+    environment: &str,
+    manifest: Option<&str>,
+    dir: &Path,
+) -> bool {
+    let owner = owner_of(ctx, environment, manifest, dir).await;
+    owner.is_some_and(|id| id != environment)
 }
 
 /// The folder of a cloud project on this machine: the one in use, else the last one used that is
@@ -358,24 +511,44 @@ pub fn folder_of(ctx: &Ctx, environment_id: &str) -> Option<PathBuf> {
     folder(ctx, &project)
 }
 
-/// The folder here of the environment's project. Of the one in use it is known; else iii cloud says
-/// which project it is: this machine remembers only the environment each was last used for.
-pub async fn home(ctx: &Ctx, place: &Place) -> Res<Option<PathBuf>> {
-    let here = ctx.store.read(|s| {
-        s.project.as_ref().is_some_and(|p| {
-            p.environments.iter().any(|e| e.id == place.environment)
-                || p.environment
-                    .as_ref()
-                    .is_some_and(|e| e.id == place.environment)
-        })
-    });
-    if here {
-        return Ok(folder_of(ctx, &place.environment));
-    }
-    Ok(home_of(ctx, place, &environment(ctx, place).await?))
+/// Where an environment is on this machine.
+#[derive(Debug, Clone, Default)]
+pub struct Here {
+    /// The folder of its project.
+    pub folder: Option<PathBuf>,
+    /// Where it runs, which may be a worktree of it.
+    pub run: Option<PathBuf>,
+    /// Its compose file, in both.
+    pub manifest: Option<String>,
 }
 
-/// `home`, with the environment as iii cloud answered it.
+/// Of the environment in use it is known; else iii cloud says which project it is of, and which compose file it has:
+/// this machine remembers only the environment each project was last used for.
+pub async fn here(ctx: &Ctx, place: &Place) -> Res<Here> {
+    if let Ok(sel) = selected(ctx)
+        && sel.env.id == place.environment
+    {
+        return Ok(Here {
+            folder: folder_of(ctx, &place.environment),
+            run: Some(sel.workspace),
+            manifest: sel.env.manifest,
+        });
+    }
+    Ok(here_of(ctx, place, &environment(ctx, place).await?).await)
+}
+
+/// `here`, with the environment as iii cloud answered it.
+pub async fn here_of(ctx: &Ctx, place: &Place, environment: &Value) -> Here {
+    let folder = home_of(ctx, place, environment);
+    let manifest = environment.get("manifest").and_then(Value::as_str);
+    Here {
+        run: run_here(ctx, &place.environment, manifest, folder.as_deref()).await,
+        folder,
+        manifest: manifest.map(str::to_owned),
+    }
+}
+
+/// The folder of its project, with the environment as iii cloud answered it.
 pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf> {
     match environment.get("project_id").and_then(Value::as_str) {
         Some(project) => folder(ctx, project),
@@ -401,19 +574,15 @@ pub struct Hidden {
 
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
 /// those of the project's `.env` files (`.env.local`, `.env.production`), but for the ordinary ones (`LOG_LEVEL=info`), which would
-/// hide the words of half the lines.
-pub fn secrets(ctx: &Ctx, folder: Option<&Path>) -> Vec<String> {
-    hidden(ctx, folder).values
-}
-
-/// `secrets`, and what couldn't be read of them.
-pub fn hidden(ctx: &Ctx, folder: Option<&Path>) -> Hidden {
+/// hide the words of half the lines. And what couldn't be read of them.
+pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
     use crate::bounded::{Own, own};
+    let folder = here.folder.as_deref();
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
     let mut unread: Vec<String> = Vec::new();
     let mut room = ENV_BYTES;
     let mut files = 0;
-    for file in env_dirs(ctx, folder).iter().flat_map(|dir| env_files(dir)) {
+    for file in env_dirs(ctx, here).iter().flat_map(|dir| env_files(dir)) {
         let max = room.min(crate::values::MAX_ENV_FILE);
         let (text, more) = match file.ends_with(EVERY) || files >= ENV_FILES {
             true => (Vec::new(), true),
@@ -479,28 +648,31 @@ fn env_files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The folders whose `.env` is the project's: its own, those in it, and where the environment in use
-/// runs and has its compose file. None is a link, nor behind one.
-fn env_dirs(ctx: &Ctx, folder: Option<&Path>) -> Vec<PathBuf> {
+/// The folders whose `.env` is the project's: its own, those in it, where the environment runs and has its compose
+/// file, and where the one in use does. None is a link, nor behind one.
+fn env_dirs(ctx: &Ctx, here: &Here) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let real = |path: &Path| path.canonicalize().ok();
+    let beside = |root: &Path, manifest: &str| {
+        let inner = Path::new(manifest).parent()?;
+        let dir = root.join(inner);
+        (real(&dir)? == real(root)?.join(inner)).then_some(dir)
+    };
+    let manifest = here.manifest.as_deref();
+    for root in [&here.folder, &here.run].into_iter().flatten() {
+        dirs.push(root.clone());
+        dirs.extend(manifest.and_then(|m| beside(root, m)));
+    }
     if let Ok(sel) = selected(ctx) {
         let checked = ctx
             .store
             .read(|s| s.check.as_ref().and_then(|c| c.manifest.clone()));
         dirs.push(sel.workspace.clone());
         for manifest in [sel.env.manifest, checked].into_iter().flatten() {
-            let Some(inner) = Path::new(&manifest).parent() else {
-                continue;
-            };
-            let dir = sel.workspace.join(inner);
-            let real = |path: &Path| path.canonicalize().ok();
-            if real(&dir).is_some_and(|d| Some(d) == real(&sel.workspace).map(|w| w.join(inner))) {
-                dirs.push(dir);
-            }
+            dirs.extend(beside(&sel.workspace, &manifest));
         }
     }
-    if let Some(folder) = folder {
-        dirs.push(folder.to_path_buf());
+    if let Some(folder) = &here.folder {
         let mut nested: Vec<PathBuf> = std::fs::read_dir(folder)
             .into_iter()
             .flatten()

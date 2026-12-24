@@ -2,6 +2,8 @@
 //! A Markdown parser, rather than deleting every `*`/`_`, preserves literal
 //! symbols, escaped characters and inline code. Nothing is rendered or fetched.
 
+use std::ops::Range;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -52,6 +54,209 @@ pub fn streaming_text(text: &str, complete: bool) -> String {
     prose
 }
 
+/// Prose, each character with the byte of the message it stands at.
+pub type Prose = Vec<(char, usize)>;
+
+/// What of a message that still grows can be read, for a reader that says each
+/// sentence once. [`streaming_text`] waits while a mark may become Markdown,
+/// and a bare `[` may until the message ends; this one waits only while the
+/// mark can change the sentence it is in. Markup that nobody closed by then is
+/// left out: it closes later, and has no sound either way.
+pub fn growing(text: &str, complete: bool) -> Prose {
+    let text = if complete {
+        text
+    } else {
+        &text[..first_unsure(text)]
+    };
+    let labels = labels(text);
+    let mut prose = prose(text, |at| {
+        !stray(text, at) && !labels.iter().any(|label| label.contains(&at))
+    });
+    if let Some((at, c)) = text.char_indices().next_back()
+        && !complete
+        && c.is_whitespace()
+        && !prose.is_empty()
+    {
+        prose.push((' ', at));
+    }
+    prose
+}
+
+/// Letters after a mark that cannot matter to it any more.
+const UNSURE: usize = 80;
+
+/// The first mark of `text` that what comes next may still make Markdown of,
+/// in the sentence that is being written.
+fn first_unsure(text: &str) -> usize {
+    let mut block = 0usize;
+    for (event, range) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => block += 1,
+            Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock) => block -= 1,
+            Event::Text(value) if block == 0 && text[range.clone()] == *value => {
+                let mut marks = text[range.clone()]
+                    .char_indices()
+                    .map(|(at, mark)| (range.start + at, mark));
+                if let Some((at, _)) = marks.find(|(at, mark)| unsure(text, *at, *mark)) {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// Whether the literal `mark` at `at` may still become something else. What the
+/// parser could settle it has: this is what it had too little text for.
+fn unsure(text: &str, at: usize, mark: char) -> bool {
+    let after = &text[at + mark.len_utf8()..];
+    match mark {
+        '*' | '_' | '~' | '`' => {
+            let after = after.trim_start_matches(mark);
+            after.is_empty() || (opens(text, at, mark) && in_sentence(after))
+        }
+        '[' => {
+            let Some(next) = closed(after, '[', ']') else {
+                return in_sentence(after);
+            };
+            match next.chars().next() {
+                None => true,
+                // Half an address is never read, however long it is.
+                Some('(') if closed(&next[1..], '(', ')').is_none() => next
+                    .find(char::is_whitespace)
+                    .is_none_or(|title| in_sentence(&next[title..])),
+                Some('[' | ':') => in_sentence(next),
+                _ => false,
+            }
+        }
+        '<' => {
+            let tag = |c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?');
+            after.is_empty()
+                || (after.starts_with(tag) && !after.contains('>') && in_sentence(after))
+        }
+        '&' => after.len() < 32 && after.chars().all(|c| c.is_ascii_alphanumeric() || c == '#'),
+        // The line below makes a table of this one.
+        '|' => match after.split_once('\n') {
+            None => in_sentence(after),
+            Some((_, below)) => {
+                !below.contains('\n') && below.chars().all(|c| matches!(c, '|' | ':' | '-' | ' '))
+            }
+        },
+        _ => false,
+    }
+}
+
+/// What follows the bracket that closes the one `after` stands behind.
+fn closed(after: &str, open: char, close: char) -> Option<&str> {
+    let mut depth = 1;
+    after.char_indices().find_map(|(at, c)| {
+        depth += i32::from(c == open) - i32::from(c == close);
+        (depth == 0).then(|| &after[at + c.len_utf8()..])
+    })
+}
+
+/// Whether `after` goes on with the sentence of the mark before it, and has not
+/// gone on for long.
+fn in_sentence(after: &str) -> bool {
+    let mut letters = after.chars().take(UNSURE).peekable();
+    let mut count = 0;
+    while let Some(c) = letters.next() {
+        count += 1;
+        let gap = letters.peek().is_some_and(|next| next.is_whitespace());
+        if gap && (ends_sentence(c) || c == '\n') {
+            return false;
+        }
+    }
+    count < UNSURE
+}
+
+/// Whether a sentence ends with `c`, when a space follows.
+pub fn ends_sentence(c: char) -> bool {
+    matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '…')
+}
+
+/// Whether the run of `mark` around `at` stands where emphasis or code begins:
+/// not in `2 * 3`, `5*3` or `snake_case`.
+fn opens(text: &str, at: usize, mark: char) -> bool {
+    let before = text[..at].trim_end_matches(mark).chars().next_back();
+    let after = text[at..].trim_start_matches(mark).chars().next();
+    mark == '`'
+        || (before.is_none_or(|c| !c.is_alphanumeric())
+            && after.is_some_and(|c| !c.is_whitespace()))
+}
+
+/// Whether the character at `at` is markup that stayed open, or the mark of a
+/// footnote: they have no sound.
+fn stray(text: &str, at: usize) -> bool {
+    let mark = text[at..].chars().next().unwrap_or(' ');
+    let run = |mark| {
+        let before = text[..at].len() - text[..at].trim_end_matches(mark).len();
+        before + text[at..].len() - text[at..].trim_start_matches(mark).len()
+    };
+    let note = || {
+        const LONGEST: usize = 40;
+        let near = text.floor_char_boundary(at.saturating_sub(LONGEST));
+        let open = near + text[near..].get(..at - near + 2)?.rfind("[^")?;
+        let label = text[open..].split_once(']')?.0;
+        let short = label.len() < LONGEST && !label.contains(char::is_whitespace);
+        (short && at <= open + label.len()).then_some(())
+    };
+    match mark {
+        '`' => true,
+        '*' | '_' => opens(text, at, mark),
+        '~' => run('~') > 1 && opens(text, at, mark),
+        _ => note().is_some(),
+    }
+}
+
+/// The characters of inline code, each with its place in `range` of `text`. A
+/// line that is broken there is a space, and the marks of the list or quote it
+/// is in come before what follows.
+fn code(value: &str, text: &str, range: Range<usize>) -> Prose {
+    let raw = &text[range.clone()];
+    let mut from = raw.len() - raw.trim_start_matches('`').len();
+    let place = |c: char| {
+        let is_it = |raw: char| raw == c || (c == ' ' && matches!(raw, '\n' | '\r'));
+        let start = from + raw[from..].find(is_it).unwrap_or(0);
+        let found = raw[start..].chars().next().filter(|raw| is_it(*raw));
+        from = start + found.map_or(0, char::len_utf8);
+        (c, range.start + start)
+    };
+    value.chars().map(place).collect()
+}
+
+/// What has no sound in the links whose address the message gives at its end,
+/// `[text][label]`: the brackets and the label. Not in `m[0][1]`, nor when two
+/// places in the code or two notes, `[1][2]`, stand together.
+fn labels(text: &str) -> Vec<Range<usize>> {
+    let mut silent = Vec::new();
+    for (close, _) in text.match_indices("][") {
+        let label = &text[close + 2..];
+        let Some(len) = label.find([']', '[', ':', '\n']) else {
+            continue;
+        };
+        let mut depth = 1;
+        let open = text[..close].char_indices().rev().find(|(_, c)| {
+            depth += i32::from(*c == ']') - i32::from(*c == '[');
+            depth == 0
+        });
+        let numbered = |open: usize| {
+            let text = &text[open + 1..close];
+            !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+        };
+        if let Some((open, _)) = open
+            && label[len..].starts_with(']')
+            && !numbered(open)
+            && !text[..open].ends_with(|c: char| c.is_alphanumeric() || c == ']')
+        {
+            silent.push(open..open + 1);
+            silent.push(close..close + 2 + len + 1);
+        }
+    }
+    silent
+}
+
 fn markdown_options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -59,19 +264,18 @@ fn markdown_options() -> Options {
         | Options::ENABLE_FOOTNOTES
 }
 
-fn boundary(text: &mut String) {
-    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-        text.push(' ');
-    }
-}
-
 /// Extract visible prose. Keep link labels, image alt text and inline-code
 /// content; omit destinations, block code, raw HTML blocks and footnote bodies.
 fn markdown_text(text: &str) -> String {
+    prose(text, |_| true).into_iter().map(|(c, _)| c).collect()
+}
+
+/// The visible prose of `text`, without the literal characters `keeps` refuses.
+fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
     let options = markdown_options();
-    let mut output = String::new();
+    let mut output = Prose::new();
     let mut suppressed = 0usize;
-    for event in Parser::new_ext(text, options) {
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if suppressed > 0 {
             match event {
                 Event::Start(_) => suppressed += 1,
@@ -82,11 +286,16 @@ fn markdown_text(text: &str) -> String {
         }
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_)) => {
-                boundary(&mut output);
+                output.push((' ', range.start));
                 suppressed = 1;
             }
-            Event::Text(value) | Event::Code(value) => output.push_str(&value),
-            Event::SoftBreak | Event::HardBreak | Event::Rule => boundary(&mut output),
+            Event::Text(value) if text[range.clone()] == *value => {
+                let literal = value.char_indices().map(|(at, c)| (c, range.start + at));
+                output.extend(literal.filter(|(_, at)| keeps(*at)));
+            }
+            Event::Text(value) => output.extend(value.chars().map(|c| (c, range.start))),
+            Event::Code(value) => output.extend(code(&value, text, range)),
+            Event::SoftBreak | Event::HardBreak | Event::Rule => output.push((' ', range.start)),
             Event::End(
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
@@ -97,19 +306,29 @@ fn markdown_text(text: &str) -> String {
                 | TagEnd::TableHead
                 | TagEnd::TableRow
                 | TagEnd::Table,
-            ) => boundary(&mut output),
+            ) => output.push((' ', range.end)),
             Event::InlineHtml(tag)
                 if matches!(
                     tag.to_ascii_lowercase().as_str(),
                     "<br>" | "<br/>" | "<br />" | "<hr>" | "<hr/>" | "<hr />"
                 ) =>
             {
-                boundary(&mut output)
+                output.push((' ', range.start))
             }
             _ => {}
         }
     }
-    output.split_whitespace().collect::<Vec<_>>().join(" ")
+    // One space for each stretch of them, and none at the ends.
+    let mut prose = Prose::with_capacity(output.len());
+    for (c, at) in output {
+        if !c.is_whitespace() {
+            prose.push((c, at));
+        } else if prose.last().is_some_and(|(last, _)| *last != ' ') {
+            prose.push((' ', at));
+        }
+    }
+    prose.pop_if(|(last, _)| *last == ' ');
+    prose
 }
 
 #[cfg(test)]
@@ -159,6 +378,64 @@ mod tests {
         );
         assert_eq!(streaming_text("A &amp", false), "A ");
         assert_eq!(streaming_text("A &amp; B. ", false), "A & B. ");
+    }
+
+    #[test]
+    fn a_growing_text_waits_for_a_mark_no_longer_than_its_sentence() {
+        let read = |text: &str| -> String {
+            let prose = growing(text, false);
+            assert!(prose.is_sorted_by_key(|(_, at)| *at), "{prose:?}");
+            prose.into_iter().map(|(c, _)| c).collect()
+        };
+        for (text, prose) in [
+            // What may still close, in the sentence that is being written.
+            ("Olá. **Texto", "Olá. "),
+            ("Veja [o link](https://exam", "Veja "),
+            ("Veja [[1]](https://exam.test/a_(b)?c", "Veja "),
+            ("Leia [aqui][re", "Leia "),
+            ("Leia [aqui]", "Leia "),
+            ("Use `cargo te", "Use "),
+            ("A &amp", "A "),
+            ("Um <b", "Um "),
+            ("| Modelo | Voz |", ""),
+            ("| Modelo | Voz |\n| --", ""),
+            // The sentence ended: a mark closes later or never, without a sound.
+            ("**Olá. Texto", "Olá. Texto"),
+            ("Use `cargo test. Then", "Use cargo test. Then"),
+            ("Leia [aqui. Depois", "Leia [aqui. Depois"),
+            ("Um | dois. Depois", "Um | dois. Depois"),
+            // The next letter settles it.
+            (
+                "Ele espera [src/sync.ts:42-48]. ",
+                "Ele espera [src/sync.ts:42-48]. ",
+            ),
+            (
+                "Ele espera [src/sync.ts:42]. A",
+                "Ele espera [src/sync.ts:42]. A",
+            ),
+            ("| x | y\nDepois", "| x | y Depois"),
+            ("A nota[^1] diz", "A nota diz"),
+            // A link whose address comes at the end of the message.
+            ("Leia [o guia][r1]. Depois", "Leia o guia. Depois"),
+            ("Leia [**o** guia][]. Depois", "Leia o guia. Depois"),
+            ("É m[0][1]. Depois", "É m[0][1]. Depois"),
+            ("São cinco [1][2]. Depois", "São cinco [1][2]. Depois"),
+            ("É [a.ts:1][b.ts:2]. Depois", "É [a.ts:1][b.ts:2]. Depois"),
+            // Never the start of anything.
+            (
+                "2 * 3, snake_case, 5*3 = 15, a < b & c",
+                "2 * 3, snake_case, 5*3 = 15, a < b & c",
+            ),
+            // Code that is not read holds nothing back.
+            (
+                "Antes.\n\n```ts\nconst a = b[0] * 2\n```\n\nDepois. E",
+                "Antes. Depois. E",
+            ),
+        ] {
+            assert_eq!(read(text), prose, "{text}");
+        }
+        let long = format!("Um [{} fim", "a ".repeat(UNSURE));
+        assert!(read(&long).ends_with(" fim"), "{}", read(&long));
     }
 
     #[test]

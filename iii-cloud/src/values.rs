@@ -285,10 +285,7 @@ pub(crate) fn inside(root: &Path, rel: &Path) -> Option<PathBuf> {
 /// An env file's lines, when it is in `root`, small and UTF-8; else nothing.
 fn read_env(root: &Path, rel: &str) -> Option<Vec<(String, String)>> {
     let path = inside(root, Path::new(rel))?;
-    if std::fs::metadata(&path).ok()?.len() > MAX_ENV_FILE {
-        return None;
-    }
-    let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
+    let text = crate::bounded::text(&path, MAX_ENV_FILE).ok()?;
     Some(parse_env(&text))
 }
 
@@ -391,10 +388,9 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .and_then(|root| Manifest::load(root, Some(&manifest)));
     // For the one in use a file that isn't there is a mistake to tell; for another, iii cloud has the names.
     if let (None, true, Some(root)) = (&m, chosen.in_use, &root) {
-        return Err(CloudError::new(
-            "MANIFEST_NOT_FOUND",
-            format!("{manifest} isn't in {}, or isn't YAML.", root.display()),
-        ));
+        let why = Manifest::left_out(root, &manifest)
+            .unwrap_or_else(|| format!("{manifest} isn't in {}, or isn't YAML.", root.display()));
+        return Err(CloudError::new("MANIFEST_NOT_FOUND", why));
     }
     let m = m.as_ref();
     let binds = |name: &str| m.is_some_and(|m| m.binds(name));
@@ -996,6 +992,13 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             _ => {}
         }
     }
+    // Until the requests for them are answered. In one order, so that two calls never wait for each other.
+    names.sort_unstable();
+    let mut _one = Vec::with_capacity(names.len());
+    for name in names {
+        let lock = crate::secret::name_lock(&sel.env.id, name);
+        _one.push(lock.lock_owned().await);
+    }
     let mut stopped: Option<String> = None;
     let not_tried = |code: &str| {
         let why = match code {
@@ -1208,7 +1211,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
         .await;
         for (i, outcome) in done {
             let item = &request.items[i];
-            let (_, written) = match outcome {
+            let (value, written) = match outcome {
                 Ok(v) => v,
                 Err(e) => {
                     results[i] = Some(result(item, Err(e)));
@@ -1235,6 +1238,13 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             {
                 // Saved in iii cloud; only the run here's `.env` could not be written.
                 r.error = Some(failed("LOCAL_NOT_SAVED", local.message, None));
+            } else if r.ok
+                && written.skipped == Some(LocalSkip::NoRunHere)
+                && stays_as_it_is(&chosen, &manifest, item.name(), &value)
+            {
+                let why =
+                    "The folder here is on another environment now, so its .env keeps what it has.";
+                r.error = Some(failed("LOCAL_NOT_SAVED", why, None));
             }
             results[i] = Some(r);
         }
@@ -1276,6 +1286,15 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     Ok(ValuesSaved {
         environment_id: sel.env.id.clone(),
         results: results.into_iter().flatten().collect(),
+    })
+}
+
+/// The project has a `.env` here that a run takes the value from, and it wasn't written.
+fn stays_as_it_is(chosen: &Chosen, manifest: &str, name: &str, value: &str) -> bool {
+    chosen.compose_dir().is_some_and(|dir| {
+        place::env_file(dir, Some(manifest)).exists()
+            && Manifest::load(dir, Some(manifest))
+                .is_some_and(|m| crate::secret::run_takes(&m, name, value))
     })
 }
 

@@ -143,7 +143,7 @@
       "VersionFile": {
         "properties": {
           "added": {
-            "description": "Lines; null for a binary.",
+            "description": "Lines; null for a binary, and where they aren't known: GitHub was read, and both versions changed the file since they parted.",
             "format": "uint64",
             "minimum": 0.0,
             "type": [

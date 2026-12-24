@@ -93,7 +93,7 @@ const GROUPS: [Table; 1] = [Table {
         &["title", "summary", "triage", "message_sample"],
     )
 }];
-const THE_REST: [Table; 5] = [
+const THE_REST: [Table; 6] = [
     Table {
         page: 5,
         ..table("sentinel_occurrences", &["message", "evidence"])
@@ -105,6 +105,7 @@ const THE_REST: [Table; 5] = [
         ..table("sentinel_investigation_members", &["evidence"])
     },
     table("sentinel_diagnoses", &["diagnosis", "raw_result"]),
+    table("sentinel_notes", &["text"]),
     Table {
         key: "investigation_id",
         page: 5,
@@ -114,7 +115,7 @@ const THE_REST: [Table; 5] = [
 
 /// The columns that hold a failure's own words, read the way capture reads
 /// them. The others hold documents of this worker's.
-const WORDS: [&str; 4] = ["title", "summary", "message_sample", "message"];
+const WORDS: [&str; 5] = ["title", "summary", "message_sample", "message", "text"];
 
 /// Keep what is stored without secrets for as long as the worker runs. The
 /// groups go first, and only then may a job of the queue look for the group of

@@ -41,7 +41,7 @@ pub fn config_id() -> &'static str {
     })
     .as_str()
 }
-const CONFIG_FN_ID: &str = "memory::on-config-change";
+pub const CONFIG_FN_ID: &str = "memory::on-config-change";
 const CONFIG_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
@@ -245,6 +245,41 @@ async fn on_config_change(
     *cfg_guard = Arc::new(cfg);
     tracing::info!("memory configuration reloaded");
     Ok(())
+}
+
+/// Write `local_only` into the stored entry, all else as it is written there
+/// (`raw`: `${VAR}` templates and references unexpanded), and make it live:
+/// once this answers, no later call goes by the old value.
+pub async fn set_local_only(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    store: &StoreCell,
+    on: bool,
+) -> Result<(), String> {
+    static WRITE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _write = WRITE_GATE.lock().await;
+    let entry = json!({ "id": config_id(), "raw": true });
+    let reply = call_configuration_with_retry(iii, "configuration::get", entry).await?;
+    let mut value = match reply.get("value") {
+        Some(Value::Null) => json!({}),
+        Some(value @ Value::Object(_)) => value.clone(),
+        _ => return Err("the stored configuration is not an object".into()),
+    };
+    if value["local_only"] != json!(on) {
+        value["local_only"] = json!(on);
+        // One attempt: a refused value is told at once.
+        let set = CallRequest {
+            function_id: "configuration::set".to_string(),
+            payload: json!({ "id": config_id(), "value": value }),
+            action: None,
+            timeout_ms: Some(CONFIG_TIMEOUT_MS),
+        };
+        iii.call(set.namespace("default"))
+            .await
+            .map_err(|e| format!("configuration::set: {e}"))?;
+    }
+    // The update's own event reloads too, some time after this answer.
+    on_config_change(iii, cell, store).await
 }
 
 async fn call_configuration_with_retry(

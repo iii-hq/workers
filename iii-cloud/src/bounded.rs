@@ -36,6 +36,45 @@ pub fn file(path: &Path, max: u64) -> Option<Vec<u8>> {
     (out.len() as u64 <= max).then_some(out)
 }
 
+/// Bytes of a lock file or another that a tool wrote, which may be long.
+pub const LONG: u64 = 64 << 20;
+/// Bytes of a file that somebody wrote.
+pub const WRITTEN: u64 = 4 << 20;
+
+/// What `std::fs::read` gives of a plain file of at most `max` bytes, through a link too. A pipe or a device, which a
+/// link of a repository may lead to, is neither waited for nor read.
+pub fn plain(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, Read};
+    let not_plain = || Error::other("it is not a plain file");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    #[cfg(not(unix))]
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_plain());
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_plain());
+    }
+    let mut out = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut out)?;
+    match out.len() as u64 > max {
+        true => Err(Error::other("it is too large")),
+        false => Ok(out),
+    }
+}
+
+/// [`plain`], as `std::fs::read_to_string` gives it.
+pub fn text(path: &Path, max: u64) -> std::io::Result<String> {
+    let bytes = plain(path, max)?;
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("it is not text"))
+}
+
 /// A file of the person's own that is looked in for what must be hidden.
 pub enum Own {
     /// Nothing is there, or a folder.
@@ -517,6 +556,28 @@ mod tests {
         // SAFETY: a path that ends in zero, and a mode.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         link("pipe", "to-pipe");
+        for (name, max, want) in [
+            ("a", 5, Ok("natal")),
+            ("link", 5, Ok("natal")),
+            ("a", 4, Err("too large")),
+            ("zero", 5, Err("not a plain file")),
+            ("pipe", 5, Err("not a plain file")),
+            ("to-pipe", 5, Err("not a plain file")),
+            (".", 5, Err("not a plain file")),
+        ] {
+            let got = plain(&at(name), max).map_err(|e| e.to_string());
+            match (&got, want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want.as_bytes(), "{name}"),
+                (Err(got), Err(want)) => assert!(got.contains(want), "{name}: {got}"),
+                _ => panic!("{name}: {got:?}"),
+            }
+        }
+        for name in ["broken", "none"] {
+            let e = plain(&at(name), 5).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{name}");
+        }
+        std::fs::write(at("bytes"), [0xff, 0xfe]).unwrap();
+        assert!(text(&at("bytes"), 5).is_err() && plain(&at("bytes"), 5).is_ok());
         for (name, max, want) in [
             ("a", 5, Some(("natal", false))),
             ("link", 5, Some(("natal", false))),

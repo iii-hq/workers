@@ -16,6 +16,7 @@ pub mod configuration;
 pub mod connect;
 pub mod console;
 pub mod copy;
+pub mod counts;
 pub mod crashes;
 pub mod create;
 pub mod ctx;
@@ -64,6 +65,7 @@ pub mod veil;
 pub mod verify;
 pub mod version;
 pub mod watch;
+pub mod yaml;
 
 /// The name this worker registers under; the vault's consumer lists match on it.
 pub const WORKER_NAME: &str = "iii-cloud";

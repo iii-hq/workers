@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use iii_cloud::error::CloudError;
 use iii_cloud::generate::*;
+use iii_cloud::power::{Caller, persons_call};
 use iii_cloud::types::*;
 use serde_json::{Value, json};
-use support::Harness;
 use support::repo::*;
+use support::{Harness, called_by};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -191,6 +192,92 @@ async fn random_bytes_go_to_iii_cloud_and_only_the_name_comes_back() {
     }
 }
 
+/// The policy denies it to an agent, and where approvals are off nobody reads the policy: the worker says it too.
+#[tokio::test]
+async fn an_agent_has_no_value_replaced_whoever_calls_for_it() {
+    let w = world().await;
+    w.row("SESSION_KEY", "secret", "set", Some("2026-12-01T00:00:00Z"));
+    let ask = |call: Option<iii_sdk::InvocationCtx>| {
+        let over = SecretGenerate {
+            replace: Some(true),
+            ..request("SESSION_KEY")
+        };
+        let ctx = &w.h.ctx;
+        iii_sdk::scope(call, async move {
+            let caller = Caller::asking(ctx).await;
+            persons_call(ctx, "iii-cloud::secret::generate", &caller).await?;
+            generate(ctx, over).await
+        })
+    };
+    let mut observed = called_by("iii-engine", false);
+    observed.activation = Some(iii_sdk::Activation {
+        observer_id: "o-1".into(),
+        activation_id: None,
+    });
+    let mut calls = vec![
+        called_by("harness", true),
+        called_by("browser:0a1b2c3d", true),
+        observed,
+    ];
+    let relays = [
+        "queue",
+        "iii-queue",
+        "cron",
+        "fp",
+        "code-runner",
+        "sandbox-code-runner:8c2f",
+        "harness",
+        "workflow",
+        "rbac-proxy:s1:queue",
+    ];
+    calls.extend(relays.map(|name| called_by(name, false)));
+    for call in calls {
+        let who = format!("{:?}", call.caller);
+        let e = ask(Some(call)).await.unwrap_err();
+        assert_eq!(e.code, "PERSON_ONLY", "{who}");
+    }
+    assert_eq!(w.values(), []);
+    // The person's screens, and an engine that doesn't say who calls.
+    for name in [
+        "browser:0a1b2c3d",
+        "ide-android-4f2a9c1e7b30-0a1b2c3d",
+        "iii-desktop-0a1b2c3d",
+    ] {
+        ask(Some(called_by(name, false))).await.unwrap();
+    }
+    ask(None).await.unwrap();
+    assert_eq!(w.values().len(), 4);
+}
+
+/// Nor has it a repository written under the person's home folder.
+#[tokio::test]
+async fn an_agent_clones_nothing_whoever_calls_for_it() {
+    let w = world().await;
+    // Refused for its name when it isn't for who asks: nothing is ever cloned here.
+    let ask = |call: Option<iii_sdk::InvocationCtx>| {
+        let request = json!({"repository": "none", "path": "~/courier"});
+        let request = serde_json::from_value(request).unwrap();
+        let ctx = &w.h.ctx;
+        iii_sdk::scope(call, async move {
+            let caller = Caller::asking(ctx).await;
+            persons_call(ctx, "iii-cloud::clone", &caller).await?;
+            iii_cloud::project::clone(ctx, request).await
+        })
+    };
+    for call in [
+        called_by("harness", true),
+        called_by("queue", false),
+        called_by("cron", false),
+        called_by("code-runner", false),
+    ] {
+        let e = ask(Some(call)).await.unwrap_err();
+        assert_eq!(e.code, "PERSON_ONLY");
+    }
+    for call in [Some(called_by("browser:0a1b2c3d", false)), None] {
+        assert_eq!(ask(call).await.unwrap_err().code, "INVALID_REQUEST");
+    }
+}
+
 #[tokio::test]
 async fn a_name_that_is_set_stays_unless_the_person_says_replace() {
     let w = world().await;
@@ -349,10 +436,37 @@ async fn what_another_service_gives_is_refused_and_says_where_it_comes_from() {
 #[tokio::test]
 async fn an_answer_that_never_came_is_told_as_what_iii_cloud_has() {
     let down = |kept| Some((503, json!({"code": "UNAVAILABLE", "message": "no"}), kept));
-    // It took the value and the answer was lost.
+    // The answer was lost and the name has changed: by this, or by somebody else in the meantime. Nobody can tell, so
+    // who waits for the value still waits, and an agent's placeholder is still marked as one.
     let w = world().await;
+    let asked: SecretRequest = serde_json::from_value(json!({
+        "id": "ask", "environment_id": ENV, "name": "SESSION_KEY", "description": "Signs sessions",
+        "mode": "ask", "state": "waiting", "cloud": null, "local": null,
+        "asked_at": "2026-12-23T00:00:00Z", "resolved_at": null, "error": null
+    }))
+    .unwrap();
+    w.h.ctx.store.update(|s| {
+        s.secrets.push(asked.clone());
+        let marks = s.auto_filled.entry(ENV.into()).or_default();
+        marks.insert("SESSION_KEY".into(), AutoHow::Placeholder);
+    });
     w.cloud.lock().unwrap().broken = down(true);
-    w.generate("SESSION_KEY").await.unwrap();
+    let e = w.generate("SESSION_KEY").await.unwrap_err();
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        (
+            "MAY_BE_SET",
+            "iii cloud didn't answer. SESSION_KEY changed meanwhile, by this or by somebody else. Look at it before you try again."
+        )
+    );
+    w.h.ctx.store.read(|s| {
+        assert_eq!(s.secrets, [asked]);
+        assert!(s.auto_filled[ENV].contains_key("SESSION_KEY"));
+        assert!(
+            s.values_saved_at.contains_key(ENV),
+            "a check before it is old"
+        );
+    });
     // It took nothing.
     w.cloud.lock().unwrap().broken = down(false);
     let e = w.generate("OTHER_KEY").await.unwrap_err();

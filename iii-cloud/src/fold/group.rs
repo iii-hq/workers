@@ -32,16 +32,17 @@ impl Window {
     }
 
     pub fn len(&self) -> i64 {
-        (self.to - self.from).max(0)
+        self.to.saturating_sub(self.from).max(0)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.to <= self.from
     }
 
     /// Which of the counts across it a time is in.
     pub fn bucket(&self, at: i64) -> usize {
-        let part = i128::from(at - self.from) * BUCKETS as i128 / i128::from(self.len().max(1));
+        let since = i128::from(at) - i128::from(self.from);
+        let part = since * BUCKETS as i128 / i128::from(self.len().max(1));
         usize::try_from(part).unwrap_or(0).min(BUCKETS - 1)
     }
 }
