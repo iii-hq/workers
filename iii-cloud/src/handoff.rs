@@ -2662,15 +2662,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     agent.unreachable = false;
     agent.chat_unsupported = unsupported;
     obs.question = match &asks {
-        Some(asks) => asks
-            .pointer("/entries/0/questions/0/question")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .map(|q| {
-                // In characters: a question has the same room in any alphabet.
-                let end = q.char_indices().nth(QUESTION_MAX);
-                cut(q, end.map_or(q.len(), |(at, _)| at))
-            }),
+        Some(asks) => asks.pointer("/entries/0").and_then(asked_in).map(|q| {
+            // In characters: a question has the same room in any alphabet.
+            let end = q.char_indices().nth(QUESTION_MAX);
+            cut(&q, end.map_or(q.len(), |(at, _)| at))
+        }),
         // No way to ask the harness: the question stays what was stored.
         None => handoff
             .agent
@@ -3243,6 +3239,21 @@ const CONFIRM_TEXT: &str =
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
 pub(crate) const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
 const PROPOSE_FN: &str = "ade::working-directory::propose";
+
+/// What the open card of a chat asks. One that holds a message of another session has that message's words in its
+/// question: they are not the agent's, and the person reads them whole, in the chat, before they answer.
+fn asked_in(entry: &Value) -> Option<String> {
+    if let Some(held) = entry.get("held_message").filter(|held| held.is_object()) {
+        let from = held.pointer("/sender/name").and_then(Value::as_str);
+        let from = from.map(str::trim).filter(|name| !name.is_empty());
+        return Some(format!(
+            "{} sent this chat a message. Read it there to deliver or decline it.",
+            from.unwrap_or("Another conversation")
+        ));
+    }
+    let question = entry.pointer("/questions/0/question")?.as_str()?;
+    Some(question.trim().to_owned())
+}
 
 /// The oldest call that waits for the person's OK in the session's tree. A harness that keeps no
 /// such list has none to say.

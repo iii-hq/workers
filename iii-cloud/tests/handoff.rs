@@ -623,6 +623,34 @@ async fn a_question_for_the_person_is_waiting_for_you_and_quiet_is_stalled() {
     .await;
 }
 
+/// A message that another session sent waits in the agent's chat until the person lets it through: the page says who
+/// sent it and where it is read, and never its words as if the agent asked them.
+#[tokio::test]
+async fn a_message_held_in_the_agents_chat_is_told_without_its_words() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &world(), NOW_FN() + 1_000);
+    h.fake.on("harness::ask::list", |_| {
+        Ok(json!({"entries": [{
+            "session_id": "s-ours", "question_id": "q1",
+            "questions": [{
+                "header": "Message", "multi_select": false,
+                "question": format!("Release checklist sent this conversation a message. Deliver it to Claude?\n\n{BODY}"),
+                "options": [{"label": "Deliver"}, {"label": "Decline"}],
+            }],
+            "held_message": {"v": 1, "sender": {"name": "Release checklist"}, "body": BODY, "complete": true},
+        }]}))
+    });
+    let a = until(&h, "waiting_for_you", |a| {
+        a.state == AgentPhase::WaitingForYou
+    })
+    .await;
+    assert_eq!(
+        a.question.as_deref(),
+        Some("Release checklist sent this chat a message. Read it there to deliver or decline it.")
+    );
+}
+
 /// What `harness::needs-you::list` says of a call held for the person since `since`.
 fn held_item(session: &str, call: &str, since: i64) -> Value {
     json!({
