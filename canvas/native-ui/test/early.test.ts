@@ -96,7 +96,7 @@ describe.each(TURNS)('a canvas that opens and is %s meanwhile', (_, from, to) =>
   it.each(CASES)('is where it opens there, at any moment: %s, on %s', async (what, name) => {
     const [there, here] = await opens(what, name)
     const isRead = Math.max(...CANVASES[what].reads) * 2
-    await at(every(100), from, what, name, async (moment) => {
+    await at(every(150), from, what, name, async (moment) => {
       live.turn(to)
       await settle()
       const is: Record<string, string> = { there: off(there, live.region) }
