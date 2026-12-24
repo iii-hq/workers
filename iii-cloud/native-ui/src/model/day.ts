@@ -163,6 +163,23 @@ export function beganAt(b: Bars | null, vitals: Vitals | null | undefined): numb
 export const looseBy = (b: Bars | null, at: number | null): number =>
   b && at !== null && failingNow(b)?.from === at ? b.every : 0
 
+/**
+ * Whether what fails now failed already when a version came at `live`: more of the bar it came in failed than came
+ * since. null: nobody can say, for too few came after that bar to know how much of them fails, or in it. `from`: when
+ * the one before that version came; in one bar the two can't be told apart.
+ */
+export function failedBefore(b: Bars, live: number, from: number): boolean | null {
+  const [bad, i] = [failingNow(b), indexAt(b, live)]
+  if (!bad || i === null) return false
+  const at = startOf(b, i)
+  // The first few of it may have been too few to be told of.
+  if (bad.from > at && (!b.errors[i] || bad.from > at + b.every)) return false
+  if (bad.from < at) return true
+  const [n, errors] = [sum(b.requests.slice(i + 1)), sum(b.errors.slice(i + 1))]
+  if (from >= at || n < 20 || (errors / n) * b.requests[i] < 5) return null
+  return b.errors[i] / b.requests[i] > (errors / n) * ((at + b.every - live) / b.every + 0.2)
+}
+
 // ── How an environment is ───────────────────────────────────────────────────
 
 export type State = 'well' | 'failing' | 'back' | 'part' | 'waits' | 'going' | 'stopped' | 'empty' | 'unread'

@@ -21,7 +21,7 @@ import {
 import { backKey, goBack, isBusy, versionKey, waitsFor } from '../actions'
 import type { Changes, Deployment, Env, Preview } from '../model/api'
 import { isBad } from '../model/day'
-import { fewer, servedFor, type Turn, timeOf } from '../model/deploys'
+import { fewer, servedFor, type Turn, timeOf, wayOf } from '../model/deploys'
 import { type Back, backTo, inTheWay, wayBack } from '../model/versions'
 import { and, grouped, lasting, many, titleOf, why } from '../model/words'
 import { answerOf, FN, type Kept, now, previewAsk, useRead, useWait, useWorld, type World } from '../store'
@@ -69,6 +69,14 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
   const waits = useWait(
     () => (answerOf(preview()) === undefined || (pair() && answerOf(changes()) === undefined)) && back()?.target.id,
   )
+  const way = () =>
+    wayOf(all(), props.world.bars(props.env()), props.world.known(props.env().id).vitals, back()?.target.id)
+  /** All that is known of how it was speaks for it: the brightest thing to do is that, and no other. */
+  const sound = () => {
+    const turn = h.turns().find((t) => t.d.id === back()?.target.id)
+    const c = turn && h.count(turn)
+    return !!c?.requests && !isBad(c.requests, c.errors) && !way()?.already
+  }
   const wide = () => room() !== 'phone'
   const [file, setFile] = createSignal<string | null>(null)
   return (
@@ -86,6 +94,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                     <HoldButton
                       testTag="hold-back"
                       weight={1}
+                      kind={sound() ? 'primary' : 'outline'}
                       production={props.env().production}
                       icon="undo-2"
                       enabled={!waits()}
@@ -101,7 +110,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                   <Small align="center" maxLines={4} testTag="then">
                     {waits()
                       ? `Reading ${lacks()}…`
-                      : `${lacks() ? `Couldn’t read ${lacks()}. ` : ''}#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
+                      : `${way()?.already ? `${way()?.already} ` : ''}${lacks() ? `Couldn’t read ${lacks()}. ` : ''}#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
                   </Small>
                 </Column>
               </>

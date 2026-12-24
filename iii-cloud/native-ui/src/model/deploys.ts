@@ -1,7 +1,7 @@
 /** The versions of an environment as a history: how each went up, how long it served, and what a version did on its way. */
 
-import type { Bars, Deployment, Line, Stage } from './api'
-import { endOf, isBad, slice, startOf, sum } from './day'
+import type { Bars, Deployment, Line, Stage, Vitals } from './api'
+import { beganAt, endOf, failedBefore, isBad, looseBy, slice, startOf, sum } from './day'
 import { isSame } from './up'
 import { type Back, isGoing, wayBack, wentLive } from './versions'
 import { grouped, lasting, many, SECOND, stageName } from './words'
@@ -192,25 +192,48 @@ export function unsaidOf(t: Turn, all: readonly (Bars | null)[]): string | null 
 export interface Way extends Back {
   /** null: nobody can say how it was. */
   count: Count | null
-  /** As many failed as would be told of what serves now. */
+  /** As many failed as would be told of what serves now, or what fails now may have been there while it served. */
   bad: boolean
+  /** That it was, or may have been. */
+  already: string | null
 }
-export function wayOf(all: readonly Deployment[], bars: Bars | null): Way | null {
-  const back = wayBack(all)
+export function wayOf(
+  all: readonly Deployment[],
+  bars: Bars | null,
+  vitals: Vitals | null | undefined,
+  id?: string,
+): Way | null {
+  const back = wayBack(all, id)
   if (!back) return null
   const { from, until } = turnsOf(all).find((t) => t.d.id === back.target.id) as Turn
-  const count = from !== null && until !== null ? countOf(cutOf(bars, from, until), until - from) : null
-  return { ...back, count, bad: !!count && isBad(count.requests, count.errors) }
+  const whole = from !== null && until !== null
+  const count = whole ? countOf(cutOf(bars, from, until), until - from) : null
+  const next = all.find((d) => d.finishedAt === until)
+  // A restart is known to the second, and one from before the next was on its way can't be of that one.
+  const began = beganAt(bars, vitals)
+  const known = began !== null && !looseBy(bars, began) && began < (next?.startedAt ?? 0)
+  const failed = whole && (known || (bars ? failedBefore(bars, until, from) : false))
+  return {
+    ...back,
+    count,
+    bad: failed !== false || (!!count && isBad(count.requests, count.errors)),
+    already:
+      failed === false
+        ? null
+        : `It ${failed ? 'already failed when' : 'may have failed before'} #${next?.number} came.`,
+  }
 }
 /** What it gives, in a line: `#58 served for 3 hours before it, and 75 of 852 requests failed in the 2 h 45 min that can be told apart.` */
 export function wayText(b: Way): string {
   if (!b.served) return ''
   const c = b.count
   const of = (time: string) => ` in the ${time} that can be told apart`
-  const n = c
-    ? `, and ${c.errors ? grouped(c.errors) : 'none'} of ${many(c.requests, 'request')} failed${timeOf(c, b.served, of)}`
-    : ''
-  return `#${b.target.number} served for ${lasting(b.served)} before it${n}.`
+  // None of its own bars failed: beside a failing that was there by its end that would say too much.
+  const n =
+    c && (c.errors || !b.already)
+      ? `, and ${c.errors ? grouped(c.errors) : 'none'} of ${many(c.requests, 'request')} failed${timeOf(c, b.served, of)}`
+      : ''
+  return `#${b.target.number} served for ${lasting(b.served)} before it${n}.${b.already ? ` ${b.already}` : ''}`
 }
 
 /** A page of a list that has its newest at the end: at most `most`, `back` pages before the newest. */

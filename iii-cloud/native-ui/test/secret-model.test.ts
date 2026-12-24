@@ -145,6 +145,13 @@ describe('a name', () => {
     'https://acme.example/in?page_token=plainwords',
     'https://acme.example/#access_token=plainwords',
     'amqps://queue.acme.example/jobs?a=1&amp;sig=plainwords',
+    // Everything else that carries what lets somebody in.
+    ...['key', 'api_key', 'apikey', 'X-Api-Key', 'code', 'invite_code', 'inviteCode', 'auth', 'x-auth', 'oauth'].map(
+      (name) => `https://acme.example/in?a=1&${name}=plainwords`,
+    ),
+    ...['jwt', 'id.jwt', 'hmac', 'x-hmac', 'sign', 'x_sign'].map(
+      (name) => `https://acme.example/in?${name}=plainwords`,
+    ),
   ])('a signed address is hidden under any name: %s', (link) => {
     for (const name of ['image', 'queue', 'host', 'bucket', 'id', 'docs.url', 'name']) {
       expect([name, isHidden(name, link)]).toEqual([name, true])
@@ -157,6 +164,12 @@ describe('a name', () => {
     'https://acme.example/a?sig=&b=1',
     'https://acme.example/a?config=main&signatures=on',
     'image?sig=plainwords',
+    // A word that only ends in one of them, or goes on after it.
+    ...['assign=me', 'campaign=spring', 'codes=2', 'design-size=2', 'keyword=shoes', 'author=ana', 'signed=yes'].map(
+      (part) => `https://acme.example/a?${part}`,
+    ),
+    'https://acme.example/a?code=&key=&auth=&jwt=&hmac=&sign=',
+    'https://acme.example/code=1/key=2',
   ])('and an address that isn’t signed is shown: %s', (link) => {
     for (const name of ['image', 'queue', 'host']) expect([name, isHidden(name, link)]).toEqual([name, false])
   })

@@ -52,6 +52,8 @@ export interface Event {
   /** Of what broke: each time a worker left, and what was changed right before. */
   times: readonly number[]
   after: { id: string; ms: number } | null
+  /** It began at `at` or so much later, and a version went live in that time: which came first nobody can say. */
+  loose: number
 }
 const BLANK = {
   text: null,
@@ -62,6 +64,7 @@ const BLANK = {
   until: null,
   times: [],
   after: null,
+  loose: 0,
 }
 
 export const KEYS = 'keys'
@@ -212,19 +215,13 @@ function shipped(d: Deployment, all: readonly Deployment[], who: Who | null, env
 /** What was changed so long before it began may have to do with it. */
 const NEAR = 6 * HOUR
 const CAUSES: ReadonlySet<What> = new Set(['live', 'settings', 'restart', 'power'])
-/** `loose`: it may be so much later, and then it is what came in between (`changeBefore`). */
-function before(at: number, env: string, changes: readonly Event[], loose = 0): Event['after'] {
-  let last: Event | null = null
-  for (const c of changes)
-    if (
-      c.env === env &&
-      c.at !== null &&
-      c.at <= at + Math.max(0, loose - 1) &&
-      at - c.at <= NEAR &&
-      CAUSES.has(c.what)
-    )
-      if (!last || c.at > (last.at as number)) last = c
-  return last && { id: last.id, ms: at - (last.at as number) }
+/** `changes`: the newest first. `loose`: it may have begun so much later. */
+function before(at: number, env: string, changes: readonly Event[], loose: number): Pick<Event, 'after' | 'loose'> {
+  const mine = changes.filter((c) => c.env === env && CAUSES.has(c.what))
+  const since = (c: Event) => at - (c.at as number)
+  if (mine.some((c) => c.what === 'live' && since(c) <= 0 && since(c) > -loose)) return { after: null, loose }
+  const last = mine.find((c) => since(c) >= (loose && 1) && since(c) <= NEAR)
+  return { after: last ? { id: last.id, ms: since(last) } : null, loose: 0 }
 }
 /** Failing for real, and not a stray bad minute. */
 const isMuch = (b: Bad): boolean => b.errors / Math.max(1, b.requests) >= 0.05
@@ -253,7 +250,7 @@ function broken(env: Env, known: Known, state: State, changes: readonly Event[])
       text: said.join(', ') || null,
       env: env.id,
       times,
-      after: at === null ? null : before(at, env.id, changes, looseBy(bars, at)),
+      ...(at !== null && before(at, env.id, changes, looseBy(bars, at))),
     })
   }
   for (const bad of badStretches(bars)) {
@@ -267,7 +264,7 @@ function broken(env: Env, known: Known, state: State, changes: readonly Event[])
       text: `For ${lasting(bad.to - bad.from)}`,
       env: env.id,
       until: bad.to,
-      after: before(bad.from, env.id, changes, bars.every),
+      ...before(bad.from, env.id, changes, bars.every),
     })
   }
   return out
@@ -370,10 +367,20 @@ export const nameOf = (e: Event): string =>
   e.who && e.who.id !== KEYS ? `${e.who.name}’s ${e.name}` : /^#/.test(e.name ?? '') ? `${e.name}` : `the ${e.name}`
 /** `16 min after Leo’s #57`; null: nothing was changed right before it, that is known. */
 export function afterText(e: Event, all: readonly Event[]): string | null {
+  if (e.loose) return `Within ${lasting(e.loose)} from then`
   const cause = e.after && all.find((x) => x.id === e.after?.id)
   if (!cause || !e.after) return null
   const { ms } = e.after
-  return `${ms <= 0 ? 'About the time of' : ms < MINUTE ? 'Right after' : `${lasting(ms)} after`} ${nameOf(cause)}`
+  return `${ms < MINUTE ? 'Right after' : `${lasting(ms)} after`} ${nameOf(cause)}`
+}
+/** `between 2 h 15 min and 2 h 30 min ago`. */
+function agoText(ms: number, loose: number): string {
+  const [least, most] = [lasting(ms - loose), lasting(ms)]
+  return ms - loose < MINUTE
+    ? `in the last ${most}`
+    : least === most
+      ? `${most} ago`
+      : `between ${least} and ${most} ago`
 }
 
 /** What the page is asked first: how it began; where nothing broke, how much was changed. */
@@ -391,11 +398,11 @@ export function headOf(
     return envs.length > 1 && env ? ` in ${env.name}` : ''
   }
   const begins = (e: Event) => {
-    const after = afterText(e, all)
+    const after = e.loose ? null : afterText(e, all)
     return after && after.charAt(0).toLowerCase() + after.slice(1)
   }
   if (first) {
-    const after = begins(first)
+    const after = first.loose ? agoText(now - (first.at ?? now), first.loose) : begins(first)
     return after
       ? { title: `It began ${after}`, text: `${first.title}${where(first)}`, trouble: first }
       : {

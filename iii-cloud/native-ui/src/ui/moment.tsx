@@ -43,7 +43,7 @@ import {
 } from '../model/moment'
 import { partOf, pastOf, troubleOf } from '../model/needs'
 import { barsOver } from '../model/over'
-import { changeBefore, isGoing, marksIn, servedAt, wayBack } from '../model/versions'
+import { changeBefore, isGoing, marksIn, sameText, servedAt, wayBack, wentIn } from '../model/versions'
 import {
   bytes,
   grouped,
@@ -542,37 +542,69 @@ export const Waits = (props: { place: Place; small?: boolean }) => (
   </Show>
 )
 
+/** Words with times of day in them, which only the app can write. */
+const Times = (props: { of: readonly (string | number | null | undefined)[] }) => (
+  <Row gap={4} align="center" wrap>
+    <For each={props.of}>
+      {(x) =>
+        typeof x === 'string' ? <Text role="strong">{x}</Text> : <Timestamp at={x} style="time" role="strong" />
+      }
+    </For>
+  </Row>
+)
 /** The version that changed before the trouble, or the one that serves at the moment. */
 export function ChangeCard(props: { place: Place }) {
+  interface Change {
+    d: Deployment
+    text?: string
+    /** All that went live in the time in which it began. */
+    them?: readonly Deployment[]
+    since?: number
+    loose?: number
+  }
   const p = () => props.place
-  const change = createMemo(() => {
+  const change = createMemo((): Change | null => {
     const all = p().deployments().value
     // How long before it began is said once it is known to the second.
     if (!all || (p().state() === 'failing' && answerOf(p().vitals()) === undefined)) return null
     const since = p().since()
     const at = p().at()
     if (p().state() === 'failing' && since !== null && (at === null || at === since)) {
-      const d = changeBefore(all, since, 24 * HOUR, looseBy(p().day(), since))
-      const ms = since - (d?.finishedAt ?? 0)
-      if (d) return { d, text: `went live ${ms > 0 ? `${lasting(ms)} before` : 'about when'} it began` }
+      const loose = looseBy(p().day(), since)
+      const them = wentIn(all, since, loose)
+      if (them.length) return { d: them[them.length - 1], them, since, loose }
+      const d = changeBefore(all, since, 24 * HOUR)
+      if (d) return { d, text: `went live ${lasting(since - (d.finishedAt as number))} before it began` }
     }
     const d = servedAt(all, p().moment().to - 1)
     if (!d) return null
     const ago = (at ?? p().moment().to) - (d.finishedAt as number)
     return { d, text: ago >= MINUTE ? `went live ${lasting(ago)} before` : 'went live then' }
   })
-  const what = (c: { d: Deployment; text: string }) => `#${c.d.number} ${c.text}`
+  const what = (c: Change) => (c.them ? sameText(c.them, c.loose ?? 0) : `#${c.d.number} ${c.text}.`)
   const about = (d: Deployment) => [titleOf(d, p().deployments().value ?? []), p().who(d)].filter((x) => x).join(' · ')
   return (
     <Show when={change()}>
       {(c) => (
         <Card testTag="change">
-          <Row gap={12} align="center" a11yLabel={`${what(c())}. ${about(c().d)}`}>
+          <Row gap={12} align="center" a11yLabel={`${what(c())} ${about(c().d)}`}>
             <Release state={c().d.current ? 'live' : 'past'} size="large" label={null} />
             <Column weight={1} gap={2}>
-              <Text role="strong" maxLines={2}>
-                {what(c())}
-              </Text>
+              <Show
+                when={c().them}
+                fallback={
+                  <Text role="strong" maxLines={2}>
+                    {`#${c().d.number} ${c().text}`}
+                  </Text>
+                }
+              >
+                {(them) => (
+                  <>
+                    <Times of={['It began between', c().since, 'and', (c().since ?? 0) + (c().loose ?? 0)]} />
+                    <For each={them()}>{(d) => <Times of={[`#${d.number} went live at`, d.finishedAt]} />}</For>
+                  </>
+                )}
+              </Show>
               <Text role="small" tone="secondary" maxLines={2}>
                 {about(c().d)}
               </Text>

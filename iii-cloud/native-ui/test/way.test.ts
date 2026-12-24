@@ -44,6 +44,19 @@ const broke = (into: number, served: number, w = worker(world({ deaths: [] }))) 
   w.cloud.projects[0].envs[0].health = 'healthy'
   return w
 }
+const BAR = DAY_FROM + 90 * QUARTER
+/** What the card says of how it began: its words, and the times the app writes. */
+const card = () => {
+  const out: unknown[] = []
+  const walk = (n: ReturnType<TestHost['find']>) => {
+    if (n.props?.role === 'strong') out.push(n.props.text ?? n.props.at)
+    for (const kids of Object.values(n.slots ?? {})) kids.forEach(walk)
+  }
+  walk(host.find('change'))
+  return out
+}
+/** By the record: when, and never about whose. */
+const AGO = 'It began between 1 h 12 min and 1 h 27 min ago'
 const quiet = (w: Worker) => {
   w.cloud.days['cour-prod'] = w.cloud.days['cour-prod'].map((q) => ({ ...q, errors: 0 }))
   return w
@@ -117,9 +130,17 @@ describe('a version that fails from its first request on', () => {
   })
   it.each([1, 8, 14])('is not known to be better than one of ten minutes, %d minutes into a bar', async (into) => {
     await open(broke(into, 10 * MINUTE))
-    // No bar is all its own: neither the brightest one, nor one that leads elsewhere.
-    expect([host.prop(BACK, 'text'), host.prop(BACK, 'kind')]).toEqual(['Back to #56', 'outline'])
-    expect(line()).toEqual(['Press and hold. #56 served for 10 minutes before it.'])
+    // No bar is all its own, and where they share one nobody can say which of them it was.
+    const shared = into === 14
+    expect([host.prop(BACK, 'text'), host.prop(BACK, 'kind')]).toEqual([
+      shared ? 'Go back to a version' : 'Back to #56',
+      'outline',
+    ])
+    expect(line()).toEqual([
+      shared
+        ? '#56 served for 10 minutes before it. It may have failed before #57 came.'
+        : 'Press and hold. #56 served for 10 minutes before it.',
+    ])
   })
   it.each([
     ['a phone', PHONE],
@@ -134,7 +155,8 @@ describe('a version that fails from its first request on', () => {
     expect(line()).toEqual([
       'Press and hold. #56 served for 3 hours before it, and none of 4,800 requests failed in the 2 hours that can be told apart.',
     ])
-    expect(read(host, 'change')).toContain('#57 went live about when it began')
+    const from = DAY_FROM + 22 * HOUR
+    expect(card()).toEqual(['It began between', from, 'and', from + HOUR, '#57 went live at', from + 39 * MINUTE])
   })
   it('leaves none of its failures to one of 20 hours by the hour either', async () => {
     const w = worker(world())
@@ -148,19 +170,22 @@ describe('a version that fails from its first request on', () => {
   })
   it.each([
     0, 1, 9, 14,
-  ])('is named as what it began with, %d minutes into a bar, and not the one before', async (into) => {
+  ])('has its time beside the time it began in, %d minutes into a bar: both are facts, and no cause', async (into) => {
     const w = broke(into, 3 * HOUR)
     await open(w)
-    expect(read(host, 'change')).toContain('#57 went live about when it began')
+    expect(card()).toEqual(['It began between', BAR, 'and', BAR + QUARTER, '#57 went live at', BAR + into * MINUTE])
     await host.mount('needs', {})
     await host.tick(600)
-    expect(read(host, 'failing:cour-prod').join(' ')).toContain('It began about when #57 went live.')
+    expect(read(host, 'failing:cour-prod').join(' ')).toContain(
+      'It began in the same 15 minutes in which #57 went live.',
+    )
     await host.mount('activity', { project: 'courier' })
     await host.tick(600)
-    expect(read(host, 'activity-title')).toEqual(['It began about the time of Leo’s #57'])
-    expect(read(host).join(' ')).not.toMatch(/(before it began|after) #5[67]|after Mira|before it began/)
+    expect(read(host, 'activity-title')).toEqual([AGO])
+    expect(read(host, 'after')).toEqual(['Within 15 minutes from then'])
+    expect(read(host).join(' ')).not.toMatch(/(before it began|after) #5[67]|after Mira|before it began|the time of/)
   })
-  it('is what it began with only in the bar it came in: a bar later it is said how long after', async () => {
+  it('is not said to be of that time a bar later: it is said how long after', async () => {
     const w = broke(0, 3 * HOUR)
     const d = w.cloud.deployments['cour-prod'].find((x) => x.number === 57) as Json
     d.finished_at = new Date(Date.parse(String(d.finished_at)) - MINUTE).toISOString()
@@ -193,7 +218,7 @@ describe('a version that fails from its first request on', () => {
 
 describe('what is said of the version before', () => {
   it('is nothing where there is none, or where something is in the way', () => {
-    expect(wayOf([], null)).toBeNull()
+    expect(wayOf([], null, null)).toBeNull()
   })
   it('counts one request as one', () => {
     const b = { target: { number: 8 }, served: HOUR, bad: false } as never as Parameters<typeof wayText>[0]
@@ -222,7 +247,7 @@ describe('what is said of the version before', () => {
       ...{ from: NOW - 96 * QUARTER, every: QUARTER, asOf: NOW, timed: null, quick: null },
       ...{ requests: each.map(() => 100), errors: each.map((i) => errors(95 - i)) },
     } as Bars
-    return wayOf(all, bars)
+    return wayOf(all, bars, null)
   }
   it('is a number only where most of its time was counted', () => {
     expect(way(14, 44 * MINUTE, () => 0)).toMatchObject({ count: { requests: 200, ms: 30 * MINUTE }, bad: false })

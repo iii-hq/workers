@@ -1,7 +1,7 @@
 /** Which version is where: what served at a moment, the way back, and what one environment has that another lacks. */
 
 import type { Bars, Commit, Deployment, Env, Project } from './api'
-import { lasting } from './words'
+import { and, lasting } from './words'
 
 export const GOING: ReadonlySet<string> = new Set(['queued', 'in_progress'])
 export const isGoing = (d: Deployment | null): boolean => !!d && GOING.has(d.status)
@@ -16,18 +16,25 @@ export const wentLive = (all: readonly Deployment[]): Deployment[] =>
 export const servedAt = (all: readonly Deployment[], at: number): Deployment | null =>
   wentLive(all).find((d) => (d.finishedAt as number) <= at) ?? null
 
-/**
- * The change before a moment, when it is near enough to be worth a word. `loose`: the moment may be so much later, and
- * then it is rather the one that came in between than the one before both.
- */
-export function changeBefore(all: readonly Deployment[], at: number, within: number, loose = 0): Deployment | null {
-  const d = servedAt(all, at + Math.max(0, loose - 1))
+/** The change before a moment, when it is near enough to be worth a word. */
+export function changeBefore(all: readonly Deployment[], at: number, within: number): Deployment | null {
+  const d = servedAt(all, at)
   return d && at - (d.finishedAt as number) <= within ? d : null
 }
-/** `It began 16 minutes after #57 went live.` How long after isn't known of one that came no sooner than `at`. */
-export function beganText(d: Deployment, at: number): string {
-  const ms = at - (d.finishedAt ?? 0)
-  return `It began ${ms > 0 ? `${lasting(ms)} after` : 'about when'} #${d.number} went live.`
+/** The versions that went live in the time in which it began, oldest first: which came first nobody can say. */
+export const wentIn = (all: readonly Deployment[], at: number, loose: number): Deployment[] =>
+  wentLive(all)
+    .filter((d) => (d.finishedAt as number) >= at && (d.finishedAt as number) < at + loose)
+    .reverse()
+/** `It began in the same 15 minutes in which #57 went live.` Both are facts, and neither is said to come of the other. */
+export const sameText = (them: readonly Deployment[], loose: number): string =>
+  `It began in the same ${lasting(loose).replace(/^1 /, '')} in which ${and(them.map((d) => `#${d.number}`))} went live.`
+/** `It began 16 minutes after #57 went live.` `loose`: or so much later. */
+export function beganText(all: readonly Deployment[], at: number, within: number, loose = 0): string | null {
+  const them = wentIn(all, at, loose)
+  if (them.length) return sameText(them, loose)
+  const d = changeBefore(all, at, within)
+  return d && `It began ${lasting(at - (d.finishedAt as number))} after #${d.number} went live.`
 }
 
 /** What serves, and the version a person goes back to. */

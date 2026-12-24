@@ -100,7 +100,7 @@ const LOOKS = [
   /(^|[^\w:.])\d{5,}:(?=[\w-]*\d)[\w-]{16,}/,
   /:\/\/(hooks\.|\S*hooks?\/[^/\s]+\/[^/\s]+)/i,
   // An address that is signed, or has its token in it: whoever has it has what it opens.
-  /:\/\/\S*[?&#;][\w.-]*(sig|signature|token)=[^\s&]/i,
+  /:\/\/\S*[?&#;]([\w.-]*(sig|signature|token|key|code|auth|jwt|hmac)|([\w.-]*[_.-])?sign)=[^\s&]/i,
 ]
 const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i
 /** Nobody writes it by hand. */
