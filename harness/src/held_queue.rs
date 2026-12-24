@@ -249,21 +249,36 @@ pub(crate) async fn follow(deps: &Deps, session_id: &str, at: i64) -> Result<(),
     }
     let _guard = deps.locks.guard(session_id).await;
     // The person stopped after they wrote it: the held ones stay.
-    let stopped = || deps.cancels.stopped_since(session_id, Some(at)).is_some();
-    if stopped() {
+    if stopped_since(deps, session_id, at) {
         return Ok(());
     }
     match ext_turn::get_record(deps, session_id).await? {
         Some(record) if record.status != TurnStatus::Failed => {
-            ext_turn::resume_locked(deps, record, at).await?;
+            resume_foreign(deps, record, at).await.map(|_| ())
         }
-        _ => return Ok(()),
+        _ => Ok(()),
     }
-    // It notes itself before it holds the queue: one of the two sees the other.
-    if stopped() {
-        hold_session(deps, session_id).await?;
+}
+
+/// Whether the person stopped the session with
+/// [`crate::functions::stop_and_hold`] after `at`.
+fn stopped_since(deps: &Deps, session_id: &str, at: i64) -> bool {
+    deps.cancels.stopped_since(session_id, Some(at)).is_some()
+}
+
+/// [`ext_turn::resume_locked`], unless a Stop comes meanwhile. It notes itself
+/// before it holds the queue, so one of the two sees the other.
+async fn resume_foreign(
+    deps: &Deps,
+    record: ext_turn::ExtTurnRecord,
+    at: i64,
+) -> Result<usize, HarnessError> {
+    let session_id = record.session_id.clone();
+    let resumed = ext_turn::resume_locked(deps, record, at).await?;
+    if stopped_since(deps, &session_id, at) {
+        hold_session(deps, &session_id).await?;
     }
-    Ok(())
+    Ok(resumed)
 }
 
 /// `harness::resume_queued`: release the held messages. A running turn reads
@@ -287,7 +302,7 @@ pub async fn resume(
         let record = ext_turn::get_record(deps, session_id)
             .await?
             .unwrap_or(record);
-        let resumed = ext_turn::resume_locked(deps, record, asked_at).await?;
+        let resumed = resume_foreign(deps, record, asked_at).await?;
         return Ok(ResumeQueuedResponse { resumed });
     }
     let resumed = resume_iii(deps, session_id, asked_at).await?;

@@ -45,8 +45,14 @@ pub(crate) async fn handle_at(
 ) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
-    if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
-        return Ok(answer);
+    match super::ext_turn::stop(deps, &req).await {
+        Ok(Some(answer)) => return Ok(answer),
+        Ok(None) => {}
+        Err(error) => {
+            // The turn goes on: a stop noted for it is off.
+            deps.cancels.forget_stop(&req.session_id, asked_at);
+            return Err(error);
+        }
     }
     let cfg = deps.cfg().await;
     if let Some(want) = &req.turn_id

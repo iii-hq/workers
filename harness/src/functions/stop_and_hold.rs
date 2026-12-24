@@ -49,17 +49,13 @@ pub async fn handle(
         tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
     }
     let request = StopRequest {
-        session_id: req.session_id.clone(),
+        session_id: req.session_id,
         turn_id: None,
         quiet_deadlines: true,
     };
-    let stopped = Box::pin(stop(deps, request, asked_at)).await;
-    if stopped.is_err() {
-        // The turn goes on, and so may what the person writes.
-        deps.cancels.forget_stop(&req.session_id, asked_at);
-    }
+    let stopped = Box::pin(stop(deps, request, asked_at)).await?;
     Ok(StopAndHoldResponse {
-        stopping: stopped?.stopping,
+        stopping: stopped.stopping,
     })
 }
 

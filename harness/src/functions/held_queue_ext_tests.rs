@@ -1,6 +1,7 @@
 //! Messages held over a restart ([`crate::held_queue`]) in a session another
 //! harness runs, which takes one message per turn.
 use super::*;
+use crate::functions::stop_and_hold::{self, StopAndHoldRequest};
 use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, resume};
 
 const TURN: &str = "acp-fake::harness::turn";
@@ -112,7 +113,6 @@ async fn the_persons_next_message_starts_at_once_and_they_follow() {
 // way at the Stop starting a turn or releasing the held ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_holds_the_queue_and_what_was_on_its_way() {
-    use crate::functions::stop_and_hold::{StopAndHoldRequest, handle};
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     write(&stack, "running", "k0").await;
@@ -122,7 +122,12 @@ async fn a_stop_holds_the_queue_and_what_was_on_its_way() {
         on_their_way: vec!["e_idem_k2".into()],
     };
 
-    assert!(handle(&stack.deps, req).await.unwrap().stopping);
+    assert!(
+        stop_and_hold::handle(&stack.deps, req)
+            .await
+            .unwrap()
+            .stopping
+    );
     end(&stack).await;
     write(&stack, "second", "k2").await;
 
@@ -136,8 +141,17 @@ async fn a_stop_holds_the_queue_and_what_was_on_its_way() {
 async fn a_stop_right_after_a_message_keeps_the_others_held() {
     let stack = restarted().await;
     let written_at = stack.deps.cancels.tick(None);
-    let asked_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.note_stop("s1", asked_at);
+    let stop = StopAndHoldRequest {
+        session_id: "s1".into(),
+        on_their_way: Vec::new(),
+    };
+    // The turn is over already; the Stop counts all the same.
+    assert!(
+        !stop_and_hold::handle(&stack.deps, stop)
+            .await
+            .unwrap()
+            .stopping
+    );
 
     crate::held_queue::follow(&stack.deps, "s1", written_at)
         .await
