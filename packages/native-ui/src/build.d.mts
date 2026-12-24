@@ -64,8 +64,10 @@ export interface BuildOptions {
    * Leave `testTag` out of the bundle on the SDK's elements that only show
    * something and listen to nothing (Text, Row, Column…). Default false:
    * every tag ships. An app's tests build their own bundle without it.
+   * A list does that too, and takes it off the app's own components of these
+   * names: those that hand it on to nothing but such an element.
    */
-  dropTestTags?: boolean
+  dropTestTags?: boolean | readonly string[]
   /**
    * Write what JSX hands a component in fewer bytes: about 14 for its
    * children, about 7 for each other prop that is read by a getter. They are

@@ -1170,7 +1170,8 @@ namespace before the host's `init`. Then:
   each time the app opens: first look for what is there twice.
   `dropTestTags: true` leaves out the `testTag` of what only shows something
   (a Text, a Row; never of what has an `on…`, scrolls or is typed in): build
-  the bundle your tests run on without it. `shortChildren: true` writes
+  the bundle your tests run on without it. `dropTestTags: ['Small']` also
+  takes it off your own `Small`, which only hands it on to a Text. `shortChildren: true` writes
   what JSX hands a component in fewer bytes, about 14 for its children and 7
   for each other prop read by a getter. They are the same getters, defined
   as the component is made: drawing takes a few percent longer, and

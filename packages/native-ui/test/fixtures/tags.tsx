@@ -25,6 +25,8 @@ const Long = (props: { testTag: string }) => (
     <Text>long</Text>
   </Scroll>
 )
+/** Hands on whatever it is given: the build can't tell what that is, and the app can. */
+const Quiet = (props: Parameters<typeof Text>[0]) => <Text role="small" {...props} />
 
 function Root() {
   const [n, more] = createSignal(0)
@@ -45,6 +47,10 @@ function Root() {
       </Row>
       <Said testTag="handed-to-text" />
       <Long testTag="handed-to-scroll" />
+      <Quiet testTag="handed-by-spread">quiet</Quiet>
+      <Quiet testTag="handed-with-press" onPress={add}>
+        quiet
+      </Quiet>
       <Scroll testTag="scroll" height={40}>
         <Text>scroll</Text>
       </Scroll>

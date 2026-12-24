@@ -12,7 +12,7 @@
  *   page within the load budget, and mounts `root` without an error.
  *
  * `dropTestTags: true` leaves the tags of what only shows something out of
- * the bundle, and `shortChildren: true` writes every component's children,
+ * the bundle (a list also names the app's own components that do), and `shortChildren: true` writes every component's children,
  * a choice between two values and the letters outside ASCII in fewer bytes,
  * for an app close to its limit. With either, the smoke run
  * checks the icon of each widget and the bundle doesn't carry the
@@ -82,9 +82,14 @@ function sdkName(path) {
  * The Babel plugin behind `dropTestTags`: takes `testTag` off an SDK element
  * of `SHOWS` that listens to nothing. A spread may carry a handler, so an
  * element with one keeps its tag; so does an app's own component, which
- * hands it on to an element this plugin sees by itself.
+ * hands it on to an element this plugin sees by itself, unless the app says
+ * that it only shows something (`own`).
  */
-function dropTestTagsPlugin() {
+function dropTestTagsPlugin(_, { own }) {
+  const shows = (path) => {
+    const name = sdkName(path)
+    return name ? SHOWS.has(name) : own.includes(path.node.name.name)
+  }
   return {
     name: 'iii-native-ui-drop-test-tags',
     visitor: {
@@ -94,7 +99,7 @@ function dropTestTagsPlugin() {
           JSXOpeningElement(path) {
             const { attributes } = path.node
             if (attributes.some((a) => a.type === 'JSXSpreadAttribute' || /^on[A-Z]/.test(a.name.name))) return
-            if (!SHOWS.has(sdkName(path))) return
+            if (!shows(path)) return
             path.node.attributes = attributes.filter((a) => a.name.name !== 'testTag')
           },
         })
@@ -296,7 +301,7 @@ export function nativeUiPlugin({
         let out = await transformAsync(source, {
           ...plain,
           ast: shortChildren || dropUnusedTypes,
-          plugins: dropTestTags ? [dropTestTagsPlugin] : [],
+          plugins: dropTestTags ? [[dropTestTagsPlugin, { own: dropTestTags === true ? [] : dropTestTags }]] : [],
           presets: [
             [solidPreset, { generate: 'universal', moduleName: RENDERER }],
             [tsPreset, { isTSX: true, allExtensions: true }],

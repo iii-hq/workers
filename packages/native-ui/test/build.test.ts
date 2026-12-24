@@ -105,6 +105,8 @@ describe('buildNativeUi', () => {
       'picture',
       'button',
       'own-card',
+      'handed-by-spread',
+      'handed-with-press',
     ]
     const built = async (name: string, options: Partial<BuildOptions> = {}) => {
       const outfile = join(dir, name)
@@ -130,8 +132,18 @@ describe('buildNativeUi', () => {
       expect(found(small.host, TOUCHED)).toEqual(TOUCHED)
     })
 
-    it('takes nothing else: what is drawn, said and pressed is the same', async () => {
-      const [usual, small] = [await built('tags.js'), await built('tags-small.js', { dropTestTags: true })]
+    it('takes them off the app’s own components it is told of too, but for one that is pressed', async () => {
+      const small = await built('tags-small.js', { dropTestTags: true })
+      const own = await built('tags-own.js', { dropTestTags: ['Quiet', 'Card', 'Scroll'] })
+      expect(own.bytes).toBeLessThan(small.bytes)
+      expect(found(own.host, SHOWN)).toEqual([])
+      // The SDK's own Scroll is what it is, whatever the list says.
+      expect(found(own.host, TOUCHED)).toEqual(TOUCHED.filter((t) => t !== 'handed-by-spread'))
+      expect((await built('tags-none.js', { dropTestTags: [] })).sha256).toBe(small.sha256)
+    })
+
+    it.each([[true], [['Quiet', 'Card']]])('takes nothing else: all is the same to a person (%j)', async (drop) => {
+      const [usual, small] = [await built('tags.js'), await built('tags-small.js', { dropTestTags: drop })]
       const drawn = (host: TestHost) =>
         host.findAll({}).map(({ type, props: { testTag: _, ...props } = {} }) => ({ type, ...props }))
       expect(drawn(usual.host).length).toBeGreaterThan(SHOWN.length + TOUCHED.length)
