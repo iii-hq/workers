@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
-import { afterEach, expect, it, vi } from 'vitest'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -34,14 +34,29 @@ vi.mock('./MessageList', async (importOriginal) => ({
 
 import { ChatView } from './ChatView'
 
-afterEach(() => {
+afterEach(async () => {
+  await act(async () => root.unmount())
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
 
-it('survives a new composer, and stays in the draft when the chat closes', async () => {
+let draft: string
+let root: Root
+const chat: Conversation = {
+  id: 's-1',
+  title: 'Chat',
+  model: null,
+  hydrated: true,
+  started: true,
+  status: 'idle',
+  messages: [],
+  createdAt: 1,
+  updatedAt: 2,
+}
+
+beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  let draft = 'half a thought'
+  draft = 'half a thought'
   mocks.ctx = {
     conversations: [],
     connectionState: 'connected',
@@ -58,46 +73,57 @@ it('survives a new composer, and stays in the draft when the chat closes', async
     getDraftAttachments: () => undefined,
     setDraftAttachments: vi.fn(),
   }
-  const chat: Conversation = {
-    id: 's-1',
-    title: 'Chat',
-    model: null,
-    hydrated: true,
-    started: true,
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 2,
-  }
-  const noop = vi.fn()
-  const root = createRoot(
-    document.body.appendChild(document.createElement('div')),
-  )
-  await act(async () =>
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+
+/** The chat, once per key: each is a view of its own. */
+const show = (...views: string[]) =>
+  act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          conversation={chat}
-          backend={{ id: 'real' } as unknown as ChatBackend}
-          modelOptions={[]}
-          catalogLoading={false}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={noop}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-        />
+        {views.map((view) => (
+          <ChatView
+            key={view}
+            conversation={chat}
+            backend={{ id: 'real' } as unknown as ChatBackend}
+            modelOptions={[]}
+            catalogLoading={false}
+            onUpdateModel={noop}
+            onUpdateThinkingLevel={noop}
+            onUpdateWorkingDir={noop}
+            onAppendMessage={noop}
+            onPatchMessage={noop}
+            onCompactConversation={noop}
+          />
+        ))}
       </TooltipProvider>,
     ),
   )
-  const editor = () => document.querySelector('[contenteditable="true"]')
+const noop = vi.fn()
+const editor = () => document.querySelector('[contenteditable="true"]')
+const answer = () =>
+  act(async () => insertIntoComposer('Tree: Pear', { submit: true }))
+
+it('survives a new composer, and stays in the draft when the chat closes', async () => {
+  await show('a')
   const first = editor()
-  await act(async () => insertIntoComposer('Tree: Pear', { submit: true }))
+  await answer()
   // The side panel writes into the draft, which replaces the composer.
   await act(async () => mocks.askAgent('Update the summary', false))
   expect(editor()).not.toBe(first)
   expect(draft).toBe('half a thought\n\nUpdate the summary')
   await act(async () => root.unmount())
   expect(draft).toBe('half a thought\n\nUpdate the summary\n\nTree: Pear')
+})
+
+it.each([
+  ['stays open', ['a', 'b']],
+  ['opens in the same moment', ['a']],
+])('shows in another view of the chat that %s', async (_when, before) => {
+  await show(...before)
+  await answer()
+  expect(document.body.textContent).not.toContain('Tree: Pear')
+  await show('b')
+  expect(draft).toBe('half a thought\n\nTree: Pear')
+  expect(editor()?.textContent).toContain('Tree: Pear')
 })

@@ -1229,6 +1229,13 @@ export function ChatView({
         conversation.id,
         [...(typed ? [typed] : []), ...held].join('\n\n'),
       )
+      // Another view of the chat shows it too, or its next letter would save
+      // over it. One that opens in this same moment is there a turn later.
+      queueMicrotask(() => {
+        for (const refill of composerRefills.get(conversation.id) ?? []) {
+          refill()
+        }
+      })
     },
     [conversation.id],
   )
