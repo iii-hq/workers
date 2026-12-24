@@ -5,8 +5,8 @@
 //! Golden-tested in `tests/schemas.rs`; keep in lockstep with the boot
 //! registration in `main.rs`: `events::register_event_functions`, then
 //! `store_protocol::register_store_protocol`, then `functions::register_all`,
-//! then the two `configuration::register_*` handlers. Schema generation MUST
-//! mirror iii-sdk's internal `json_schema_for` (`SchemaSettings::draft07()` on
+//! then `nightly::register`, then the two `configuration::register_*`
+//! handlers. Schema generation MUST mirror iii-sdk's internal `json_schema_for` (`SchemaSettings::draft07()` on
 //! the handler's request/response types) so a catalog snapshot pins exactly
 //! what registration emits. An event function's handler returns the event it
 //! is called with, so its request and response schemas are the same.
@@ -30,6 +30,7 @@ use crate::functions::{
     set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
     tool_output_report, unarchive, update_message,
 };
+use crate::nightly::{self, NightTick, NightTickResponse};
 use crate::types::{SessionEntry, SessionMeta};
 use mention_contract::{
     MentionGetRequest, MentionSearchRequest, MentionSearchResponse, MentionView,
@@ -165,7 +166,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),
         spec::<MentionSearchRequest, MentionSearchResponse>(attachment_mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(attachment_mention::GET_FN),
-        // 3. configuration handlers (register_config_observer, then register_config_status)
+        // 3. the nightly clean-up's target
+        spec::<NightTick, NightTickResponse>(nightly::TICK_FN),
+        // 4. configuration handlers (register_config_observer, then register_config_status)
         spec::<OnConfigChangeEvent, OnConfigChangeResponse>("session::on-config-change"),
         spec::<ConfigStatusRequest, ReloadStatus>("session::config-status"),
     ]

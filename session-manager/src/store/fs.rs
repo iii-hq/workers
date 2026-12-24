@@ -50,7 +50,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize};
-use crate::types::{AttachmentMeta, JsonMap, SessionEntry, SessionMeta};
+use crate::types::{AgentMessage, AttachmentMeta, JsonMap, SessionEntry, SessionMeta};
 
 /// One JSONL line.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -721,16 +721,17 @@ fn folder_lock(dir: &Path) -> FolderLock {
     lock
 }
 
-/// Remove the copies that trims cut short by a crash left in `dir`. No trim of
-/// this process may run there; one of another process gives up when its copy
-/// is gone.
+/// Remove the copies that trims and rewrites cut short by a crash left in
+/// `dir`. None of this process may run there; one of another process gives up
+/// when its copy is gone.
 fn remove_leftovers(dir: &Path) {
     let Ok(files) = std::fs::read_dir(dir) else {
         return;
     };
     for file in files.flatten() {
         let name = file.file_name();
-        if name.to_str().is_some_and(|n| n.ends_with(".jsonl.trim")) {
+        let is_copy = |n: &str| n.ends_with(".jsonl.trim") || n.ends_with(".jsonl.cut");
+        if name.to_str().is_some_and(is_copy) {
             let _ = std::fs::remove_file(file.path());
         }
     }
@@ -826,13 +827,12 @@ impl TrimCopy {
 
 impl Trim {
     fn run(mut self, cache: &std::sync::Weak<Mutex<Cache>>) {
-        let result = self.write(cache).and_then(|copy| self.swap(cache, copy));
+        let result = self
+            .write(cache, &HashMap::new())
+            .and_then(|copy| self.swap(cache, copy));
         // First of all: the copy may be what filled the disk.
-        if !matches!(result, Ok(true))
-            && let Some(own) = self.own.take()
-            && names_file(&self.tmp, &own).unwrap_or(false)
-        {
-            let _ = std::fs::remove_file(&self.tmp);
+        if !matches!(result, Ok(true)) {
+            self.discard();
         }
         let Some(cache) = cache.upgrade() else {
             return;
@@ -856,7 +856,22 @@ impl Trim {
         }
     }
 
-    fn write(&mut self, cache: &std::sync::Weak<Mutex<Cache>>) -> Result<TrimCopy, StoreError> {
+    /// Remove the copy, unless the file under its name is another store's.
+    fn discard(&mut self) {
+        if let Some(own) = self.own.take()
+            && names_file(&self.tmp, &own).unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+
+    /// Write the copy, with the messages in `cut` in the place of those of
+    /// the entries they name.
+    fn write(
+        &mut self,
+        cache: &std::sync::Weak<Mutex<Cache>>,
+        cut: &HashMap<String, AgentMessage>,
+    ) -> Result<TrimCopy, StoreError> {
         let path = &self.path;
         let err = |e: std::io::Error| StoreError(format!("trim {}: {e}", path.display()));
         let source = open_for_read(path).map_err(err)?;
@@ -875,7 +890,8 @@ impl Trim {
         self.own = Some(out.try_clone().map_err(err)?);
         let mode = source.metadata().map_err(err)?.permissions();
         out.set_permissions(mode).map_err(err)?;
-        let (out, base) = write_snapshot(path, &self.tmp, out, &mut self.session, &self.retired)?;
+        let (out, base) =
+            write_snapshot(path, &self.tmp, out, &mut self.session, cut, &self.retired)?;
         out.sync_all().map_err(err)?;
         Ok(TrimCopy {
             source,
@@ -990,15 +1006,108 @@ impl Trim {
     }
 }
 
+/// A session's file written anew beside it, with some messages cut (see
+/// `SessionStore::rewrite`). Dropped without [`Self::put_in_place`], it leaves
+/// nothing.
+///
+/// A crash leaves the old file or the new one under the session's name, each
+/// complete: the new one is synced before the rename. A `.cut` file left behind
+/// is never listed; the next start, rewrite or delete of the session removes it.
+pub struct Rewrite {
+    trim: Trim,
+    copy: Option<TrimCopy>,
+    /// The file the messages to cut were chosen from.
+    judged: std::sync::Arc<std::fs::File>,
+    cache: std::sync::Arc<Mutex<Cache>>,
+}
+
+impl Rewrite {
+    /// Put the new file in the old one's place; `false`, with nothing
+    /// changed, when the store is retired or the old one is not to the byte
+    /// the file the messages were chosen from. Every change of a session, by
+    /// a bridged instance too, adds a line or replaces the file, so nothing
+    /// written since is lost, and no entry is another one than was judged.
+    ///
+    /// It waits for the disk: not for an async thread.
+    pub fn put_in_place(mut self) -> Result<bool, StoreError> {
+        let Some(copy) = self.copy.take() else {
+            return Ok(false);
+        };
+        let session_id = self.trim.session_id.clone();
+        let path = self.trim.path.clone();
+        let err = |e: std::io::Error| StoreError(format!("rewrite {}: {e}", path.display()));
+        let shared = self.cache.clone();
+        let mut guard = lock_cache(&shared);
+        let cache = &mut *guard;
+        let end = self.trim.end;
+        let index_fits = cache
+            .slots
+            .get(&session_id)
+            .is_none_or(|slot| !slot.session.unread_lines && slot.session.next_line == end);
+        let folder = lock_folder(&self.trim.folder);
+        if cache.retired.load(Ordering::SeqCst)
+            || cache.rewrites(&session_id) != self.trim.rewrites
+            || !index_fits
+            || !names_file(&path, &self.judged).map_err(err)?
+            || self.judged.metadata().map_err(err)?.len() != end
+            || !names_file(&self.trim.tmp, &copy.out).map_err(err)?
+        {
+            return Ok(false);
+        }
+        std::fs::rename(&self.trim.tmp, &path).map_err(err)?;
+        drop(folder);
+        self.trim.own = None;
+        match cache.slots.get_mut(&session_id) {
+            Some(slot) => slot.session = std::mem::take(&mut self.trim.session),
+            // A replay of the old file must not publish.
+            None => *cache.evictions.entry(session_id.clone()).or_default() += 1,
+        }
+        cache.rewrote(&session_id);
+        drop(guard);
+        if let Err(e) = sync_folder(&path) {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %e,
+                "could not sync the folder of a rewritten session file"
+            );
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for Rewrite {
+    fn drop(&mut self) {
+        self.trim.discard();
+    }
+}
+
+/// `line`, an `entry` record, with the fields of `message` in the place of its
+/// message's. A field this version does not know stays.
+fn with_message(line: &[u8], message: &AgentMessage) -> Result<Vec<u8>, StoreError> {
+    let failed = |e: serde_json::Error| StoreError(format!("cut a stored message: {e}"));
+    let mut record: JsonMap = serde_json::from_slice(line).map_err(failed)?;
+    let stored = record
+        .get_mut("entry")
+        .and_then(|entry| entry.get_mut("message"))
+        .and_then(serde_json::Value::as_object_mut);
+    let message = serde_json::to_value(message).map_err(failed)?;
+    let (Some(stored), serde_json::Value::Object(fields)) = (stored, message) else {
+        return Err(StoreError("cut a stored message: it is none".into()));
+    };
+    stored.extend(fields);
+    serde_json::to_vec(&record).map_err(failed)
+}
+
 /// Write `loaded` as a session file into `out` (the file at `tmp`) and move
 /// its index there; returns `out` and its length. Each live entry is copied
-/// from its line in the file at `path`, one at a time, in file order. Fails
-/// once `stop` is set.
+/// from its line in the file at `path`, one at a time, in file order, those
+/// `cut` names with that message. Fails once `stop` is set.
 fn write_snapshot(
     path: &Path,
     tmp: &Path,
     out: std::fs::File,
     loaded: &mut LoadedSession,
+    cut: &HashMap<String, AgentMessage>,
     stop: &AtomicBool,
 ) -> Result<(std::fs::File, u64), StoreError> {
     let write_err = |e: std::io::Error| StoreError(format!("write {}: {e}", tmp.display()));
@@ -1034,11 +1143,15 @@ fn write_snapshot(
             if stop.load(Ordering::SeqCst) {
                 return Err(StoreError(format!("write {}: stopped", tmp.display())));
             }
-            let line = entry_line_at(&source, indexed.loc, id).map_err(read_err)?;
+            let mut line = entry_line_at(&source, indexed.loc, id).map_err(read_err)?;
+            if let Some(message) = cut.get(&**id) {
+                line = with_message(&line, message)?;
+            }
             indexed.loc = put(&line, &mut out)?;
-            // An `append` line came back without its meta, shorter. The
-            // summary is shared with the live cache and with readers:
-            // swap in a new one, so a failed rewrite changes nothing.
+            // A cut line is shorter, as is an `append` line, which came back
+            // without its meta. The summary is shared with the live cache and
+            // with readers: swap in a new one, so a failed rewrite changes
+            // nothing.
             if indexed.summary.size != indexed.loc.len {
                 indexed.summary = std::sync::Arc::new(EntrySummary {
                     size: indexed.loc.len,
@@ -1237,6 +1350,7 @@ pub struct ApartSession {
     file: std::sync::Arc<std::fs::File>,
     session: LoadedSession,
     file_bytes: u64,
+    broken_lines: bool,
 }
 
 impl ApartSession {
@@ -1250,11 +1364,15 @@ impl ApartSession {
             Err(e) => return Err(failed(e)),
         };
         let file_bytes = file.metadata().map_err(failed)?.len();
-        let session = FsStore::replay(&file, path, |_, _| {})?;
+        let broken = std::cell::Cell::new(false);
+        let session = FsStore::replay(&file, path, |_, _, whole| {
+            broken.set(broken.get() || whole);
+        })?;
         Ok(Some(Self {
             file: std::sync::Arc::new(file),
             session,
             file_bytes,
+            broken_lines: broken.get(),
         }))
     }
 
@@ -1279,6 +1397,13 @@ impl ApartSession {
     /// version.
     pub fn is_whole(&self) -> bool {
         !self.session.unread_lines
+    }
+
+    /// Whether a line that ends in a newline could not be read, also one that
+    /// is no JSON. A whole record can be in it: an older version wrote its next
+    /// line right behind a torn one. A rewrite would drop it.
+    pub fn has_broken_lines(&self) -> bool {
+        self.broken_lines
     }
 
     /// Bytes of superseded lines, by the count a [`Trim`] goes by.
@@ -1388,11 +1513,6 @@ impl FsStore {
     }
 
     #[cfg(test)]
-    pub fn is_retired(&self) -> bool {
-        self.lock().retired.load(Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
     pub fn index_cache_budget(&self) -> u64 {
         self.lock().budget
     }
@@ -1447,7 +1567,7 @@ impl FsStore {
             }
             Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
         };
-        Self::replay(&file, path, |line, error| {
+        Self::replay(&file, path, |line, error, _| {
             tracing::warn!(
                 session_id,
                 line,
@@ -1458,11 +1578,13 @@ impl FsStore {
     }
 
     /// [`Self::replay_file`] of an open file at its start. `path` names it in
-    /// an error; `skipped` hears of each malformed line.
+    /// an error; `skipped` hears of each malformed line: its number, what is
+    /// wrong, and whether it ends in a newline. The last one of a file may not:
+    /// an append was cut short there.
     fn replay(
         file: &std::fs::File,
         path: &Path,
-        skipped: impl Fn(usize, &serde_json::Error),
+        skipped: impl Fn(usize, &serde_json::Error, bool),
     ) -> Result<LoadedSession, StoreError> {
         let mut reader = std::io::BufReader::new(file);
         let mut loaded = LoadedSession::default();
@@ -1497,7 +1619,7 @@ impl FsStore {
                     // an older version wrote its next line right behind it.
                     loaded.unread_lines |= line.ends_with(b"\n")
                         && serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_ok();
-                    skipped(number, &e);
+                    skipped(number, &e, line.ends_with(b"\n"));
                 }
             }
         }
@@ -1818,8 +1940,10 @@ impl FsStore {
         // A line the index lacks does not outlive this rewrite.
         loaded.unread_lines = false;
         if loaded.is_empty() {
-            // What a trim cut short by a crash left.
-            let _ = std::fs::remove_file(path.with_extension("jsonl.trim"));
+            // What a trim or a rewrite cut short by a crash left.
+            for left in ["jsonl.trim", "jsonl.cut"] {
+                let _ = std::fs::remove_file(path.with_extension(left));
+            }
             loaded.next_line = 0;
             return match std::fs::remove_file(&path) {
                 Ok(()) => Ok(()),
@@ -1831,7 +1955,14 @@ impl FsStore {
         let tmp = path.with_extension("jsonl.tmp");
         let out = std::fs::File::create(&tmp)
             .map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
-        write_snapshot(&path, &tmp, out, loaded, &AtomicBool::new(false))?;
+        write_snapshot(
+            &path,
+            &tmp,
+            out,
+            loaded,
+            &HashMap::new(),
+            &AtomicBool::new(false),
+        )?;
         std::fs::rename(&tmp, &path).map_err(|e| {
             StoreError(format!(
                 "rename {} -> {}: {e}",
@@ -2229,6 +2360,55 @@ impl SessionStore for FsStore {
 
     fn holds_files(&self) -> bool {
         true
+    }
+
+    fn is_retired(&self) -> bool {
+        self.lock().retired.load(Ordering::SeqCst)
+    }
+
+    async fn rewrite(
+        &self,
+        session_id: &str,
+        chat: ApartSession,
+        cut: HashMap<String, AgentMessage>,
+    ) -> Result<Rewrite, StoreError> {
+        let path = self.file_path(session_id);
+        // Only entries that were read are copied. A torn last line is none.
+        if chat.broken_lines || chat.file_bytes != chat.session.next_line {
+            return Err(StoreError(format!(
+                "rewrite {}: it has a line that cannot be read",
+                path.display()
+            )));
+        }
+        let (rewrites, retired) = {
+            let cache = self.lock();
+            (cache.rewrites(session_id), cache.retired.clone())
+        };
+        let mut rewrite = Rewrite {
+            trim: Trim {
+                session_id: session_id.to_string(),
+                tmp: path.with_extension("jsonl.cut"),
+                path,
+                end: chat.file_bytes,
+                rewrites,
+                session: chat.session,
+                retired,
+                folder: self.folder.clone(),
+                own: None,
+                #[cfg(test)]
+                before_swap: None,
+            },
+            copy: None,
+            judged: chat.file,
+            cache: self.cache.clone(),
+        };
+        tokio::task::spawn_blocking(move || {
+            let cache = std::sync::Arc::downgrade(&rewrite.cache);
+            rewrite.copy = Some(rewrite.trim.write(&cache, &cut)?);
+            Ok::<_, StoreError>(rewrite)
+        })
+        .await
+        .map_err(|e| StoreError(format!("rewrite {session_id}: {e}")))?
     }
 
     async fn get_meta_apart(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
@@ -5007,22 +5187,24 @@ mod tests {
         }
     }
 
-    // Prevents: a start leaving what a crash left of a trim on disk, or taking
-    // the copy of a store that is still at work.
+    // Prevents: a start leaving what a crash left of a trim or a cut on disk,
+    // or taking the copy of a store that is still at work.
     #[tokio::test]
-    async fn the_first_store_on_a_folder_removes_leftover_trim_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let leftover = dir.path().join("s_1.jsonl.trim");
-        std::fs::write(&leftover, "left behind").unwrap();
-        seed_session_file(dir.path(), "s_1", "kept", 1);
+    async fn the_first_store_on_a_folder_removes_leftover_copies() {
+        for name in ["s_1.jsonl.trim", "s_1.jsonl.cut"] {
+            let dir = tempfile::tempdir().unwrap();
+            let leftover = dir.path().join(name);
+            std::fs::write(&leftover, "left behind").unwrap();
+            seed_session_file(dir.path(), "s_1", "kept", 1);
 
-        let first = FsStore::new(dir.path()).unwrap();
-        assert!(!leftover.exists());
-        assert_eq!(first.list_entries("s_1").await.unwrap().len(), 1);
+            let first = FsStore::new(dir.path()).unwrap();
+            assert!(!leftover.exists(), "{name}");
+            assert_eq!(first.list_entries("s_1").await.unwrap().len(), 1);
 
-        std::fs::write(&leftover, "in use").unwrap();
-        let _second = FsStore::new(dir.path()).unwrap();
-        assert!(leftover.exists());
+            std::fs::write(&leftover, "in use").unwrap();
+            let _second = FsStore::new(dir.path()).unwrap();
+            assert!(leftover.exists(), "{name}");
+        }
     }
 
     // Prevents: what a crash left of a trim being listed, blocking the next
@@ -5203,5 +5385,264 @@ mod tests {
             let fresh = FsStore::new(dir.path()).unwrap();
             assert_eq!(readable(&fresh).await, readable(&store).await);
         }
+    }
+
+    /// `text` as the result `id`, with a field this version does not know.
+    fn stored_result(id: &str, parent: &str, text: &str) -> String {
+        let message = serde_json::json!({ "role": "function_result", "function_call_id": "c",
+            "function_id": "shell::exec", "content": [{ "type": "text", "text": text }],
+            "details": { "exit_code": 0 }, "is_error": false, "timestamp": 1, "later": "m" });
+        let entry = serde_json::json!({ "kind": "message", "id": id, "parent_id": parent,
+            "timestamp": 1, "message": message, "later": "e" });
+        serde_json::json!({ "type": "entry", "entry": entry, "later": "r" }).to_string()
+    }
+
+    fn cut_message(text: &str) -> AgentMessage {
+        AgentMessage::FunctionResult {
+            function_call_id: "c".into(),
+            function_id: "shell::exec".into(),
+            content: vec![crate::types::ContentBlock::Text { text: text.into() }],
+            details: crate::types::RawJson::null(),
+            is_error: false,
+            timestamp: 1,
+        }
+    }
+
+    /// `s_1` with a message, the result `r_1` and a message after it, read
+    /// apart, with a rewrite that cuts `r_1` ready to be put in place.
+    async fn cut_ready(store: &FsStore) -> Rewrite {
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        store
+            .commit_append("s_1", &entry("e_1", None, "one", 0), false)
+            .await
+            .unwrap();
+        let path = store.file_path("s_1");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", stored_result("r_1", "e_1", &"x".repeat(9_000))).unwrap();
+        // Read the line written past the cache.
+        store.lock().slots.clear();
+        store
+            .commit_append("s_1", &entry("e_2", Some("r_1"), "two", 0), true)
+            .await
+            .unwrap();
+        let chat = store.open_apart("s_1").await.unwrap().unwrap();
+        let cut = HashMap::from([("r_1".to_string(), cut_message("gone"))]);
+        store.rewrite("s_1", chat, cut).await.unwrap()
+    }
+
+    fn left_over(store: &FsStore) -> bool {
+        store.file_path("s_1").with_extension("jsonl.cut").exists()
+    }
+
+    // Prevents: a cut losing anything but the message it is for, or leaving
+    // the cached index at the old offsets.
+    #[tokio::test]
+    async fn a_rewrite_changes_the_named_message_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let rewrite = cut_ready(&store).await;
+        let path = store.file_path("s_1");
+        let old = std::fs::read(&path).unwrap();
+        let before = readable(&store).await;
+        assert!(rewrite.put_in_place().unwrap());
+        assert!(!left_over(&store));
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.len() < old.len() - 8_000);
+        let expected = stored_result("r_1", "e_1", "gone").replace("{\"exit_code\":0}", "null");
+        assert!(text.lines().any(|line| line == expected), "{text}");
+        let after = readable(&store).await;
+        assert_eq!((&after.meta, &after.leaf), (&before.meta, &before.leaf));
+        assert_eq!(after.committed, before.committed);
+        for (new, old) in after.entries.iter().zip(&before.entries) {
+            assert_eq!(new == old, old.id() != "r_1", "{}", old.id());
+        }
+        // The cache goes on from the new file, as a restart does.
+        store
+            .commit_append("s_1", &entry("e_3", None, "three", 0), false)
+            .await
+            .unwrap();
+        let cached = readable(&store).await;
+        assert_eq!(cached.entries.len(), 4);
+        let fresh = FsStore::new(dir.path()).unwrap();
+        assert_eq!(readable(&fresh).await, cached);
+    }
+
+    // Prevents: a chat nobody has open being read at its old offsets, or as it
+    // was, after a cut.
+    #[tokio::test]
+    async fn a_rewrite_of_a_chat_that_is_not_cached_is_read_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let rewrite = cut_ready(&store).await;
+        store.set_index_cache_bytes(0);
+        assert!(!store.lock().slots.contains_key("s_1"));
+        let evictions = store.lock().evictions("s_1");
+        assert!(rewrite.put_in_place().unwrap());
+        // A replay that read the old file does not publish.
+        assert_eq!(store.lock().evictions("s_1"), evictions + 1);
+
+        let after = readable(&store).await;
+        assert_eq!(after.entries.len(), 3);
+        let SessionEntry::Message { message, .. } = &after.entries[2] else {
+            panic!("a message");
+        };
+        assert_eq!(**message, cut_message("gone"));
+        let fresh = FsStore::new(dir.path()).unwrap();
+        assert_eq!(readable(&fresh).await, after);
+    }
+
+    // Prevents: a trim bringing back what was cut, or a cut bringing back the
+    // lines a trim dropped. Whichever is first wins.
+    #[tokio::test]
+    async fn a_trim_and_a_rewrite_of_one_chat_do_not_undo_each_other() {
+        for trim_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = FsStore::new(dir.path()).unwrap();
+            let (parked, release) = park_trim(&mut store);
+            bloat(&store).await;
+            touch(&store).await;
+            parked.recv_timeout(PATIENCE).unwrap();
+            let chat = store.open_apart("s_1").await.unwrap().unwrap();
+            let cut = HashMap::from([("e_2".to_string(), cut_message("gone"))]);
+            let rewrite = store.rewrite("s_1", chat, cut).await.unwrap();
+
+            if trim_first {
+                release.send(()).unwrap();
+                trim_finished(&store).await;
+            }
+            assert_eq!(rewrite.put_in_place().unwrap(), !trim_first);
+            let path = store.file_path("s_1");
+            let placed = std::fs::read(&path).unwrap();
+            if !trim_first {
+                release.send(()).unwrap();
+                trim_finished(&store).await;
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), placed);
+            assert_eq!(store.lock().rewrites("s_1"), 1);
+            assert!(!left_over(&store) && !path.with_extension("jsonl.trim").exists());
+
+            let after = readable(&store).await;
+            let SessionEntry::Message { message, .. } = &after.entries[1] else {
+                panic!("a message");
+            };
+            assert_eq!(**message == cut_message("gone"), !trim_first);
+            let fresh = FsStore::new(dir.path()).unwrap();
+            assert_eq!(readable(&fresh).await, after);
+        }
+    }
+
+    // Prevents: a rewrite undoing what was written since the chat was read, by
+    // whichever way it came in.
+    #[tokio::test]
+    async fn a_rewrite_gives_way_to_any_change_of_the_file() {
+        for change in ["append", "same meta", "delete", "another store", "retire"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FsStore::new(dir.path()).unwrap();
+            let rewrite = cut_ready(&store).await;
+            match change {
+                "append" => {
+                    let next = entry("e_3", None, "three", 0);
+                    store.commit_append("s_1", &next, false).await.unwrap();
+                }
+                "same meta" => touch(&store).await,
+                "delete" => {
+                    store.delete_active_leaf("s_1").await.unwrap();
+                    store.delete_entries("s_1").await.unwrap();
+                    store.delete_meta("s_1").await.unwrap();
+                }
+                "another store" => touch(&FsStore::new(dir.path()).unwrap()).await,
+                _ => store.retire(),
+            }
+            let path = store.file_path("s_1");
+            let changed = std::fs::read(&path).ok();
+            assert_eq!(changed.is_none(), change == "delete");
+            assert!(!rewrite.put_in_place().unwrap(), "{change}");
+            assert_eq!(std::fs::read(&path).ok(), changed, "{change}");
+            assert!(!left_over(&store), "{change}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rewrite_that_is_dropped_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let rewrite = cut_ready(&store).await;
+        let old = std::fs::read(store.file_path("s_1")).unwrap();
+        assert!(left_over(&store));
+        drop(rewrite);
+        assert!(!left_over(&store));
+        assert_eq!(std::fs::read(store.file_path("s_1")).unwrap(), old);
+
+        // A retired store does not start one.
+        let chat = store.open_apart("s_1").await.unwrap().unwrap();
+        store.retire();
+        assert!(store.rewrite("s_1", chat, HashMap::new()).await.is_err());
+        assert!(!left_over(&store));
+    }
+
+    // Prevents: a cut dropping a field of the metadata that a newer version
+    // wrote.
+    #[tokio::test]
+    async fn a_rewrite_keeps_meta_fields_this_version_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let mut newer = serde_json::to_value(Record::Append {
+            entry: entry("e_1", None, "one", 0),
+            meta: meta("s_1", "newer"),
+        })
+        .unwrap();
+        newer["meta"]["later_field"] = "kept".into();
+        let result = stored_result("r_1", "e_1", "long");
+        let path = store.file_path("s_1");
+        std::fs::write(&path, format!("{newer}\n{result}\n")).unwrap();
+
+        let chat = store.open_apart("s_1").await.unwrap().unwrap();
+        let cut = HashMap::from([("r_1".to_string(), cut_message("gone"))]);
+        let rewrite = store.rewrite("s_1", chat, cut).await.unwrap();
+        assert!(rewrite.put_in_place().unwrap());
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept = serde_json::json!({ "type": "meta", "meta": newer["meta"] });
+        let is_kept = |line| serde_json::from_str::<serde_json::Value>(line).unwrap() == kept;
+        assert!(text.lines().any(is_kept), "{text}");
+    }
+
+    // Prevents: a line written into a file that a cut has just replaced, by
+    // another store on the same folder, and reported as stored.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rewrite_waits_for_a_line_another_store_is_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("same");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let rewrite = cut_ready(&store).await;
+
+        let mut old = FsStore::new(&link).unwrap();
+        let (hook, opened, write) = park(|_| true);
+        old.before_append_write = Some(hook);
+        let late = tokio::spawn(async move {
+            old.put_entry("s_1", &entry("e_late", None, "late", 0))
+                .await
+        });
+        opened.recv_timeout(PATIENCE).unwrap();
+        let placed = tokio::task::spawn_blocking(move || rewrite.put_in_place());
+        // Long enough for one that does not wait.
+        for _ in 0..100 {
+            if placed.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        write.send(()).unwrap();
+        late.await.unwrap().unwrap();
+
+        assert!(!placed.await.unwrap().unwrap(), "the file had changed");
+        let fresh = FsStore::new(dir.path()).unwrap();
+        assert!(fresh.get_entry("s_1", "e_late").await.unwrap().is_some());
     }
 }

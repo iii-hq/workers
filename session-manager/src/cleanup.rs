@@ -1,5 +1,6 @@
-//! Which old tool results a clean-up may cut the output of: the rules behind
-//! `session::tool-output::report`, as pure functions over a chat's entries.
+//! Which old tool results a clean-up may cut the output of, as pure functions
+//! over a chat's entries. `session::tool-output::report` counts by these rules,
+//! and the nightly pass, while its setting is on, deletes by them.
 //!
 //! Only a result's `content` and `details` may ever go. The call, its
 //! result's place in the path and how it ended stay, and so do all messages
@@ -12,15 +13,18 @@
 //! and other bytes, and small ones. And only a function listed in
 //! [`readers`] may lose output at all.
 //!
-//! [`cut_output`] makes the form a result has without its output.
+//! [`cut_output`] makes the form a result has without its output. [`Waiting`]
+//! is the one part that asks other workers: which chats wait for a person.
 
 mod cut_form;
 mod readers;
 mod turns;
+mod waiting;
 
 pub use turns::{TurnBoundary, turn_boundaries};
 
 pub use cut_form::{OUTPUT_REMOVED, cut_output};
+pub use waiting::{Others, Waiting, question_card, settled_cards};
 
 use std::collections::HashMap;
 

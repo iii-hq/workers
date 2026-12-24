@@ -58,6 +58,7 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::EventSink;
+use crate::nightly;
 use crate::service::SessionService;
 
 /// Everything a function handler needs. Built fresh per call from the live
@@ -377,13 +378,21 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         false,
         |d, r| async move { sizes::handle(&d, r).await },
     );
+    let engine = Arc::new(nightly::Engine(iii.clone()));
     register(
         iii,
         state,
         tool_output_report::FUNCTION_ID,
-        "Internal: report what cutting old tool output would free. Changes nothing. Reads every chat's whole file, one after the other, so it can take minutes, or hours on a large store: call it with a long timeout. One at a time; refused on a bridged instance, whose chats are in its main.",
+        "Internal: report what cutting old tool output would free, whether the nightly clean-up is on and how its last pass went. Changes nothing. Reads every chat's whole file, one after the other, so it can take minutes, or hours on a large store: call it with a long timeout. One at a time; refused on a bridged instance, whose chats are in its main.",
         true,
-        |d, r| async move { tool_output_report::handle(&d, r).await },
+        move |d, r| {
+            let engine = engine.clone();
+            async move {
+                let mut report = tool_output_report::handle(&d, r).await?;
+                report.deletion_on = nightly::is_on(engine.as_ref()).await;
+                Ok::<_, SessionError>(report)
+            }
+        },
     );
     // The chat mention provider: plumbing for the console's `@session:` menu
     // and pills, so internal (agents read sessions through session::get).

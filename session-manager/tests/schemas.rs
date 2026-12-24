@@ -32,7 +32,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
 
 /// The catalog must cover exactly the registered functions, in registration
 /// order (event functions, then the store protocol, then session::*, then the
-/// configuration handlers — kept in lockstep with the boot sequence in
+/// nightly clean-up's target and the configuration handlers — kept in lockstep with the boot sequence in
 /// `main.rs`).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
@@ -101,6 +101,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::mention::get",
             "session::attachments::mention::search",
             "session::attachments::mention::get",
+            "session::tool-output::on-night",
             "session::on-config-change",
             "session::config-status",
         ]

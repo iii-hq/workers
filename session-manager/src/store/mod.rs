@@ -21,13 +21,13 @@ mod fs;
 
 pub use bridge::{BridgeStore, request_scope};
 pub use fs::{
-    ApartSession, DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id,
+    ApartSession, DEFAULT_INDEX_CACHE_BYTES, FsStore, Rewrite, decode_session_id, encode_session_id,
 };
 
 use async_trait::async_trait;
 
 use crate::error::SessionError;
-use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
+use crate::types::{AgentMessage, AttachmentMeta, Role, SessionEntry, SessionMeta};
 
 /// What the transcript readers need of an entry without its body: the
 /// parent link the path walk follows, and what `session::messages` filters
@@ -181,11 +181,31 @@ pub trait SessionStore: Send + Sync {
     fn holds_files(&self) -> bool {
         false
     }
+    /// Whether work on the files that can wait has to stop: another store may
+    /// take them over, or the process ends.
+    fn is_retired(&self) -> bool {
+        false
+    }
     /// Read a session apart from the cache (see [`ApartSession`]); `None` for
     /// one there is no file of, and always where [`Self::holds_files`] is
     /// false.
     async fn open_apart(&self, _session_id: &str) -> Result<Option<ApartSession>, StoreError> {
         Ok(None)
+    }
+    /// Write the file of `chat`, as it was opened, anew with the messages in
+    /// `cut` in the place of those of the entries they name. Nothing changes
+    /// before [`Rewrite::put_in_place`]. Only a store that
+    /// [`Self::holds_files`] can, and only for a file whose every line was
+    /// read.
+    async fn rewrite(
+        &self,
+        session_id: &str,
+        _chat: ApartSession,
+        _cut: std::collections::HashMap<String, AgentMessage>,
+    ) -> Result<Rewrite, StoreError> {
+        Err(StoreError(format!(
+            "rewrite {session_id}: this store holds no files"
+        )))
     }
     /// [`Self::get_meta`], but a cached session does not count as used for
     /// it: a pass over every session must not decide which one goes next.

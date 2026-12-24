@@ -9,6 +9,46 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "DeletionPass": {
+        "description": "One pass of the nightly clean-up, which deletes what this report counts.",
+        "properties": {
+          "at": {
+            "description": "When it began, epoch ms.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "chats": {
+            "description": "Chats that lost output.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "results": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "stopped": {
+            "description": "Why it did nothing, or ended before the last chat; absent when it went through all of them.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "bytes",
+          "chats",
+          "results"
+        ],
+        "type": "object"
+      },
       "LargeChat": {
         "description": "One chat, by itself: its sub-agents and side chats are chats of their own.",
         "properties": {
@@ -188,6 +228,10 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "deletion_on": {
+        "description": "Whether the nightly clean-up is switched on. It reads the setting now.",
+        "type": "boolean"
+      },
       "image_bytes": {
         "description": "Inline picture data in tool results, which always stays. Counted on the active path of the chats checked, in results of 4 KB and more.",
         "format": "uint64",
@@ -204,6 +248,17 @@
           "$ref": "#/definitions/LargeChat"
         },
         "type": "array"
+      },
+      "last_deletion": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DeletionPass"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its last pass since the worker or the storage adapter started; absent when there was none."
       },
       "output": {
         "allOf": [
@@ -243,6 +298,7 @@
       "by_rule",
       "checked",
       "dead_bytes",
+      "deletion_on",
       "image_bytes",
       "large_enough",
       "largest",

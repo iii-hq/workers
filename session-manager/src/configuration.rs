@@ -33,6 +33,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::config::{StorageAdapter, WorkerConfig};
 use crate::events::EventKind;
+use crate::nightly::{self, Nightly};
 use crate::runtime::{SessionBuildContext, SessionRuntime, build_runtime};
 
 /// Hot-swappable config snapshot shared with `SessionService`. The
@@ -88,6 +89,8 @@ pub struct AppState {
     pub reload_lock: Arc<Mutex<()>>,
     /// Last hot-reload outcome, exposed via `session::config-status`.
     pub reload_status: Arc<RwLock<ReloadStatus>>,
+    /// The nightly clean-up's observer, there while its setting is on.
+    pub nightly: Arc<Nightly>,
 }
 
 impl AppState {
@@ -98,6 +101,7 @@ impl AppState {
             ctx,
             reload_lock: Arc::new(Mutex::new(())),
             reload_status: Arc::new(RwLock::new(ReloadStatus::default())),
+            nightly: Arc::new(Nightly::default()),
         }
     }
 }
@@ -176,7 +180,10 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 mod initialization;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
-async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
+pub(crate) async fn ensure_configuration(
+    iii: &IIIClient,
+    payload: serde_json::Value,
+) -> Result<(), String> {
     initialization::ensure_with(payload, |function, payload| {
         call_configuration_with_retry(iii, function, payload)
     })
@@ -410,9 +417,11 @@ pub struct ConfigStatusRequest {}
 /// Register the internal config-change handler and observe
 /// `configuration::on-updated` with it, filtered to this worker's entry and to
 /// `configuration:updated`. On each update the handler rebuilds and swaps the
-/// runtime (or just the list limits) from the authoritative value. The
-/// observer stays `pending` while the configuration worker's function is not
-/// registered, and lives as long as the worker's connection.
+/// runtime (or just the list limits) from the authoritative value. A second
+/// observer brings every event of the clean-up's entry; the handler follows
+/// that setting first. The observers stay `pending` while the configuration
+/// worker's function is not registered, and live as long as the worker's
+/// connection.
 pub fn register_config_observer(iii: &IIIClient, state: AppState) {
     let st = state.clone();
     iii.register_function(
@@ -420,6 +429,7 @@ pub fn register_config_observer(iii: &IIIClient, state: AppState) {
         RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
             let st = st.clone();
             async move {
+                st.nightly.follow_setting(&st.ctx.iii).await;
                 on_config_change(&st).await.map_err(Error::Handler)?;
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
@@ -428,7 +438,7 @@ pub fn register_config_observer(iii: &IIIClient, state: AppState) {
             "Internal: hot-reload session-manager from the authoritative configuration when it \
              changes — rebuilds the storage adapter and event plumbing on an adapter change \
              (replaying current state to the session event observers) and swaps the list \
-             limits otherwise.",
+             limits otherwise. Schedules or stops the nightly clean-up by its own setting.",
         )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
@@ -441,6 +451,12 @@ pub fn register_config_observer(iii: &IIIClient, state: AppState) {
                 "input.id": { "$eq": config_id() },
                 "input.event_type": { "$eq": "configuration:updated" },
             }))
+            .capture([Capture::Output]),
+        CONFIG_FN_ID,
+    );
+    iii.observe(
+        Source::function(CONFIG_ON_UPDATED_FN)
+            .filters(json!({ "input.id": { "$eq": nightly::setting_id() } }))
             .capture([Capture::Output]),
         CONFIG_FN_ID,
     );
@@ -486,7 +502,7 @@ async fn on_config_change(state: &AppState) -> Result<(), String> {
         .map(|_| ())
 }
 
-async fn call_configuration_with_retry(
+pub(crate) async fn call_configuration_with_retry(
     iii: &IIIClient,
     function_id: &str,
     payload: Value,

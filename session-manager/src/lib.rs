@@ -4,8 +4,9 @@
 //! optional fork branches) plus a small metadata record (`title`,
 //! `description`, coarse `status`, app-defined `metadata`). The worker
 //! is a **pure storage + notification surface**: it runs no agent logic,
-//! and observes only its own configuration entry and, as a bridged
-//! instance, the main instance's event feed.
+//! and observes only its own configuration entries, the main instance's event
+//! feed as a bridged instance, and a nightly cron tick while the clean-up of
+//! old tool output is switched on.
 //!
 //! Layering (each layer is independently testable):
 //!
@@ -33,6 +34,8 @@
 //!   transcript readers (`session::messages-tail` / `messages-range`).
 //! - [`cleanup`] — which old tool results a clean-up may cut the output of
 //!   (`session::tool-output::report`).
+//! - [`nightly`] — the setting and the schedule of the clean-up that deletes
+//!   them, off by default.
 //! - [`functions`] — the 33 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
@@ -49,6 +52,7 @@ pub mod events;
 pub mod functions;
 pub mod manifest;
 pub mod memory;
+pub mod nightly;
 pub mod observed;
 pub mod pagination;
 pub mod reading;

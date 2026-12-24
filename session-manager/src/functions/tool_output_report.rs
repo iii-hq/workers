@@ -3,7 +3,13 @@
 //! It reads every chat, applies the rules of [`crate::cleanup`] and reports
 //! what they would let go. It writes and deletes nothing, and no function
 //! does: agents may call every function by default, so one that deletes for
-//! good would be theirs to call.
+//! good would be theirs to call. Only the nightly pass deletes, while its
+//! setting is on ([`crate::nightly`]); the report says so, and how the last
+//! one went.
+//!
+//! The report also counts a chat whose file has a line that is no JSON, by what
+//! could be read of it. The pass leaves such a chat alone, and one with a
+//! question card nobody closed. So it can cut less than the report counts.
 
 use std::collections::BTreeMap;
 
@@ -37,7 +43,7 @@ pub struct OutputAmount {
 }
 
 impl OutputAmount {
-    fn count(&mut self, bytes: u64) {
+    pub(crate) fn count(&mut self, bytes: u64) {
         self.results += 1;
         self.bytes += bytes;
     }
@@ -99,8 +105,29 @@ pub struct LargeChat {
     pub skipped: Option<Skip>,
 }
 
+/// One pass of the nightly clean-up, which deletes what this report counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DeletionPass {
+    /// When it began, epoch ms.
+    pub at: i64,
+    /// Chats that lost output.
+    pub chats: u64,
+    pub results: u64,
+    pub bytes: u64,
+    /// Why it did nothing, or ended before the last chat; absent when it went
+    /// through all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ToolOutputReportResponse {
+    /// Whether the nightly clean-up is switched on. It reads the setting now.
+    pub deletion_on: bool,
+    /// Its last pass since the worker or the storage adapter started; absent
+    /// when there was none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_deletion: Option<DeletionPass>,
     /// Chats read and checked.
     pub checked: u64,
     pub skipped: SkippedChats,

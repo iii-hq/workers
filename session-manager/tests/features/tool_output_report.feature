@@ -3,8 +3,9 @@ Feature: session::tool-output::report reports what cutting old tool output would
 
   Contract: it reads every chat's file, applies the rules of src/cleanup.rs and
   reports; it writes nothing and calls no event function. No function deletes
-  the output: agents may call every function by default. The rules themselves
-  are pinned by the unit tests beside them.
+  the output: agents may call every function by default. The nightly pass that
+  does, while its setting is on, is pinned by tests/tool_output_deletion.rs,
+  and the rules themselves by the unit tests beside them.
 
   Background:
     Given a session created with title "Old chat"
@@ -22,6 +23,8 @@ Feature: session::tool-output::report reports what cutting old tool output would
     And the response field "checked" is 1
     And the response field "output.results" is 0
     And the response field "large_enough" is false
+    And the response field "deletion_on" is false
+    And the response has no field "last_deletion"
 
   Scenario: the output of a chat idle for over 30 days is reported and stays
     Given the clock advances by 2678400000 ms

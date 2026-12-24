@@ -11,6 +11,10 @@
 //! Determinism hooks: id generation and the clock are injected so tests
 //! can assert exact ids and timestamps.
 
+mod delete_output;
+
+pub use delete_output::Stop;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +27,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
-use crate::cleanup::{self, KEPT_TURNS, Plan, Skip, Survey};
+use crate::cleanup::{self, KEPT_TURNS, Plan, Skip, Survey, Verdict};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::SessionError;
@@ -59,7 +63,7 @@ use crate::functions::set_harness::{SetHarnessRequest, SetHarnessResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
-use crate::functions::tool_output_report::{LargeChat, ToolOutputReportResponse};
+use crate::functions::tool_output_report::{DeletionPass, LargeChat, ToolOutputReportResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
@@ -259,9 +263,11 @@ pub struct SessionService {
     /// alone misses an edit landing in the same millisecond as the build
     /// (`update_message` keeps `message_count` and may keep `updated_at`).
     search_generations: Mutex<HashMap<String, u64>>,
-    /// Held by a `session::tool-output::report`, which reads every file: one
-    /// at a time.
-    reporting: tokio::sync::Mutex<()>,
+    /// Held by what reads every chat's file, a `session::tool-output::report`
+    /// or the pass that deletes: one at a time.
+    whole_store: tokio::sync::Mutex<()>,
+    /// How the last pass that deletes went, for the report.
+    last_deletion: Mutex<Option<DeletionPass>>,
 }
 
 impl SessionService {
@@ -301,7 +307,8 @@ impl SessionService {
             locks: Mutex::new(HashMap::new()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
-            reporting: tokio::sync::Mutex::new(()),
+            whole_store: tokio::sync::Mutex::new(()),
+            last_deletion: Mutex::new(None),
         }
     }
 
@@ -828,9 +835,9 @@ impl SessionService {
                     .into(),
             ));
         }
-        let Ok(_reporting) = self.reporting.try_lock() else {
+        let Ok(_alone) = self.whole_store.try_lock() else {
             return Err(SessionError::InvalidRequest(
-                "session::tool-output::report is already running".into(),
+                "a session::tool-output::report or the nightly clean-up is already running".into(),
             ));
         };
         let metas = self.store.list_metas().await?;
@@ -852,36 +859,50 @@ impl SessionService {
             report.count(chat, found);
         }
         report.finish();
+        report.last_deletion = self
+            .last_deletion
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         crate::memory::release_free_memory();
         Ok(report)
     }
 
-    /// What the rules would let go in one chat. It holds the chat's index
-    /// and one chunk of its results at a time. A chat that cannot be read is
-    /// left out, never the reason the others go unreported.
-    ///
-    /// `above` are the ids of its ancestors. A pass can take hours, so their
-    /// state and the chat's own are read now, not taken from the list the
-    /// pass began with. That is enough for a report. A job that deletes has
-    /// to check both once more under the session's lock, right before it
-    /// writes: a turn can start while the chat is read.
+    /// What the rules would let go in one chat.
     async fn survey_chat(
         &self,
         session_id: &str,
         above: &[&str],
         now: i64,
     ) -> Result<Survey, Skip> {
-        let mut ancestors = Vec::with_capacity(above.len());
-        for id in above {
-            let meta = self.store.get_meta_apart(id).await;
-            ancestors.extend(meta.map_err(|_| Skip::Unreadable)?);
-        }
+        let mut survey = Survey::default();
+        let chat = self
+            .judge_chat(session_id, above, now, |_, verdict| survey.count(verdict))
+            .await?;
+        survey.dead_bytes = chat.dead_bytes();
+        Ok(survey)
+    }
+
+    /// Hand each result of one chat that is large enough to matter to `found`,
+    /// with what the rules say of it, and answer the chat as it was read. It
+    /// holds the chat's index and one chunk of its results at a time. A chat
+    /// that cannot be read is left out, never the reason the others go
+    /// unchecked.
+    ///
+    /// `above` are the ids of its ancestors. A pass can take hours, so their
+    /// state and the chat's own are read now, not taken from the list the
+    /// pass began with. A turn can still start while the chat is read: that is
+    /// enough for a report, and a pass that deletes looks again before it
+    /// writes.
+    async fn judge_chat(
+        &self,
+        session_id: &str,
+        above: &[&str],
+        now: i64,
+        mut found: impl FnMut(&SessionEntry, Verdict) + Send,
+    ) -> Result<ApartSession, Skip> {
         // Before the whole file is read: a chat in use costs nothing.
-        let meta = self.store.get_meta_apart(session_id).await;
-        let meta = meta.map_err(|_| Skip::Unreadable)?.ok_or(Skip::Gone)?;
-        if let Some(skip) = cleanup::skip_reason(&meta, &ancestors) {
-            return Err(skip);
-        }
+        let ancestors = self.ancestors_at_rest(session_id, above).await?;
         let opened = self.store.open_apart(session_id).await;
         let chat = opened.map_err(|_| Skip::Unreadable)?.ok_or(Skip::Gone)?;
         let meta = chat.meta().ok_or(Skip::Gone)?;
@@ -891,38 +912,35 @@ impl SessionService {
         if !chat.is_whole() {
             return Err(Skip::Unreadable);
         }
-        let mut survey = Survey {
-            dead_bytes: chat.dead_bytes(),
-            ..Survey::default()
-        };
-        let Some(leaf) = chat.active_leaf() else {
-            return Ok(survey);
-        };
-        let entries = chat.summaries();
-        let by_id: HashMap<&str, &EntrySummary> =
-            entries.iter().map(|&e| (e.id.as_ref(), e)).collect();
-        let path = active_path(&by_id, leaf).map_err(|_| Skip::Unreadable)?;
-        let record = match cleanup::latest_compaction(&path) {
-            Some(id) => chat
-                .entries(&[id.to_string()])
-                .await
-                .map_err(|_| Skip::Unreadable)?
-                .pop(),
-            None => None,
-        };
-        let recent_from = if cleanup::keeps_last_turns(meta, now) {
-            last_turns(&chat, &path).await?
-        } else {
-            path.len()
-        };
-        let plan = Plan::new(meta, &entries, &path, record.as_ref(), recent_from, now);
-        for chunk in size_chunks(plan.results(), self.store.entry_read_chunk_bytes()) {
-            let results = chat.entries(&chunk).await;
-            for entry in results.map_err(|_| Skip::Unreadable)? {
-                survey.count(plan.judge(&entry));
+        if let Some(plan) = plan_for(&chat, now).await? {
+            for chunk in size_chunks(plan.results(), self.store.entry_read_chunk_bytes()) {
+                let results = chat.entries(&chunk).await;
+                for entry in results.map_err(|_| Skip::Unreadable)? {
+                    found(&entry, plan.judge(&entry));
+                }
             }
         }
-        Ok(survey)
+        Ok(chat)
+    }
+
+    /// The chats `above` a chat, or why the chat is left alone by its state or
+    /// theirs, as stored now.
+    async fn ancestors_at_rest(
+        &self,
+        session_id: &str,
+        above: &[&str],
+    ) -> Result<Vec<SessionMeta>, Skip> {
+        let mut ancestors = Vec::with_capacity(above.len());
+        for id in above {
+            let meta = self.store.get_meta_apart(id).await;
+            ancestors.extend(meta.map_err(|_| Skip::Unreadable)?);
+        }
+        let meta = self.store.get_meta_apart(session_id).await;
+        let meta = meta.map_err(|_| Skip::Unreadable)?.ok_or(Skip::Gone)?;
+        match cleanup::skip_reason(&meta, &ancestors) {
+            Some(skip) => Err(skip),
+            None => Ok(ancestors),
+        }
     }
 
     /// The tree size of each target and of their union, from one store call
@@ -2467,6 +2485,31 @@ impl SessionService {
     }
 }
 
+/// The rules for `chat` as it was read; `None` when it has no active path.
+async fn plan_for(chat: &ApartSession, now: i64) -> Result<Option<Plan>, Skip> {
+    let (Some(meta), Some(leaf)) = (chat.meta(), chat.active_leaf()) else {
+        return Ok(None);
+    };
+    let entries = chat.summaries();
+    let by_id: HashMap<&str, &EntrySummary> = entries.iter().map(|&e| (e.id.as_ref(), e)).collect();
+    let path = active_path(&by_id, leaf).map_err(|_| Skip::Unreadable)?;
+    let record = match cleanup::latest_compaction(&path) {
+        Some(id) => chat
+            .entries(&[id.to_string()])
+            .await
+            .map_err(|_| Skip::Unreadable)?
+            .pop(),
+        None => None,
+    };
+    let recent_from = if cleanup::keeps_last_turns(meta, now) {
+        last_turns(chat, &path).await?
+    } else {
+        path.len()
+    };
+    let plan = Plan::new(meta, &entries, &path, record.as_ref(), recent_from, now);
+    Ok(Some(plan))
+}
+
 /// The path position the person's last [`KEPT_TURNS`] turns start at, the
 /// root when there are not more. Reads only the entries around the newest
 /// messages, until it has found them.
@@ -3083,7 +3126,7 @@ mod tests {
         assert_eq!(refused.code(), "session/invalid_request");
 
         let service = SessionService::new(files, &WorkerConfig::default());
-        let running = service.reporting.lock().await;
+        let running = service.whole_store.lock().await;
         let refused = service.report_tool_output().await.unwrap_err();
         assert_eq!(refused.code(), "session/invalid_request");
         drop(running);
