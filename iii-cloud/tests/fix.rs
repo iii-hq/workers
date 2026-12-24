@@ -6021,10 +6021,11 @@ async fn a_ready_fix_merged_on_github_is_not_kept() {
     assert_eq!((w.commit(), w.handoff().branch), (main, next));
 }
 
-/// Who calls the worker through a real engine: the page of the console, and the harness for its agent.
+/// Who calls the worker through a real engine: the page of the console, the harness for its agent, and the approval gate.
 struct Callers {
     page: Arc<iii_sdk::IIIClient>,
     harness: Arc<iii_sdk::IIIClient>,
+    gate: Arc<iii_sdk::IIIClient>,
     /// The calls of the chat that wait for the person's OK.
     held: Arc<Mutex<Vec<Value>>>,
 }
@@ -6094,11 +6095,13 @@ impl World {
         ] {
             engine.function(&page, id).await;
         }
+        let gate = engine.client("approval-gate").await;
         (
             self,
             Callers {
                 page,
                 harness,
+                gate,
                 held,
             },
         )
@@ -6185,7 +6188,7 @@ impl World {
         let mut push = brief["push"].clone();
         push["message"] = json!(format!("Fix {turn}"));
         let asked = json!({ "session_id": "chat-1", "turn_id": turn, "function_id": PUSH, "arguments": push });
-        let gate = Callers::ask(&by.harness, "iii-cloud::handoff::allows", asked).await;
+        let gate = Callers::ask(&by.gate, "iii-cloud::handoff::allows", asked).await;
         (gate.unwrap(), push)
     }
 
@@ -6460,7 +6463,7 @@ async fn the_button_always_reaches_the_agent_and_its_chat_goes_on_after_a_deploy
     let (_, push) = w.asked_to_send(&by, "five").await;
     git(&w.worktree(), &["checkout", "-q", "-b", "aside"]);
     let asked = json!({ "session_id": "chat-1", "turn_id": "five", "function_id": PUSH, "arguments": push });
-    let gate = Callers::ask(&by.harness, "iii-cloud::handoff::allows", asked)
+    let gate = Callers::ask(&by.gate, "iii-cloud::handoff::allows", asked)
         .await
         .unwrap();
     let why = gate["unreadable"].as_str().unwrap();

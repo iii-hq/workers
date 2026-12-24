@@ -446,11 +446,19 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
     };
     assert!(hooks().await.is_empty(), "no fix has a chat yet");
     // The other conversations are chosen by what is in them, and the engine takes that choice.
-    let listed = call(&probe, "engine::observers::list", json!({})).await;
-    let listed = listed.unwrap()["observers"].as_array().unwrap().clone();
-    let first = |o: &&Value| o["target"]["function_id"] == iii_cloud::heard::FIRST_FN;
-    let first: Vec<&Value> = listed.iter().filter(first).collect();
-    assert_eq!(first.len(), 1, "{listed:?}");
+    let is_first = |o: &Value| o["target"]["function_id"] == iii_cloud::heard::FIRST_FN;
+    let mut first = vec![];
+    for _ in 0..200 {
+        let listed = call(&probe, "engine::observers::list", json!({})).await;
+        first = listed.unwrap()["observers"].as_array().unwrap().clone();
+        first.retain(is_first);
+        if !first.is_empty() {
+            break;
+        }
+        // The worker asks for it as it starts, beside its functions.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(first.len(), 1, "{first:?}");
     let filters = first[0]["filters"].to_string();
     assert!(filters.contains(r#""input.step":{"$eq":0}"#), "{filters}");
     let out = call(
