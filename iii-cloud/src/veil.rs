@@ -525,43 +525,15 @@ fn signed(link: &str) -> Vec<Span> {
     found
 }
 
-/// A known kind of token, wherever it stands.
+/// A known kind of token, wherever it stands, by how it begins: one that is cut is told too. The kinds are those of
+/// `iii-secret-shapes`, the one list.
 fn token(word: &str) -> bool {
-    const KINDS: &[&str] = &[
-        "AGE-SECRET-KEY-1",
-        "AIza",
-        "AKIA",
-        "ASIA",
-        "GOCSPX-",
-        "dckr_pat_",
-        "dop_v1_",
-        "gho_",
-        "ghp_",
-        "ghr_",
-        "ghs_",
-        "ghu_",
-        "github_pat_",
-        "glpat-",
-        "hf_",
-        "npm_",
-        "pypi-",
-        "rk_live_",
-        "shpat_",
-        "sk-",
-        "sk_live_",
-        "sk_test_",
-        "tskey-",
-        "whsec_",
-        "xapp-",
-        "xoxb-",
-        "xoxp-",
-    ];
     // iii cloud's own: `iii_<16 hex>_<64 hex>` of an environment, `iiia_<64 hex>` of a person. Not `iii_config_v2`.
     if word.starts_with("iii_") || word.starts_with("iiia_") {
         let last = word.rsplit('_').next().unwrap_or("");
         return last.len() >= 20 && random(last);
     }
-    let Some(kind) = KINDS.iter().find(|k| word.starts_with(**k)) else {
+    let Some(kind) = iii_secret_shapes::begins(word) else {
         return false;
     };
     let rest = &word[kind.len()..];
@@ -575,7 +547,7 @@ fn token(word: &str) -> bool {
     };
     word.len() >= 20
         && seen.iter().filter(|s| **s).count() >= 8
-        && (*kind != "sk-" || rest.split('-').any(mixed))
+        && (kind != "sk-" || rest.split('-').any(mixed))
         && rest.bytes().any(|c| c.is_ascii_digit())
 }
 
@@ -1775,6 +1747,12 @@ impl Veil {
                 let start = at + (part.as_ptr() as usize - line.as_ptr() as usize);
                 self.hide(start, start + part.len());
             }
+            // `SG.….…`, `123456789:AA…`: the ones that no beginning tells.
+            if word.len() >= 20 {
+                for span in iii_secret_shapes::whole(word) {
+                    self.hide(start + span.start, start + span.end);
+                }
+            }
             before = last;
             last = word;
         }
@@ -2520,10 +2498,65 @@ mod tests {
                 .skip(1)
                 .step_by(2)
                 .collect();
-            // `KINDS`, `KEYS` and the like are looked through from their beginning.
+            // `KEYS` and the like are looked through from their beginning.
             if words.len() > 25 {
                 assert!(words.windows(2).all(|w| w[0] < w[1]), "{words:?}");
             }
+        }
+    }
+
+    /// A provider's key is hidden wherever it stands: in a log, in a commit, in a program and in a setting that has
+    /// another name. The kinds are those of `iii-secret-shapes`; a word that only looks like one stays.
+    #[test]
+    fn a_key_of_each_known_provider_is_hidden_wherever_it_stands() {
+        let of = |letters: &str, n: usize| letters.chars().cycle().take(n).collect::<String>();
+        let run = |n| of("a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6", n);
+        let hex = |n| of("0a1b2c3d4e5f60718293a4b5c6d7e8f9", n);
+        let keys = [
+            format!("sk-ant-{}", run(30)),
+            format!("sk-proj-{}", run(30)),
+            format!("AIza{}", run(35)),
+            format!("ya29.{}", run(30)),
+            format!("xai-{}", run(60)),
+            format!("gsk_{}", run(40)),
+            format!("r8_{}", run(37)),
+            format!("pplx-{}", run(48)),
+            format!("dapi{}", hex(32)),
+            format!("ghp_{}", run(36)),
+            format!("rk_test_{}", run(24)),
+            format!("sq0atp-{}", run(22)),
+            format!("xoxs-{}", run(30)),
+            format!("SG.{}.{}", run(22), run(43)),
+            format!("M{}.{}.{}", run(23), run(6), run(27)),
+            format!("123456789:{}", run(35)),
+            format!("AGE-SECRET-KEY-1{}", run(58).to_uppercase()),
+            format!("dckr_pat_{}", run(27)),
+            format!("tskey-auth-{}", run(30)),
+            format!("iiia_{}", hex(64)),
+        ];
+        for key in &keys {
+            let log = format!("Reads the thing {key} from there");
+            let told = masked(&log, (0, log.len()), &logged(&log));
+            assert_eq!(told, "Reads the thing [redacted] from there", "{key}");
+            for (path, before, after) in [
+                ("commit.md", "Uses ", " for now"),
+                ("a.ts", "const thing = '", "'"),
+                ("a.yaml", "thing: ", ""),
+            ] {
+                let told = veil(path, &format!("{before}{key}{after}\n"));
+                assert_eq!(
+                    told,
+                    format!("{before}[redacted]{after}\n"),
+                    "{path}: {key}"
+                );
+            }
+        }
+        for line in [
+            "xai-grok-4-fast-2026-reasoning",
+            "dapi-gateway-connector-2",
+            "10:30:00:building-the-app-again",
+        ] {
+            assert_eq!(veil("commit.md", line), line);
         }
     }
 

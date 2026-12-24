@@ -213,9 +213,11 @@ fn command(change: &ToldChange) -> Option<&str> {
     (![NO, RUN, YES].contains(&said)).then_some(said)
 }
 
-/// The text with no secret this machine knows or of a known shape.
+/// The text with no secret this machine knows, of a known shape or that its words tell: what is hidden
+/// in a commit's message on the page of a version is hidden here too.
 pub(crate) fn hide(text: &str, secrets: &[String]) -> String {
-    let mut text = crate::redact::redact(&crate::redact::redact_urls(text), secrets);
+    let text = crate::redact::redact(&crate::redact::redact_urls(text), secrets);
+    let mut text = crate::veil::veil("commit.md", &text);
     for shape in SHAPES.iter() {
         for span in shape.find(&text).into_iter().rev() {
             text.replace_range(span, "[redacted]");

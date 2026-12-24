@@ -143,18 +143,24 @@ pub(crate) fn is_a_word(ctx: &Ctx, entry: &Value) -> bool {
     is_sent(entry) && !ours
 }
 
+/// The values that no text shows: what the `.env` of the page's folder and of each fix hold, and the secrets of the
+/// other env files beside them (`.env.local`, `.env.production`), which `place::hidden` keeps from a log and a version.
 pub fn env_values(ctx: &Ctx) -> Vec<String> {
-    env_pairs(ctx).into_iter().map(|(_, v)| v).collect()
+    let mut out: Vec<String> = env_pairs(ctx).into_iter().map(|(_, v)| v).collect();
+    out.extend(crate::place::secrets_beside(&env_folders(ctx)));
+    out
 }
 
 /// `env_values`, with the ones of the folder `sel` works in, whatever the page shows.
 pub(crate) fn values_at(ctx: &Ctx, sel: &crate::check::Selected) -> Vec<String> {
     let mut out = env_values(ctx);
-    for dir in env_dirs(sel) {
+    let dirs = env_dirs(sel);
+    for dir in &dirs {
         if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
             out.extend(crate::local::parse_env(&text).into_iter().map(|(_, v)| v));
         }
     }
+    out.extend(crate::place::secrets_beside(&dirs));
     out
 }
 
@@ -221,6 +227,22 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
         );
     };
     let mut out = Vec::new();
+    for dir in env_folders(ctx) {
+        // A long one too: what is found here is hidden from the model.
+        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
+            out.extend(
+                crate::local::parse_env(&String::from_utf8_lossy(&text))
+                    .into_iter()
+                    .map(|(n, v)| (Some(n), v)),
+            );
+        }
+    }
+    known(&mut out);
+    out
+}
+
+/// The folders with a `.env` of the page's selection, and of each fix.
+fn env_folders(ctx: &Ctx) -> Vec<PathBuf> {
     let mut dirs = vec![];
     if let Ok(sel) = selected(ctx) {
         let checked = ctx
@@ -245,18 +267,7 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
     });
     let mut read = HashSet::new();
     dirs.retain(|d| read.insert(d.clone()));
-    for dir in dirs {
-        // A long one too: what is found here is hidden from the model.
-        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
-            out.extend(
-                crate::local::parse_env(&String::from_utf8_lossy(&text))
-                    .into_iter()
-                    .map(|(n, v)| (Some(n), v)),
-            );
-        }
-    }
-    known(&mut out);
-    out
+    dirs
 }
 
 /// The worker's fix branches: a hand-off works on one of them, never another.

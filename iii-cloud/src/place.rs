@@ -620,6 +620,23 @@ fn env_files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The secrets of the env files beside the `.env` of each folder, which is read elsewhere: every value of that one is
+/// hidden, and of these only what is no ordinary word.
+pub(crate) fn secrets_beside(dirs: &[PathBuf]) -> Vec<String> {
+    let files = dirs
+        .iter()
+        .flat_map(|dir| env_files(dir).into_iter().skip(1));
+    let texts = files.take(ENV_FILES).filter_map(|file| {
+        match crate::bounded::own(&file, crate::values::MAX_ENV_FILE) {
+            crate::bounded::Own::Bytes(text, _) => Some(text),
+            _ => None,
+        }
+    });
+    let pairs = texts.flat_map(|text| crate::local::parse_env(&String::from_utf8_lossy(&text)));
+    let secret = pairs.filter(|(name, value)| !ordinary(name, value));
+    secret.map(|(_, value)| value).collect()
+}
+
 /// The folders whose `.env` is the project's: its own, those in it, where the environment runs and has its compose
 /// file, and where the one in use does. None is a link, nor behind one. And whether there are more in it than are looked
 /// at.

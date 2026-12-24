@@ -496,6 +496,23 @@ async fn the_values_to_hide_are_found_in_a_long_env_file_too() {
     assert!(hidden.contains(&"hunter2hunter2".to_string()));
 }
 
+/// An agent reads `.env.production` as it reads `.env`: what a log and a version hide of it, its words do too.
+#[tokio::test]
+async fn the_secrets_of_the_other_env_files_are_hidden_and_their_ordinary_values_are_not() {
+    let (h, _s, _r, ws) = setup().await;
+    std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
+    std::fs::write(
+        ws.join(".env.production"),
+        "ADMIN_PASSWORD=sesame9sesame\nLOG_LEVEL=warning\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join(".env.example"), "ADMIN_PASSWORD=write-yours-here\n").unwrap();
+    let hidden = iii_cloud::handoff::env_values(&h.ctx);
+    let has = |value: &str| hidden.iter().any(|v| v == value);
+    assert!(has("hunter2hunter2") && has("sesame9sesame"));
+    assert!(!has("warning") && !has("write-yours-here"), "{hidden:?}");
+}
+
 #[tokio::test]
 async fn the_worker_finds_the_session_by_its_marker_and_reports_only_descriptions() {
     let (h, _s, _r, ws) = setup().await;
