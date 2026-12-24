@@ -1629,6 +1629,43 @@ async fn a_stop_is_owed_until_it_is_pressed() {
     w.stop();
 }
 
+// Prevents: the card of a message still held taken away by the harness, which
+// ends the stopped turn itself when a worker that started again does not; or
+// a later turn ended for that Stop.
+#[tokio::test]
+async fn a_stopped_turn_ends_after_a_restart_and_its_card_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    reads_prompt(root, "p1");
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    w.on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+        .await;
+    let resumed = async |w: &Arc<Worker>, turn: &'static str| {
+        let w = restarted(w, root).await;
+        let open = json!({ "entries": [{ "question_id": question, "state": "open" }] });
+        reply(&w, "harness::ask::list", move |_| open.clone());
+        reply(
+            &w,
+            "harness::status",
+            move |_| json!({ "turn_id": turn, "status": "running" }),
+        );
+        w.resume_turns().await;
+        w
+    };
+    let w = resumed(&w, "t2").await;
+    assert_eq!(w.with("c1", |s| s.turn_id()).unwrap().unwrap(), "t2");
+    let w = resumed(&w, "t1").await;
+    assert!(w.with("c1", |s| s.turn.is_none()).unwrap());
+    let ends = crate::cli::worker::tests_support::turn_reports(&w);
+    assert_eq!(ends, [("t1".into(), "cancelled".into())]);
+    assert!(w.with("c1", |s| s.stop_owed.is_some()).unwrap());
+    assert_eq!(phase(&w), Some(Phase::Open));
+    assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+    w.stop();
+}
+
 // Prevents: the Stop missed because the Chat takes long to answer, past the
 // time the gate has; or another turn's call refused for it, whatever of that
 // turn was not heard.

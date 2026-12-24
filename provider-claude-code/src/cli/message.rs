@@ -207,6 +207,9 @@ pub struct Owed {
     /// The prompt that turn answers, where it is known.
     #[serde(default)]
     prompt: Option<String>,
+    /// The Chat's turn that was stopped.
+    #[serde(default)]
+    pub turn: Option<String>,
     at: u64,
     /// Looks in a row that found the dialog gone and Claude at work.
     #[serde(skip)]
@@ -218,6 +221,7 @@ impl Owed {
     pub fn now(s: &Sess) -> Self {
         Self {
             prompt: s.prompt.as_ref().map(|(prompt, _)| prompt.clone()),
+            turn: s.turn_id(),
             at: now_ms(),
             looks: 0,
         }

@@ -3227,6 +3227,17 @@ impl Worker {
                     if let Some(b) = &bg_id {
                         let _ = self.attach(&id, b).await;
                     }
+                    // Stopped under a held message's dialog: the last run was
+                    // to end it. At its deadline for a Stop the harness does,
+                    // and takes away the message's card, which waits still.
+                    let stopped = self.with(&id, |s| {
+                        let owed = s.stop_owed.as_ref();
+                        owed.is_some_and(|owed| owed.turn.as_deref() == Some(turn_id))
+                    });
+                    if stopped == Some(true) {
+                        self.end_turn(&id, "cancelled", json!({}), false).await;
+                        continue;
+                    }
                     tracing::info!(turn = %turn_id, session = %id, "turn resumed");
                 }
                 // Not known to have ended: the liveness pass asks again and
