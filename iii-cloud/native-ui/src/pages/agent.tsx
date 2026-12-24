@@ -13,7 +13,6 @@ import {
   EmptyState,
   For,
   type Hue,
-  iii,
   type JSX,
   type JsonObject,
   onMount,
@@ -666,9 +665,11 @@ function Got(props: {
 
 /**
  * What stands in a desk's bar is as wide as this and no wider, and in it the words have what Stop leaves: a bar gives
- * its things all they ask for, and the last of them goes off the screen. Longer words take from the page's name.
+ * its things all they ask for, and the last of them goes off the screen. Both leave the narrowest desk, 1080, room for
+ * the page's name, and the longer words take from it. Not a part of the page's width: an iPad says that a page
+ * is as wide as its bar asks for.
  */
-const besideName = (stranger: string | null | undefined): number => iii.env.width - (stranger ? 224 : 480)
+const besideName = (stranger: string | null | undefined): number => (stranger ? 856 : 600)
 /** That it may act on production, beside its Stop; that it could is with what it did. */
 const mayNow = (h: Hand | undefined, world: World) => {
   const one = h && freeOne(h, world.free())
