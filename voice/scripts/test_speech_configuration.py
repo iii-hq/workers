@@ -160,7 +160,13 @@ def check_edits(call, url, env, entry, version):
 
 
 DEPLOYMENT = "test-voice"
-SPEECH = "voice-speech-" + hashlib.sha256(DEPLOYMENT.encode()).hexdigest()[:48]
+
+
+def speech_id(deployment):
+    return "voice-speech-" + hashlib.sha256(deployment.encode()).hexdigest()[:48]
+
+
+SPEECH = speech_id(DEPLOYMENT)
 PREVIEW = DEPLOYMENT + "-speech"
 NAME = "Voice speech settings"
 
@@ -215,8 +221,8 @@ def check_repair(binary, home, voice):
         print("Verified schema repair and restart without the original seed file")
 
 
-def check_startup(call, url, env, voice, expected, *args, edit=False):
-    worker_env = {**env, "III_CONFIG_NAME": DEPLOYMENT}
+def check_startup(call, url, env, voice, expected, *args, edit=False, deployment=DEPLOYMENT):
+    worker_env = {**env, "III_CONFIG_NAME": deployment}
     with running(voice, "--url", url, *args, home=env["HOME"], env=worker_env) as worker:
         deadline = time.monotonic() + 20
         while True:
@@ -229,13 +235,13 @@ def check_startup(call, url, env, voice, expected, *args, edit=False):
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"Voice unavailable: {exc.stderr}") from exc
                 time.sleep(0.1)
-        stored = call("configuration::get", id=SPEECH, raw=True)["value"]["speech"]
+        stored = call("configuration::get", id=speech_id(deployment), raw=True)["value"]["speech"]
         for source, value in [("live", settings), ("stored", stored)]:
             actual = value["version"], value["speed"]
             if actual != expected:
                 raise AssertionError(f"{source} record has {actual}, expected {expected}")
         if edit:
-            check_edits(call, url, env, SPEECH, settings["version"])
+            check_edits(call, url, env, speech_id(deployment), settings["version"])
 
 
 def check_import(binary, home, voice, preview):
@@ -255,12 +261,28 @@ def check_import(binary, home, voice, preview):
         print("Verified preview upgrade" if preview else "Verified inline import")
 
 
+def check_compose_overlay(binary, home, voice):
+    # Compose injects execution values before either worker registers its name.
+    with isolated_engine(binary, home) as (call, url, env):
+        sibling = PREVIEW + "-speech"
+        call("configuration::set", id=PREVIEW, value={"max_sessions": 7}, flush=False)
+        call("configuration::set", id=sibling, value=record(8), flush=False)
+        check_startup(call, url, env, voice, (0, 1.0), deployment=PREVIEW)
+        if call("configuration::get", id=PREVIEW, raw=True)["value"]["max_sessions"] != 7:
+            raise AssertionError("Voice lost the injected deployment setting")
+        if call("configuration::get", id=sibling, raw=True)["value"] != record(8):
+            raise AssertionError("Voice changed the neighboring deployment")
+        print("Verified first startup with two unregistered Compose values")
+
+
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
     with TemporaryDirectory() as directory, isolated_engine(binary, directory) as (call, _, _):
         check_writers(call)
     if len(sys.argv) > 2:
         voice = Path(sys.argv[2]).resolve()
+        with TemporaryDirectory() as directory:
+            check_compose_overlay(binary, directory, voice)
         for preview in (False, True):
             with TemporaryDirectory() as directory:
                 check_import(binary, directory, voice, preview)

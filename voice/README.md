@@ -804,9 +804,12 @@ speech:
   `<deployment id>-speech` entry named `Voice speech settings` if present,
   then checks for inline `speech`, then uses a YAML seed or defaults.
   Only the first available record is imported. A broken import stops
-  startup. If a preview value exists but its name cannot be verified,
-  restore its ownership metadata before retrying. A different deployment
-  with its own name keeps its entry. Once the configuration observer is
+  startup. If a registered entry at the preview ID has a missing or blank
+  name, verify ownership and restore the name before retrying. After an
+  engine restart the name remains even if the schema is absent.
+  Compose can supply a value before registration. In that case
+  `configuration::schema` returns `NOT_FOUND` and Voice leaves the value
+  for its own deployment. Once the configuration observer is
   active, Voice checks storage again for a speech edit missed during startup.
   A missing or invalid `--config` file warns and allows a restart
   only when the engine already has both the deployment and separate speech
