@@ -458,3 +458,40 @@ async fn what_waited_stays_held_when_going_on_is_refused() {
     assert_eq!(last.status, TurnStatus::Failed);
     assert_eq!(last.undelivered_entry_id.as_deref(), Some("e_idem_k0"));
 }
+
+// Prevents: a message queued hours ago that starts by itself because the worker was
+// updated, and Resume that forgets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workers_restart_holds_what_waits() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+
+    let cut = json!({ "status": "failed", "error_kind": "worker_restarted" });
+    ended(&stack, cut).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 1);
+    assert_eq!(go_on(&stack).await.released, 1);
+    end(&stack).await;
+    assert_eq!(given(&stack).last().unwrap(), "e_idem_k1");
+}
+
+// Prevents: every queued message written into the chat as failed, one after the other,
+// while the worker is away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_stays_away_leaves_the_queue_alone() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    worker_present(&stack, false);
+
+    // Gone longer than it may be: no grace.
+    liveness_pass(&stack.deps, AgentMessage::now_ms(), 0).await;
+
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Failed);
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 1);
+}

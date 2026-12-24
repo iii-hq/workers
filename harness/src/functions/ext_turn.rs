@@ -1483,6 +1483,9 @@ pub async fn report(
                     tracing::warn!(session_id, %error, "could not hold the queue of an agent stopped outside iii");
                 }
             }
+            if req.error_kind == Some(ErrorKind::WorkerRestarted) {
+                hold_after_restart(deps, session_id).await;
+            }
             // The worker wrote its own message for the end, so no notice here.
             let end = TurnEnd {
                 status,
@@ -1506,6 +1509,16 @@ pub async fn report(
         stale: false,
         live_turn_id: None,
     })
+}
+
+/// A worker's restart cut the turn: what the person queued was written for that moment,
+/// so it waits for them, as when the harness itself starts again. The caller holds the
+/// session lock, and ends the turn next.
+async fn hold_after_restart(deps: &Deps, session_id: &str) {
+    let now = deps.cancels.tick(None);
+    if let Err(error) = crate::held_queue::hold_session(deps, session_id, now).await {
+        tracing::warn!(session_id, %error, "could not hold the queue of a turn a restart cut");
+    }
 }
 
 /// Refuse a session that runs in iii: a harness worker reaches only its own
@@ -2351,6 +2364,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 detail: None,
                 undelivered: false,
             };
+            hold_after_restart(deps, &record.session_id).await;
             match finalize_locked(deps, &record.session_id, &record.turn_id, end).await {
                 Ok(true) => pass.finalized += 1,
                 Ok(false) => {}

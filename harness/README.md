@@ -2530,8 +2530,10 @@ These internal functions serve the owning worker:
   keeps the context window, `completed` ends the turn once and starts the
   next queued message. A failed end's `failure { code, retryable, details? }`
   is what `harness::status` answers as the turn's `failure`; `undelivered:
-  true` says the worker failed before it handed the message to its agent, so
-  `harness::retry` hands it over again.
+  true` says the turn ended before the worker handed the message to its agent, so
+  `harness::retry` or `harness::resume` hands it over again. After an end with
+  `error_kind: worker_restarted`, what the person queued is held: nothing starts by
+  itself after a restart.
   A turn that is not the session's running one answers
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.
