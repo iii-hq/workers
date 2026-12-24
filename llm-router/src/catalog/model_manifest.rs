@@ -39,7 +39,8 @@ struct ManifestModel {
     /// The vendor's id without a snapshot date.
     id: String,
     /// The efforts the model takes, least first, in the vendor's own words.
-    /// Empty: it takes none.
+    /// Empty: it takes none. A vendor's word for off (OpenAI's `none`) is no
+    /// effort but `thinking_off`: listed here, a picker would show it beside Off.
     efforts: Vec<String>,
     /// The effort the model runs at when a request names none, where the
     /// vendor documents it.
@@ -262,6 +263,79 @@ mod tests {
             ModelManifest::bundled().fill(&mut model);
             assert_eq!(model.supports_thinking_off, off, "{id}");
             assert_eq!(efforts(&model).last(), Some(&"max"), "{id}");
+        }
+    }
+
+    /// OpenAI's `GET /v1/models` lists ids only, so all of this is the file's.
+    /// developers.openai.com/api/docs/models/<id>, December 2026; for GPT-6.2
+    /// the page only refuses `none`, the levels are Codex's published ones.
+    #[test]
+    fn an_openai_row_gets_the_documented_efforts_and_off() {
+        const TO_HIGH: &[&str] = &["low", "medium", "high"];
+        const TO_XHIGH: &[&str] = &["low", "medium", "high", "xhigh"];
+        const TO_MAX: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+        const PRO: &[&str] = &["medium", "high", "xhigh"];
+        const GPT_5: &[&str] = &["minimal", "low", "medium", "high"];
+        let documented = [
+            ("gpt-6.3-astra", TO_MAX, false),
+            ("gpt-6.2-astra", TO_MAX, false),
+            ("gpt-6.2-sol", TO_MAX, false),
+            ("gpt-6.1-sol", TO_MAX, false),
+            ("gpt-6.1-terra", TO_MAX, true),
+            ("gpt-6-astra", TO_MAX, false),
+            ("gpt-6-sol", TO_MAX, true),
+            ("gpt-6-luna", TO_MAX, true),
+            ("gpt-5.6", TO_MAX, true),
+            ("gpt-5.6-sol", TO_MAX, true),
+            ("gpt-5.6-terra", TO_MAX, true),
+            ("gpt-5.6-luna", TO_MAX, true),
+            ("gpt-5.5", TO_XHIGH, true),
+            ("gpt-5.5-pro", PRO, false),
+            ("gpt-5.4", TO_XHIGH, true),
+            ("gpt-5.4-pro", PRO, false),
+            ("gpt-5.4-mini", TO_XHIGH, true),
+            ("gpt-5.4-nano", TO_XHIGH, true),
+            ("gpt-5.3-codex", TO_XHIGH, false),
+            ("gpt-5.2", TO_XHIGH, true),
+            ("gpt-5.2-pro", PRO, false),
+            ("gpt-5.2-codex", TO_XHIGH, false),
+            ("gpt-5.1", TO_HIGH, true),
+            ("gpt-5", GPT_5, false),
+            ("gpt-5-mini", GPT_5, false),
+            ("gpt-5-nano", GPT_5, false),
+            ("gpt-5-pro", &["high"], false),
+            ("o3", TO_HIGH, false),
+        ];
+        let file = ModelManifest::bundled();
+        let listed = &file.providers["openai"].models;
+        assert_eq!(listed.len(), documented.len(), "a model without a test row");
+        for (id, want, off) in documented {
+            for id in [id.to_string(), format!("{id}-2026-01-15")] {
+                let mut model = bare("openai", &id);
+                ModelManifest::bundled().fill(&mut model);
+                assert_eq!(efforts(&model), want, "{id}");
+                assert_eq!(model.supports_thinking_off, Some(off), "{id}");
+                assert_eq!(model.supports_xhigh, Some(want.contains(&"xhigh")), "{id}");
+            }
+        }
+    }
+
+    /// A local server behind the `openai` provider names its models as it likes.
+    #[test]
+    fn a_name_that_only_resembles_a_gpt_model_gets_nothing() {
+        for id in [
+            "gpt-oss-20b",
+            "openai/gpt-oss-120b",
+            "gpt-5-distill",
+            "gpt-5.2-abliterated-GGUF",
+            "my-gpt-5.2",
+            "o3-mini-finetune",
+            "qwen3-coder:30b",
+            "gpt-6-chat-thinking",
+        ] {
+            let mut model = bare("openai", id);
+            ModelManifest::bundled().fill(&mut model);
+            assert_eq!(model, bare("openai", id));
         }
     }
 
