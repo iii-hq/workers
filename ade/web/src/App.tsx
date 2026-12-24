@@ -22,18 +22,17 @@ import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
-import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
+import {
+  SettingsScreen,
+  SetupWizard,
+  TracesScreen,
+  WorkersScreen,
+} from '@/components/workspace/late-screens'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
@@ -62,11 +61,7 @@ import {
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useTabLimit } from '@/hooks/use-tab-limit'
-import {
-  type ThemePreference,
-  useTheme,
-  useThemePreference,
-} from '@/hooks/use-theme'
+import { useTheme, useThemePreference } from '@/hooks/use-theme'
 import {
   type SplitTarget,
   type UseWorkspaceTabsReturn,
@@ -92,6 +87,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
+import { preloadScreen, settingsCode } from '@/lib/screen-code'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -128,11 +124,8 @@ import {
   type WorkspaceTab,
   withPaneSplit,
 } from '@/lib/workspace-tabs'
-import { Configuration } from '@/pages/Configuration'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
-import { TracesV2 } from '@/pages/TracesV2'
-import { Workers } from '@/pages/Workers'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -272,6 +265,15 @@ export function App({
     if (layoutSource === 'pending') return
     trackScreens(JSON.parse(activeScreens)[1])
   }, [activeScreens, layoutSource])
+  // The code of screens one step away: those in the other workspaces, and
+  // every one while an empty pane or the palette lists them all.
+  useEffect(() => {
+    const screens = workspace.tabs.flatMap((tab) => tab.screens)
+    const listed = paletteOpen || screens.includes(null)
+    for (const screen of listed ? ['workers', 'traces'] : screens)
+      preloadScreen(screen)
+    if (paletteOpen) void settingsCode.preload()
+  }, [workspace.tabs, paletteOpen])
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
   // Per-workspace phone panel, derived so a tab switch renders its own panel first.
@@ -682,7 +684,7 @@ export function App({
           onConfirm={() => discardPrompt?.proceed()}
         />
         {view === 'configuration' ? (
-          <ConfigurationOverlay
+          <SettingsScreen
             hasWorkspace
             theme={themePreference}
             onThemeChange={setThemePreference}
@@ -693,7 +695,7 @@ export function App({
         ) : null}
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         <EmailPrompt />
-        <OnboardingWizardHost />
+        <SetupWizard />
         <PaletteHost
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
@@ -1934,7 +1936,7 @@ function ScreenBody({
   }
   if (screen === 'workers')
     return (
-      <Workers
+      <WorkersScreen
         onRequestClose={onClose}
         commands={commands}
         panelSide={panelSide}
@@ -1943,7 +1945,7 @@ function ScreenBody({
         setDirty={setDirty}
       />
     )
-  return <TracesV2 onRequestClose={onClose} commands={commands} />
+  return <TracesScreen onRequestClose={onClose} commands={commands} />
 }
 
 interface PaneScreensProps {
@@ -2038,64 +2040,5 @@ function PaneScreens({
         })}
       </div>
     </>
-  )
-}
-
-interface ConfigurationOverlayProps {
-  hasWorkspace?: boolean
-  theme: ThemePreference
-  onThemeChange: (next: ThemePreference) => void
-  onDirtyChange: (dirty: boolean) => void
-  tryNavigate: (action: () => void) => boolean
-  onClose: () => void
-}
-
-/**
- * Console settings in one modal over the workspace — never a tab screen (the
- * tab model rejects it; `screenForView` maps the route to null). The workspace
- * stays mounted underneath, so closing restores the panes exactly as they
- * were. Deep-linkable via `#/configuration` and its worker sub-routes.
- */
-export function ConfigurationOverlay({
-  hasWorkspace,
-  theme,
-  onThemeChange,
-  onDirtyChange,
-  tryNavigate,
-  onClose,
-}: ConfigurationOverlayProps) {
-  return (
-    <Dialog
-      open
-      // A full-page sheet has no "outside": a press on a worker form's
-      // portaled popup (a select's list, a menu) must not close settings.
-      // Back and Escape are the ways out.
-      disablePointerDismissal
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <DialogContent
-        showCloseButton={false}
-        initialFocus={() =>
-          document.querySelector<HTMLElement>('[data-settings-focus-root]') ??
-          true
-        }
-        className="fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none"
-      >
-        <DialogTitle className="sr-only">Settings</DialogTitle>
-        <DialogDescription className="sr-only">
-          Configure the ADE and registered workers.
-        </DialogDescription>
-        <Configuration
-          hasWorkspace={hasWorkspace}
-          theme={theme}
-          onThemeChange={onThemeChange}
-          onDirtyChange={onDirtyChange}
-          tryNavigate={tryNavigate}
-          onClose={onClose}
-        />
-      </DialogContent>
-    </Dialog>
   )
 }

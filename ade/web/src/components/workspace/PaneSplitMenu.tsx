@@ -17,6 +17,7 @@ import {
   type KeybindingActionId,
 } from '@/lib/keybindings/registry'
 import { usePaneActions } from '@/lib/pane-actions'
+import { preloadScreen } from '@/lib/screen-code'
 import { useScreenOptions } from './use-screen-options'
 
 /** Below this header width the control steps aside: the page's own title
@@ -94,6 +95,7 @@ export function PaneSplitMenu({ className }: { className?: string }) {
                     <DropdownMenuItem
                       key={option.value}
                       disabled={actions.busy}
+                      onFocus={() => preloadScreen(option.value)}
                       onClick={() => actions.split('right', option.value)}
                     >
                       <Icon aria-hidden />

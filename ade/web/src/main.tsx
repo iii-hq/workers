@@ -26,6 +26,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
+import { settingsCode } from '@/lib/screen-code'
 import { initTelemetry } from '@/lib/telemetry'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
 import { App } from './App'
@@ -143,18 +144,27 @@ const queryClient = new QueryClient({
   },
 })
 
-createRoot(root).render(
-  <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <ConsoleDateTime />
-      <TooltipProvider>
-        <Root injectableUiRuntime={injectableUiRuntime} />
-        {DevAgentation ? (
-          <React.Suspense fallback={null}>
-            <DevAgentation />
-          </React.Suspense>
-        ) : null}
-      </TooltipProvider>
-    </QueryClientProvider>
-  </StrictMode>,
+// Settings cover the window: a page loaded on them waits for their code, or it
+// would show the workspace first. Not a top-level await: their code imports
+// from the main script, so each would wait for the other.
+const opening =
+  routeFromHash(window.location.hash) === 'configuration'
+    ? settingsCode.preload()
+    : Promise.resolve()
+void opening.then(() =>
+  createRoot(root).render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <ConsoleDateTime />
+        <TooltipProvider>
+          <Root injectableUiRuntime={injectableUiRuntime} />
+          {DevAgentation ? (
+            <React.Suspense fallback={null}>
+              <DevAgentation />
+            </React.Suspense>
+          ) : null}
+        </TooltipProvider>
+      </QueryClientProvider>
+    </StrictMode>,
+  ),
 )

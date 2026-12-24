@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { Sheet } from '@/components/ui/Sheet'
 import {
+  SettingsScreen,
+  TracesScreen,
+} from '@/components/workspace/late-screens'
+import {
   hashForSettingsLanding,
   hashForStandalone,
   hashForWorkerPage,
@@ -24,8 +28,7 @@ import { requestPanelOpen } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
-import { TracesV2 } from '@/pages/TracesV2'
-import { ConfigurationOverlay, usePaneCommandsApi } from './App'
+import { usePaneCommandsApi } from './App'
 
 /** The one pane root: a page's keyed commands dispatch to the focused pane. */
 const PANE_ID = 'standalone'
@@ -88,7 +91,7 @@ export function Standalone({
         </div>
         <ExtOverlays />
         {settingsOpen ? (
-          <ConfigurationOverlay
+          <SettingsScreen
             theme={theme}
             onThemeChange={setTheme}
             onDirtyChange={setDirty}
@@ -103,7 +106,7 @@ export function Standalone({
 
 function StandaloneTraces() {
   const commands = usePaneCommandsApi('traces', 'Traces', PANE_ID)
-  return <TracesV2 commands={commands} />
+  return <TracesScreen commands={commands} />
 }
 
 function WorkerPage({ route }: { route: WorkerRoute }) {
