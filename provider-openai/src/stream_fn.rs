@@ -50,12 +50,12 @@ fn compatible_reasoning_effort(
     has_tools: bool,
     effort: Option<String>,
 ) -> (Option<String>, bool) {
-    // A gateway's id can have a prefix (`openai/gpt-6-sol`).
+    // A gateway's own id (`openai/gpt-5.5`) is not matched but for Luna's: what
+    // the gateway does with tools is not known, and nobody asked for `none`.
     let model = model.to_ascii_lowercase();
-    let model = model.rsplit('/').next().unwrap_or_default();
     let everywhere =
         (model.contains("luna") || model.starts_with("gpt-6-sol")) && !model.contains("-pro");
-    let ruled_out = everywhere || takes_none && from_gpt_5_4(model);
+    let ruled_out = everywhere || takes_none && from_gpt_5_4(&model);
     let needs_none = api_mode == ApiMode::ChatCompletions
         && has_tools
         && ruled_out
@@ -330,7 +330,6 @@ mod tests {
         for (model, unnamed, at_openai, at_a_gateway) in [
             ("gpt-6-sol", Some("none"), true, true),
             ("gpt-6-luna", Some("none"), true, true),
-            ("openai/gpt-6-sol", Some("none"), true, true),
             ("gpt-5.6-luna", Some("none"), true, true),
             ("gpt-5.4", Some("none"), true, false),
             ("gpt-5.5-2026-04-23", Some("none"), true, false),
@@ -341,6 +340,10 @@ mod tests {
             ("gpt-5.5-pro", None, false, false),
             ("gpt-6.2-sol", None, false, false),
             ("gpt-6.3-astra", None, false, false),
+            // A gateway's own ids are sent what somebody asked for, but Luna's.
+            ("openai/gpt-6-luna", Some("none"), true, true),
+            ("openai/gpt-5.5", None, false, false),
+            ("openai/gpt-6-sol", None, false, false),
             // Before GPT-5.4 both work together.
             ("gpt-5.2", None, false, false),
             ("gpt-5", None, false, false),

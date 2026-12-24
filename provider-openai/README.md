@@ -81,7 +81,8 @@ and costs nothing).
   calls functions of models from GPT-5.4 on only with `reasoning_effort: none`,
   so a request with function tools sends that on the models that take it. At
   another endpoint a level somebody named is kept, except on GPT-6 Sol and the
-  Luna models.
+  Luna models, and an id with the gateway's own prefix (`openai/gpt-5.5`, any but
+  Luna's) gets no `none` by itself.
 - **Prompt caching:** automatic on OpenAI's side — no request markers.
   `prompt_cache_key` routes requests that share a prefix to one cache shard:
   a caller's `provider_options.openai.prompt_cache_key` wins, else a key
