@@ -339,6 +339,24 @@ export interface ContextUsageReport {
   autocompact?: SnapshotAutocompact | null
 }
 
+/** What `harness::resume::get` says of a chat. */
+export interface ResumeState {
+  /** Set when it can: the agent goes on, gets the message it never had, or
+   *  only held messages are sent. */
+  how: 'continue' | 'resend' | 'release' | null
+  /** The turn this is about, for {@link ChatBackend.resumeTurn}. */
+  turnId: string | null
+  /** A usage limit stands in the way until then (epoch ms). */
+  untilMs: number | null
+}
+
+export interface ResumeOptions {
+  turnId: string | null
+  /** What the composer shows now; absent leaves the last turn's. */
+  model?: ModelId
+  thinkingLevel?: ChatStreamOptions['thinkingLevel']
+}
+
 export interface ChatBackend {
   /** stable identifier used by the playground for telemetry / labels */
   readonly id: string
@@ -399,6 +417,13 @@ export interface ChatBackend {
    * resolves to how many messages that were.
    */
   resumeQueued?(sessionId: string): Promise<number>
+  /** Whether a chat that stopped can go on, and how (`harness::resume::get`). */
+  resumeState?(sessionId: string): Promise<ResumeState>
+  /**
+   * The person's Resume (`harness::resume`): the chat goes on where it
+   * stopped, then what the harness holds is sent.
+   */
+  resumeTurn?(sessionId: string, options: ResumeOptions): Promise<void>
   /** Resolves once the engine can be reached: at once while it is. */
   connected?(): Promise<void>
   /**

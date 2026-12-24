@@ -75,6 +75,8 @@ const resumeQueued = vi.fn()
 const editQueued = vi.fn()
 const abortRun = vi.fn()
 const stopAndHold = vi.fn()
+const resumeState = vi.fn()
+const resumeTurn = vi.fn()
 const noop = () => {}
 
 beforeEach(() => {
@@ -97,6 +99,10 @@ beforeEach(() => {
   editQueued.mockReset().mockResolvedValue(true)
   abortRun.mockReset().mockResolvedValue(undefined)
   stopAndHold.mockReset().mockResolvedValue(true)
+  resumeState
+    .mockReset()
+    .mockResolvedValue({ how: 'continue', turnId: 't-1', untilMs: null })
+  resumeTurn.mockReset().mockResolvedValue(undefined)
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -150,6 +156,8 @@ async function show(
               editQueued,
               abortRun,
               stopAndHold,
+              resumeState,
+              resumeTurn,
               onQueuedMessage,
             } as unknown as ChatBackend
           }
@@ -746,5 +754,50 @@ describe('Stop with a harness that holds the queue', () => {
     expect(resume()).toBeUndefined()
     expect(words('user')).toEqual([])
     expect(host.querySelector('[aria-label="stop generating"]')).not.toBeNull()
+  })
+})
+
+describe('with a harness that goes on with a stopped chat', () => {
+  beforeEach(() => setChatCapabilitiesForTests({ resume: true }))
+  const sendButton = (label: string) =>
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+
+  it('the send button resumes, and what waited goes with it', async () => {
+    queue = [plums({ held: true })]
+    await show('idle')
+    expect(rows()).toEqual(['And the plums'])
+    resumeTurn.mockImplementation(async () => {
+      queue = []
+      resumeState.mockResolvedValue({ how: null, turnId: 't-2', untilMs: null })
+    })
+
+    await click(sendButton('resume'))
+
+    expect(resumeTurn).toHaveBeenCalledExactlyOnceWith('s-1', {
+      turnId: 't-1',
+      model: 'openai::gpt-6-astra',
+      thinkingLevel: 'default',
+    })
+    // The harness released them: nothing here does it a second time.
+    expect(resumeQueued).not.toHaveBeenCalled()
+    expect(strip()).toBeNull()
+    expect(sendButton('send message')).not.toBeNull()
+    expect(said).toEqual([])
+  })
+
+  it('writing turns it back into Send', async () => {
+    await show('idle')
+    expect(sendButton('resume')).not.toBeNull()
+    await write('Do this instead')
+    expect(sendButton('resume')).toBeNull()
+    expect(sendButton('send message')).not.toBeNull()
+  })
+
+  it('a chat that works or only reads has none', async () => {
+    await show('working')
+    expect(sendButton('resume')).toBeNull()
+    await show('idle', { sessionMetadata: { read_only: true } })
+    expect(sendButton('resume')).toBeNull()
+    expect(resumeState).not.toHaveBeenCalled()
   })
 })

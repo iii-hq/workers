@@ -193,6 +193,8 @@ function ComposerHarness({
   initialContent,
   initialAttachments,
   isStreaming,
+  onResume,
+  resuming,
   openFileMention,
 }: {
   initialModel?: ModelId
@@ -202,6 +204,8 @@ function ComposerHarness({
   initialContent?: () => void
   initialAttachments?: Attachment[]
   isStreaming?: boolean
+  onResume?: () => void
+  resuming?: boolean
   /** Make file pills clickable (logged to the Actions panel). */
   openFileMention?: boolean
 }) {
@@ -232,6 +236,8 @@ function ComposerHarness({
       initialContent={initialContent}
       initialAttachments={initialAttachments}
       isStreaming={isStreaming}
+      onResume={onResume}
+      resuming={resuming}
     />
   )
 }
@@ -365,6 +371,19 @@ function WithFixtureMentions({ children }: { children: React.ReactNode }) {
 
 // Worker mentions against a static runtime (kanban, session, trace): type
 // `@kan` and press Tab, or `@login` to see one group per provider.
+/** The chat stopped before it was done: with nothing written, the send button
+    goes on where it stopped. */
+export const Resume: Story = {
+  name: 'resume (stopped, nothing written)',
+  render: () => <ComposerHarness onResume={fn()} />,
+}
+
+/** Resume was pressed and is not answered yet. */
+export const Resuming: Story = {
+  name: 'resume (asked for)',
+  render: () => <ComposerHarness onResume={fn()} resuming />,
+}
+
 export const WorkerMentions: Story = {
   name: 'worker mentions (@kanban, @session, @trace)',
   render: () => (

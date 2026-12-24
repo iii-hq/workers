@@ -60,6 +60,7 @@ describe('chat capabilities (spec §0.2)', () => {
       chatSettings: true,
       sideChats: true,
       stopAndHold: true,
+      resume: false,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,
@@ -96,6 +97,7 @@ describe('chat capabilities (spec §0.2)', () => {
       chatSettings: false,
       sideChats: true,
       stopAndHold: false,
+      resume: false,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,
@@ -110,6 +112,11 @@ describe('chat capabilities (spec §0.2)', () => {
       backgroundHarnesses: [],
       optionHarnesses: [],
     })
+  })
+
+  it('turns Resume on with harness::resume', () => {
+    const functions = [{ function_id: 'harness::resume' }]
+    expect(capabilitiesFromCatalog({ functions }).resume).toBe(true)
   })
 
   it('turns the listed sessions preview on with acp-client::sessions::preview', () => {

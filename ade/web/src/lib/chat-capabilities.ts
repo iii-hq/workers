@@ -14,6 +14,7 @@
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `stopAndHold`    | `harness::stop_and_hold`    | Stop takes queued messages back into the composer |
+ * | `resume`         | `harness::resume`           | no Resume in the send button; held messages keep theirs |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
@@ -61,6 +62,8 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `harness::stop_and_hold`: Stop leaves the queue where it is, paused. */
   stopAndHold: boolean
+  /** `harness::resume`: a chat that stopped can go on, in every harness. */
+  resume: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -123,6 +126,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   stopAndHold: 'harness::stop_and_hold',
+  resume: 'harness::resume',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -143,6 +147,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   chatSettings: false,
   sideChats: false,
   stopAndHold: false,
+  resume: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -234,6 +239,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
+    resume: ids.has(CAPABILITY_FUNCTIONS.resume),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),

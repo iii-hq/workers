@@ -349,6 +349,7 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
+import { useResume } from './use-resume'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
@@ -1411,6 +1412,27 @@ export function ChatView({
     removeQueued: backend.removeQueued,
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+  })
+  const resume = useResume({
+    conversationId: conversation.id,
+    idle:
+      chatCaps.resume &&
+      !streamingIndicator &&
+      !stopRequested &&
+      !stopGoingOut &&
+      !conversation.draft &&
+      !readOnly,
+    held: heldQueue.held.size,
+    revision: conversation.updatedAt,
+    resumeState: backend.resumeState,
+    resumeTurn: backend.resumeTurn,
+    picked: useMemo(
+      () =>
+        // A side chat is locked to its conversation's model.
+        side || !effectiveModel ? {} : { model: effectiveModel, thinkingLevel },
+      [side, effectiveModel, thinkingLevel],
+    ),
+    releasing: heldQueue.releasing,
   })
   const { rows: serverQueued, setRows: setServerQueued } = heldQueue
   const serverQueuedRef = useRef(serverQueued)
@@ -5586,7 +5608,9 @@ export function ChatView({
                   rows={visibleQueued}
                   draining={drainingQueue}
                   onResume={heldQueue.resume}
-                  resuming={heldQueue.resuming || !!browsedQueuedId}
+                  resuming={
+                    heldQueue.resuming || resume.resuming || !!browsedQueuedId
+                  }
                   canEdit={(id) =>
                     !!backend.removeQueued &&
                     queuedForEdit.some((m) => m.id === id)
@@ -5691,6 +5715,8 @@ export function ChatView({
                 projectControls={composerControls?.project}
                 onSubmit={handleSubmit}
                 onStop={handleStop}
+                onResume={resume.resume}
+                resuming={resume.resuming}
                 stopping={stopping || stopGoingOut}
                 queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
                 onEditQueued={

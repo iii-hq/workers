@@ -1,4 +1,11 @@
-import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
+import {
+  Loader2,
+  Play,
+  Plus,
+  Square,
+  TriangleAlert,
+  X,
+} from '@iii-workers/icons'
 import {
   $createParagraphNode,
   $createTextNode,
@@ -276,6 +283,9 @@ const actionReadyClass =
 const actionIdleClass =
   'bg-transparent text-ink-faint ring-1 ring-edge ring-inset hover:bg-surface-hover hover:text-ink'
 
+/** As long as a click on Stop can be meant twice. */
+const STOP_LANDED_MS = 500
+
 /** The action's press: a quick spring, a touch of give on hover. */
 const actionPressVariants = {
   rest: { scale: 1 },
@@ -355,6 +365,11 @@ interface ComposerProps {
   onPermissionModeChange: (next: PermissionMode) => void
   onSubmit: (payload: ComposerSubmitPayload) => void
   onStop?: () => void
+  /** The chat stopped before it was done and can go on: with nothing written,
+   *  the send button does that. */
+  onResume?: () => void
+  /** Resume was pressed and is not answered yet. */
+  resuming?: boolean
   /** A stop was requested and the server hasn't finalized the turn yet. */
   stopping?: boolean
   isStreaming?: boolean
@@ -634,6 +649,8 @@ export function Composer({
   onPermissionModeChange,
   onSubmit,
   onStop,
+  onResume,
+  resuming = false,
   stopping,
   isStreaming,
   queueWhileStreaming,
@@ -1396,6 +1413,18 @@ export function Composer({
   }, [])
 
   const reduceMotion = useReducedMotion()
+  // The button that takes Stop's place ignores a click this soon, so a second
+  // click on Stop never resumes what the first one stopped.
+  const stopClicked = useRef(false)
+  const stopLanded = useRef(0)
+  useEffect(() => {
+    if (isStreaming || !stopClicked.current) return
+    stopClicked.current = false
+    stopLanded.current = performance.now() + STOP_LANDED_MS
+  }, [isStreaming])
+  const nothingWritten =
+    !hasText && attachments.length === 0 && browseId === null
+  const showResume = !!onResume && nothingWritten && !isStreaming && !blocked
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
@@ -1409,7 +1438,10 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={onStop}
+              onClick={() => {
+                stopClicked.current = true
+                onStop?.()
+              }}
               disabled={stopping}
               aria-label={stopping ? 'stopping' : 'stop generating'}
               className={cn(actionButtonClass, actionReadyClass)}
@@ -1437,21 +1469,42 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
-              disabled={submitDisabled}
-              aria-label={isStreaming ? 'queue message' : 'send message'}
+              onClick={() => {
+                if (performance.now() < stopLanded.current) return
+                if (showResume) onResume?.()
+                else handleSubmit()
+              }}
+              disabled={submitDisabled || (resuming && nothingWritten)}
+              aria-busy={resuming || undefined}
+              aria-label={
+                showResume
+                  ? 'resume'
+                  : isStreaming
+                    ? 'queue message'
+                    : 'send message'
+              }
               className={cn(
                 actionButtonClass,
-                hasText || attachments.length > 0
+                showResume || hasText || attachments.length > 0
                   ? actionReadyClass
                   : actionIdleClass,
               )}
             >
-              <SendGlyph />
+              {resuming && nothingWritten ? (
+                <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+              ) : showResume ? (
+                <Play aria-hidden className="size-4 shrink-0 fill-current" />
+              ) : (
+                <SendGlyph />
+              )}
             </MotionPressable>
           }
         />
-        <TooltipContent side="top">{`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
+        <TooltipContent side="top">
+          {showResume
+            ? 'Resume'
+            : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+        </TooltipContent>
       </Tooltip>
     )
 

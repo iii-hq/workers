@@ -102,23 +102,35 @@ export function useHeldQueue({
     [removeQueued],
   )
 
+  /** Runs `release`, which may let the held messages go, and reads the queue
+   *  again. What `release` throws is said, unless the chat was left. */
+  const releasing = useCallback(
+    async (
+      release: () => Promise<unknown>,
+      said: (error: unknown) => string,
+    ) => {
+      setResuming(true)
+      const failed = await release().then(
+        () => null,
+        (error: unknown) => said(error),
+      )
+      if (latest.current.conversationId !== conversationId) return
+      if (failed) latest.current.warn(failed)
+      // What was released can be held again by now: nothing counts as sent
+      // before the queue is read.
+      setReadWith(null)
+      setReading((count) => count + 1)
+      setResuming(false)
+    },
+    [conversationId],
+  )
   const resume = useCallback(async () => {
     if (!resumeQueued) return
-    setResuming(true)
-    const failed = await resumeQueued(conversationId).then(
-      () => false,
-      () => true,
+    await releasing(
+      () => resumeQueued(conversationId),
+      () => 'could not resume your queued messages',
     )
-    if (latest.current.conversationId !== conversationId) return
-    if (failed) {
-      latest.current.warn('could not resume your queued messages')
-    }
-    // What was released can be held again by now: nothing counts as sent
-    // before the queue is read.
-    setReadWith(null)
-    setReading((count) => count + 1)
-    setResuming(false)
-  }, [resumeQueued, conversationId])
+  }, [resumeQueued, releasing, conversationId])
 
   return {
     rows,
@@ -137,6 +149,7 @@ export function useHeldQueue({
       !holding &&
       (readWith === pending || stopping || !readable),
     resume: resumeQueued && resume,
+    releasing,
     resuming,
   }
 }

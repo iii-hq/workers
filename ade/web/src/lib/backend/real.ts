@@ -1,3 +1,4 @@
+import { noteTurnStart } from '@/lib/turn-starts'
 /**
  * iii-browser-sdk + harness turn kickoff. Deployment permission rules live in
  * the `approval-gate` configuration entry; the console derives the harness
@@ -81,6 +82,8 @@ import type {
   ContextUsageReport,
   HarnessSwitchResult,
   QueuedMessagePreview,
+  ResumeOptions,
+  ResumeState,
   StreamEvent,
 } from './types'
 
@@ -611,6 +614,45 @@ async function realResumeQueued(sessionId: string): Promise<number> {
     { timeoutMs: 30_000 },
   )
   return res?.resumed ?? 0
+}
+
+async function realResumeState(sessionId: string): Promise<ResumeState> {
+  const client = await getIiiClient()
+  const res = await client.call<{
+    how?: ResumeState['how']
+    turn_id?: string
+    until_ms?: number
+  } | null>(
+    'harness::resume::get',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return {
+    how: res?.how ?? null,
+    turnId: res?.turn_id ?? null,
+    untilMs: res?.until_ms ?? null,
+  }
+}
+
+async function realResumeTurn(
+  sessionId: string,
+  { turnId, model, thinkingLevel }: ResumeOptions,
+): Promise<void> {
+  const client = await getIiiClient()
+  const asked = Date.now()
+  const level = toThinkingLevel(thinkingLevel)
+  const res = await client.call<{ turn_id?: string } | null>(
+    'harness::resume',
+    {
+      session_id: sessionId,
+      ...(turnId ? { turn_id: turnId } : {}),
+      ...(model ? resolveRunParams(model) : {}),
+      ...(level ? { thinking_level: level } : {}),
+    },
+    { timeoutMs: 30_000 },
+  )
+  // No message of the person's starts it, so its reply is timed from here.
+  if (res?.turn_id) noteTurnStart(res.turn_id, asked)
 }
 
 async function realConnected(): Promise<void> {
@@ -1328,6 +1370,8 @@ export const realBackend: ChatBackend = {
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
   resumeQueued: realResumeQueued,
+  resumeState: realResumeState,
+  resumeTurn: realResumeTurn,
   connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
