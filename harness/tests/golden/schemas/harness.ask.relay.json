@@ -79,6 +79,13 @@
       "Answer": {
         "additionalProperties": false,
         "properties": {
+          "attachments": {
+            "description": "Files for this question, as a user message carries them. An answer of only files is an answer; a question with `free_text: false` takes none.",
+            "items": {
+              "$ref": "#/definitions/AnswerAttachment"
+            },
+            "type": "array"
+          },
           "choice": {
             "type": [
               "string",
@@ -114,6 +121,74 @@
           "header"
         ],
         "type": "object"
+      },
+      "AnswerAttachment": {
+        "description": "A file in an answer: the `image` and `file` blocks of a user message, and no other block.",
+        "oneOf": [
+          {
+            "description": "An inline picture. A closed entry keeps it without its `data`.",
+            "properties": {
+              "attachment_id": {
+                "description": "The stored original (`session::get-attachment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "image"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A file stored in the asking session (`session::put-attachment`).",
+            "properties": {
+              "attachment_id": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "file"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "attachment_id",
+              "mime",
+              "name",
+              "size",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "AnswerBy": {
         "properties": {
@@ -568,6 +643,10 @@
       },
       "state": {
         "$ref": "#/definitions/AskState"
+      },
+      "takes_files": {
+        "description": "An answer may carry files; absent when it may not (a worker whose agent takes none, and an entry from before files).",
+        "type": "boolean"
       },
       "terminal": {
         "additionalProperties": true,

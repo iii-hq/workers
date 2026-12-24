@@ -396,6 +396,10 @@
       "status": {
         "$ref": "#/definitions/AskStatus"
       },
+      "takes_files": {
+        "description": "An answer may carry files (`attachments`); absent when it may not.",
+        "type": "boolean"
+      },
       "terminal": {
         "additionalProperties": true,
         "description": "Terminal card: `{v: 1, reason, attach, dialog}`, for a dialog the agent shows in its terminal with no card of its own.",
