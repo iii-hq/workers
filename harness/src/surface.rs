@@ -14,7 +14,7 @@ use crate::functions::{
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
 use crate::functions::{
-    agent_named, budget, chat_settings, ext_turn, folders, harnesses, projects, switch,
+    agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, projects, switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -194,6 +194,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<harnesses::HarnessCommandsRequest, harnesses::HarnessCommandsResponse>(
             harnesses::COMMANDS_ID,
         ),
+        spec::<hooks_list::HooksListRequest, hooks_list::HooksListResponse>(hooks_list::ID),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
         spec::<agent_named::AgentNamedRequest, agent_named::AgentNamedResponse>(agent_named::ID),
