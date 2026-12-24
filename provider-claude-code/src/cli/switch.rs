@@ -634,6 +634,11 @@ impl Worker {
                     tracing::warn!(session = %id, %error, "Claude Code's terminal could not be opened to stop its answer");
                 }
             }
+            self.with(id, |s| {
+                if let Some(turn) = s.turn.as_mut().filter(|turn| turn.id == turn_id) {
+                    turn.switched = true;
+                }
+            });
             self.on_cancel(json!({ "session_id": id, "turn_id": turn_id }))
                 .await;
             let until = now_ms() + ANSWER_END_MS;
@@ -932,19 +937,20 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_end_says_who_stopped_it() {
         let ends = [
-            (1, false, json!("switch")),
-            (1, true, json!("switch")),
-            (0, false, json!("person")),
+            (true, true, json!("switch")),
+            (false, false, json!("person")),
             // The harness's own stop, which it knows of.
-            (0, true, Value::Null),
+            (false, true, Value::Null),
         ];
-        for (switching, stopping, by) in ends {
+        for (switched, stopping, by) in ends {
             let root = tempfile::tempdir().unwrap();
             let w = crate::cli::worker::tests_support::worker(root.path());
             let mut turn = crate::cli::sess::Turn::new("t1", now_ms());
             turn.stopping = stopping;
+            turn.switched = switched;
             let mut s = crate::cli::sess::Sess::new("c1", "/w");
-            s.switching = switching;
+            // Still so for a moment after the switch, when the next turn runs already.
+            s.switching = 1;
             s.turn = Some(turn);
             w.world().sessions.insert("c1".into(), s);
             crate::cli::worker::tests_support::record_calls(&w);
@@ -955,7 +961,7 @@ mod tests {
             let report = calls.iter().find(|(f, _)| f == "harness::turn::report");
             let report = &report.expect("the end is reported").1;
             assert_eq!(report["status"], "cancelled");
-            assert_eq!(report["stopped_by"], by, "{switching} {stopping}");
+            assert_eq!(report["stopped_by"], by, "{switched} {stopping}");
         }
     }
 

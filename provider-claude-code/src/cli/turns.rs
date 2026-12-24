@@ -2041,7 +2041,7 @@ impl Worker {
                     return None;
                 }
                 let turn = s.turn.take()?;
-                stopped_by = match (s.switching > 0, turn.stopping) {
+                stopped_by = match (turn.switched, turn.stopping) {
                     (true, _) => Some("switch"),
                     (false, true) => None,
                     (false, false) => Some("person"),

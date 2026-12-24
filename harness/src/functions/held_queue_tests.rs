@@ -381,6 +381,22 @@ async fn a_plain_stop_leaves_it_there_too() {
     );
 }
 
+// Prevents: a turn that fails before it sees the stop, which only its signal tells of,
+// writing what waits into the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_fails_after_a_stop_leaves_it_there_too() {
+    let stack = waiting().await;
+    let running = turn(&stack).await;
+    crate::held_queue::hold_at_end(&stack.deps, &running).await;
+    assert!(held(&stack).await.is_empty(), "nobody stopped it");
+
+    let asked_at = stack.deps.cancels.tick(None);
+    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at);
+    crate::held_queue::hold_at_end(&stack.deps, &running).await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+}
+
 // Prevents: what a person wrote after a plain stop waiting with the rest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_after_a_plain_stop_takes_the_others_along() {
