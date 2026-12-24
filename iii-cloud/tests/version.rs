@@ -76,6 +76,7 @@ impl World {
             environment_id: ENV.into(),
             from: from.into(),
             to: to.into(),
+            unasked: None,
         };
         changes(&self.h.ctx, request).await
     }
@@ -1074,6 +1075,34 @@ async fn a_file_a_person_needs_is_shown_and_its_secrets_are_hidden_in_their_line
     );
     assert_eq!((told.from.state, told.from.hidden), (FileState::Absent, 0));
     assert_eq!(told.unhidden, None);
+}
+
+/// The page of a version reads it by itself: no pipe is opened for that, and what may not be hidden is said.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_that_reads_what_changed_by_itself_opens_no_pipe() {
+    use support::live::{as_agent, as_person, each_is_a_screen};
+    let w = world().await;
+    let (a, b) = two_versions(&w.repo.checkout);
+    w.versions(&a, &b).await;
+    each_is_a_screen(&w.h.fake);
+    let pipe =
+        support::pipe::Pipe::giving(&w.repo.checkout.join(".env"), "PAY_KEY=tide-lamp-9431\n");
+    let read = || {
+        let request = VersionChangesRequest {
+            environment_id: ENV.into(),
+            from: A.into(),
+            to: B.into(),
+            unasked: Some(true),
+        };
+        changes(&w.h.ctx, request)
+    };
+    let told = as_person(read()).await.unwrap();
+    assert!(told.unhidden.is_some_and(|w| w.starts_with("`.env`")));
+    assert_eq!(pipe.asked(), 0);
+    // An agent's reading is one that was asked for, whatever it says.
+    assert_eq!(as_agent("a-chat", read()).await.unwrap().unhidden, None);
+    assert_eq!(pipe.asked(), 1);
 }
 
 /// What the `.env` hides in a file, a commit's message and a setting: its secrets, not its words.

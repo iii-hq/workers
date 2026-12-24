@@ -1,7 +1,7 @@
 /** The questions about a log, and what a person keeps of it: the sentences they don't want to hear. */
 
-import { type Accessor, createEffect, createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
-import type { Ask } from '../store'
+import { type Accessor, createEffect, createMemo, createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
+import { ALONE, type Ask } from '../store'
 import { type Env, iso, list, obj } from './api'
 import { readSaidLines, readSaidLog, readSome, type SaidLines, type SaidLog, type Sentence } from './logs'
 import { breath } from './turn'
@@ -29,6 +29,8 @@ export interface Narrow {
   problems?: boolean
   /** What is new is told against this one, and not the one that serves. */
   version?: string | null
+  /** The questions a person asked in this log: each is theirs the first time, and its page's from then on. Without it no person asked. */
+  asked?: Set<string>
 }
 
 const sure = <T>(value: T | null): T => {
@@ -57,28 +59,33 @@ export interface Told extends SaidLog {
   from: number
   to: number
 }
-export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Told> => ({
-  key: `said ${e.id} ${keyOf(w)} ${by.problems ? 'warn' : ''} ${by.worker ?? ''} ${by.version ?? ''} ${by.search ?? ''}`,
-  // It reads up to 40,000 lines: twice in five minutes is enough, and pulling the page down asks at once.
-  every: isLive(w) ? 2.5 * MINUTE : 10 * MINUTE,
-  run: async () => {
-    const { from, to } = between(w, Date.now())
-    const payload: JsonObject = { environment_id: e.id, from: iso(from), to: iso(to) }
-    if (by.search) payload.search = by.search
-    if (by.worker) payload.worker = by.worker
-    if (by.problems) payload.level = 'warn'
-    if (by.version) payload.deployment_id = by.version
-    const raw = await asking(LOG.said, payload)
-    const groups = list(obj(raw)?.groups)
-    const seen = new Set<string>()
-    const sentences: Sentence[] = []
-    for (let i = 0; i < groups.length; i += AT_ONCE) {
-      if (i) await breath()
-      sentences.push(...readSome(groups.slice(i, i + AT_ONCE), seen))
-    }
-    return { ...sure(readSaidLog(raw, sentences)), from, to }
-  },
-})
+export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Told> => {
+  const key = `said ${e.id} ${keyOf(w)} ${by.problems ? 'warn' : ''} ${by.worker ?? ''} ${by.version ?? ''} ${by.search ?? ''}`
+  return {
+    key,
+    // It reads up to 40,000 lines: twice in five minutes is enough, and pulling the page down asks at once.
+    every: isLive(w) ? 2.5 * MINUTE : 10 * MINUTE,
+    run: async () => {
+      const { from, to } = between(w, Date.now())
+      const payload: JsonObject = { environment_id: e.id, from: iso(from), to: iso(to) }
+      if (by.search) payload.search = by.search
+      if (by.worker) payload.worker = by.worker
+      if (by.problems) payload.level = 'warn'
+      if (by.version) payload.deployment_id = by.version
+      if (!by.asked || by.asked.has(key)) Object.assign(payload, ALONE)
+      by.asked?.add(key)
+      const raw = await asking(LOG.said, payload)
+      const groups = list(obj(raw)?.groups)
+      const seen = new Set<string>()
+      const sentences: Sentence[] = []
+      for (let i = 0; i < groups.length; i += AT_ONCE) {
+        if (i) await breath()
+        sentences.push(...readSome(groups.slice(i, i + AT_ONCE), seen))
+      }
+      return { ...sure(readSaidLog(raw, sentences)), from, to }
+    },
+  }
+}
 
 /** The lines of a sentence, a hundred at a time, newest first. */
 export async function linesOf(
@@ -116,8 +123,9 @@ export interface Quiet {
 export function useQuiet(env: Accessor<string>): Quiet {
   const [ids, setIds] = createSignal<ReadonlySet<string>>(new Set())
   const key = (id: string) => `quiet ${id}`
+  const of = createMemo(env)
   createEffect(() => {
-    const id = env()
+    const id = of()
     setIds(new Set<string>())
     void iii.storage
       .get(key(id))

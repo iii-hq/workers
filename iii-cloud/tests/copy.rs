@@ -43,7 +43,10 @@ impl Work {
         let handoff_id = self.id.clone();
         as_person(Box::pin(changes(
             &self.s.h.ctx,
-            HandoffChangesRequest { handoff_id },
+            HandoffChangesRequest {
+                handoff_id,
+                unasked: None,
+            },
         )))
         .await
     }
@@ -185,6 +188,28 @@ async fn an_env_file_that_is_no_plain_file_holds_nothing_up() {
     }
 }
 
+/// The agent's page reads its change by itself, each minute while it works: no pipe is opened for that.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_that_reads_the_change_by_itself_opens_no_pipe() {
+    let w = work().await;
+    let pipe = support::pipe::Pipe::giving(&w.ws.join(".env"), "PAY_KEY=tide-lamp-9431\n");
+    let read = || {
+        let request = HandoffChangesRequest {
+            handoff_id: w.id.clone(),
+            unasked: Some(true),
+        };
+        as_person(Box::pin(changes(&w.s.h.ctx, request)))
+    };
+    let unhidden = read().await.unwrap().unhidden;
+    assert!(unhidden.is_some_and(|w| w.starts_with("`.env`")));
+    assert_eq!(pipe.asked(), 0);
+    // Somebody asked, and the page has it from now on.
+    assert_eq!(w.changes().await.unwrap().unhidden, None);
+    assert_eq!(read().await.unwrap().unhidden, None);
+    assert_eq!(pipe.asked(), 1);
+}
+
 /// H13's rule for a version holds for a copy: by its name a secret file stays closed, and in any other a secret is
 /// hidden, also one that only the copy's own `.env` tells is one.
 #[tokio::test]
@@ -242,9 +267,15 @@ async fn a_copy_that_is_gone_or_of_another_says_so() {
     assert_eq!(w.changes().await.unwrap_err().code, "NO_COPY");
     assert_eq!(w.file("orders.js").await.unwrap_err().code, "NO_COPY");
     let handoff_id = "00000000-0000-4000-8000-000000000000".to_string();
-    let e = as_person(changes(&w.s.h.ctx, HandoffChangesRequest { handoff_id }))
-        .await
-        .unwrap_err();
+    let e = as_person(changes(
+        &w.s.h.ctx,
+        HandoffChangesRequest {
+            handoff_id,
+            unasked: None,
+        },
+    ))
+    .await
+    .unwrap_err();
     assert_eq!(e.code, "INVALID_REQUEST");
 }
 
@@ -263,7 +294,14 @@ async fn an_agent_reads_no_copy_but_its_own() {
     let ctx = &w.s.h.ctx;
     let read = async |id: &str| {
         let handoff_id = id.to_string();
-        let told = Box::pin(changes(ctx, HandoffChangesRequest { handoff_id })).await;
+        let told = Box::pin(changes(
+            ctx,
+            HandoffChangesRequest {
+                handoff_id,
+                unasked: None,
+            },
+        ))
+        .await;
         let paths = ["orders.js", ".env"].map(|path| HandoffFileRequest {
             handoff_id: id.into(),
             path: path.into(),

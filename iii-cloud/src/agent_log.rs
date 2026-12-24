@@ -268,6 +268,12 @@ impl Covered {
     }
 
     pub(crate) fn hide(&self, ctx: &Ctx, event: &mut Value) {
+        let mut found = Vec::new();
+        words(event, &mut found);
+        // A machine that starts, a stage that ends: no pipe is opened for what has no words.
+        if found.is_empty() {
+            return;
+        }
         let mut kept = self.veil.lock().unwrap();
         let old = |(at, _): &(Instant, Veil)| at.elapsed() >= KNOWN;
         if kept.as_ref().is_none_or(old) {
@@ -282,8 +288,6 @@ impl Covered {
             };
             *kept = Some((Instant::now(), Veil::new(&hidden)));
         }
-        let mut found = Vec::new();
-        words(event, &mut found);
         if let Some((_, veil)) = &*kept {
             let texts = found.iter().map(|(w, t)| (w.clone(), t.to_string()));
             let told = veil.hide(texts.collect());

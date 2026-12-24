@@ -105,6 +105,24 @@ describe('what it says', () => {
     await host.tick(500)
     expect(called(host, SAID)).toHaveLength(2)
   })
+  it('stays told in short while the worker is away for some seconds, and is lines only where it never told it', async () => {
+    let gone = false
+    const away = () => {
+      throw new HostError('function_not_found', 'Function not found: iii-cloud::logs::said')
+    }
+    const w = speaking({ [SAID]: (p) => (gone ? away() : answerSaid(p)) })
+    await open(w)
+    gone = true
+    await host.tick(4 * MINUTE)
+    expect(host.findAll('said')).toHaveLength(1)
+    gone = false
+    await host.tick(6 * MINUTE)
+    expect([host.findAll('said').length, host.findAll('lines').length]).toEqual([1, 0])
+    host.dispose()
+    await open(speaking({ [SAID]: away }))
+    await host.tick(4000)
+    expect([host.findAll('said').length, host.findAll('lines').length]).toEqual([0, 1])
+  })
   it('says what wasn’t read, and why nothing can be called new', async () => {
     await open(speaking())
     await host.select('hours', 1)
@@ -348,6 +366,27 @@ describe('a sentence', () => {
     expect(rows('sentence')).toHaveLength(210)
     expect(called(host, LINES).map((p) => p.cursor)).toEqual([undefined, '100', '200'])
   })
+  it('keeps the place of who went on in it when it is counted anew', async () => {
+    let times = 0
+    await open(
+      speaking({
+        [SAID]: (p: unknown) => {
+          const said = answerSaid(p as Json) as { groups: Json[] }
+          times++
+          return { ...said, groups: said.groups.map((g) => ({ ...g, count: Number(g.count) + times })) }
+        },
+      }),
+    )
+    await host.itemPress('said', 'route503')
+    await host.tick(500)
+    await host.emit('sentence', 'endReached')
+    await host.tick(500)
+    const [had, asked, before] = [[...rows('sentence')], called(host, LINES).length, times]
+    expect(had).toHaveLength(200)
+    await host.tick(8 * MINUTE)
+    expect(times).toBeGreaterThan(before + 1)
+    expect([rows('sentence'), called(host, LINES).length]).toEqual([had, asked])
+  })
   it('says when it began, what stood in it and how often', async () => {
     await open(speaking())
     await host.itemPress('said', 'slow')
@@ -412,7 +451,8 @@ describe('a sentence', () => {
     expect(rows('sentence')).toHaveLength(6)
   })
   it('is quieted, counted, and heard again; this device remembers it', async () => {
-    await open(speaking())
+    const w = speaking()
+    await open(w)
     await host.itemPress('said', 'position')
     await host.tick(500)
     await host.press('quiet')
@@ -421,6 +461,20 @@ describe('a sentence', () => {
     expect(read(host, 'quieted')).toEqual(['1 thing you quieted, 3,697 lines', 'Hear again'])
     const kept = Object.fromEntries(host.storage as unknown as Map<string, unknown>)
     expect(kept).toEqual({ 'quiet cour-prod': ['position'] })
+    // It is asked for once, or it would be heard for a moment each time something of its environment is read anew.
+    const store = host.storage as unknown as Map<string, unknown>
+    const took: string[] = []
+    const get = store.get.bind(store)
+    store.get = (key) => {
+      took.push(key)
+      return get(key)
+    }
+    for (let i = 0; i < 4; i++) {
+      Object.assign(w.cloud.projects[0].envs[0], { looping: [], health: i % 2 ? 'degraded' : 'healthy' })
+      await host.emitObserved('iii-cloud::on-change', { kind: 'deploy' })
+      await host.tick(2000)
+    }
+    expect(took).toEqual([])
     host.dispose()
     await open(speaking(), { storage: kept } as never)
     expect(read(host, 'quieted')[0]).toBe('1 thing you quieted, 3,697 lines')

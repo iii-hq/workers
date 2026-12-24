@@ -2166,6 +2166,42 @@ async fn an_agent_reads_no_words_of_a_log_where_a_value_may_stand() {
     }
 }
 
+/// A page reads the log by itself: no pipe is opened for that, and it has every word. An agent that says the same of its
+/// reading gets it without what the pipe holds.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_that_reads_the_log_by_itself_opens_no_pipe() {
+    use support::live::{as_agent, as_person};
+    let line = l(1.0, "the bank refused copper-lantern for ana");
+    let w = world(3600.0, 50, vec![line]).await;
+    let dir = tempfile::tempdir().unwrap();
+    used(&w, dir.path(), ENV);
+    let file = dir.path().join(".env");
+    let pipe = support::pipe::Pipe::giving(&file, "PAY_KEY=copper-lantern\n");
+    let read = |unasked| {
+        let request = SaidRequest {
+            unasked,
+            ..w.request(3600.0, 0.0)
+        };
+        async {
+            said_within(&w.h.ctx, request, LONG).await.unwrap().groups[0]
+                .sample
+                .text
+                .clone()
+        }
+    };
+    let whole = "the bank refused copper-lantern for ana";
+    assert_eq!(as_person(read(Some(true))).await, whole);
+    assert_eq!(pipe.asked(), 0);
+    let hidden = "the bank refused [redacted] for ana";
+    assert_eq!(as_agent("a-chat", read(Some(true))).await, hidden);
+    assert_eq!(pipe.asked(), 1);
+    // What it gave is known from now on, and hidden for the page too.
+    assert_eq!(as_person(read(Some(true))).await, hidden);
+    assert_eq!(as_person(read(None)).await, hidden);
+    assert_eq!(pipe.asked(), 1);
+}
+
 /// A log of the longest and slowest lines anybody can write, without an end.
 struct Hostile {
     text: String,

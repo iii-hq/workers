@@ -174,6 +174,7 @@ const CODES: Record<string, string> = {
   RATE_LIMITED: 'iii cloud asks to wait a little',
   CONFIRM_AGAIN: 'That took too long, or something changed meanwhile. You can ask for it again',
   function_not_found: 'The iii-cloud worker here is too old for it',
+  function_gone: 'The iii-cloud worker here doesn’t answer now',
 }
 
 /** How the first version of a place comes, where nothing serves yet. */

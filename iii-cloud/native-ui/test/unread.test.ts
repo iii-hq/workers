@@ -349,7 +349,8 @@ describe('what is read again while something is on its way', () => {
 
 describe('a worker that leaves and is there again', () => {
   const SECOND = 1000
-  const OLD = /too old/
+  const OLD = /too old|doesn’t answer now/
+  const GONE = 'Couldn’t read Acme: The iii-cloud worker here doesn’t answer now'
   /** Nothing it had is there from `from` for so long, by the clock of the test. */
   function leaves(w: Worker, from: number, ms: number): Worker {
     const api = w.more['iii-cloud::api']
@@ -388,7 +389,7 @@ describe('a worker that leaves and is there again', () => {
     const from = NOW + 29 * SECOND
     await open(leaves(all(inside(), world()), from, 20 * SECOND), 'root', {})
     // Nobody noticed yet, and it is gone for longer than a moment: that is said, with what was read before.
-    expect((await until(from + 8 * SECOND)).join(' ')).toMatch(OLD)
+    expect(await until(from + 8 * SECOND)).toEqual([GONE])
     expect(tagged(host, 'env:').length).toBeGreaterThan(0)
     await host.env({ online: false })
     await until(from + 21 * SECOND)
@@ -404,7 +405,7 @@ describe('a worker that leaves and is there again', () => {
   it('is read again within seconds where it was gone for longer, and the app never noticed', async () => {
     const from = NOW + 29 * SECOND
     await open(leaves(all(inside(), world()), from, 10 * SECOND), 'root', {})
-    expect((await until(from + 9 * SECOND)).join(' ')).toMatch(OLD)
+    expect(await until(from + 9 * SECOND)).toEqual([GONE])
     await until(from + 25 * SECOND)
     expect(read(host).join(' ')).not.toMatch(OLD)
   })
@@ -413,7 +414,7 @@ describe('a worker that leaves and is there again', () => {
     await open(w, 'root', {}, PHONE, 2 * SECOND)
     expect([summaries(), read(host).join(' ')]).toEqual([1, expect.not.stringMatching(OLD)])
     await host.tick(2 * SECOND)
-    expect([summaries(), read(host).join(' ')]).toEqual([2, expect.stringMatching(OLD)])
+    expect([summaries(), read(host).join(' ')]).toEqual([2, expect.stringMatching(/too old for it/)])
     await host.tick(4 * MINUTE)
     expect(summaries()).toBe(2)
     await host.tick(MINUTE)

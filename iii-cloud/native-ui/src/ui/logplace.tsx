@@ -121,9 +121,10 @@ export function useLogPlace(
   )
   const search = () => filter().search
   const version = () => filter().version
+  const asked = new Set<string>()
   // Everything first. Where not all of it fits in a reading, what a person asked for is read by itself: it reaches further back.
   const all = useRead<Told>(() =>
-    wanted() ? saidAsk(env(), window(), { search: search(), version: version() }) : null,
+    wanted() ? saidAsk(env(), window(), { search: search(), version: version(), asked }) : null,
   )
   const cut = createMemo(() => {
     const whole = all().value?.whole
@@ -133,7 +134,7 @@ export function useLogPlace(
     const f = filter()
     const worker = f.worker === null || !names().includes(f.worker) ? null : f.worker
     if (!wanted() || !cut() || (!f.problems && worker === null)) return null
-    return saidAsk(env(), window(), { search: f.search, problems: f.problems, worker, version: f.version })
+    return saidAsk(env(), window(), { search: f.search, problems: f.problems, worker, version: f.version, asked })
   })
   const said = () => (narrow().value ? narrow() : all())
   const names = createMemo<readonly string[]>(() => workersOf(groups().value ?? []), [], { equals: sameList })

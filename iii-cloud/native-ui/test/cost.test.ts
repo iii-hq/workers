@@ -6,6 +6,7 @@ import { computer, farm, giveComputers } from './computers'
 import { app, called, DESK, read, worker } from './fake'
 import { hand, withHands } from './hands'
 import { giveInside, inside } from './inside'
+import { LOGS } from './logs'
 import { domain } from './settings'
 import { aFile } from './stores'
 import { type Json, MINUTE, world } from './world'
@@ -51,9 +52,13 @@ function moving() {
   of.set.domains['cour-prod'] = [domain('a.example', 'verifying')]
   of.stored = { ...of.stored, files: { 'store-main': aFile('queued', {}) } }
   for (const s of of.stores['cour-prod'].slice(1)) s.status = 'provisioning'
-  const w = giveInside(worker(world(), { without: new Set() }), of)
+  const w = giveInside(worker(world(), { without: new Set(), more: { ...LOGS } }), of)
   return withHands(giveComputers(w, farm({ computers: [computer('studio', { state: 'starting' })] })), () => [hand()])
 }
+
+/** What the worker opens an env file for: one that is 1Password's asks the person each time. */
+const OPENS = ['values', 'logs::said', 'version::changes', 'handoff::changes'].map((f) => `iii-cloud::${f}`)
+const pressed = () => OPENS.flatMap((fn) => called(host, fn).filter((p) => p.unasked !== true))
 
 describe('a page that stays open', () => {
   it.each(
@@ -76,17 +81,23 @@ describe('a page that stays open', () => {
     expect(slow.filter(([, n]) => n > 3.2)).toEqual([])
     expect(slow.reduce((sum, [, n]) => sum + n, 0)).toBeLessThan(20)
     expect([...by].filter(([, n]) => n > 12.2)).toEqual([])
+    // Only who opens the log asked for it, and once: what is read again nobody asked for.
+    expect(pressed()).toHaveLength(page === 'logs' ? 1 : 0)
   })
-  it('has no env file of this machine opened for a page: nobody asked for one', async () => {
+  it('says of each such reading that nobody asked for it, and of the ones on Home', async () => {
     host = await app(moving(), { env: DESK })
-    for (const page of ['values', 'versions', 'day']) {
-      const at = await host.mount(page, { id: 'shop-prod' } as never)
-      await host.tick(6 * MINUTE)
+    for (const [page, params] of PAGES.filter(([p]) => ['env', 'values', 'deploy', 'back', 'agent'].includes(p))) {
+      const at = await host.mount(page, params as never)
+      await host.tick(2 * MINUTE)
       await host.unmount(at)
     }
-    const asked = called(host, 'iii-cloud::values')
-    expect(asked.length).toBeGreaterThan(1)
-    expect(asked.filter((p) => p.unasked !== true)).toEqual([])
+    // What an agent changed is read where there is something: `agent.test.ts` has it.
+    expect(OPENS.filter((fn) => !called(host, fn).length)).toEqual(OPENS.slice(-1))
+    const before = called(host, OPENS[1]).length
+    await host.mountWidget('repeats', {}, { size: 'M', w: 352, h: 118 })
+    await host.tick(30 * MINUTE)
+    expect(called(host, OPENS[1]).length).toBeGreaterThan(before + 1)
+    expect(pressed()).toEqual([])
   })
   it('never asks a worker for what it says it doesn’t have', async () => {
     const w = moving()

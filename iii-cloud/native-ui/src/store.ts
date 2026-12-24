@@ -310,8 +310,9 @@ function fly(): void {
           // Between a worker's leaving and the app's word of it nothing is there: it is asked once more before that is said.
           if (e.missing === 1) return
           // A function that was never there comes only with another worker; one that was comes back with the same.
-          e.failed = e.missing && e.kept.at === null ? 7 : e.failed + 1
-          e.refused(error instanceof Error ? error : new Error(String(error)))
+          const gone = e.missing > 0 && e.kept.at !== null
+          e.failed = e.missing && !gone ? 7 : e.failed + 1
+          e.refused(gone ? new Refusal('function_gone', '') : error instanceof Error ? error : new Error(String(error)))
         },
       )
       .finally(() => {
@@ -523,6 +524,8 @@ export const cloudAsk = <T>(key: string, every: number, path: string, read: Read
 /** A function of the worker, with as long as a change may take. */
 export const ask = (fn: string, payload: JsonObject, seconds = 30): Promise<unknown> =>
   iii.call(fn, payload, { timeoutMs: seconds * SECOND })
+/** With what a page reads by itself: the worker opens no env file for it that 1Password would ask the person about. */
+export const ALONE = { unasked: true } as const
 /** What a function of the worker answers. */
 const workerAsk = <T>(
   key: string,
@@ -623,7 +626,14 @@ export const weekAsk = (e: Place): Ask<Bars> =>
   cloudAsk(`traffic7d ${e.id}`, 10 * MINUTE, `${envPath(e)}/traffic`, readTraffic, { period: '7d' })
 /** Two versions never change: read once while somebody looks. */
 export const changesAsk = (e: Place, from: string, to: string): Ask<Changes> =>
-  workerAsk(`changes ${e.id} ${from} ${to}`, DAY, FN.changes, { environment_id: e.id, from, to }, readChanges, 60)
+  workerAsk(
+    `changes ${e.id} ${from} ${to}`,
+    DAY,
+    FN.changes,
+    { environment_id: e.id, from, to, ...ALONE },
+    readChanges,
+    60,
+  )
 export const fileAsk = (e: Place, path: string, from: string, to: string): Ask<FileInTwo> =>
   workerAsk(`file ${e.id} ${from} ${to} ${path}`, DAY, FN.file, { environment_id: e.id, path, from, to }, readFile, 60)
 /** What an agent changed in its own copy, before any of it is a version: read again when its list says that it went on. */
@@ -632,7 +642,7 @@ export const copyOf = (h: Hand) => {
   const every = isOpen(h) ? MINUTE : DAY
   const its = { handoff_id: h.handoff }
   return {
-    changes: workerAsk(`copy ${of}`, every, FN.copy, its, readChanges, 60),
+    changes: workerAsk(`copy ${of}`, every, FN.copy, { ...its, ...ALONE }, readChanges, 60),
     file: (path: string): Ask<FileInTwo> =>
       workerAsk(`copy file ${of} ${path}`, every, FN.copyFile, { ...its, path }, readFile, 60),
   }
@@ -647,17 +657,10 @@ export const commitsAsk = (e: Place): Ask<readonly Commit[]> =>
   cloudAsk(`commits ${e.id}`, 2 * MINUTE, `${envPath(e)}/commits`, readCommits)
 /**
  * Names, and what a variable is worth; of a secret only whether it is there. The worker reads several things for one
- * answer. A page reads it by itself, and shows nothing of the files here: 1Password isn't asked for them.
+ * answer. Nothing of the files here is shown.
  */
 export const valuesAsk = (e: Place, can = true): Ask<Values> => {
-  const asks = workerAsk(
-    `values ${e.id}`,
-    5 * MINUTE,
-    FN.values,
-    { environment_id: e.id, unasked: true },
-    readValues,
-    30,
-  )
+  const asks = workerAsk(`values ${e.id}`, 5 * MINUTE, FN.values, { environment_id: e.id, ...ALONE }, readValues, 30)
   return can ? asks : { ...asks, run: () => Promise.reject(new Refusal('function_not_found', '', 0)) }
 }
 /** What a commit would need and change there. It is a heavy question: once every five minutes at most, by the commit. */
@@ -685,7 +688,9 @@ export const logAsk = (e: Place, from: number, to: number, folds: boolean): Ask<
   run: async () => {
     const span = { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
     if (folds) {
-      const page = readSaidLog(await iii.call(FN.said, { environment_id: e.id, ...span }, { timeoutMs: 20_000 }))
+      const page = readSaidLog(
+        await iii.call(FN.said, { environment_id: e.id, ...span, ...ALONE }, { timeoutMs: 20_000 }),
+      )
       if (page) return { kind: 'said', page }
     }
     return {
