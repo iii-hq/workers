@@ -1428,9 +1428,8 @@ impl Worker {
             }
             crate::cli::behind::next_turn(s);
             // One waiting to run again after a sign-in error never ended for
-            // the harness: it is reported, and the new one goes on. Not one
-            // left behind that the harness hands over now: they are the same.
-            let recovering = s.turn.take().filter(|t| t.recovering && t.id != turn_id);
+            // the harness: it is reported, and the new one goes on.
+            let recovering = s.turn.take().filter(|t| t.recovering);
             let mut turn = Turn::new(&turn_id, now_ms());
             // Only the turn the harness started for a marker's own send
             // follows it: a Chat message it recorded before that send is
@@ -2005,17 +2004,17 @@ impl Worker {
         extra: Value,
         keep_cards: bool,
     ) {
-        self.end_turn_if(id, expected, |_| true, status, extra, keep_cards)
+        self.end_turn_as(id, expected, false, status, extra, keep_cards)
             .await;
     }
 
-    /// [`Self::end_turn_of`], only when `ends` still says so of the turn as
-    /// it is taken, and as it is claimed to run again after a sign-in error.
-    async fn end_turn_if(
+    /// [`Self::end_turn_of`]. `left`: only a turn left behind
+    /// (`end_left_turn`) that the person has not stopped, as it is taken.
+    async fn end_turn_as(
         self: &Arc<Self>,
         id: &str,
         expected: Option<&str>,
-        ends: fn(&Turn) -> bool,
+        left: bool,
         status: &str,
         extra: Value,
         keep_cards: bool,
@@ -2035,9 +2034,9 @@ impl Worker {
         // account's sign-in lives now, once, instead of ending.
         let mut status = status;
         let claimed;
-        let expected = if status != "cancelled" && !keep_cards {
+        let expected = if status != "cancelled" && !keep_cards && !left {
             match self
-                .run_again_after_sign_in(id, expected, ends, status, &extra)
+                .run_again_after_sign_in(id, expected, status, &extra)
                 .await
             {
                 Recovery::NotMine => expected,
@@ -2060,7 +2059,7 @@ impl Worker {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
-                let turn = s.turn.take_if(|t| ends(t))?;
+                let turn = s.turn.take_if(|t| !left || (t.left && !t.stopping))?;
                 if turn.left {
                     s.left_ended = Some(turn.id.clone());
                 }
@@ -2460,13 +2459,13 @@ impl Worker {
     /// same folder has Claude Code read the sign-in anew (a token swapped
     /// under a running process, a revoked one tmux renewed). Once per turn:
     /// a second sign-in error ends it, and so does one in a slash command's
-    /// turn. When it does not run again, its failure says where to sign the
-    /// account in; stopped meanwhile, it ends cancelled.
+    /// turn, or in one left behind. When it does not run again, its failure
+    /// says where to sign the account in; stopped meanwhile, it ends
+    /// cancelled.
     async fn run_again_after_sign_in(
         self: &Arc<Self>,
         id: &str,
         expected: Option<&str>,
-        ends: fn(&Turn) -> bool,
         status: &str,
         extra: &Value,
     ) -> Recovery {
@@ -2485,13 +2484,14 @@ impl Worker {
                 let turn = s
                     .turn
                     .as_mut()
-                    .filter(|t| failed && ends(t) && expected.is_none_or(|e| e == t.id))?;
+                    .filter(|t| failed && expected.is_none_or(|e| e == t.id))?;
                 // Being stopped: it ends cancelled, whatever Claude Code said.
                 if turn.stopping {
                     return Some(Err(turn.id.clone()));
                 }
-                // A slash command's turn is not one `continue` runs again.
-                if turn.slash || turn.sign_in_retried {
+                // A slash command's turn is not one `continue` runs again. One
+                // left behind may be handed over yet, with a message of its own.
+                if turn.slash || turn.left || turn.sign_in_retried {
                     return None;
                 }
                 // Claimed before tmux is asked: another end of this turn
@@ -2517,7 +2517,7 @@ impl Worker {
         // replaced it meanwhile (the new turn reported it) is left as it is.
         // A failure the proxy saw meanwhile (a limit, an account without a
         // token) won over Claude Code's error: the turn ends on it.
-        let failure = match &end {
+        let ends = match &end {
             SignInEnd::RunAgain { .. } => None,
             other => Some(other.clone().into_failure()),
         };
@@ -2529,12 +2529,9 @@ impl Worker {
                 if turn.stopping {
                     return Commit::Stopped;
                 }
-                if !ends(turn) {
-                    return Commit::Gone;
-                }
                 let won = proxy_failure(s.failure.as_ref());
-                if won || failure.is_some() {
-                    if !won && let Some(failure) = failure {
+                if won || ends.is_some() {
+                    if !won && let Some(failure) = ends {
                         s.failure = Some(failure);
                     }
                     turn.recovering = false;
@@ -2544,7 +2541,6 @@ impl Worker {
                 turn.prompt_seen = false;
                 turn.idle_since = None;
                 turn.held = false;
-                turn.left = false;
                 turn.started_at = now_ms();
                 turn.untyped = s.unsent.is_some();
                 if let SignInEnd::RunAgain { label, .. } = &end {
@@ -3325,15 +3321,8 @@ impl Worker {
         tokio::spawn(async move {
             me.wait_resumed().await;
             sleep_ms(HAND_OVER_MS).await;
-            me.end_turn_if(
-                &id,
-                Some(&turn_id),
-                |t| t.left && !t.stopping,
-                status,
-                extra,
-                false,
-            )
-            .await;
+            me.end_turn_as(&id, Some(&turn_id), true, status, extra, false)
+                .await;
         });
     }
 

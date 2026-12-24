@@ -5031,18 +5031,17 @@ esac
     }
 
     // Prevents: a turn the last run left behind, which failed on its sign-in,
-    // that runs again while nobody looks whether Claude Code still runs; and
-    // one the harness hands over while tmux is asked, set to run again too.
+    // that runs again by itself: handed over then, its message was typed
+    // beside that run, or never.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_turn_left_behind_runs_again_as_any_and_one_handed_over_is_left_alone() {
+    async fn a_turn_left_behind_that_failed_on_its_sign_in_ends() {
         use crate::cli::worker::tests_support::{reply, turn_reports};
-        for handed_over in [false, true] {
+        // Its end comes from the start, or before that from its transcript.
+        for by_the_start in [true, false] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             std::fs::create_dir_all(root.join("work")).unwrap();
             fake_claude(&root);
-            // Whatever starts Claude Code stands there until the end.
-            std::fs::write(root.join("out/hold_start"), "").unwrap();
             let during = During::default();
             let (w, _) = sign_in_worker_with(
                 &root,
@@ -5067,39 +5066,42 @@ esac
                 |_| json!({ "status": "running", "turn_id": "t1" }),
             );
             w.resume_turns().await;
-            assert_eq!(w.with("c1", |s| s.turn.as_ref().unwrap().left), Some(true));
             w.with("c1", |s| {
                 s.failure = Some(Failure::Api {
                     message: NOT_LOGGED_IN.into(),
                 })
             });
-            let me = Arc::downgrade(&w);
+            // The harness hands it over while tmux is asked where to sign in.
+            let answer = Arc::new(std::sync::Mutex::new(None));
+            let (me, said) = (Arc::downgrade(&w), answer.clone());
+            let runtime = tokio::runtime::Handle::current();
             *during.lock().unwrap() = Some(Box::new(move || {
-                if handed_over {
-                    let w = me.upgrade().unwrap();
-                    tokio::spawn(async move {
-                        let turn = json!({ "session_id": "c1", "turn_id": "t1", "message": "again", "user_entry_id": "e1", "account": { "id": "work", "source": "global" } });
-                        w.on_turn(turn).await
-                    });
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
+                let w = me.upgrade().unwrap();
+                let turn = json!({ "session_id": "c1", "turn_id": "t1", "message": "again", "user_entry_id": "e1", "account": { "id": "work", "source": "global" } });
+                // On a thread of its own, and waited for: a task spawned here
+                // would only run after tmux's answer is used.
+                let handed_over = std::thread::spawn(move || runtime.block_on(w.on_turn(turn)));
+                *said.lock().unwrap() = handed_over.join().ok();
             }));
             w.mark_resumed();
-            eventually("Claude Code starts for the turn", || {
-                during.lock().unwrap().is_none() && root.join("out/starting").exists()
+            if !by_the_start {
+                w.end_turn("c1", "failed", json!({ "reason": "x" }), false)
+                    .await;
+            }
+            eventually("the turn's end is reported", || {
+                !turn_reports(&w).is_empty()
             })
             .await;
             crate::cli::util::sleep_ms(400).await;
-            let turn = w.with("c1", |s| s.turn.clone()).flatten();
-            let turn = turn.expect("the turn goes on");
-            assert_eq!(turn_reports(&w), []);
-            assert!(!turn.left);
-            // The one that runs again says so; the one handed over is new.
-            assert_eq!(turn.sign_in_retried, !handed_over);
-            assert_eq!(turn.sign_in_label.is_some(), !handed_over);
-            assert_eq!(turn.want.is_some(), handed_over);
-            assert_eq!(read(&root.join("out/starts")).lines().count(), 1);
-            std::fs::write(root.join("out/go_start"), "").unwrap();
+            // Refused: the harness knows the message did not arrive.
+            assert_eq!(
+                answer.lock().unwrap().take(),
+                Some(json!({ "accepted": false }))
+            );
+            assert_eq!(turn_reports(&w), [("t1".into(), "failed".into())]);
+            assert!(everything_written(&w).contains(&refused_signed_in("Work")));
+            assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
+            assert!(!root.join("out/starts").exists(), "nothing starts");
             w.stop();
         }
     }
