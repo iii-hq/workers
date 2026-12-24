@@ -2372,8 +2372,8 @@ impl SessionService {
     }
 }
 
-/// The harness's record of the worker, schedule or workflow that started a
-/// conversation.
+/// The harness's record of the worker, schedule, workflow or chat that started
+/// a conversation.
 const STARTED_BY_KEY: &str = "started_by";
 
 /// How many times a transcript reader chooses its page again when a delete

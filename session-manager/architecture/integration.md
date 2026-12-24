@@ -95,7 +95,10 @@ type SessionEntry =                       // what get_message returns
       revision: number; origin?: Record<string, unknown>; custom_type: string; data: unknown };
 
 // Who sent a message that no person at this chat did. Ignore an unknown kind.
-type MessageSender = { kind: "session"; session_id: string; title?: string };
+type MessageSender =
+  | { kind: "session"; session_id: string; title?: string }   // a chat's agent
+  | { kind: "worker" | "schedule" | "workflow"; worker: string; name?: string; id?: string };
+      // a worker by itself; name and id are its own words
 
 type SessionKind = "user" | "automation" | "e2e";
 

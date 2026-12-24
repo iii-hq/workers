@@ -4,6 +4,20 @@
 
 ### Added
 
+- **Messages and chats name who is behind them alike.** A `harness::send` with
+  `session.metadata.started_by` also marks its message with `sender { kind,
+  worker, name?, id? }` (`worker`, `schedule` or `workflow`), in a chat that is
+  there too. A chat an agent starts from its turn records `metadata.started_by {
+  kind: "session", session_id, name? }`, with the title it had. Both come from the
+  call.
+- **A conversation says who started it, when no person did.** A worker that
+  sends `session.metadata.started_by: { name?, id? }` with the `harness::send`
+  that creates a session, in any harness, is recorded as
+  `metadata.started_by { kind, worker, name?, id? }`: `kind` is `schedule`,
+  `workflow` or `worker`, `worker` the engine's name for the caller, `name` and
+  `id` its own words for what started it. An observer's send, or an
+  agent's the harness cannot place, leaves none, and one such a request carries is
+  dropped.
 - **A message remembers which chat sent it.** When a chat's agent calls
   `harness::send`, the message carries `sender { kind: "session", session_id,
   title }`: in the transcript entry, on `harness::status` as
@@ -17,13 +31,6 @@
   question cards treat the message as before. A message without a `sender` is
   not proof that a person wrote it. Needs a session-manager that keeps the
   field; an older one drops it.
-- **A conversation says who started it, when no person did.** A worker that
-  sends `session.metadata.started_by: { name?, id? }` with the `harness::send`
-  that creates a session, in any harness, is recorded as
-  `metadata.started_by { kind, worker, name?, id? }`: `kind` is `schedule`,
-  `workflow` or `worker`, `worker` the engine's name for the caller, `name` and
-  `id` its own words for what started it. An agent's or an observer's send
-  leaves none, and one such a request carries is dropped.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

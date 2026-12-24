@@ -1,26 +1,32 @@
 //! Who started a conversation, when it was no person: `metadata.started_by`
-//! of a session a worker's `harness::send` creates, `{ kind, worker, name?,
-//! id? }`.
+//! of a session a `harness::send` creates.
 //!
-//! The worker asks for it: its request carries `session.metadata.started_by`,
-//! with its own words for what made it send (`name` and `id`, a schedule's
-//! say) or empty. One that doesn't is not named, since only the worker knows
-//! whether it sends by itself or passes on what a person wrote.
+//! For a chat whose agent sent, `{ kind: "session", session_id, name? }`, when
+//! [`crate::calling_chat`] knows it; `name` is its title at that time.
 //!
-//! Who it is comes from the engine, never from the request: `worker` is the
-//! calling connection's name, and `kind` is `schedule` or `workflow` when that
-//! connection registered the cron or the workflow worker's functions, whatever
-//! it is called, and `worker` for any other: a worker's name is its own choice
-//! or its container's, and proves neither.
+//! For a worker, `{ kind, worker, name?, id? }`, when it asks for it: its
+//! request carries `session.metadata.started_by`, with its own words for what
+//! made it send (`name` and `id`, a schedule's say) or empty. One that doesn't
+//! is not named, since only the worker knows whether it sends by itself or
+//! passes on what a person wrote. Who it is comes from the engine, never from
+//! the request: `worker` is the calling connection's name, and `kind` is
+//! `schedule` or `workflow` when that connection registered the cron or the
+//! workflow worker's functions, whatever it is called, and `worker` for any
+//! other: a worker's name is its own choice or its container's, and proves
+//! neither.
 //!
-//! An agent's send and an observer's delivery leave none, and one they pass is
-//! dropped. It is a label for people to read and grants nothing: any client can
-//! change a session's metadata later.
+//! The message carries the same as its `sender` (there a chat's `name` is
+//! `title`), also in a chat that was there.
+//!
+//! An agent's send that nobody can place and an observer's delivery leave none,
+//! and one they pass is dropped. It is a label for people to read and grants
+//! nothing: any client can change a session's metadata later.
 
 use iii_sdk::InvocationCtx;
 use serde_json::{Map, Value, json};
 
 use crate::ask_store::{RelayCaller, registered_by};
+use crate::calling_chat::Sender;
 use crate::deps::Deps;
 use crate::functions::SEND_ID;
 use crate::functions::send::SessionInit;
@@ -82,6 +88,24 @@ pub(crate) async fn current(deps: &Deps, init: Option<&SessionInit>) -> Option<V
     Some(json!({ "kind": kind, "worker": worker }))
 }
 
+/// Who is behind a send: the chat whose agent made it, when that is known
+/// (`sender`), else the worker that called ([`current`]), with its own words.
+/// An agent has no say in how its chat is named.
+pub(crate) async fn behind(
+    deps: &Deps,
+    sender: Option<&Sender>,
+    init: Option<&SessionInit>,
+) -> Option<Value> {
+    let Some(session_id) = sender.and_then(Sender::session_id) else {
+        return Some(in_its_words(current(deps, init).await?, init));
+    };
+    let mut starter = json!({ "kind": Sender::SESSION, "session_id": session_id });
+    if let Some(title) = sender.and_then(|sender| sender.title.as_deref()) {
+        starter["name"] = title.into();
+    }
+    Some(starter)
+}
+
 /// One line of at most `max` characters, `None` when nothing is left.
 fn line(value: Option<&Value>, max: usize) -> Option<String> {
     let words: Vec<&str> = value?.as_str()?.split_whitespace().collect();
@@ -89,8 +113,20 @@ fn line(value: Option<&Value>, max: usize) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// `init` with `metadata.started_by` as `starter` may set it, with the `name`
-/// and `id` it sent, or no such key at all.
+/// `starter` with the `name` and `id` the worker sent about itself.
+fn in_its_words(starter: Value, init: Option<&SessionInit>) -> Value {
+    let mut starter = starter;
+    let metadata = init.and_then(|init| init.metadata.as_ref());
+    let sent = metadata.and_then(|metadata| metadata.get(METADATA_KEY));
+    for (key, max) in [("name", MAX_NAME_CHARS), ("id", MAX_ID_CHARS)] {
+        if let Some(text) = line(sent.and_then(|sent| sent.get(key)), max) {
+            starter[key] = text.into();
+        }
+    }
+    starter
+}
+
+/// `init` with `starter` as its `metadata.started_by`, or without that key.
 pub(crate) fn stamp(init: Option<SessionInit>, starter: Option<Value>) -> Option<SessionInit> {
     let mut init = match (init, &starter) {
         (Some(init), _) => init,
@@ -106,13 +142,8 @@ pub(crate) fn stamp(init: Option<SessionInit>, starter: Option<Value>) -> Option
             return Some(init);
         }
     };
-    let sent = metadata.remove(METADATA_KEY);
-    if let Some(mut started_by) = starter {
-        for (key, max) in [("name", MAX_NAME_CHARS), ("id", MAX_ID_CHARS)] {
-            if let Some(text) = line(sent.as_ref().and_then(|sent| sent.get(key)), max) {
-                started_by[key] = text.into();
-            }
-        }
+    metadata.remove(METADATA_KEY);
+    if let Some(started_by) = starter {
         metadata.insert(METADATA_KEY.into(), started_by);
     }
     init.metadata = (!metadata.is_empty()).then_some(Value::Object(metadata));
@@ -144,6 +175,7 @@ mod tests {
             metadata: Some(metadata),
             ..SessionInit::default()
         };
+        let starter = starter.map(|starter| in_its_words(starter, Some(&init)));
         let init = stamp(Some(init), starter).unwrap();
         init.metadata.unwrap_or(Value::Null)
     }

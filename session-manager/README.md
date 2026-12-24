@@ -147,7 +147,7 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::set-harness` (`unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
 whatever map it is given, and `session::fork` drops it. A fork also drops
-`metadata.started_by`, the harness's record of the worker or schedule that
+`metadata.started_by`, the harness's record of the worker, schedule or chat that
 started a conversation: nothing of that started the copy.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
@@ -201,10 +201,12 @@ answers `{ meta }`. A call that changes nothing writes nothing.
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
 
-They also carry `sender` when the writer knew that no person at this chat
-sent the message: `{ "kind": "session", "session_id", "title" }` for a message
-another chat's agent sent. `title` is that chat's title at the time, for a chat
-that is gone; show the live one. Ignore a `kind` you do not know. A message
+They also carry `sender` when the writer knew that the message did not come from
+a person at this chat: `{ "kind": "session", "session_id", "title" }` for one
+another chat's agent sent, `{ "kind": "worker" | "schedule" | "workflow",
+"worker", "name"?, "id"? }` for one a worker sent by itself. `title` is that chat's
+title at the time, for a chat that is gone; show the live one. Ignore a `kind`
+you do not know. A message
 without a `sender` is not proof that a person wrote it. `session::append` takes
 it, `session::on-message-added`, `messages-tail` and `messages-range` carry it,
 and a fork copies it; `content: "usage"` leaves it out. It is a field of its own

@@ -2315,12 +2315,19 @@ the workflow worker's functions in this harness's namespace, whatever its name,
 else `worker`. Any other key the worker sends there is dropped.
 
 A worker that passes on what a person wrote (a chat bridge) leaves it out, and
-the session records nothing. Nor is anything recorded for an agent's own send, an
-observer's delivery, the CLI, a browser or a client that gave itself no name,
-even when the request asks. An agent that sends through a worker, such as
-`code-runner`, can ask as well; then that worker is named. Side chats and forks
-don't keep it. It is a label for people to read, never proof: it grants nothing,
-a worker picks its own name, and any client can change a session's metadata.
+the session records nothing. Nor is anything recorded for an observer's delivery,
+the CLI, a browser or a client that gave itself no name, even when the request
+asks.
+
+A chat an agent starts from its own turn records `{ "kind": "session",
+"session_id", "name"? }`, the chat it runs in with its title at that time, asked
+or not, and nothing the agent says about itself. When it sends through a worker,
+such as `code-runner`, the harness cannot tell: that worker is named if the
+request asks, else nobody.
+
+Side chats and forks don't keep it. It is a label for people to read, never
+proof: it grants nothing, a worker picks its own name, and any client can change
+a session's metadata.
 
 `harness::harnesses::list {}` (internal, for the console and the apps)
 answers the harnesses a conversation can run in:
@@ -2732,13 +2739,21 @@ its session and, when the agent made it in its own turn, with
 `__harness_agent_call`. Any engine client can set such stamps, and a worker picks
 its own name; so they count only when the connection the engine names as the
 caller (`caller.worker_id`) is the one that registered this harness's
-`harness::send`. Any other call, and one whose caller cannot be read, names
+`harness::send`. Any other such call, and one whose caller cannot be read, names
 nobody; so does one made for a chat through `harness::function::call` or by a
-binding. A person who edits a queued message makes it theirs: it loses its
-`sender`. The name is set for `harness::send`, not direct writes to the store:
-`session::append` keeps the `sender` it is given. **A message without a `sender`
-is therefore not proof that a person wrote it**: a call from a shell (`iii call`)
-or from another worker has none.
+binding.
+
+A send with `session.metadata.started_by` names the worker that makes it, in a
+new chat and in one that is there: `sender { kind, worker, name?, id? }`, the
+fields and the rules of [`started_by`](#harnesses), with `kind` `worker`,
+`schedule` or `workflow`. A worker that passes on what a person wrote leaves it
+out, and the message has no `sender`.
+
+A person who edits a queued message makes it theirs: it loses its `sender`. The
+name is set for `harness::send`, not direct writes to the store: `session::append`
+keeps the `sender` it is given. **A message without a `sender` is therefore not
+proof that a person wrote it**: a call from a shell (`iii call`) or from a worker
+that doesn't say it sends by itself has none.
 
 ## Observable functions
 

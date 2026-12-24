@@ -1052,7 +1052,7 @@ pub(crate) async fn start_turn_locked(
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Marks<'a> {
     pub origin: Option<&'a Value>,
-    /// The chat whose agent sent it ([`crate::calling_chat`]).
+    /// The chat whose agent sent it, or the worker that did.
     pub sender: Option<&'a Sender>,
 }
 

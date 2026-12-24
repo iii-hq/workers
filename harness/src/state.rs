@@ -1118,7 +1118,8 @@ pub struct QueuedMessage {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
-    /// The chat whose agent sent it; absent when none is known to have.
+    /// The chat whose agent sent it, or the worker that did; absent when
+    /// neither is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<crate::calling_chat::Sender>,
     /// How the message reached the session: `direct` is a person (or a

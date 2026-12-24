@@ -257,6 +257,58 @@ async fn a_running_chat_queues_the_sender_and_the_drain_keeps_it() {
     assert_eq!(entry["message"]["content"][0]["text"], "hello");
 }
 
+/// The `started_by` of the chat the last send would have made.
+fn started_by(stack: &Stack) -> Value {
+    let data = stack.data.lock().unwrap();
+    let mut ensured = data.calls.iter().rev();
+    let (_, sent) = ensured
+        .find(|(id, _)| id == "session::ensure")
+        .expect("a session is ensured");
+    sent["metadata"]["started_by"].clone()
+}
+
+/// Prevents: what a worker writes into a chat that is there reading as the
+/// person's words, and an agent choosing how the chat it starts is labelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_and_an_agent_are_named_on_the_message_and_the_chat() {
+    let stack = stack().await;
+    let says = json!({ "worker": "cron", "name": "Release board", "id": "b1" });
+    let send = |key: &str| {
+        serde_json::from_value(json!({ "session_id": "s", "message": "hello",
+            "idempotency_key": key, "model": "m",
+            "session": { "metadata": { "started_by": says } } }))
+        .unwrap()
+    };
+    stack.reset("s", TurnStatus::Completed).await;
+    send_as(&stack, invocation_from("kanban"), send("k1")).await;
+    let board =
+        json!({ "kind": "worker", "worker": "kanban", "name": "Release board", "id": "b1" });
+    let sent = entry(&stack, &ids::idem_user_entry_id("k1"));
+    assert_eq!(sent["sender"], board);
+    assert_eq!(sent["origin"], Value::Null, "a sender is no origin");
+    assert_eq!(started_by(&stack), board);
+
+    stack.reset("s", TurnStatus::Completed).await;
+    send_as(&stack, call_of("other", OWN), send("k2")).await;
+    let sent = entry(&stack, &ids::idem_user_entry_id("k2"));
+    assert_eq!(sent["sender"], other());
+    assert_eq!(
+        started_by(&stack),
+        json!({ "kind": "session", "session_id": "other", "name": "Fix login bug" })
+    );
+
+    // A chat bridge passes on what a person wrote, and says nothing.
+    stack.reset("s", TurnStatus::Completed).await;
+    let theirs = request("s", "hello", Some("k3"), None);
+    let slack = invocation_from("slack");
+    let sent = iii_sdk::scope(slack, Box::pin(send_and_settle(&stack.deps, theirs))).await;
+    let settle = sent.unwrap().1.expect("a person's words may answer a card");
+    settle.await.unwrap();
+    let sent = entry(&stack, &ids::idem_user_entry_id("k3"));
+    assert_eq!(sent["sender"], Value::Null);
+    assert_eq!(started_by(&stack), Value::Null);
+}
+
 /// Prevents: a person's words shown, and read by the model, as another chat's.
 /// Agents cannot edit a queued message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

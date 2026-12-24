@@ -41,7 +41,8 @@ const TITLE_MAX: usize = 200;
 /// still reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Sender {
-    /// `session`: the agent of a chat. Ignore a kind you do not know.
+    /// `session`: the agent of a chat. `worker`, `schedule`, `workflow`: a
+    /// worker, with `worker`, `name?` and `id?`. Ignore a kind you do not know.
     pub kind: String,
     /// `session`: that chat's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,7 +58,7 @@ pub struct Sender {
 }
 
 impl Sender {
-    const SESSION: &'static str = "session";
+    pub(crate) const SESSION: &'static str = "session";
 
     pub fn session(session_id: impl Into<String>, title: Option<String>) -> Self {
         Self {
