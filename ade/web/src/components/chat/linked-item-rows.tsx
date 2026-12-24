@@ -14,6 +14,7 @@ import {
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
+  foreignHost,
   isDropped,
   isPullRequest,
   type LinkedItem,
@@ -43,6 +44,10 @@ export function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider
 }
 
+/** Where an item is: its service, or the host one only claims to be GitHub's. */
+const placeName = (item: LinkedItem) =>
+  foreignHost(item) ?? providerName(item.provider)
+
 const STATE_COLOR: Record<LinkedItemCategory, string | undefined> = {
   open: 'green',
   draft: undefined,
@@ -63,12 +68,15 @@ function look(item: LinkedItem) {
   return { icon: <CircleDot aria-hidden />, color }
 }
 
-/** What a linked item's row shows, for the panel's own `Row`. */
-export function linkedItemRow(item: LinkedItem) {
+/**
+ * What a linked item's row shows, for the panel's own `Row`. `named` is the
+ * title the conversation has for it, until its worker says one.
+ */
+export function linkedItemRow(item: LinkedItem, named?: string) {
   const state = item.state
     ? (item.state.name ?? STATE_LABEL[item.state.category])
     : null
-  const title = item.title ?? item.scope
+  const title = item.title ?? named ?? item.scope
   return {
     ...look(item),
     label: (
@@ -85,10 +93,7 @@ export function linkedItemRow(item: LinkedItem) {
       .join(', '),
     description: (
       <span className="truncate">
-        {[
-          providerName(item.provider),
-          item.title && item.scope !== item.title ? item.scope : null,
-        ]
+        {[placeName(item), title !== item.scope ? item.scope : null]
           .filter(Boolean)
           .join(' · ')}
       </span>
@@ -101,25 +106,29 @@ export function linkedItemRow(item: LinkedItem) {
   }
 }
 
-/** Open, copy the address, unlink. */
+/** Open, copy the address, what the caller adds, unlink. */
 export function LinkedItemMenu({
   item,
+  entries: more = [],
   onOpen,
   onUnlink,
 }: {
   item: LinkedItem
+  /** Such as "Show in conversation". */
+  entries?: ItemMenuEntry[]
   onOpen?: () => void
   onUnlink?: () => void
 }) {
   const entries: ItemMenuEntry[] = []
   if (onOpen) {
     entries.push({
-      label: `Open in ${providerName(item.provider)}`,
+      label: `Open in ${placeName(item)}`,
       icon: menuIcons.open,
       onSelect: onOpen,
     })
   }
   if (item.url) entries.push(copyLinkEntry(item.url))
+  entries.push(...more)
   if (onUnlink) {
     entries.push({
       label: 'Unlink',

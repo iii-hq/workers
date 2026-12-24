@@ -166,7 +166,7 @@ describe('what a chat is linked to, in the Context panel', () => {
     const colors = [
       ...(section?.querySelectorAll('[aria-label^="#"]') ?? []),
     ].map((row) => row.querySelector('span')?.getAttribute('data-color'))
-    expect(colors).toEqual(['purple', null, 'rose'])
+    expect(colors).toEqual(['rose', null, 'purple'])
   })
 
   it('lists a pull request once, linked and mentioned', async () => {
@@ -207,13 +207,15 @@ describe('what a chat is linked to, in the Context panel', () => {
     expect(section?.textContent).toContain('Linked to this chat')
   })
 
-  it('reads each linked pull request once, before the mentioned ones', async () => {
-    const other = {
+  it('reads every linked pull request once, the newest open one first', async () => {
+    const number = (n: number, category?: string) => ({
       ...pull,
-      id: `${pull.id}0`,
-      key: '4820',
-      url: `${pull.url}0`,
-    }
+      id: `pull_request:github.com/acme/web#${n}`,
+      key: `${n}`,
+      label: `#${n}`,
+      url: `https://github.com/acme/web/pull/${n}`,
+      ...(category ? { state: { category } } : {}),
+    })
     const asked: string[] = []
     mocks.call.mockImplementation(
       (_fn: string, payload?: { args?: string[] }) => {
@@ -221,8 +223,95 @@ describe('what a chat is linked to, in the Context panel', () => {
         return Promise.resolve({ exit_code: 1, stdout: '' })
       },
     )
-    await render([pull, other], { items, githubAvailable: true })
-    expect(asked).toEqual(['482', '4820'])
+    const linked = [pull, number(1), number(2), number(3, 'merged'), number(4)]
+    // Linked and mentioned both.
+    await render(linked, { items, githubAvailable: true })
+    expect(asked).toEqual(['4', '2', '1', '482', '3'])
+  })
+
+  it('keeps the title and the place of an item the conversation names', async () => {
+    const onShowInConversation = vi.fn()
+    const { title: _, state: __, ...bare } = issue
+    const extra = {
+      onShowInConversation,
+      items: parseContextItems({
+        session_id: 'main',
+        links: [
+          // The newest names a comment, and must not name the issue.
+          {
+            url: `${issue.url}#note_1`,
+            host: 'gitlab.com',
+            title: 'this comment',
+            entry_id: 'e-1',
+          },
+          {
+            url: issue.url,
+            host: 'gitlab.com',
+            title: 'The till, as the chat says',
+            entry_id: 'e-0',
+          },
+        ],
+      }),
+    }
+    const section = await render([bare], extra)
+    expect(section?.textContent).toContain('The till, as the chat says')
+    await choose(section, '#7', 'Show in conversation')
+    expect(onShowInConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ entryId: 'e-1' }),
+    )
+    act(() => root?.unmount())
+    container?.remove()
+    // Its worker's own title counts for more.
+    expect((await render([issue], extra))?.textContent).toContain(issue.title)
+  })
+
+  it('keeps its rows in order once they are read', async () => {
+    const number = (n: number) => ({
+      ...pull,
+      id: `pull_request:github.com/acme/web#${n}`,
+      key: `${n}`,
+      label: `#${n}`,
+      url: `https://github.com/acme/web/pull/${n}`,
+    })
+    const rows = (section: Element | null) =>
+      [...(section?.querySelectorAll('[aria-label^="#"]') ?? [])].map(
+        (row) => row.getAttribute('aria-label')?.match(/^#\d+/)?.[0],
+      )
+    const linked = [number(1), number(2), number(3), number(4)]
+    const order = ['#4', '#3', '#2', '#1']
+    expect(rows(await render(linked, { githubAvailable: true }))).toEqual(order)
+    act(() => root?.unmount())
+    container?.remove()
+    mocks.call.mockImplementation(
+      (_fn: string, payload?: { args?: string[] }) => {
+        const [, what, n] = payload?.args ?? []
+        return Promise.resolve(
+          what === 'view'
+            ? {
+                exit_code: 0,
+                stdout: JSON.stringify({
+                  number: Number(n),
+                  title: `Change ${n}`,
+                  url: `https://github.com/acme/web/pull/${n}`,
+                  state: 'OPEN',
+                }),
+              }
+            : { exit_code: 1, stdout: '' },
+        )
+      },
+    )
+    const read = await render(linked, { githubAvailable: true })
+    expect(read?.textContent).toContain('Change 4')
+    expect(rows(read)).toEqual(order)
+  })
+
+  it('names the real host of an item that only says GitHub', async () => {
+    const section = await render([
+      { ...pull, id: 'x', url: 'https://github.example.org/login' },
+    ])
+    expect(section?.textContent).toContain('github.example.org')
+    expect(section?.textContent).not.toContain('GitHub')
+    await choose(section, '#482', 'Open in github.example.org')
   })
 
   it('unlinks an item', async () => {

@@ -146,9 +146,12 @@ import {
   githubPullRequest,
   githubPullRequestId,
   isPageOf,
+  LINKED_PR_LIMIT,
   linkErrorText,
   linkedItems,
+  linkedPullRequests,
   linkHolder,
+  newestOpenFirst,
   unlinkItem,
 } from '@/lib/linked-items'
 import { requestPanelOpen } from '@/lib/panel-context'
@@ -565,11 +568,15 @@ export function ChatContextPanel({
   const links = namedLinks.filter(
     ({ url }) => !linked.some((item) => isPageOf(item, url)),
   )
-  // Linked first: only the first few are read.
+  // Linked first, all of them up to a limit: the others only fill up the usual few.
+  const linkedPrs = useMemo(
+    () => linkedPullRequests(linked).slice(0, LINKED_PR_LIMIT),
+    [linked],
+  )
   const mentioned = useMemo<PullRequestRef[]>(() => {
     const refs = new Map<string, PullRequestRef>()
     for (const pr of [
-      ...linked.map(githubPullRequest).filter((ref) => ref !== null),
+      ...linkedPrs,
       ...(items?.pull_requests ?? parsed?.pullRequests ?? []),
     ]) {
       const { repo, number, url } = pr
@@ -577,7 +584,7 @@ export function ChatContextPanel({
       if (!refs.has(key)) refs.set(key, { repo, number, url })
     }
     return [...refs.values()]
-  }, [items, parsed, linked])
+  }, [items, parsed, linkedPrs])
   /** Where each pull request was named, for "Show in conversation". */
   const prOrigin = (
     pr: PullRequestRef,
@@ -671,6 +678,7 @@ export function ChatContextPanel({
             repo,
             branch,
             mentioned,
+            linked: linkedPrs.length,
           }).catch(() => null)
         : null
       if (!alive) return
@@ -693,6 +701,7 @@ export function ChatContextPanel({
     repo,
     branch,
     mentionedKey,
+    linkedPrs.length,
     conversation.status,
     prTick,
     focusTick,
@@ -763,7 +772,10 @@ export function ChatContextPanel({
   ].filter(shown)
   // Issues, tickets, and the pull requests nobody read above.
   const listedPrIds = new Set(listedPrs.map(githubPullRequestId))
-  const otherLinked = linked.filter((item) => !listedPrIds.has(item.id))
+  // In the order of the read ones, so that no row jumps once it is read.
+  const otherLinked = newestOpenFirst(linked).filter(
+    (item) => !listedPrIds.has(item.id),
+  )
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
@@ -1582,14 +1594,21 @@ export function ChatContextPanel({
           {linkedRows.shown.map((item) => {
             const { url } = item
             const open = url ? () => openExternal(url) : undefined
+            const named = namedLinks.filter((link) => isPageOf(item, link.url))
+            // A link to one of its comments has a text about the comment.
+            const own = named.find(
+              (link) =>
+                link.title && link.url.toLowerCase() === url?.toLowerCase(),
+            )
             return (
               <Row
                 key={item.id}
-                {...linkedItemRow(item)}
+                {...linkedItemRow(item, own?.title)}
                 onActivate={open}
                 actions={
                   <LinkedItemMenu
                     item={item}
+                    entries={showEntry(named[0] ?? null)}
                     onOpen={open}
                     onUnlink={
                       canLink

@@ -158,6 +158,48 @@ export function githubPullRequest(item: LinkedItem): PullRequestRef | null {
   return pr && githubPullRequestId(pr) === item.id ? pr : null
 }
 
+/**
+ * Where an item that says it is on GitHub leads, when that is not github.com:
+ * an Enterprise server, or a site that only claims to be it. Anybody can write
+ * a session's metadata.
+ */
+export function foreignHost({
+  provider,
+  url,
+}: Pick<LinkedItem, 'provider' | 'url'>): string | undefined {
+  if (provider !== 'github' || !url) return undefined
+  try {
+    const { host } = new URL(url)
+    return host === 'github.com' ? undefined : host
+  } catch {
+    // No browser opens it either.
+    return undefined
+  }
+}
+
+/** The newest link first, and finished work after everything else. */
+export function newestOpenFirst(items: readonly LinkedItem[]): LinkedItem[] {
+  const finished = ({ state }: LinkedItem) =>
+    state?.category === 'merged' || state?.category === 'closed'
+  const newest = [...items].reverse()
+  return [
+    ...newest.filter((item) => !finished(item)),
+    ...newest.filter(finished),
+  ]
+}
+
+/** Linked pull requests the panel reads at most: each takes a call or two. */
+export const LINKED_PR_LIMIT = 10
+
+/** The linked pull requests `gh` can read, in the order of their rows. */
+export function linkedPullRequests(
+  items: readonly LinkedItem[],
+): PullRequestRef[] {
+  return newestOpenFirst(items)
+    .map(githubPullRequest)
+    .filter((ref) => ref !== null)
+}
+
 /** The id `harness::link` gives a pull request on github.com. */
 export function githubPullRequestId(pr: { repo: string; number: number }) {
   return `pull_request:github.com/${pr.repo.toLowerCase()}#${pr.number}`

@@ -1350,6 +1350,8 @@ export async function readPullRequests(
     repo: string | null
     branch: string | null
     mentioned: readonly PullRequestRef[]
+    /** How many of `mentioned` are linked: they come first and are all read. */
+    linked?: number
   },
 ): Promise<{
   rows: PullRequestRow[]
@@ -1399,7 +1401,7 @@ export async function readPullRequests(
       (ref) =>
         !rows.some((row) => row.repo === ref.repo && row.number === ref.number),
     )
-    .slice(0, MENTIONED_PR_LIMIT)
+    .slice(0, Math.max(MENTIONED_PR_LIMIT, opts.linked ?? 0))
   const viewed = await Promise.all(
     mentioned.map((ref) => source.view(ref.repo, ref.number)),
   )

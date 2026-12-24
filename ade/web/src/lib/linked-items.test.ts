@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  foreignHost,
   githubPullRequest,
   githubPullRequestId,
   isPageOf,
@@ -165,4 +166,21 @@ it('a sub-agent, also of a side chat, shows what its root is linked to', () => {
   expect(linkHolder(helper, [helper, side])).toBe(side)
   const loop: Chat = { id: 'a', parentId: 'a' }
   expect(linkHolder(loop, [loop])).toBe(loop)
+})
+
+describe('foreignHost', () => {
+  it('names the host an item that says GitHub really leads to', () => {
+    const host = (url?: string, provider = 'github') =>
+      foreignHost({ provider, url })
+    expect(host('https://github.com/acme/shop/pull/1')).toBeUndefined()
+    expect(host('https://GitHub.com/acme/shop/pull/1')).toBeUndefined()
+    expect(host('https://github.com@evil.example/1')).toBe('evil.example')
+    expect(host('https://github.com.evil.example/1')).toBe(
+      'github.com.evil.example',
+    )
+    expect(host('https://github.com:8443/1')).toBe('github.com:8443')
+    expect(host('https://[')).toBeUndefined()
+    expect(host()).toBeUndefined()
+    expect(host('https://git.example.org/1', 'gitlab')).toBeUndefined()
+  })
 })
