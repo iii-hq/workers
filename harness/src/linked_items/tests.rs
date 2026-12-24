@@ -466,6 +466,7 @@ fn an_entry_this_version_cannot_read_is_not_shown_and_not_lost() {
 
 type Sessions = BTreeMap<String, Value>;
 type Store = Arc<Mutex<Sessions>>;
+type Meanwhile = Box<dyn FnOnce(&mut Sessions) + Send>;
 
 /// What stands in for the workers that read items.
 #[derive(Default)]
@@ -475,7 +476,7 @@ struct Readers {
     /// Each call's function and request, in order.
     calls: Vec<(String, Value)>,
     /// Happens to the sessions while the next call is out.
-    meanwhile: Option<Box<dyn FnOnce(&mut Sessions) + Send>>,
+    meanwhile: Option<Meanwhile>,
 }
 
 enum Reply {
