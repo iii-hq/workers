@@ -115,6 +115,16 @@
               "array",
               "null"
             ]
+          },
+          "unsent": {
+            "description": "Of the same branch, the person's commits that only this folder has: neither GitHub nor the environment's branch does. Null when there are too many to say, or git did not answer.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [

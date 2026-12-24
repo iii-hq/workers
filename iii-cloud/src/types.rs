@@ -2236,6 +2236,10 @@ pub struct Checkout {
     /// nothing is served yet or the served commit could not be fetched.
     #[serde(default)]
     pub not_served: Option<Vec<CommitLine>>,
+    /// Of the same branch, the person's commits that only this folder has: neither GitHub nor the
+    /// environment's branch does. Null when there are too many to say, or git did not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<Vec<CommitLine>>,
     /// Local branches and origin's, newest commit first, at most 30; a local
     /// branch hides its origin twin. Read on refresh, from the refs as they are.
     #[serde(default)]

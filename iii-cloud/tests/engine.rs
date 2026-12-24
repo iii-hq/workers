@@ -257,6 +257,7 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
                 changed_files: vec![],
                 ahead: 0,
                 not_served: None,
+                unsent: None,
                 branches: vec![],
             },
             team: None,

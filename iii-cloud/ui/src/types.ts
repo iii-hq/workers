@@ -190,6 +190,8 @@ export type Project = {
     ahead: number
     /** The checkout's commits the selected environment does not serve, newest first; null when unknown. */
     not_served?: CommitLine[] | null
+    /** The person's commits that only this folder has: not on GitHub, nor on the environment's branch. Absent: not known. */
+    unsent?: CommitLine[]
     /** Local branches and origin's, newest commit first, at most 30 (a local one hides its origin twin); read on refresh. */
     branches?: BranchRef[]
   }

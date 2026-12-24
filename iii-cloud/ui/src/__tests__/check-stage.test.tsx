@@ -622,6 +622,26 @@ describe('the confirmation says what the deploy does', () => {
     )
   })
 
+  it("names the person's commits that stay behind, on the review and in what the deploy does (D-194)", async () => {
+    const mine = { sha: 'e41a7c3'.padEnd(40, '0'), message: 'Explica as trocas' }
+    const later = { sha: 'f'.repeat(40), message: 'Prepara as ofertas da semana' }
+    const commits = [{ sha: 'a'.repeat(40), message: 'Add the lock' }, mine]
+    const at = (unsent?: (typeof mine)[]): Status => ({
+      ...dev,
+      project: { ...dev.project!, checkout: { ...dev.project!.checkout, unsent } },
+      check: { ...passed, commits },
+    })
+    await stage(at([later, mine]))
+    const left = 'Leaves out your commit Prepara as ofertas da semana, not on GitHub yet'
+    expect(text()).toContain(left)
+    expect((await confirmation())?.textContent).toContain(left)
+    // All of it goes, or the worker doesn't say.
+    for (const none of [[mine], undefined]) {
+      await stage(at(none))
+      expect(text()).not.toContain('Leaves out')
+    }
+  })
+
   it("names the person's commits that GitHub doesn't have: they go in the deploy", async () => {
     const mine = { sha: 'e41a7c3'.padEnd(40, '0'), message: 'Explica as trocas' }
     const commits = [{ sha: 'a'.repeat(40), message: 'Add the lock' }, mine]

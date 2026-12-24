@@ -39,7 +39,7 @@ import { CheckHead, PipeLine } from './CheckHead'
 import { ConfigImportDialog } from './ConfigImport'
 import { useChatPick } from './chatContext'
 import * as cl from './cloud'
-import { sameCommit } from './commits'
+import { leavesOut, sameCommit, yours } from './commits'
 import { servingOf } from './EnvOverview'
 import {
   blockingCount,
@@ -372,13 +372,10 @@ function commitsWords(s: Status, c: Check | null, env: string): { text: string; 
   return { text, agent: agent ?? 0, none: !!c.commits && !all.length }
 }
 
-/** The person's commits that only their folder has: they go too, by name. */
-function YourCommits({ c }: { c: Check }) {
-  const all = c.unsent ?? []
-  if (all.length < 2) return all.length ? <>Includes your commit {all[0].message}, not on GitHub yet</> : null
-  const more = all.length > 3 ? ` and ${all.length - 3} more` : ''
-  const names = all.slice(0, 3).map((x) => x.message)
-  return <>{`Includes your ${all.length} commits, not on GitHub yet: ${names.join(', ')}${more}`}</>
+/** The person's commits that only their folder has, by name: the ones that go, and the ones that stay behind. */
+function yourCommits(s: Status, c: Check): string[] {
+  const goes = yours(c.unsent ?? [])
+  return [goes && `Includes ${goes}`, leavesOut(s, c)].filter((x) => x != null)
 }
 
 /** What goes: "billing: 2 commits dev doesn't have, 1 by your agent" (the commits link to GitHub). */
@@ -401,12 +398,7 @@ function CodeWords({ s, c, env, replaced }: { s: Status; c: Check | null; env: s
             words.text
           )}
           {whose ? `, ${whose}` : `, to ${env}`}
-          {!replaced && c?.unsent?.length ? (
-            <>
-              {'. '}
-              <YourCommits c={c} />
-            </>
-          ) : null}
+          {!replaced && c ? yourCommits(s, c).map((line) => `. ${line}`) : null}
         </>
       ) : (
         `to ${env}`
@@ -1277,11 +1269,9 @@ function DeployFacts({
             See changes
           </TextLink>
         </li>
-        {c.unsent?.length ? (
-          <li>
-            <YourCommits c={c} />
-          </li>
-        ) : null}
+        {yourCommits(s, c).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
         {resources.map((r) => (
           <li key={`${r.kind}:${r.alias}`}>
             Creates a shared {RESOURCE_KIND[r.kind] ?? r.kind} for <Mono>{r.binding ?? r.alias}</Mono>

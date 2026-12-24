@@ -664,6 +664,33 @@ pub async fn commits_between(ws: &std::path::Path, base: &str, commit: &str) -> 
         .unwrap_or_default()
 }
 
+/// What GitHub has, as this folder last heard: this worker's own branches there are not the person's.
+const ON_GITHUB: [&str; 3] = ["--not", "--exclude=origin/iii-cloud/*", "--remotes=origin"];
+/// More than these are not a commit somebody forgot to send.
+const ONLY_HERE_MAX: usize = 50;
+
+/// The commits of `tip` that only this folder has: not on GitHub, and `branch` (the environment's, as
+/// `origin/<name>`) does not have them, nor the same change in another commit. None: not known.
+pub(crate) async fn only_here(dir: &Path, tip: &str, branch: &str) -> Option<Vec<CommitLine>> {
+    let has_branch = git(dir, &["rev-parse", "--verify", "-q", branch])
+        .await
+        .is_ok();
+    let most = (ONLY_HERE_MAX + 1).to_string();
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", &most, tip];
+    args.extend(ON_GITHUB);
+    args.extend(has_branch.then_some(branch));
+    let mut lines = commit_lines(&git(dir, &args).await.ok()?);
+    if lines.len() > ONLY_HERE_MAX {
+        return None;
+    }
+    if has_branch && !lines.is_empty() {
+        // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.
+        let same = git(dir, &["cherry", branch, tip]).await.ok()?;
+        lines.retain(|c| !same.lines().any(|l| l.strip_prefix("- ") == Some(&c.sha)));
+    }
+    Some(lines)
+}
+
 /// The commits of a `git log --format=%H%x1f%s`.
 pub fn commit_lines(log: &str) -> Vec<CommitLine> {
     log.lines()
@@ -1124,7 +1151,7 @@ async fn unsent(ctx: &Ctx, sel: &Selected, commits: &[CommitLine]) -> Vec<Commit
     }
     let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s"];
     args.extend(theirs.iter().map(String::as_str));
-    args.extend(["--not", "--exclude=origin/iii-cloud/*", "--remotes=origin"]);
+    args.extend(ON_GITHUB);
     let log = git(&sel.workspace, &args).await.unwrap_or_default();
     let mut lines = commit_lines(&log);
     lines.retain(|c| commits.iter().any(|x| x.sha == c.sha));

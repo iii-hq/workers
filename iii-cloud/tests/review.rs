@@ -306,6 +306,7 @@ async fn an_empty_repository_is_told_to_commit_first() {
                 changed_files: vec![],
                 ahead: 0,
                 not_served: None,
+                unsent: None,
                 branches: vec![],
             },
             team: None,

@@ -8,6 +8,7 @@ import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, req
 import { DEV, devDeploys } from '../fixtures/deploys'
 import { NEW_SHA } from '../fixtures/manage'
 import { boards, envPageStatus } from '../fixtures/overview'
+import type { FixWaits } from '../fixWaits'
 import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
@@ -225,6 +226,23 @@ describe('the next-action card: one state for each combination of Env2', () => {
     })
     expect(n.title).toBe(`2be71d0 passed the check at ${clock(T(2))}`)
     expect(n.detail).toContain('It waits for you.')
+  })
+
+  it("what waits to go live says which of the person's commits it leaves out (D-194)", () => {
+    const mine = { sha: 'f'.repeat(40), message: 'Prepara as ofertas' }
+    const commits = [{ sha: passed.commit, message: 'Add the lock' }]
+    const s = dev({ check: { ...passed, commits } })
+    const at = {
+      ...s,
+      project: { ...s.project!, checkout: { ...s.project!.checkout, unsent: [mine, ...commits] } },
+    } as Status
+    const left = 'Leaves out your commit Prepara as ofertas, not on GitHub yet.'
+    expect(next(at).detail).toContain(`${left} It waits for you.`)
+    const fix = { title: 'Fix #8 ready', detail: 'Checked here.', commit: passed.commit } as FixWaits
+    expect(nextAction(at, DEV.id, { fix }).detail).toBe(`Checked here. ${left}`)
+    // The check on the page is of another commit: what that fix has isn't known here.
+    expect(nextAction(at, DEV.id, { fix: { ...fix, commit: 'c'.repeat(40) } }).detail).toBe('Checked here.')
+    expect(next(s).detail).not.toContain('Leaves out')
   })
 
   it('a check that was deployed is no next step: what failed after it is, or nothing (D-130)', () => {
