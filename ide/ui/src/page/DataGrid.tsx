@@ -73,10 +73,18 @@ export function DataGrid({
   /** Set by a selection: the next layout brings its cell into view. */
   const follow = useRef(false)
   const gutter = Math.max(48, String(rows.length).length * 8 + 24)
-  const [shown, setShown] = useState(() => gridWindow(offsets, rows.length, { top: 0, left: 0, width: 1200, height: 600 }))
+  const [measured, setMeasured] = useState(() => gridWindow(offsets, rows.length, { top: 0, left: 0, width: 1200, height: 600 }))
   const [chosen, setChosen] = useState<CellPosition | null>(place.selected ?? null)
   // The file may have shrunk on disk since the cell was chosen.
   const selected = chosen !== null && chosen.row < rows.length && chosen.column < columns ? chosen : null
+
+  // So may the window have been measured on a longer or wider table.
+  const shown = {
+    firstRow: Math.min(measured.firstRow, rows.length),
+    lastRow: Math.min(measured.lastRow, rows.length),
+    firstColumn: Math.min(measured.firstColumn, columns),
+    lastColumn: Math.min(measured.lastColumn, columns),
+  }
 
   const measure = useCallback(() => {
     const el = scroller.current
@@ -89,7 +97,7 @@ export function DataGrid({
       width: el.clientWidth - gutter,
       height: el.clientHeight,
     })
-    setShown((current) => (sameWindow(current, next) ? current : next))
+    setMeasured((current) => (sameWindow(current, next) ? current : next))
   }, [offsets, rows.length, gutter, place])
 
   useLayoutEffect(() => {
