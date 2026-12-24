@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow::{self, ChatFolder, Named};
@@ -31,8 +31,8 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, clear_turn, lock,
-    save_row, stop_idle,
+    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
+    clear_turn, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
@@ -181,8 +181,9 @@ struct Turn {
     pictures: Pictures,
     context: Option<Context>,
     last_progress: Option<Instant>,
-    /// For the progress reports, which learn first that the turn is stale.
-    events: UnboundedSender<TurnEvent>,
+    /// For the progress reports, which learn first that the turn is stale,
+    /// and for a wait that a stop ends.
+    events: TurnSender,
     /// The harness ended this turn already: nothing more is written, saved
     /// or reported.
     stale: bool,
@@ -254,7 +255,7 @@ pub(crate) async fn run(
     req: TurnRequest,
     row: SessionRow,
     held: Arc<tokio::sync::Mutex<Option<Live>>>,
-    (sender, mut events): (UnboundedSender<TurnEvent>, UnboundedReceiver<TurnEvent>),
+    (sender, mut events): (TurnSender, UnboundedReceiver<TurnEvent>),
 ) {
     let writer = TranscriptWriter::new(
         manager.host().clone(),
@@ -1323,7 +1324,7 @@ impl Turn {
         self.mapper.take_compactions(live.between.mapper());
         // A turn stopped before its prompt never prompts.
         let pending =
-            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
+            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find(TurnEvent::stops));
         if let Some(event) = pending {
             return self.stopped_before_prompt(slot, event).await;
         }
@@ -1958,9 +1959,15 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        let level = (self.manager)
-            .level_now(&self.req.session_id, &self.entry.key)
-            .await;
+        // The turn reads no event meanwhile, so a stop shows here first.
+        let level = tokio::select! {
+            biased;
+            () = self.events.stopped() => {
+                let _ = rpc.respond(id, Ok(permission::cancelled()));
+                return;
+            }
+            level = self.manager.level_now(&self.req.session_id, &self.entry.key) => level,
+        };
         // The folder the agent was started in: the stored row's can be an older one.
         let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
@@ -2231,7 +2238,7 @@ impl Turn {
             match report::send_once(host.as_ref(), &report).await {
                 Ok(Delivery::Ok) => {}
                 Ok(Delivery::Stale { .. }) => {
-                    let _ = events.send(TurnEvent::Stale);
+                    events.send(TurnEvent::Stale);
                 }
                 Err(error) => {
                     tracing::warn!(session_id = %report.session_id, turn_id = %report.turn_id, %error, "a progress report failed");
@@ -2362,10 +2369,13 @@ impl Turn {
     }
 }
 
-/// The next event that stops the turn.
+/// The next event that stops the turn, before its prompt. No card is open
+/// there, so an answer finds none: its reply, dropped, says not delivered. A
+/// steer has no prompt to join: its dropped reply refuses it.
 async fn next_stop(events: &mut UnboundedReceiver<TurnEvent>) -> Option<TurnEvent> {
     loop {
-        if let Some(event) = stops(events.recv().await?) {
+        let event = events.recv().await?;
+        if event.stops() {
             return Some(event);
         }
     }
@@ -2382,16 +2392,6 @@ fn v2_end(end: wire::End, answer: Option<Result<Value, RpcError>>) -> Result<Val
         wire::End::Idle(state) => Ok(state),
         // Only an answer ends a turn this way.
         wire::End::PromptError => answer.unwrap_or(Err(RpcError::Closed)),
-    }
-}
-
-/// No card is open before the prompt, so an answer there finds none: its
-/// reply, dropped, says not delivered. A steer there has no prompt to join:
-/// its dropped reply refuses it.
-fn stops(event: TurnEvent) -> Option<TurnEvent> {
-    match event {
-        TurnEvent::Answer(..) | TurnEvent::Steer(..) => None,
-        event => Some(event),
     }
 }
 

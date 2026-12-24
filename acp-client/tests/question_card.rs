@@ -645,6 +645,30 @@ async fn a_permission_mode_that_does_not_come_in_time_shows_the_card() {
 }
 
 #[tokio::test]
+async fn a_stop_while_the_chats_mode_is_read_wins_over_full() {
+    let s = boot(asks(allow_reject()), json!({}), fast_run()).await;
+    let absent = json!({"agents": {"fake": s.agent.entry()}});
+    s.manager.apply_config(RawConfig::from_value(&absent)).await;
+    ask_open_echo(&s.host);
+    // A slow approval-gate: "full" comes a second after it was asked.
+    s.host.answer(GET_SETTINGS, mode("full").unwrap());
+    let slow = Duration::from_secs(1);
+    s.host.delay_state(GET_SETTINGS, "", slow, 1);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the mode is being read", || async {
+        !calls_to(&s, GET_SETTINGS).is_empty()
+    })
+    .await;
+    cancel_turn(&s).await;
+
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(permission_answer(&s).await, cancelled);
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(permission_answers(&s), [cancelled]);
+    assert!(calls_to(&s, OPEN).is_empty());
+}
+
+#[tokio::test]
 async fn stop_cancels_the_requests_that_wait_behind_a_card() {
     let s = boot(asks_both(json!({})), json!({}), fast_run()).await;
     ask_open_echo(&s.host);
