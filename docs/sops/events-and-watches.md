@@ -35,7 +35,17 @@ only while something observes the event (`is_observed`), with one request for
 everything observed, and wait longer after a refusal.
 
 A worker that has no data that changes, or whose changes nobody could act on,
-has no event.
+has no event. When CI still takes one of its functions for a write, list the
+worker with the reason in
+[`.github/workers-without-events.txt`](../../.github/workers-without-events.txt).
+
+CI boots a changed Rust or Go worker on a pull request, unless it has no
+Registry interface, and warns when a function that changes data has no event
+beside it, or when a `watch` lacks `unwatch`, `watch-status` or its event.
+It reads the verb in a function's name (`create`, `set`, `delete`, …), so it can
+be wrong; the list is the answer then, too. Check an interface you captured
+yourself with
+`python3 .github/scripts/worker_events.py --worker <slug> --interface worker-interface.json`.
 
 ## Watches
 
