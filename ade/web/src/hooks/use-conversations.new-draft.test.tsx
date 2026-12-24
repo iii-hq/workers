@@ -17,6 +17,11 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import {
+  saveLastModel,
+  saveLastSpeed,
+  saveLastThinkingLevel,
+} from '@/lib/storage'
 import { isOnlyInTab } from '@/lib/unsent-chats'
 import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
@@ -275,6 +280,28 @@ describe('unsent chats', () => {
     expect(refill).toHaveBeenCalled()
     expect(record(id)).toBeNull()
     off()
+    await act(async () => close())
+  })
+
+  it('leaves a chat ready to send where another tab emptied it', async () => {
+    saveLastModel('openai::gpt-6-astra')
+    saveLastThinkingLevel('high')
+    saveLastSpeed('fast')
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'only once'))
+    let close = () => {}
+    await act(async () => {
+      close = api.watchConversation(id)
+    })
+    await otherTab(id, null)
+    const left = api.conversations.find((c) => c.id === id)
+    expect(left).toMatchObject({
+      model: 'openai::gpt-6-astra',
+      thinkingLevel: 'high',
+      speed: 'fast',
+    })
+    expect(left?.draftText).toBeUndefined()
     await act(async () => close())
   })
 
