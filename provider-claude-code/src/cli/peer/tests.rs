@@ -793,14 +793,58 @@ async fn an_entry_waits_for_those_read_before_it() {
     assert_eq!((sent.len(), &sent[0]), (3, &first));
     assert!(sent[1].as_str().unwrap().contains("-0000-000000000002"));
     assert!(sent[2].as_str().unwrap().contains("-0000-000000000003"));
-    // One the Chat never took does not hold the later ones for good.
-    let lost = Due::new("session::append", json!({ "entry_id": "lost" }));
-    w.with("c1", |s| {
-        s.keep_due(lost);
-        s.due[0].tries = u32::MAX;
+}
+
+// Prevents: one entry the Chat refuses every time holding those behind it for
+// good; or one given up on because the Chat was away for long.
+#[tokio::test]
+async fn only_an_entry_the_chat_refuses_is_given_up() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let read = |n: u64| {
+        let mut line = line("user");
+        line["uuid"] = json!(uuid::Uuid::from_u128(n.into()).to_string());
+        line
+    };
+    let first = |w: &Worker| {
+        w.with("c1", |s| s.due.first().map(|d| (d.tries, d.refused)))
+            .unwrap()
+    };
+    let again = |w: &Worker, tries: u32, refused: u32| {
+        w.with("c1", |s| {
+            let due = &mut s.due[0];
+            (due.tries, due.refused, due.next_ms) = (tries, refused, 0);
+        })
+    };
+    let last = crate::cli::chat::DUE_TRIES - 1;
+    for away in ["timeout", "function_not_found", "invocation_stopped"] {
+        reply(&w, "session::append", move |_| json!({ "__error": away }));
+        if first(&w).is_none() {
+            w.on_peer("c1", &read(1), false).await;
+        }
+        again(&w, 1000, last);
+        let sent = w.with("c1", |s| s.due[0].clone()).unwrap();
+        assert!(!w.send_due("c1", &sent).await);
+        assert_eq!(first(&w), Some((1001, last)), "{away}");
+    }
+    // As ever on its way, over the tick.
+    again(&w, 1000, last);
+    reply(&w, "session::append", |p| {
+        match p["entry_id"].as_str().unwrap().ends_with("1") {
+            true => json!({ "__error": "session/invalid" }),
+            false => json!({}),
+        }
     });
-    w.on_peer("c1", &read(4), false).await;
-    assert_eq!((asked(&w).len(), due(&w)), (9, 1));
+    w.on_peer("c1", &read(2), false).await;
+    assert_eq!(w.with("c1", |s| s.due.len()), Some(2));
+    let end = now_ms() + 10_000;
+    while first(&w).is_some() && now_ms() < end {
+        w.terminal_tick().await;
+        crate::cli::util::sleep_ms(50).await;
+    }
+    assert_eq!(first(&w), None);
+    let sent = calls_to(&w, "session::append").pop().unwrap();
+    assert!(sent["entry_id"].as_str().unwrap().ends_with("2"));
 }
 
 // Prevents: a message Claude read as the worker started told by neither the

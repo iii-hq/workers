@@ -745,7 +745,9 @@ in every conversation, Decline.
 - **What Claude read** is in the conversation: one entry per message, held
   first or not, with `origin.peer_message` (who sent it, and `how`: `person`,
   `rule`, `setting` or `direct`), once across restarts. A sub-agent's report
-  to the main agent is none.
+  to the main agent is none. An entry the Chat did not take goes again, and
+  those of later messages wait behind it: for as long as the Chat is out of
+  reach, and for 100 rounds where it answers with an error.
 - **"In this conversation"** is a rule of the conversation's ledger, of kind
   `peer_messages`: it delivers what a session found on this computer sends,
   with no card. `claude-code::permissions::remove` drops it at once.

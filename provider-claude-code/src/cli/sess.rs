@@ -262,9 +262,12 @@ const DUE_KEPT: usize = 256;
 pub struct Due {
     pub function: String,
     pub payload: Value,
-    /// Sent and not taken, and when it goes again (`u64::MAX`: on its way).
+    /// Sent and not taken, how often the harness answered that with an
+    /// error, and when it goes again (`u64::MAX`: on its way).
     #[serde(skip)]
     pub tries: u32,
+    #[serde(skip)]
+    pub refused: u32,
     #[serde(skip)]
     pub next_ms: u64,
 }
@@ -278,6 +281,7 @@ impl Due {
             function: function.into(),
             payload,
             tries: 0,
+            refused: 0,
             next_ms: u64::MAX,
         }
     }
@@ -286,6 +290,12 @@ impl Due {
     /// card went waits for none.
     pub fn is_entry(&self) -> bool {
         self.function == "session::append"
+    }
+
+    /// The card or the entry it is about.
+    pub fn about(&self) -> &str {
+        let id = |key: &str| self.payload[key].as_str();
+        id("question_id").or(id("entry_id")).unwrap_or_default()
     }
 
     pub fn is(&self, other: &Self) -> bool {
@@ -704,7 +714,8 @@ impl Sess {
     pub fn keep_due(&mut self, due: Due) {
         self.due.push(due);
         if self.due.len() > DUE_KEPT {
-            self.due.remove(0);
+            let lost = self.due.remove(0);
+            tracing::warn!(session = %self.session_id, function = %lost.function, about = lost.about(), "too much waits for the harness: the oldest is let go of");
         }
     }
 }
