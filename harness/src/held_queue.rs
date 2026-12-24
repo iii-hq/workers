@@ -136,7 +136,22 @@ pub(crate) async fn release(
 /// Hold `released` again when nothing followed the release: left as they are,
 /// they would wait for a turn that never comes. One a turn took is gone.
 pub(crate) async fn hold_again(deps: &Deps, released: Vec<QueuedMessage>) {
-    for row in released {
+    let Some(first) = released.first() else {
+        return;
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    // Read again: one may have been edited or moved since.
+    let rows = match list_queued(&deps.iii, &first.session_id, timeout).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "could not look for the released messages");
+            released.clone()
+        }
+    };
+    for row in rows {
+        if row.held || !released.iter().any(|r| r.entry_id == row.entry_id) {
+            continue;
+        }
         match hold(deps, vec![row]).await {
             Ok(rows) => announce(deps, &rows).await,
             Err(error) => tracing::warn!(%error, "could not hold a released message again"),
@@ -172,12 +187,17 @@ pub(crate) async fn deliver_first(
     if written.is_err() {
         hold_again(deps, released).await;
     }
-    written
+    written.map(|_| ())
 }
 
-async fn write(deps: &Deps, session_id: &str, rows: &[QueuedMessage]) -> Result<(), HarnessError> {
+/// Answers how many it wrote: one that somebody else took is not among them.
+async fn write(
+    deps: &Deps,
+    session_id: &str,
+    rows: &[QueuedMessage],
+) -> Result<usize, HarnessError> {
     if rows.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     // Their sends were accepted into the turn before.
@@ -196,7 +216,8 @@ async fn write(deps: &Deps, session_id: &str, rows: &[QueuedMessage]) -> Result<
         rows,
         &mut delivered,
     )
-    .await
+    .await?;
+    Ok(delivered.len())
 }
 
 /// The person wrote into a session another harness runs, which takes one
@@ -305,43 +326,47 @@ async fn answer(
         updated_at: AgentMessage::now_ms(),
         ..last.clone()
     };
+    crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
     crate::state::put_turn(&deps.iii, &promise, timeout).await?;
-    let written = write(deps, session_id, released).await;
-    if !any_written(deps, session_id, released).await {
+    // Before anything is written: without its prompt no turn can start.
+    let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
+    let written = match ready {
+        Ok(()) => write(deps, session_id, released).await,
+        Err(error) => Err(error),
+    };
+    let to_answer = match &written {
+        Ok(count) => *count > 0,
+        // An append can land and only its answer be lost.
+        Err(_) => any_written(deps, session_id, released).await,
+    };
+    if !to_answer {
         crate::state::put_turn(&deps.iii, &last, timeout).await?;
-        return written.map(|()| 0);
+        let taken = written?;
+        hold_again(deps, released.clone()).await;
+        return Ok(taken);
     }
     // One that could not be written still waits: the turn's first step reads
     // the queue.
-    let seeded = async {
-        crate::state::hydrate(&deps.iii, &mut promise, timeout).await?;
-        let opening = Opening {
-            written_at: Some(at),
-            ..Default::default()
-        };
-        let lineage = TurnLineage::continuing(&promise);
-        let options = promise.options.clone();
-        seed_new(
-            deps,
-            &cfg,
-            session_id,
-            options,
-            Some(&promise),
-            opening,
-            &lineage,
-        )
-        .await
-    }
-    .await;
-    if let Err(error) = seeded {
-        crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
-        return Err(error);
-    }
+    let opening = Opening {
+        written_at: Some(at),
+        ..Default::default()
+    };
+    let lineage = TurnLineage::continuing(&promise);
+    let options = promise.options.clone();
+    seed_new(
+        deps,
+        &cfg,
+        session_id,
+        options,
+        Some(&promise),
+        opening,
+        &lineage,
+    )
+    .await?;
     Ok(released.len())
 }
 
-/// Whether the transcript has any of `rows`. An append can land and only its
-/// answer be lost, so its error says nothing; unreadable counts as yes, since
+/// Whether the transcript has any of `rows`. Unreadable counts as yes, since
 /// the turn that follows looks for itself.
 async fn any_written(deps: &Deps, session_id: &str, rows: &[QueuedMessage]) -> bool {
     let session = deps.session().await;

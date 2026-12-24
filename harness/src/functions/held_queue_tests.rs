@@ -190,9 +190,9 @@ async fn a_turn_is_promised_before_anything_is_written() {
     resumed(&stack).await.unwrap();
 
     let record = promised.lock().unwrap().take().unwrap();
-    let record: crate::types::turn::TurnRecord = serde_json::from_value(record).unwrap();
-    assert_eq!(record.turn_id, "t-s");
-    assert!(record.awaits_step());
+    assert_eq!(record["turn_id"], "t-s");
+    assert_eq!(record["status"], "completed");
+    assert_eq!(record["continues"], true);
 }
 
 // Prevents: messages stranded when the turn ends just as they are released.
