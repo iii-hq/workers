@@ -162,8 +162,23 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - **What goes on stays with who has it.** A dictation keeps who it began with to
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
-  goes on as it was. The one list is for who listens and for who reads. A stretch
-  ends when the app closes a sentence, with `done` or, muted, an empty chunk.
+  goes on as it was. A stretch ends when the app closes a sentence, with `done`
+  or, muted, an empty chunk.
+- **A call has two sides**, and a yes to read the answers is none to hear the
+  person. `voice::call::start` takes a list for each, and goes by them through
+  the whole call, and for the sentence of a call that it takes the place of:
+
+  ```json
+  { "agreed":     ["elevenlabs", "sarvam"],
+    "agreed_for": { "listening": ["elevenlabs"], "reading": ["sarvam"] } }
+  ```
+
+  Both lists are needed, `[]` for no yes; `agreed` is not looked at then. An app
+  sends both fields: a Voice of before ignores `agreed_for` and goes by `agreed`.
+  With `agreed` alone, as apps of before send it, a yes counts for both sides:
+  choose `sarvam` to listen in the middle of that call, and it gets what the
+  person says next. The other functions do one thing each, so their `agreed` is
+  for that.
 - **Turning listening off** (including by removing the default listener)
   stops the call from sending audio. `push` is refused with `listening_off`.
   The unfinished sentence goes to nobody. Once another listener is
@@ -977,8 +992,8 @@ iii call voice::call::stop call_id=c_… call_token=…
   own is closed. If the connection to ElevenLabs is still opening, none of such a
   sentence is sent, also when it has just ended; `provider-elevenlabs` up to
   0.2.6 sends it once the connection is open. A second `start` in the same side
-  chat drops the sentence of the first call too, when its `agreed` doesn't name
-  who was listening there.
+  chat drops the first call's sentence if the new listening list
+  (`agreed_for.listening`, or `agreed` for older apps) excludes its listener.
   Voice checks the first call's actual listener, including the language
   override, and pins the approved router provider for the last sentence.
 - `stop` returns the call's `turns`, who said or did what, when and for how

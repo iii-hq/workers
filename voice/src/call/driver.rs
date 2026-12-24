@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use super::machine::{Effect, Machine, Message, Sound, idempotency_key};
 use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
-use crate::agreed::{self, Agreed};
+use crate::agreed::{self, Agreed, BySide};
 use crate::config::{SttBackend, WorkerConfig};
 use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
 use crate::functions::speak;
@@ -460,7 +460,7 @@ pub struct Start {
     /// The settings it begins with.
     pub cfg: Arc<WorkerConfig>,
     /// Who the person said yes to.
-    pub agreed: Agreed,
+    pub agreed: BySide,
     /// Said aloud when something begins to wait for a tap.
     pub tap: Option<&'static str>,
     /// The sessions a worker holds at a time.
@@ -504,7 +504,7 @@ impl Calls {
                 start.cfg.clone(),
                 Output::Reader(words),
                 start.language.clone(),
-                start.agreed.clone(),
+                start.agreed.listening.clone(),
                 None,
             )
             .await?;
@@ -513,7 +513,7 @@ impl Calls {
             if call.session_id == start.session_id {
                 // The last word of the person on who hears them: what they were
                 // saying in the other one goes by it too.
-                call.check_replacement(&start.agreed).await;
+                call.check_replacement(&start.agreed.listening).await;
                 // To the last: its end must not stop a turn of the new one.
                 call.finish(EndReason::Replaced).await;
             }
@@ -552,7 +552,7 @@ impl Calls {
             language: start.language,
             voice: start.voice,
             reads: Mutex::new(start.cfg),
-            agreed: start.agreed,
+            agreed: start.agreed.reading,
         });
         tracing::info!(call_id = %id, "call started");
         let calls = Arc::downgrade(self);
@@ -2426,7 +2426,7 @@ mod tests {
             language: None,
             voice: None,
             cfg: Arc::default(),
-            agreed: Agreed::default(),
+            agreed: BySide::default(),
             tap: None,
             most: 2,
         };
