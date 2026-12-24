@@ -117,10 +117,11 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn seed_from(path: Option<&str>) -> anyhow::Result<Option<WorkerConfig>> {
-    // A YAML parse error can contain expanded values.
-    path.map(WorkerConfig::from_file).transpose().map_err(|_| {
-        anyhow::anyhow!("Cannot load --config. Check that the file is readable and contains valid Voice YAML, including speech settings and preset references.")
+    path.map(|file| {
+        WorkerConfig::from_file(file)
+            .map_err(|cause| anyhow::anyhow!("Cannot load --config {file:?}: {cause}"))
     })
+    .transpose()
 }
 
 #[tokio::main]
@@ -142,11 +143,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     // Never turn a broken file into a default seed, even on reconnect.
-    let seed = match seed_from(cli.config.as_deref()) {
-        Ok(config) => configuration::Seed::Initial(Box::new(config.unwrap_or_default())),
+    let (seed, seed_error) = match seed_from(cli.config.as_deref()) {
+        Ok(config) => (
+            configuration::Seed::Initial(Box::new(config.unwrap_or_default())),
+            None,
+        ),
         Err(error) => {
             tracing::warn!(%error, "both Voice entries must already be stored");
-            configuration::Seed::StoredOnly
+            (configuration::Seed::StoredOnly, Some(error))
         }
     };
     let iii = register_worker(
@@ -166,9 +170,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     );
     let iii = Arc::new(iii);
 
-    configuration::register_config(&iii, &seed)
-        .await
-        .map_err(|e| anyhow::anyhow!("configuration::register failed: {e}"))?;
+    if let Err(cause) = configuration::register_config(&iii, &seed).await {
+        let error = anyhow::anyhow!("configuration::register failed: {cause}");
+        // The warning can be filtered out. Keep the seed diagnostic on stderr too.
+        return Err(match seed_error {
+            Some(problem) => error.context(problem),
+            None => error,
+        });
+    }
     let mut cfg = configuration::fetch_config(&iii)
         .await
         .map_err(|e| anyhow::anyhow!("configuration::get failed: {e}"))?;
@@ -305,13 +314,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("voice.yaml");
         let file = Some(path.to_str().unwrap());
-        assert!(seed_from(file).is_err());
-        std::fs::write(&path, "speech: {languages: {en: {speak: private}}}").unwrap();
+        let missing = seed_from(file).unwrap_err().to_string();
+        assert!(
+            missing.contains("voice.yaml")
+                && missing.contains(&std::io::ErrorKind::NotFound.to_string())
+        );
+        std::fs::write(&path, "speech: {languages: {en: {speak: hidden_preset}}}").unwrap();
         let error = seed_from(file).unwrap_err().to_string();
-        assert!(error.contains("--config"));
-        assert!(!error.contains("private"));
+        assert!(
+            error.contains("--config") && error.contains("voice.yaml") && error.contains("speak")
+        );
+        assert!(!error.contains("hidden_preset"));
         std::fs::write(&path, "speech: {speed: 1.25}").unwrap();
         assert_eq!(seed_from(file).unwrap().unwrap().speech.speed, 1.25);
+    }
+
+    #[test]
+    fn yaml_errors_locate_the_problem_without_echoing_keys_or_expanded_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.yaml");
+        for (yaml, stage) in [
+            (
+                "speech: {private_key: '${VOICE_TEST_SEED:private_value}'}",
+                "before",
+            ),
+            ("max_sessions: ${VOICE_TEST_SEED:private_value}", "after"),
+            ("tts: [", "after"),
+        ] {
+            std::fs::write(&path, yaml).unwrap();
+            let message = seed_from(path.to_str()).unwrap_err().to_string();
+            assert!(message.contains("voice.yaml") && message.contains(stage));
+            assert!(
+                message.contains("line ") && message.contains("column "),
+                "{message}"
+            );
+            assert!(
+                !message.contains("private_key")
+                    && !message.contains("private_value")
+                    && !message.contains("VOICE_TEST_SEED")
+            );
+        }
     }
 
     /// A worker of its own that panics three times, run by the tests below.

@@ -191,13 +191,18 @@ def expect_refusal(voice, url, env, detail, *args):
         text=True,
         capture_output=True,
     )
+    if "private_seed_value" in result.stdout + result.stderr:
+        raise AssertionError("startup printed an expanded seed value")
     if result.returncode == 0 or detail not in result.stderr:
         raise AssertionError(f"expected a startup refusal naming {detail}: {result.stderr}")
 
 
 def check_repair(binary, home, voice):
     with isolated_engine(binary, home) as (call, url, env):
-        expect_refusal(voice, url, env, "--config", "--config", "missing.yaml")
+        expect_refusal(voice, url, env, "missing.yaml", "--config", "missing.yaml")
+        Path(home, "bad.yaml").write_text("max_sessions: ${BAD_SESSION_COUNT}\n")
+        bad = {**env, "BAD_SESSION_COUNT": "private_seed_value"}
+        expect_refusal(voice, url, bad, "line 1, column", "--config", "bad.yaml")
         seed(call, DEPLOYMENT, "Voice", 3, 1.1)
         seed(call, SPEECH, NAME, 8, 99)
     with isolated_engine(binary, home) as (call, url, env):
