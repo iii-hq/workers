@@ -243,9 +243,9 @@ impl Manager {
         Ok(self.changed(&entry, cache.as_ref(), &record))
     }
 
-    /// A copy of a chat starts with what was picked in it, before its first
-    /// turn: also when that was the agent's own default, since a picked mode
-    /// makes a chat ask. An error leaves the copy without a record.
+    /// A copy of a chat starts with all its record keeps, before its first
+    /// turn: also a pick of the agent's own default, since a picked mode makes
+    /// a chat ask. An error leaves the copy without a record.
     pub async fn fork(&self, key: &str, req: ForkRequest) -> Result<Value, String> {
         self.snapshot(key)?;
         if req.from_session_id.is_empty() || req.from_session_id == req.session_id {
@@ -253,12 +253,22 @@ impl Manager {
         }
         self.settle_options(&req.from_session_id).await;
         self.load_options(&req.from_session_id).await?;
-        let from = self.chat_record(&req.from_session_id, key);
-        if !from.values.is_empty() || !from.picks.is_empty() {
+        let mut from = self.chat_record(&req.from_session_id, key);
+        // The copy's agent has been told none of it yet.
+        from.waiting = from.values.keys().cloned().collect();
+        let nothing_kept = ChatRecord {
+            session_id: from.session_id.clone(),
+            agent: from.agent.clone(),
+            rev: from.rev,
+            ..ChatRecord::default()
+        };
+        if from != nothing_kept {
             self.write_options(key, &req.session_id, |record| {
-                record.waiting = from.values.keys().cloned().collect();
-                record.values = from.values;
-                record.picks = from.picks;
+                *record = ChatRecord {
+                    session_id: record.session_id.clone(),
+                    rev: record.rev,
+                    ..from
+                };
             })
             .await?;
         }
