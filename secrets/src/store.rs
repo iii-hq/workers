@@ -181,7 +181,7 @@ impl State {
             if vault.key_check.is_none() && !vault.opens_with(&loaded.key) {
                 return Err(SecretsError::new(
                     codes::KEY_MISMATCH,
-                    "the master key opens none of the values stored in this vault: it is another key, or every one of them is damaged",
+                    "the master key opens none of the values stored in this vault: it is another key, or every one of them is damaged. Set the key they were sealed with, or restore vault.json; only if you are sure of the key, delete the damaged secrets and store them again",
                 ));
             }
             if loaded.created
@@ -2313,6 +2313,7 @@ mod tests {
         let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
         let refused = store.set("A", &VALUE.into(), None, None).await.unwrap_err();
         assert_eq!(refused.code, codes::KEY_MISMATCH);
+        assert!(refused.message.contains("restore vault.json"), "{refused}");
 
         // Deleting takes no key, and then the same key is accepted.
         store.delete("A").await.unwrap().unwrap();
