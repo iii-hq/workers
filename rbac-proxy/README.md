@@ -550,16 +550,21 @@ The config id is `rbac-proxy`, or `III_CONFIG_NAME` when set.
 
 Function ids are unique per engine namespace. When a second proxy registers
 the ids of one that is connected, the engine refuses them
-(`FUNCTION_NAMESPACE_CONFLICT`, in the second proxy's log), and the second
-proxy's observers call the first one's handlers: the second applies no
-configuration change and its catalog cache is refreshed by its TTL alone.
+(`FUNCTION_NAMESPACE_CONFLICT`), and the second proxy stops at startup with an
+error that names `--instance`. A proxy that is already serving does not stop:
+when another worker took its ids or its worker name while it was disconnected
+from the engine, it logs that error and keeps its listener open. Without its
+ids its observers call the other worker's handlers, so it applies no
+configuration change; without its name its control connection stays closed
+until it is restarted, so an auth function cannot be called and new sessions
+that need one are refused.
 Each proxy after the first needs three names of its own:
 
 | Name | Set with | Without it |
 |---|---|---|
 | Worker name | `III_WORKER_NAME` | the engine closes its connection (`WORKER_NAMESPACE_CONFLICT`) |
 | Configuration entry | `III_CONFIG_NAME` | it shares the first proxy's settings, its port included |
-| Instance name | `--instance <name>` or `RBAC_PROXY_INSTANCE=<name>` | its functions are refused, as above |
+| Instance name | `--instance <name>` or `RBAC_PROXY_INSTANCE=<name>` | its functions are refused and it stops, as above |
 
 Compose sets the first two from the container's key, so there only the
 instance name is left to set. Leave the proxy that the `mesh` worker manages
