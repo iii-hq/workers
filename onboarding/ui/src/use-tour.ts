@@ -207,6 +207,8 @@ export function useTour(host: Host): TourController {
   // step (or a reload) sends to that chat: shown again when the operator
   // closed its pane, selected again when they moved to another one.
   const chatSession = useRef<string | null>(null)
+  /** The step whose prompt was left in a chat for the operator to send. */
+  const leftInChat = useRef<string | null>(null)
   /** Why a step's prompt is not on its way, shown under its button. */
   const [notSent, setNotSent] = useState<{ stepId: string; note: string } | null>(null)
   /** The stored tour chat, read now: a reset (which forgets it) must not
@@ -250,15 +252,27 @@ export function useTour(host: Host): TourController {
         // becomes the tour's chat.
         const { chat } = host
         void tourChat().then(async (id) => {
-          if (!id) {
-            // No tour chat to name: the prompt waits in the chat on screen.
-            chat.compose?.({ text })
-            setNotSent({ stepId: step.id, note: 'The prompt is in the chat. Send it there to go on.' })
-            return
+          // No tour chat to name: the prompt waits in the chat used last.
+          const leaveInChat = () => {
+            if (leftInChat.current !== step.id) chat.compose?.({ text })
+            leftInChat.current = step.id
+            setNotSent({ stepId: step.id, note: 'The prompt waits in your chat. Send it there, then mark the step as done.' })
           }
+          if (!id) return leaveInChat()
           // Back to the tour's chat first: the pane opens again when it was
           // closed, and the prompt lands in that chat and no other.
           if (!(await sendInChat(chat, { sessionId: id, text }))) {
+            const gone = await host.iii.call<unknown>('session::get', { session_id: id }).then(
+              (found) => !found,
+              () => false,
+            )
+            if (gone) {
+              chatSession.current = null
+              await host.iii
+                .call('state::set', { scope: STATE_SCOPE, key: CHAT_SESSION_KEY, value: null })
+                .catch(() => undefined)
+              return leaveInChat()
+            }
             setNotSent({ stepId: step.id, note: 'The tour chat did not open, so nothing was sent. Try again.' })
             return
           }

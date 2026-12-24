@@ -238,7 +238,7 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Two subpaths **bundle** (React-free code the console itself uses):
+Three subpaths **bundle** (React-free code):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
@@ -248,6 +248,9 @@ Two subpaths **bundle** (React-free code the console itself uses):
   `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
+  shows that chat, waits for it to open and hands the text over to be sent;
+  `false` when it did not open.
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 

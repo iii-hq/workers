@@ -97,6 +97,8 @@ export function GroupDetailView({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const shownGroup = useRef(groupId)
+  shownGroup.current = groupId
   const [picking, setPicking] = useState(false)
   const [tab, setTab] = useState<Tab>('latest')
   // The occurrence the first tab shows; the latest one unless a row of the
@@ -214,11 +216,13 @@ export function GroupDetailView({
     })
   const askForDiagnosis = () => {
     if (!session) return
+    const asked = groupId
+    setNotice(null)
     void sendInChat(host.chat, {
       sessionId: session,
       text: 'Record what you have so far with sentinel::diagnosis::record, even if the confidence is low.',
     }).then((sent) => {
-      if (sent) return
+      if (sent || asked !== shownGroup.current) return
       const failed = 'The chat did not open, so nothing was sent. Open the investigation and ask there.'
       announce(failed)
       setNotice(failed)

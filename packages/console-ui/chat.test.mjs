@@ -12,17 +12,17 @@ function consoleWith(opensAfter) {
     selectConversation: (id) => did.push(['select', id]),
     compose: (draft) => {
       did.push(['compose', draft])
-      return did.length - 1 > opensAfter ? 'composed' : 'unavailable'
+      return did.filter(([what]) => what === 'compose').length > opensAfter ? 'composed' : 'unavailable'
     },
   }
 }
 
-test('selects the chat, then sends in it by name', async () => {
+test('sends by name in a chat that is open, then shows it', async () => {
   const chat = consoleWith(0)
   assert.equal(await sendInChat(chat, message), true)
   assert.deepEqual(chat.did, [
-    ['select', 'chat-1'],
     ['compose', { ...message, submit: true }],
+    ['select', 'chat-1'],
   ])
 })
 
