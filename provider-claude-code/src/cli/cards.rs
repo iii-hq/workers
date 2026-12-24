@@ -332,7 +332,7 @@ impl Worker {
     /// waits for its answer, which holds back a new turn, the last one, which
     /// that card is in; else one opened for it (a question with no turn).
     pub(crate) async fn turn_for_card(self: &Arc<Self>, id: &str) -> Option<String> {
-        let mut woken = false;
+        let mut opened = false;
         let since = now_ms();
         // Claude Code asks for several calls at once (its sub-agents'), and
         // each card ends the turn it opens in: looked at anew each time.
@@ -346,8 +346,8 @@ impl Worker {
                         return Some(turn);
                     }
                 }
-                (None, false, true) if !woken => {
-                    woken = true;
+                (None, false, true) if !opened => {
+                    opened = true;
                     self.wake(id, "Claude Code has a question.").await;
                     continue;
                 }
