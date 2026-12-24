@@ -35,7 +35,7 @@ export type KeybindingHandlers = Partial<
 >
 
 /** Whether the keystroke is going into a field the user is typing in. */
-function isTyping(target: EventTarget | null): boolean {
+export function isTyping(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null
   if (!element) return false
   if (element.isContentEditable) return true
