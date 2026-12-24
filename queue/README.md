@@ -233,9 +233,9 @@ after the retention ended. A change applies to the next observer removed. With
 the file store, a restart of the queue worker starts the retention again, of at
 least 30 s, for every subscriber the topic still had: what is published before
 they are back waits in their queues. An adapter swap ends a retention, and so
-does a restart of the in-memory store. It applies to the `builtin` adapter; a `rabbitmq`
-subscriber queue stays bound to its topic, so it keeps receiving the topic
-whatever this setting, and `redis` holds no subscriber queue.
+does a restart of the in-memory store. It applies to the `builtin` adapter; a
+`rabbitmq` subscriber queue stays bound to its topic, so it keeps receiving
+the topic whatever this setting, and `redis` holds no subscriber queue.
 
 ```yaml
 subscriber_retention_ms: 30000
@@ -283,8 +283,8 @@ compaction) in `file_path`, and the subscribers of each topic in
 `queue_routes.json`. A mutation survives process death once its journal
 line is written; nothing is fsynced, so power loss is not covered. A journal
 entry the worker cannot read stops it from opening the store, as an unreadable
-snapshot or `queue_routes.json` does, and the journal stays on disk. The directory belongs to one
-running worker.
+snapshot or `queue_routes.json` does, and the journal stays on disk. The
+directory belongs to one running worker.
 
 Rolling back: an older binary reads only the snapshot, so it does not see what
 is still in the journal. Stop publishing and wait one `save_interval_ms` before

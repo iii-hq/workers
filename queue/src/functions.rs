@@ -59,10 +59,11 @@ pub struct RedriveSingleResult {
     pub redriven: u64,
 }
 
-/// Acknowledgement type for `iii::durable::publish`. A message the transport
-/// took returns `null` on the wire (engine parity — the builtin returns
-/// `Success(None)`); this type exists so the registered response schema is
-/// typed instead of `AnyValue`, which the registry publish gate rejects.
+/// Acknowledgement type for `iii::durable::publish`. The function returns
+/// `null` on the wire for every message it stored (engine parity — the builtin
+/// returns `Success(None)`), and an error for one it did not; this type exists
+/// so the registered response schema is typed instead of `AnyValue`, which the
+/// registry publish gate rejects.
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct PublishAck {}
 
