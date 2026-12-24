@@ -32,6 +32,13 @@
   the agent works on something hidden. The choice is kept per browser.
 - **A batch counts every failure.** "1 failed" now includes a command that exited nonzero, was
   killed or timed out, and a failed call whose result the page left out.
+- **Screen reader announcements with three levels.** Settings › Chat › "Screen reader
+  announcements", per browser. *Status*, the default, says when an agent starts, needs approval or
+  an answer, finishes, fails or is stopped. *Status and messages* also reads what the agent writes
+  before its last message, and *Everything* also each step. Opening, switching or reloading a chat
+  replays nothing. The header's dot, the waiting line and the unanswered-questions row no longer
+  speak for themselves, so nothing is said twice, and a stopped or failed turn is said whichever
+  tab started it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

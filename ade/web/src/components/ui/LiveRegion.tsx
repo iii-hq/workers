@@ -40,12 +40,9 @@ export function LiveRegion({ announcement }: LiveRegionProps) {
   const seq = announcement?.seq ?? 0
   return (
     <>
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        style={SR_ONLY_STYLE}
-      >
+      {/* No role="status": Orca 50 maps it to a status bar in Chromium and
+          drops its updates. */}
+      <div aria-live="polite" aria-atomic="true" style={SR_ONLY_STYLE}>
         <span key={`p-${seq}`}>{politeText}</span>
       </div>
       <div

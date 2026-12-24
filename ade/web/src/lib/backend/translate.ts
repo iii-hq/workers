@@ -141,6 +141,7 @@ function translateTurnCompleted(event: TurnCompletedEvent): StreamEvent[] {
       message: message && message.length > 0 ? message : undefined,
       entryId: `e_${event.turn_id}_error`,
       partialResultAvailable: event.result !== undefined,
+      ...(event.status === 'completed' ? { completed: true } : {}),
     })
   }
   out.push({ kind: 'assistant-end' })

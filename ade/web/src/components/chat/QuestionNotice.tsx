@@ -40,9 +40,8 @@ export interface QuestionNoticeState {
  * sits on the row; with several, each row of the list has its own, so an X
  * never takes more than the question it sits beside.
  *
- * Always mounted: the status line stays in the accessibility tree, so a
- * screen reader hears the notice appear and its count change while focus
- * stays in the composer. Only the words are announced, not the controls.
+ * Not announced: `TurnAnnouncer` says a question when it is asked, whether or
+ * not its card is in view, and scrolling is not news.
  */
 export function QuestionNotice({
   questions,
@@ -66,9 +65,6 @@ export function QuestionNotice({
   const showList = several && listOpen
   return (
     <>
-      <p role="status" aria-live="polite" className="sr-only">
-        {text}
-      </p>
       {notice && count > 0 ? (
         <Tray
           className="mb-1"

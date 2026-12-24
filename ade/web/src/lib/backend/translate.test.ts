@@ -280,6 +280,7 @@ describe('translateTurnSource — turn-completed', () => {
         message: 'schema mismatch',
         entryId: 'e_t-1_error',
         partialResultAvailable: true,
+        completed: true,
       },
       { kind: 'assistant-end' },
     ])

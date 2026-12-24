@@ -18,6 +18,7 @@ export const GENERAL_ANCHOR = {
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
   chatDetail: 'settings-general-chat-detail',
+  screenReader: 'settings-general-screen-reader',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -144,6 +145,25 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'verbosity',
     ],
     anchor: A.chatDetail,
+  },
+  {
+    key: 'screen-reader',
+    label: 'Screen reader announcements',
+    trail: ['Chat'],
+    description: 'What a screen reader says while an agent works.',
+    keywords: [
+      'accessibility',
+      'a11y',
+      'voiceover',
+      'nvda',
+      'jaws',
+      'orca',
+      'talkback',
+      'speak',
+      'read aloud',
+      'live region',
+    ],
+    anchor: A.screenReader,
   },
 ]
 
