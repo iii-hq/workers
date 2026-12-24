@@ -342,6 +342,24 @@ export interface ObserverWaiting {
   labels: string[]
 }
 
+/**
+ * What a chat waits on the person for: a yes or no (`approval`), an answer its
+ * turn holds for (`input`), or one its agent asked for while it goes on
+ * working (`question`, iii's own).
+ */
+export type ChatNeed = 'approval' | 'input' | 'question'
+
+/** Since when a session has had its status and its phase, as this tab heard. */
+export interface StatusSince {
+  /** The status `since` belongs to. */
+  status: ConversationStatus
+  /** When the session took that status (epoch ms); absent when not heard. */
+  since?: number
+  /** The `status_reason` that `reasonSince` belongs to. */
+  reason?: string
+  reasonSince: number
+}
+
 export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
@@ -807,6 +825,13 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when none.
    */
   waitingOn?: ObserverWaiting
+  /**
+   * What the session waits on the person for (`harness::needs-you::list`).
+   * Joined onto the list by the chat panel; absent when nothing does.
+   */
+  needsYou?: ChatNeed
+  /** When the current status began, for a change this tab heard. */
+  statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**
