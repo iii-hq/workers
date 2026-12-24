@@ -213,10 +213,14 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
 
   // Going back to a key, or showing a page again that React hid (`<Activity>`
   // keeps its state), starts from the memory, which heard how its reads ended:
-  // what the page held then may be refused or old by now.
+  // what the page held then may be refused or old by now. Without a memory it
+  // keeps showing that, but only a read from here on is fresh.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when shown, not when `earlier` changes
   useLayoutEffect(() => {
-    if (!memory) return
+    if (!memory) {
+      setStaleAfter(lastRead.current)
+      return
+    }
     if (memory.recall(key) !== earlier) setShows((n) => n + 1)
     setSettled((was) => (was.memory === memory && was.key === key ? NOT_SETTLED : was))
   }, [memory, key])

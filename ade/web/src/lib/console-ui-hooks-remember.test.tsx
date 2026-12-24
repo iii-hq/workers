@@ -407,6 +407,21 @@ describe('useWorkerLive with remember', () => {
     expect(page.now).toMatchObject({ data: 'three orders', fresh: true })
   })
 
+  it('without remember, shown again it is fresh only once it was read again', async () => {
+    const { open } = tab()
+    const page = await open(null)
+    await page.answer('two orders')
+    expect(page.now.fresh).toBe(true)
+    await page.turn('hidden')
+    await page.turn('visible')
+    expect(page.now).toMatchObject({ data: 'two orders', fresh: false })
+    await page.fail({ code: 'TIMEOUT' })
+    expect(page.now).toMatchObject({ data: 'two orders', fresh: false })
+    await page.refresh()
+    await page.answer('three orders')
+    expect(page.now).toMatchObject({ data: 'three orders', fresh: true })
+  })
+
   it('works under StrictMode’s double mount', async () => {
     const { open } = tab()
     const first = await open(['orders::list'], { strict: true })
