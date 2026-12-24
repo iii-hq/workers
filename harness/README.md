@@ -1272,7 +1272,8 @@ through a console/operator surface answers.
 a chat; `harness::unlink { items: [id or address] }` takes them off,
 `harness::links {}` lists them, and `harness::linked-chats { item }` answers
 which chats an item is linked to. All but the last take a `session_id`. For an
-agent of iii's own harness it is filled in with its own chat, whatever it sends;
+agent of iii's own harness it is filled in with its own chat, whatever it sends
+(arguments that are no JSON object are refused);
 an agent of another harness that calls through a shell names it
 (`$III_SESSION_ID`), as every other caller does. A sub-agent's links belong to
 the root of its tree and a side chat's to its conversation.
