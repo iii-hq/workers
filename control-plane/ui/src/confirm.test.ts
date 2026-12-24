@@ -216,4 +216,11 @@ describe('the words', () => {
     expect(doneWords('stop', preview({ will_apply: items('Fix the release step', 'Dev server'), impacted: items('New checkout') }), byId)).toEqual({ headline: 'Stopped 2', detail: 'New checkout lost :3000' })
     expect(doneWords('stop', preview({ will_apply: items('page') }), byId)).toEqual({ headline: 'Stopped page', detail: null })
   })
+  it('says what was deleted apart (D-189)', () => {
+    const backup = { activity_id: 's', name: 'Backup', effect: 'deleted' }
+    const said = (...will_apply: Preview['will_apply']) => doneWords('stop', preview({ will_apply }), byId).headline
+    expect(said(...items('Fix the release step', 'Dev server'), backup)).toBe('Stopped 2 · deleted 1 schedule')
+    expect(said(backup, { ...backup, activity_id: 't' })).toBe('Deleted 2 schedules')
+    expect(said(backup)).toBe('Deleted Backup')
+  })
 })

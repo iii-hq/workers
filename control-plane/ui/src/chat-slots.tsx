@@ -40,7 +40,7 @@ import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, askingOf, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, rowNote, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
-import { endsOf, lineTitle, someOf, stopsWork } from './confirm'
+import { endsOf, lineTitle, pastWords, someOf, stopsWork } from './confirm'
 import { HELD, useDown } from './held'
 import { actionWord, activityWord, attentionKindWord, failedResults, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
 import { useSwap } from './swap'
@@ -396,7 +396,8 @@ function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMes
       </Card>
     )
   }
-  const what = done.length > 1 ? `${done.length} items` : (name ?? 'it')
+  // The agent says the list, and asks (D-189).
+  if (command.status === 'SHOW_FIRST') return <Card caption={caption} title="Nothing ran yet" />
   if (outcome === 'failed' || done.length === 0) {
     return (
       <Card caption={caption} title="Not done">
@@ -405,8 +406,10 @@ function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMes
     )
   }
   const failed = failedResults(command).length
+  const what = done.length > 1 ? `${done.length} items` : (name ?? 'it')
+  const title = done.some((r) => r.effect === 'deleted') ? pastWords(command.action ?? '', done, done.length > 1 ? null : what) : `${word} ${what}`
   return (
-    <Card caption={caption} title={`${word} ${what}`} actions={first ? <OpenButton onClick={() => openActivityPane(host, first)} /> : null}>
+    <Card caption={caption} title={title} actions={first ? <OpenButton onClick={() => openActivityPane(host, first)} /> : null}>
       {failed > 0 && <p className="cp-ui-desc">{failedWords(command)}</p>}
     </Card>
   )

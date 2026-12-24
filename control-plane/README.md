@@ -106,10 +106,14 @@ activity carries it out.
   `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until usage is
   measured.
 * **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
-  runs nothing. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
+  runs nothing. From a conversation of the person's, what stops, pauses or closes more than one item, or
+  deletes one, answers `status: SHOW_FIRST` and runs nothing until the person writes something after the
+  list was first previewed: `message` has the list by name. An answer to a question of the agent's counts,
+  and the same `plan_hash` is asked about once. The Console, iii cloud and callers with no conversation
+  never get it. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
   checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
   dispatch goes leaves first with `keep_external_ids` and the caller's authority. A stop tells `close` to what
-  only closes (a browser session). Each result has the activity's `name`. A process whose
+  only closes (a browser session). Each result has the activity's `name`, and `effect: deleted` when the stop deletes it. A process whose
   provider is gone is stopped by `system::processes::stop {pid, start_time}`. What a stop finds that was not
   running (a chat between turns) is `completed` with the reason `not_running`. Nobody reports the end of that
   process, so the control plane records it: `stopped`, `reason = stopped_through_system`.

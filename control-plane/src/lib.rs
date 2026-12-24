@@ -28,6 +28,7 @@ pub mod queries;
 pub mod recovery;
 pub mod resources;
 pub mod retention;
+pub mod show_first;
 pub mod started;
 pub mod store;
 pub mod summary;

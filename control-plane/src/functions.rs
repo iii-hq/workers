@@ -439,8 +439,9 @@ fn control(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "commands::preview",
-        "Shows what an action would do before it runs. When will_apply has more than one item, tell \
-         the person which ones, by name, before you execute it.",
+        "Shows what an action would do before it runs. When will_apply has more than one item, or one \
+         with the effect `deleted`, tell the person which ones, by name, and wait for their answer \
+         before you execute it.",
         |ctx, req: PreviewRequest| commands::preview(ctx, &req).map(Json),
     );
     register_async(

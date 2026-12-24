@@ -54,8 +54,10 @@ nothing.
   {text}}`) or delegate a ticket (`{action: "delegate", target: {activity_id}}`):
   `control-plane::commands::preview`, then `control-plane::commands::execute`
   with its `preview_id`. Before you stop something, say what else the preview
-  shows it affects; with more than one item in `will_apply`, say which ones, by
-  name, before you execute. One that answers `completed` with the reason
+  shows it affects. When it stops, pauses or closes more than one item, or
+  deletes one, say each by name, the deleted ones apart, and wait for their
+  answer: until then `execute` answers `SHOW_FIRST` with that list and runs
+  nothing. Never ask twice about the same list. One that answers `completed` with the reason
   `not_running` had nothing running: it is stopped, not a failure. Of a result
   that is `refused` or `failed`, say its `name` and why. A saved schedule (kind `schedule`, provider `cron`) takes
   `pause`, `resume`, `run` (once, now) and `stop`, which deletes it.

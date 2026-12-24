@@ -109,6 +109,7 @@ async fn world() -> Option<World> {
         }
     })
     .transcript(move |request: TranscriptRequest| {
+        let earlier = request.newest.then_some(None);
         let messages = spoken.lock().unwrap().get(&request.external_id).cloned();
         reads
             .lock()
@@ -117,6 +118,7 @@ async fn world() -> Option<World> {
         async move {
             Ok::<_, Error>(TranscriptResponse {
                 messages: messages.unwrap_or_default(),
+                earlier,
                 ..Default::default()
             })
         }
@@ -177,6 +179,33 @@ impl World {
             list.push(record.clone());
         }
         self.runtime.emit_upsert(record).await;
+    }
+
+    /// The agent of this conversation stops an activity: a preview, then its execution.
+    async fn executes(&self, session: &str, activity: &str) -> Value {
+        let as_chat = agent(session);
+        let ask = json!({ "action": "stop", "target": { "activity_id": activity } });
+        let preview = call(&self.person, "control-plane::commands::preview", ask);
+        let preview = with_context(&as_chat, preview).await.unwrap();
+        self.executes_again(session, &preview).await
+    }
+
+    async fn executes_again(&self, session: &str, preview: &Value) -> Value {
+        let id = &preview["preview_id"];
+        let ask = json!({ "preview_id": id, "idempotency_key": format!("{session}-{id}") });
+        let run = call(&self.person, "control-plane::commands::execute", ask);
+        with_context(&agent(session), run).await.unwrap()
+    }
+
+    /// The person writes in this conversation now.
+    fn says(&self, session: &str, text: &str) {
+        let at = iii_activity::now_ms();
+        let message = TranscriptMessage {
+            at,
+            ..words("person", text)
+        };
+        let mut said = self.said.lock().unwrap();
+        said.entry(session.to_owned()).or_default().push(message);
     }
 
     async fn wait_for(&self, id: &str) {
@@ -1233,6 +1262,12 @@ async fn the_work_and_the_machines_chat_pause_resume_run_and_stop_a_saved_schedu
     w.put(record("agent.session", &session, None)).await;
     w.wait_for(opened["activity_id"].as_str().unwrap()).await;
     for action in ACTIONS {
+        if action == "stop" {
+            // It deletes the schedule, so the person says yes to that first (D-189).
+            let held = w.executes(&session, &schedule_id("from-chat")).await;
+            assert_eq!(held["status"], "SHOW_FIRST", "{held}");
+            w.says(&session, "Yes");
+        }
         act(
             &w.person,
             &agent(&session),
@@ -1251,4 +1286,77 @@ async fn the_work_and_the_machines_chat_pause_resume_run_and_stop_a_saved_schedu
             "the record names the conversation"
         );
     }
+}
+
+/// D-189: an agent stopped five things two seconds after it saw which, a schedule deleted among them, and
+/// said it after. From a conversation, what ends several things or deletes one waits for the person's word
+/// on the list; the same list is asked about once, and one thing that can come back is not asked about.
+#[tokio::test]
+async fn a_conversation_shows_the_person_what_it_stops_before_it_does() {
+    use common::schedules::*;
+    let Some(w) = world().await else { return };
+    let cron = Schedules::start(&w._engine.url).await;
+    let id = |kind: &str, external: &str| {
+        iii_activity::activity_id("default", "harness", kind, external)
+    };
+    let work = id("agent.session", "Build orchestrator");
+    w.put(record("agent.session", "Build orchestrator", Some("p1")))
+        .await;
+    for job in ["Build docs", "Watch build"] {
+        let mut job = record("shell.job", job, Some("p1"));
+        (job.parent_id, job.root_id) = (Some(work.clone()), Some(work.clone()));
+        w.put(job).await;
+    }
+    w.put(record("shell.job", "Alone", Some("p1"))).await;
+    let mut backup = schedule("backup", Some("p1"), ObservedState::Waiting);
+    (backup.parent_id, backup.root_id) = (Some(work.clone()), Some(work.clone()));
+    cron.put(backup).await;
+    for job in ["Build docs", "Watch build", "Alone"] {
+        w.wait_for(&id("shell.job", job)).await;
+    }
+    w.wait_for(&schedule_id("backup")).await;
+
+    let ask = json!({ "scope": { "type": "company" }, "message": "Stop the orchestrator and all it opened" });
+    let opened = call(&w.person, "control-plane::chat::open", ask)
+        .await
+        .unwrap();
+    let chat = opened["session_id"].as_str().unwrap().to_owned();
+    w.put(record("agent.session", &chat, None)).await;
+    w.wait_for(opened["activity_id"].as_str().unwrap()).await;
+    w.says(&chat, "Stop the orchestrator and all it opened");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    // One that can come back needs no list.
+    let alone = w.executes(&chat, &id("shell.job", "Alone")).await;
+    assert_eq!(alone["results"][0]["status"], "completed", "{alone}");
+
+    for _ in 0..2 {
+        let held = w.executes(&chat, &work).await;
+        assert_eq!(held["status"], "SHOW_FIRST", "{held}");
+        let list = held["message"].as_str().unwrap();
+        let (before, gone) = list.split_once("Deleted, it doesn't come back:").unwrap();
+        for name in ["Build orchestrator", "Build docs", "Watch build"] {
+            assert!(before.contains(&format!("\n- {name}")), "{list}");
+        }
+        assert_eq!(gone.trim(), "- Back up Postgres");
+    }
+    assert!(cron.asked_of("backup").is_empty(), "nothing ran");
+
+    // The person answers, and a new preview of the same list goes.
+    w.says(&chat, "Yes, all of it");
+    let done = w.executes(&chat, &work).await;
+    assert_eq!(done["results"].as_array().unwrap().len(), 4, "{done}");
+    assert_eq!(actions(&cron.asked_of("backup")), ["stop"]);
+    let said: Vec<String> = {
+        let db = w._data.path().join("control-plane.db");
+        let db =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let mut all = db
+            .prepare("SELECT text FROM chat_results ORDER BY at, rowid")
+            .unwrap();
+        let rows = all.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(said, ["Stopped Alone.", "Stopped 3 · deleted 1 schedule."]);
 }
