@@ -178,7 +178,9 @@ async fn a_stop_from_elsewhere_holds_what_waits_for_the_harness() {
     let stop = async {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let asked_at = stack.deps.cancels.tick(None);
+        // As `stop_and_hold` does, before it waits for anything.
         stack.deps.expected_held.note("s1", &[], asked_at);
+        stack.deps.cancels.note_stop("s1", asked_at);
         drop(guard);
     };
 
