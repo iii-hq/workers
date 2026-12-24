@@ -748,6 +748,32 @@
         ],
         "type": "string"
       },
+      "HeldFor": {
+        "description": "Why a message is held ([`QueuedMessage::held_for`]). It decides who releases it ([`Release`]).",
+        "oneOf": [
+          {
+            "description": "The harness started again.",
+            "enum": [
+              "restart"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person stopped the session.",
+            "enum": [
+              "stop"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The answer before it ended at a usage limit: it goes on by itself once the session has.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "InheritedV1": {
         "description": "Where a side chat's context came from (chat-ux W1.5).",
         "properties": {
@@ -865,6 +891,17 @@
           "held": {
             "description": "Held: it keeps its place, and no turn reads it until `harness::resume_queued` or the person's next message.",
             "type": "boolean"
+          },
+          "held_for": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/HeldFor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is held for, or was before it was released. Absent on a message that never was."
           },
           "hold_on_restart": {
             "description": "Its send asked for it (`options.hold_on_restart`): the harness holds it when it starts again and at `harness::stop_and_hold`.",
