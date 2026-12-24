@@ -288,6 +288,14 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    /// Prevents: one side of the block being edited alone, so that the same press says one thing in the
+    /// Console and another from iii cloud.
+    #[test]
+    fn the_console_writes_the_same_body() {
+        let console = include_str!("../ui/src/company.ts");
+        assert!(console.contains(&format!("CONTEXT_BODY =\n  \"{CONTEXT_BODY}\"\n")));
+    }
+
     #[test]
     fn the_context_block_opens_and_closes_on_lines_of_its_own() {
         assert_eq!(

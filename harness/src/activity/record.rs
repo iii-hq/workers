@@ -489,6 +489,26 @@ mod tests {
         assert!(name.ends_with('…'));
     }
 
+    /// Prevents: what the agent says of its work leaving with the name that Claude Code or Codex gives a
+    /// conversation. The name is the title, which goes only sealed; the summary stays in the session.
+    #[test]
+    fn the_name_the_agent_gave_is_the_name_and_its_summary_stays() {
+        let mut facts = facts("working", None);
+        facts.title = "Retry delays".into();
+        facts.metadata = json!({
+            "title_by": "agent", "agent_title": "Retry delays",
+            "description_by": "agent", "agent_description": "SECRET SUMMARY",
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let record = build_record("s_1", &facts, Waiting::default());
+        assert_eq!(record.name, "Retry delays");
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(!json.contains("SECRET SUMMARY"), "{json}");
+        assert_eq!(json.matches("Retry delays").count(), 1, "{json}");
+    }
+
     #[test]
     fn a_session_another_session_started_is_a_subagent() {
         let mut child = facts("working", None);
