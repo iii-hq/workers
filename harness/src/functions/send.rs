@@ -483,8 +483,9 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
 /// The worker of the person's terminal client.
 const TERMINAL_CLIENT: &str = "harness-tui";
 
-/// How the connections a person types in are named: a page of the Console, and the iii app.
-const CLIENTS: [&str; 2] = ["browser:", "ide-"];
+/// How the connections a person types in are named: a page of the Console, the iii app on a phone or
+/// a tablet, and the one for the computer.
+const CLIENTS: [&str; 3] = ["browser:", "ide-", "iii-desktop-"];
 
 /// Where a root session a person's client creates came from: `terminal` for
 /// the terminal client, `chat` for any other. The same test as
@@ -3660,7 +3661,12 @@ mod tests {
             serde_json::json!({"session_id": "s", "message": "Hi", "idempotency_key": "msg-1"}),
         );
         for request in [&new, &existing] {
-            for client in ["browser:5f0c", "ide-android-1-2", "ide-ios-1-2"] {
+            for client in [
+                "browser:5f0c",
+                "ide-android-1-2",
+                "ide-ios-1-2",
+                "iii-desktop-0a1b2c3d",
+            ] {
                 let client = ctx(None, Some(client));
                 assert_eq!(person_origin(Some(&client), request), Some(("chat", None)));
             }
