@@ -14,6 +14,7 @@ use crate::functions::ext_turn::ExtTurnRecord;
 use crate::functions::observer_deliver::{
     self, DeliverResult, NOTIFICATION_TEXT_MAX, truncate_chars,
 };
+use crate::spawn_worktree::SpawnWorktree;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{ParentLink, TurnRecord, TurnStatus};
 use iii_sdk::{CallAction, CallRequest, IIIClient, ObserveRejection, Observer};
@@ -25,6 +26,8 @@ use std::sync::Arc;
 pub const SOURCE_ID: &str = "harness::child-report";
 pub const EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
 const MODE_KEY: &str = "report";
+/// The child's own git worktree, when it has one.
+const WORKTREE_KEY: &str = "worktree";
 /// A child's error is a single header field, so it stays short.
 const ERROR_MAX: usize = 300;
 
@@ -472,6 +475,10 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
         Some(reply) => out.push_str(&format!(" Its final reply:\n{reply}")),
         None => out.push_str(&format!(" {name} left no reply.")),
     }
+    let worktree = args.and_then(|a| SpawnWorktree::deserialize(a.get(WORKTREE_KEY)?).ok());
+    if let Some(worktree) = worktree {
+        out.push_str(&worktree.report_text());
+    }
     if e.failure() && mode(b) == Some(Mode::Failures) {
         out.push_str("\nIf an observer of yours observes its work, read that destination now: its result is there, or it ended without writing it.");
     }
@@ -594,6 +601,7 @@ pub(crate) fn register(iii: &Arc<IIIClient>, deps: &Deps) {
             "session_id": { "type": "string" },
             "name": { "type": "string" },
             MODE_KEY: { "type": "string", "enum": ["all", "failures"] },
+            WORKTREE_KEY: { "type": "object" },
         },
         "required": ["session_id"],
     });
@@ -1140,6 +1148,7 @@ pub(crate) async fn add_report(
     parent: Option<&TurnRecord>,
     child: &str,
     name: &str,
+    worktree: Option<&SpawnWorktree>,
 ) -> Result<AddedReport, HarnessError> {
     let store = deps.bindings().await;
     let report = match parent {
@@ -1153,11 +1162,15 @@ pub(crate) async fn add_report(
             }
         },
     };
+    let mut source = source(child, &link.session_id, name, report);
+    if let (Some(args), Some(worktree)) = (source.args.as_mut(), worktree) {
+        args[WORKTREE_KEY] = json!(worktree);
+    }
     let now = AgentMessage::now_ms();
     let binding = Binding {
         id: crate::ids::child_report_binding_id(&link.turn_id, &link.function_call_id),
         observer_id: None,
-        source: Some(source(child, &link.session_id, name, report)),
+        source: Some(source),
         owner: OwnerScope {
             session_id: link.session_id.clone(),
             root_session_id: None,
@@ -1260,7 +1273,7 @@ pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> 
             return None;
         }
     }
-    let name = child_name(deps, &child.session_id).await;
+    let (name, worktree) = child_name_and_worktree(deps, &child.session_id).await;
     let retry_link = ParentLink {
         session_id: owner.to_string(),
         turn_id: parent
@@ -1268,7 +1281,17 @@ pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> 
             .map_or_else(|| child.session_id.clone(), |p| p.turn_id.clone()),
         function_call_id: format!("retry_{}", child.turn_id),
     };
-    match add_report(deps, &retry_link, parent.as_ref(), &child.session_id, &name).await {
+    let child_id = &child.session_id;
+    let added = add_report(
+        deps,
+        &retry_link,
+        parent.as_ref(),
+        child_id,
+        &name,
+        worktree.as_ref(),
+    )
+    .await;
+    match added {
         Ok(AddedReport::Created(b)) => Some(b),
         Ok(AddedReport::Standing(_) | AddedReport::Capacity) => None,
         Err(error) => {
@@ -1278,13 +1301,16 @@ pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> 
     }
 }
 
-/// A sub-agent's name in its parent's report, else its id.
-async fn child_name(deps: &Deps, child: &str) -> String {
+/// A sub-agent's name in its parent's report, else its id, and the git
+/// worktree it has of its own.
+async fn child_name_and_worktree(deps: &Deps, child: &str) -> (String, Option<SpawnWorktree>) {
     let summary = deps.session().await.summary(child).await.ok().flatten();
-    summary
-        .as_ref()
-        .and_then(|s| s.subagent_name())
-        .unwrap_or_else(|| child.to_string())
+    let name = summary.as_ref().and_then(|s| s.subagent_name());
+    let metadata = summary.as_ref().and_then(|s| s.metadata.as_ref());
+    (
+        name.unwrap_or_else(|| child.to_string()),
+        metadata.and_then(SpawnWorktree::of),
+    )
 }
 
 /// The longest `reply_first_line` of a notification's `child_report`.

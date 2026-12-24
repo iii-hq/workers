@@ -385,6 +385,26 @@ async fn a_redelivered_step_with_a_dispatched_call_closes_it_and_does_not_regene
     assert_eq!(turn["turn_count"], 2, "no new generation is counted");
 }
 
+/// A spawn that makes a git worktree is stored as dispatched before it does:
+/// a restart in between closes it, and makes neither a second worktree nor a
+/// second sub-agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_spawn_with_a_worktree_makes_no_second_one() {
+    let mut reply = hold_reply();
+    reply["message"]["content"][0]["arguments"] = json!({"function": "harness::spawn",
+        "payload": {"task": "fix it", "options": {"isolation": "worktree"}}});
+    let (result, calls, turn) = redeliver(
+        json!({"call_hold": {"state": "dispatched", "function_id": "harness::spawn"}}),
+        json!([reply]),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2));
+    assert!(interrupted(&calls, "call_hold"), "{calls:?}");
+    let ran = |id: &str| calls.iter().any(|(f, _)| f == id);
+    assert!(!ran("shell::worktree::create") && !ran("session::create"));
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done");
+}
+
 /// With no dispatched call (none checkpointed yet, or all done) the
 /// redelivered step regenerates as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

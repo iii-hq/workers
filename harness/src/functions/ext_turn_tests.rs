@@ -77,6 +77,8 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// What a function answers, before anything else here is asked.
+    pub(crate) answers: BTreeMap<String, Value>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -97,6 +99,9 @@ impl Data {
         }
         if action["type"] == "enqueue" {
             return Ok(json!({"message_receipt_id":"inert"}));
+        }
+        if let Some(answer) = self.answers.get(function) {
+            return Ok(answer.clone());
         }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
@@ -3046,7 +3051,7 @@ async fn a_direct_spawns_child_report_notifies_a_foreign_parent_once() {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
+    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader", None)
         .await
         .unwrap();
     assert_eq!(

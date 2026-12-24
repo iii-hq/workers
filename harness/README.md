@@ -2614,7 +2614,7 @@ knows the turn is an agent's sub-agent, the `model` and `provider` it named,
 caller's folder or `options.filesystem_root` when that folder lies inside
 it, with its links resolved (the path checked is the path used; the worker
 refuses to start where a link has moved it since). The answer is
-`{ child_session_id, child_turn_id, reused, report }`, and the child's end
+`{ child_session_id, child_turn_id, reused, report, worktree? }`, and the child's end
 notifies the parent like an iii child's: `[notification] child <name> finished:
 …`, then the last reply the child's agent wrote, quoted between
 `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
@@ -2692,6 +2692,46 @@ stays the one it started in. A spawn of this kind is refused,
 - `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
+
+### A sub-agent in its own git worktree
+
+`options.isolation: "worktree"` on an agent's `harness::spawn` gives the child
+a new git worktree, on a branch of its own, in whichever harness it runs:
+
+```json
+{ "task": "Fix the flaky test and commit it", "display": { "name": "Fixer" },
+  "options": { "isolation": "worktree" } }
+```
+
+The harness makes it with the `ide` worker's `shell::worktree::create` before
+the child starts, from the commit the parent has checked out, never from the
+remote. The parent's uncommitted changes are not in it. The child's folder is
+that worktree (the subfolder the parent works in, where it has one) and
+nothing else: it gets no copy of the parent's folder grants, and the child of a
+session held to its folder is held to the worktree.
+
+The answer names it, `worktree { branch, folder, note? }`, and so do the
+notification of the child's end and the child's session metadata (`worktree
+{ branch, folder }`). The parent takes the work over by merging the branch.
+Another spawn into the child's `session_id` finds it in the same worktree. The
+harness never removes one.
+
+A spawn makes at most one worktree: it is stored as dispatched first, so after
+a restart in between it answers `interrupted`. It is made after everything else
+about the spawn was checked; one that fails after that leaves the worktree
+behind, named in the harness's log. Refused, `harness/rejected`, with nothing
+started:
+
+- `no_worktree`: none could be made (no git repository, no commit yet, no
+  `ide` worker that can), or the reused session has none of its own. Also when
+  the parent is held to a subfolder that the commit does not have: the child
+  would see the whole repository. The child never runs in the parent's folder
+  instead.
+- `isolation_names_folder`: `options.filesystem_root` is set too.
+- `isolation_outside_turn`: a direct call, which has no folder and commit to
+  start from. Call `shell::worktree::create` and pass its folder as
+  `options.filesystem_root`.
+- `parent_stopping` `{ turn_id }`: the parent was stopped meanwhile.
 
 ### Switching a chat's harness
 

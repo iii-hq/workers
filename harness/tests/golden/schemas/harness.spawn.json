@@ -39,6 +39,14 @@
         },
         "type": "object"
       },
+      "Isolation": {
+        "description": "Whose folder a child works in.",
+        "enum": [
+          "shared",
+          "worktree"
+        ],
+        "type": "string"
+      },
       "OutputContract": {
         "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
         "oneOf": [
@@ -92,6 +100,17 @@
               }
             ],
             "description": "Dispatch policy for the child, intersected with the parent's (narrow, never escalate)."
+          },
+          "isolation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Isolation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`shared` (default): the child works in your folder. `worktree`: in a new git worktree on a branch of its own, so children never write into each other's files. It starts from the commit you have checked out; your uncommitted changes are NOT in it, so commit what the child needs first. The answer and the child's report name its branch and folder: tell the child to commit, and merge its branch. The spawn fails when no worktree can be made. From your turn only, never with `filesystem_root`; a reused child keeps the folder it has."
           },
           "max_children": {
             "description": "Fan-out guard for the child's own spawns.",
@@ -314,7 +333,7 @@
         "description": "Display-only name/icon/color for the child session; never affects ids, policy, or routing. Give one: without it the child is named by the start of its task."
       },
       "harness": {
-        "description": "The harness that runs the child, an id of `harness::harnesses::list`; omit (or `iii`) for an iii sub-agent. `claude-code` runs it in Claude Code: name a `model` from `harness::harnesses::models {\"harness\": \"claude-code\"}` (omit it for Claude Code's default). Such a child takes only `task`, `display`, `model`, `provider`, `session_id` (a child you started there) and `options.thinking_level` / `options.filesystem_root` (a folder inside yours, on its first spawn); where the approval gate runs, the person approves each such spawn, and the task cannot start with `!`, `/`, `&` or `#`. It works in your folder with its own tools, its permission questions go to the person, never to you, and its end notifies you like any child's. From your turn only.",
+        "description": "The harness that runs the child, an id of `harness::harnesses::list`; omit (or `iii`) for an iii sub-agent. `claude-code` runs it in Claude Code: name a `model` from `harness::harnesses::models {\"harness\": \"claude-code\"}` (omit it for Claude Code's default). Such a child takes only `task`, `display`, `model`, `provider`, `session_id` (a child you started there) and `options.thinking_level` / `options.filesystem_root` (a folder inside yours, on its first spawn) / `options.isolation`; where the approval gate runs, the person approves each such spawn, and the task cannot start with `!`, `/`, `&` or `#`. It works in your folder (or its own worktree) with its own tools, its permission questions go to the person, never to you, and its end notifies you like any child's. From your turn only.",
         "type": [
           "string",
           "null"
@@ -369,6 +388,33 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SpawnWorktree": {
+        "description": "The git worktree a sub-agent works in.",
+        "properties": {
+          "branch": {
+            "description": "The child's own branch: merge it to take over what the child committed.",
+            "type": "string"
+          },
+          "folder": {
+            "description": "The folder the child works in.",
+            "type": "string"
+          },
+          "note": {
+            "description": "Something about the new worktree worth knowing, in one sentence.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "branch",
+          "folder"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
       "child_session_id": {
         "type": "string"
@@ -384,6 +430,17 @@
         "default": false,
         "description": "The named session already existed and was reused — its prior transcript and parent linkage were retained (only possible with an explicit `session_id`).",
         "type": "boolean"
+      },
+      "worktree": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SpawnWorktree"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The child's own git worktree, when it has one (`options.isolation`)."
       }
     },
     "required": [

@@ -20,6 +20,13 @@
   The projects' answers carry `confirmed: true` on those scripts. A changed
   command, or one that now runs by itself, loses it. A `confirmed` a client
   sends is ignored.
+- **A sub-agent can have a git worktree of its own.** `harness::spawn` takes
+  `options.isolation: "shared" | "worktree"` (default `shared`), in every
+  harness. With `worktree` the child works on a new branch in a new worktree,
+  made from the commit its parent has checked out; uncommitted changes stay
+  out. The answer (`worktree {branch, folder, note?}`) and the notification of
+  the child's end name both. No worktree, no child: the spawn is refused
+  (`no_worktree`). Needs an `ide` worker with `shell::worktree::create`.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

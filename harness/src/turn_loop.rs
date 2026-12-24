@@ -3070,6 +3070,14 @@ async fn finish_step(
             // Guard failures skip post_call.
             if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                Box::pin(crate::spawn_worktree::checkpoint(
+                    deps,
+                    cfg.session_timeout_ms,
+                    &mut record,
+                    call,
+                    &eff_args,
+                ))
+                .await?;
                 // Not held: no person approved it (a sub-agent in another
                 // harness needs that where approval-gate runs,
                 // `delegation::admit`).
