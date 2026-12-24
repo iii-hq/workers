@@ -135,14 +135,14 @@ export function usePlaceOf(
   const bars = createMemo(() => lastHours(day(), hours()))
   const span = createMemo(() => ({ from: bars().from, to: startOf(bars(), bars().requests.length) }))
   const state = createMemo(() => world.state(env()))
-  const since = createMemo(() => beganAt(day(), answerOf(vitals()), liveOf(env())))
+  const since = createMemo(() => beganAt(day(), answerOf(vitals()), env()))
   const at = createMemo((): number | null => {
     const c = chosen()
     if (c === 'now') return null
     if (c !== null) return c
     // What a person asks first about something that fails is how it began: about when, until the restarts say it to the second.
     if (state() === 'changed') return cameIn(env(), bars())
-    const s = since() ?? beganAt(day(), null, liveOf(env()))
+    const s = since() ?? beganAt(day(), null, env())
     return state() === 'failing' && s !== null && s >= span().from && s < span().to ? s : null
   })
   const moment = createMemo(() =>
@@ -206,6 +206,7 @@ export function StateLine(props: {
       case 'failing':
         return troubleOf(env, known())
       case 'changed':
+      case 'quiet':
         return cameText(env, known())
       case 'waits':
         return `#${latest?.number} waits for your answer`
@@ -760,7 +761,7 @@ export function problemOf(p: Place): Problem {
   const m = p.moment()
   const [failing, fresh] = [p.state() === 'failing', p.state() === 'changed']
   // What just changed is handed over with what failed until then.
-  const since = fresh ? beganAt(p.day(), p.vitals().value, liveOf(p.env()), true) : p.since()
+  const since = fresh ? beganAt(p.day(), p.vitals().value, p.env(), true) : p.since()
   const known = { bars: p.bars(), vitals: p.vitals().value }
   // From where it began to now: all of the trouble, and not only its first minutes.
   const whole =

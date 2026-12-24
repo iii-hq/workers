@@ -13,7 +13,7 @@ import {
   liveOf,
   loopingIn,
   looseBy,
-  ownOf,
+  ownIn,
   type Serves,
   type State,
   servesOf,
@@ -73,6 +73,11 @@ const RANK = (n: Need): number => {
   return 5
 }
 
+/** `1 request in 12 fails`. By no count of its own it is said without a number. null: no requests do. */
+export function failsText(e: Env, known: Known = {}): string | null {
+  const { bad, guess } = ownIn(e, known.bars ?? e.bars)
+  return bad && (guess ? `Requests have failed since #${e.current?.number} came` : shareText(bad.errors, bad.requests))
+}
 /** What breaks, from what was read: never a guess at why. */
 export function troubleOf(e: Env, known: Known = {}): string {
   if (e.startFailure && !e.startFailure.retrying) return 'It didn’t start'
@@ -85,8 +90,7 @@ export function troubleOf(e: Env, known: Known = {}): string {
     return `${and(looping)} ${looping.length > 1 ? 'keep' : 'keeps'} ${memory ? 'running out of memory' : 'restarting'}`
   }
   if (e.health?.status === 'down' || e.health?.status === 'stopped') return 'It doesn’t answer'
-  const { bad } = ownOf(known.bars ?? e.bars, live)
-  return bad ? shareText(bad.errors, bad.requests) : 'It isn’t well'
+  return failsText(e, known) ?? 'It isn’t well'
 }
 
 /** `#56 is back, as #58`: what just came, and nothing of how it does. */
@@ -97,7 +101,7 @@ export function cameText(e: Env, known: Known = {}): string {
 }
 /** What failed until it came: `1 request in 12 failed, then #58 came`. null: no requests did. */
 export function untilText(e: Env, known: Known): string | null {
-  const { was: bad } = ownOf(known.bars ?? e.bars, liveOf(e))
+  const { was: bad } = ownIn(e, known.bars ?? e.bars)
   return bad && `${shareText(bad.errors, bad.requests).replace(/fails?$/, 'failed')}, then #${e.current?.number} came`
 }
 
@@ -116,11 +120,9 @@ export function troubleDetail(e: Env, known: Known, since: number | null): strin
   const began =
     since === null || known.deployments === undefined ? null : beganText(all, since, 6 * HOUR, looseBy(bars, since))
   if (began) out.push(began)
-  const { bad } = ownOf(bars, liveOf(e))
+  const fails = failsText(e, known)
   // The title says it already when nothing else is known.
-  if (bad && (loopingIn(e).length || e.health?.status === 'down')) {
-    out.push(`${shareText(bad.errors, bad.requests)}.`)
-  }
+  if (fails && (loopingIn(e).length || e.health?.status === 'down')) out.push(`${fails}.`)
   return out.join(' ')
 }
 
@@ -187,7 +189,7 @@ export function needsOfAll(
           deployment: env.current,
         })
       } else if (state === 'failing') {
-        const since = beganAt(bars, k.vitals, liveOf(env))
+        const since = beganAt(bars, k.vitals, env)
         out.push({
           ...blank,
           key: `failing:${env.id}`,
@@ -347,7 +349,7 @@ export function headline(of: Heard): Head {
   const since = old.length
     ? `${and(old.map((u) => u.name))} ${old.length > 1 ? 'were' : 'was'} last read ${lasting(now - Math.min(...old.map((u) => u.at ?? 0)))} ago`
     : ''
-  const fresh = are('changed')
+  const [fresh, quiet] = [are('changed'), are('quiet')]
   const some = [
     // The title names them where there is nothing worse to say.
     fresh.length
@@ -355,6 +357,7 @@ export function headline(of: Heard): Head {
         ? `${and(fresh)} just changed.`
         : `Whether ${fresh.length > 1 ? 'they work' : 'it works'} isn’t known yet.`
       : null,
+    quiet.length ? `No request came to ${and(quiet)} since ${quiet.length > 1 ? 'they' : 'it'} changed.` : null,
     areIs(are('part'), 'partly up'),
     areIs(are('starting'), 'starting'),
     areIs(rest.filter((e) => e.production && state(e) === 'stopped').map(called), 'stopped'),
@@ -366,7 +369,8 @@ export function headline(of: Heard): Head {
   if (!urgent.length) {
     const well = are('well').length
     const all = well === live.length
-    const mark = cant || since ? 'unread' : all ? 'well' : well + fresh.length === live.length ? 'changed' : 'part'
+    const mark =
+      cant || since ? 'unread' : all ? 'well' : well + fresh.length + quiet.length === live.length ? 'changed' : 'part'
     const calm = fresh.length
       ? `${and(fresh, 2)} just changed`
       : !needs.length
@@ -430,7 +434,7 @@ export function quietText(of: Heard & { bars: (e: Env) => Bars }): string {
   if (failing.length) return `${and(failing)} ${failing.length > 1 ? 'are' : 'is'} failing.`
   const live = envs.filter((e) => e.current && e.status === 'active')
   if (unread.length || live.some((e) => state(e) === 'unread')) return 'Nothing stands out in what was read.'
-  if (live.some((e) => ['part', 'back', 'changed'].includes(state(e)) || sum(bars(e).errors) > 0))
+  if (live.some((e) => ['part', 'back', 'changed', 'quiet'].includes(state(e)) || sum(bars(e).errors) > 0))
     return 'Nothing stands out.'
   return envs.some((e) => isCounted(bars(e))) ? 'A quiet day: no request failed.' : 'No visits were counted.'
 }

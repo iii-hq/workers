@@ -13,15 +13,14 @@ import {
   beganAt,
   isBad,
   isCounted,
-  liveOf,
   loopingIn,
   looseBy,
-  ownOf,
+  ownIn,
   type State,
   slice,
   sum,
 } from './day'
-import { type Known, troubleOf } from './needs'
+import { failsText, type Known, troubleOf } from './needs'
 import {
   and,
   capital,
@@ -242,17 +241,15 @@ const isMuch = (b: Bad): boolean => b.errors / Math.max(1, b.requests) >= 0.05
 function broken(env: Env, known: Known, state: State, changes: readonly Event[]): Event[] {
   const bars = known.bars ?? env.bars
   const out: Event[] = []
-  const now = ownOf(bars, liveOf(env)).bad
+  const now = ownIn(env, bars).bad
   if (state === 'failing') {
-    const at = beganAt(bars, known.vitals, liveOf(env))
+    const at = beganAt(bars, known.vitals, env)
     const times =
       at === null ? [] : (known.vitals?.events ?? []).filter((e) => e.type !== 'scale' && e.at >= at).map((e) => e.at)
     const said = [
       times.length ? many(times.length, 'restart') : null,
       // Where nothing else is known the title says it already.
-      now && (times.length || loopingIn(env).length || env.health?.status === 'down')
-        ? shareText(now.errors, now.requests)
-        : null,
+      times.length || loopingIn(env).length || env.health?.status === 'down' ? failsText(env, known) : null,
     ].filter((x): x is string => !!x)
     out.push({
       ...BLANK,
@@ -427,7 +424,7 @@ export function headOf(
   const [over] = broke
   if (over && over.at !== null && now - over.at < DAY) {
     const after = begins(over)
-    const known = !envs.some((e) => e.id === over.env && state(e) === 'changed')
+    const known = !envs.some((e) => e.id === over.env && ['changed', 'quiet'].includes(state(e)))
     return {
       title: `It failed for ${lasting((over.until as number) - over.at)}${known ? ', and works again' : ''}`,
       text: `${over.title}${where(over)}${after ? `, from ${after}` : ''}${known ? '' : '. Whether it works now isn’t known yet'}`,

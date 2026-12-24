@@ -47,7 +47,7 @@ describe('what fails while its own counts are refused', () => {
     breaks(w, ['traffic'])
     await host.tick(2 * MINUTE)
     // At once, for the projects count them too.
-    expect(read(host, 'trouble')[0]).toMatch(/^(1 request in \d+ fails|Every request fails)$/)
+    expect(read(host, 'trouble')[0]).toMatch(/^(1 request in \d+ fails|Requests have failed since #59 came)$/)
     expect(said()).not.toMatch(/It is well|none failed/)
     expect(there('lost')).toBe(false)
     await host.tick(20 * MINUTE)
@@ -56,7 +56,7 @@ describe('what fails while its own counts are refused', () => {
     await host.mount('root', {})
     await host.tick(1000)
     expect(said()).not.toMatch(/Six are well/)
-    expect(said()).toMatch(/courier.*(1 request in \d+ fails|Every request fails)/)
+    expect(said()).toMatch(/courier.*(1 request in \d+ fails|Requests have failed since #59 came)/)
   })
   it('is what somebody reads who opens it only then', async () => {
     const w = well()
@@ -64,7 +64,8 @@ describe('what fails while its own counts are refused', () => {
     host = await app(w, { env: PHONE })
     await host.mount('env', { id: 'cour-prod' })
     await host.tick(1000)
-    expect(read(host, 'trouble')[0]).toMatch(/fails?$/)
+    // By no count of its own: no number is said of it.
+    expect(read(host, 'trouble')).toEqual(['Requests have failed since #59 came'])
   })
 })
 

@@ -42,7 +42,7 @@ import { type Head, isBroken, isUrgent, type Need, needsOfAll, saidOf } from './
 import type { Rect } from './model/png'
 import { hourOf, quickOf, speedOf } from './model/speed'
 import { readLate, type Store } from './model/stores'
-import { isGoing, wayBack } from './model/versions'
+import { isGoing } from './model/versions'
 import {
   aboutOf,
   dayText,
@@ -81,6 +81,7 @@ import { DayBars, Marks } from './ui/clock'
 import { briefly } from './ui/envrow'
 import { machinesAsk, storesAsk } from './ui/house'
 import { Boxes, type InkColor } from './ui/ink'
+import { wayFrom } from './ui/need'
 import { Each, huesOf, StateMark, toneOf, Until } from './ui/parts'
 import { Release, Stages } from './ui/release'
 import { Told as TheWeek, useWeek } from './ui/week'
@@ -227,7 +228,10 @@ function NeedsView() {
   /** The ones it goes through: what just changed is told among them, and isn't counted. */
   const told = createMemo(() => h.needs().filter((n) => n.kind !== 'ready'))
   /** One version may lead back: the way is told by the versions of the one that fails, read anyway. */
-  const back = (n: Need) => wayBack(h.world.known(n.env.id).deployments ?? [])?.target ?? null
+  const back = (n: Need) => {
+    const b = wayFrom(h.world, n.env, h.world.known(n.env.id).deployments)
+    return b && !b.bad ? b.target : null
+  }
   const [turned, setTurned] = createSignal<string | null>(null)
   /**
    * The one it tells. While Home is seen it stays until it is answered or `Next` is pressed, whatever comes up
@@ -451,7 +455,7 @@ function DayView() {
   // Asked for before the first reading is there: the frame draws nothing of it until then.
   const bars = createMemo(() => h.env() && h.world.bars(e(), read())) as () => Bars
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
-  const fresh = () => !!h.world.fresh(e())
+  const fresh = () => h.world.fresh(e())
   const text = () => dayText(e(), bars(), fresh())
   /** What the words and the versions over it leave. */
   const tall = () => h.box().h - (isLow(h.box().h) ? 72 : 80)

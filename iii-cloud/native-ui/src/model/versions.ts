@@ -55,10 +55,27 @@ export const backTo = (all: readonly Deployment[]): Deployment[] => {
   return serving ? all.filter((d) => d.status === 'ready' && !d.current && d.number < serving.number) : []
 }
 
-/** The way back to a version, the newest one it can be when none is named. */
+/** What a version runs, by its id: one that is back runs what an older one did. */
+function runs(all: readonly Deployment[], d: Deployment): string {
+  const of = all.find((x) => x.id === d.rollbackOf && x.number < d.number)
+  return of ? runs(all, of) : (d.rollbackOf ?? d.id)
+}
+/**
+ * Why nobody is led back to a version, whatever the counts say: what serves runs the same, or somebody went back from
+ * it when it served last.
+ */
+export function leftOf(all: readonly Deployment[], d: Deployment): string | null {
+  const live = wentLive(all)
+  const i = live.findIndex((x) => runs(all, x) === runs(all, d))
+  if (!i) return `#${live[0].number} is #${d.number} again.`
+  return live[i - 1]?.type === 'rollback' ? `Somebody went back from #${live[i].number}.` : null
+}
+
+/** The way back to a version; when none is named to the newest one that nobody left, or the newest where there is none. */
 export function wayBack(all: readonly Deployment[], id?: string): Back | null {
   const serving = all.find((d) => d.current)
-  const target = backTo(all).find((d) => !id || d.id === id)
+  const them = backTo(all)
+  const target = id ? them.find((d) => d.id === id) : (them.find((d) => !leftOf(all, d)) ?? them[0])
   if (!serving || !target || inTheWay(all)) return null
   const next = wentLive(all)
     .filter((d) => (d.finishedAt as number) > (target.finishedAt ?? Number.POSITIVE_INFINITY))

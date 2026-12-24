@@ -3,7 +3,7 @@
 import type { Bars, Deployment, Line, Stage, Vitals } from './api'
 import { beganAt, endOf, isBad, looseBy, mayBefore, slice, startOf, sum } from './day'
 import { isSame } from './up'
-import { type Back, isGoing, wayBack, wentLive } from './versions'
+import { type Back, backTo, isGoing, leftOf, wayBack, wentLive } from './versions'
 import { grouped, HOUR, lasting, many, SECOND, stageName } from './words'
 
 /** `3:56`, `1:02:09`: how long something took, as a clock has it. */
@@ -192,10 +192,12 @@ export function unsaidOf(t: Turn, all: readonly (Bars | null)[]): string | null 
 export interface Way extends Back {
   /** null: nobody can say how it was. */
   count: Count | null
-  /** As many failed as would be told of what serves now, or it is in doubt. */
+  /** Nobody is led to it by its number: as many failed as would be told of what serves now, or there is a doubt. */
   bad: boolean
-  /** What fails now may have been there while it served. */
+  /** What fails now may have been there while it served, or somebody went back from it. */
   doubt: string | null
+  /** The one that came after it, where that isn't the one that serves. */
+  next: number | null
 }
 export function wayOf(
   all: readonly Deployment[],
@@ -207,7 +209,10 @@ export function wayOf(
   if (!back) return null
   const { from, until } = turnsOf(all).find((t) => t.d.id === back.target.id) as Turn
   const next = all.find((d) => d.finishedAt === until)
-  let [count, may]: [Count | null, boolean] = [null, false]
+  const left = leftOf(all, back.target)
+  // Past one that somebody went back from it leads only to one that is known to have been well, while something fails.
+  const past = !id && backTo(all)[0] !== back.target
+  let [count, may, sure]: [Count | null, boolean, boolean] = [null, false, !past]
   if (from !== null && until !== null) {
     // Of one from before the bars, the part that they have: six hours of it at least, as few minutes don't speak for days.
     const first = Math.max(from, bars?.from ?? 0)
@@ -217,12 +222,14 @@ export function wayOf(
     may =
       (began !== null && !looseBy(bars, began) && began < (next?.startedAt ?? 0)) ||
       (!!bars && mayBefore(bars, until, from))
+    sure ||= began !== null && !!count?.requests
   }
   return {
     ...back,
     count,
-    bad: may || (!!count && isBad(count.requests, count.errors)),
-    doubt: may ? `It may have failed before #${next?.number} came.` : null,
+    bad: !!left || may || !sure || (!!count && isBad(count.requests, count.errors)),
+    doubt: left ?? (may ? `It may have failed before #${next?.number} came.` : null),
+    next: next && next.id !== back.serving.id ? next.number : null,
   }
 }
 /** What it gives, in a line: `#58 served for 3 hours before it, and 75 of 852 requests failed in the 2 h 45 min that can be told apart.` */
@@ -235,7 +242,7 @@ export function wayText(b: Way): string {
     c && (c.errors || !b.doubt)
       ? `, and ${c.errors ? grouped(c.errors) : 'none'} of ${many(c.requests, 'request')} failed${timeOf(c, b.served, of)}`
       : ''
-  return `#${b.target.number} served for ${lasting(b.served)} before it${n}.${b.doubt ? ` ${b.doubt}` : ''}`
+  return `#${b.target.number} served for ${lasting(b.served)} before ${b.next ? `#${b.next}` : 'it'}${n}.${b.doubt ? ` ${b.doubt}` : ''}`
 }
 
 /** A page of a list that has its newest at the end: at most `most`, `back` pages before the newest. */

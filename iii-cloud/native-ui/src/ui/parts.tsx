@@ -272,6 +272,7 @@ const MARK: Record<State, { icon: IconName; tone: Tone }> = {
   well: { icon: 'circle-check', tone: 'success' },
   failing: { icon: 'square', tone: 'danger' },
   changed: { icon: 'clock', tone: 'muted' },
+  quiet: { icon: 'clock', tone: 'faint' },
   back: { icon: 'square', tone: 'danger' },
   part: { icon: 'circle-minus', tone: 'warning' },
   waits: { icon: 'circle-dashed', tone: 'attention' },
@@ -339,12 +340,13 @@ export function How(props: {
 }) {
   const state = () => props.world.state(props.env)
   const fails = () => state() === 'failing'
+  const quiet = () => props.world.fresh(props.env)?.quiet
+  /** It goes on, and didn't only happen then. */
+  const goes = () => (fails() ? 'Failing' : quiet() ? WORD.quiet : null)
   const since = () =>
     fails()
-      ? (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals, liveOf(props.env)))
-      : state() === 'changed'
-        ? liveOf(props.env)
-        : null
+      ? (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals, props.env))
+      : (quiet() ?? (state() === 'changed' ? liveOf(props.env) : null))
   const long = () => short(Math.max(0, now() - (since() ?? 0)))
   const apart = () => !!props.named && isLong(props.env)
   const Name = () => (
@@ -375,18 +377,18 @@ export function How(props: {
             align="center"
             wrap
             a11yLabel={
-              since() === null ? WORD[state()] : fails() ? `Failing for ${long()}` : `${WORD[state()]}, ${long()} ago`
+              since() === null ? WORD[state()] : goes() ? `${goes()} for ${long()}` : `${WORD[state()]}, ${long()} ago`
             }
           >
             <StateMark state={state()} />
             <Text role="smallStrong" tone={toneOf(state())}>
-              {since() === null ? WORD[state()] : fails() ? 'Failing since' : `${WORD[state()]} at`}
+              {since() === null ? WORD[state()] : goes() ? `${goes()} since` : `${WORD[state()]} at`}
             </Text>
             <Show when={since()}>
               {(at) => (
                 <>
                   <Timestamp at={at()} style="time" role="code" tone={toneOf(state())} />
-                  <Small testTag="for">{fails() ? `for ${long()}` : `${long()} ago`}</Small>
+                  <Small testTag="for">{goes() ? `for ${long()}` : `${long()} ago`}</Small>
                 </>
               )}
             </Show>

@@ -25,7 +25,6 @@ import {
   indexAt,
   isCounted,
   lastHours,
-  liveOf,
   type State,
   slice,
   startOf,
@@ -82,7 +81,7 @@ export function DayPage() {
     stories(
       world.envs().map((env) => {
         const bars = lastHours(world.bars(env), 24)
-        const began = beganAt(bars, world.known(env.id).vitals, liveOf(env))
+        const began = beganAt(bars, world.known(env.id).vitals, env)
         return { env, bars, began, failing: world.state(env) === 'failing' }
       }),
       3,
@@ -242,7 +241,9 @@ export function Lane(props: {
       </Row>
       <Text
         role="small"
-        tone={failed() && props.state !== 'changed' ? 'danger' : counted() ? 'muted' : toneOf(props.state)}
+        tone={
+          failed() && !['changed', 'quiet'].includes(props.state) ? 'danger' : counted() ? 'muted' : toneOf(props.state)
+        }
         maxLines={2}
       >
         {failed() ??

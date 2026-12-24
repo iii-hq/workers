@@ -844,7 +844,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
         envs().map((e) => {
           const state = stateOf(e, e.bars, serves)
           // iii cloud may find it well: what an agent changed there didn't help.
-          return [e.id, ['well', 'unread', 'changed'].includes(state) && backs().has(e.id) ? 'back' : state]
+          return [e.id, ['well', 'unread', 'changed', 'quiet'].includes(state) && backs().has(e.id) ? 'back' : state]
         }),
       ),
     new Map(),
@@ -905,7 +905,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     bars,
     back: (e) => backs().get(e.id) ?? null,
     state: (e) => states().get(e.id) ?? stateOf(e, e.bars, serves),
-    fresh: (e) => (states().get(e.id) === 'changed' ? freshOf(asCounted(e), bars(e)) : null),
+    fresh: (e) => (['changed', 'quiet'].includes(states().get(e.id) ?? '') ? freshOf(asCounted(e), bars(e)) : null),
     serves,
   }
 }

@@ -22,10 +22,11 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { pullRequest } from '../actions'
 import type { Deployment, Env } from '../model/api'
-import { clock, pageOf, type Turn } from '../model/deploys'
-import { backTo, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
+import { clock, pageOf, type Turn, type Way } from '../model/deploys'
+import { backTo, inTheWay, isGoing, type Ready, readyOf } from '../model/versions'
 import { firstComes, grouped, lasting, many, titleOf, why } from '../model/words'
 import { againEnv, FN, now, useCrossings, type World } from '../store'
+import { wayFrom } from '../ui/need'
 import { Dated, How, low, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
@@ -313,7 +314,8 @@ function useReady(world: World, env: Accessor<Env>): Accessor<Ready | null> {
 
 type Step =
   | { does: 'see' | 'blocked' }
-  | { does: 'back'; to: Deployment; first: boolean }
+  /** `to`: its number; null: any of them. */
+  | { does: 'back'; to: number | null; id?: string; first: boolean }
   | { does: 'bring'; ready: Ready }
 /**
  * What a person can do about the version they look at, or nothing. About the one that serves: what waits to go up
@@ -326,16 +328,18 @@ export function nextOf(
   ready: Ready | null,
   wrong: boolean,
   canWrite: boolean,
+  way: () => Way | null,
 ): Step | null {
   if (turn.went !== 'live' && turn.went !== 'past') return { does: 'see' }
   const on = canWrite && env.status === 'active'
   if (turn.went === 'past') {
     if (!on || !backTo(all).some((x) => x.id === turn.d.id)) return null
-    return inTheWay(all) ? { does: 'blocked' } : { does: 'back', to: turn.d, first: false }
+    return inTheWay(all) ? { does: 'blocked' } : { does: 'back', to: turn.d.number, id: turn.d.id, first: false }
   }
-  const back = on ? wayBack(all) : null
+  const back = on ? way() : null
   if (ready && !(wrong && back)) return { does: 'bring', ready }
-  return back && { does: 'back', to: back.target, first: wrong }
+  // Its page has them all: one that is in doubt isn't named here.
+  return back && { does: 'back', to: back.bad ? null : back.target.number, first: wrong && !back.bad }
 }
 
 /** The foot of the page: one button at most, and no foot without one. */
@@ -363,6 +367,7 @@ function Next(props: {
       ready(),
       ['failing', 'part'].includes(h().world.state(env())),
       h().world.can(FN.write),
+      () => wayFrom(h().world, env(), h().all()),
     ),
   )
   const is = <K extends Step['does']>(does: K) => {
@@ -406,9 +411,9 @@ function Next(props: {
                 icon="undo-2"
                 weight={1}
                 small={props.small}
-                onPress={() => openBack(env(), b().to.id)}
+                onPress={() => openBack(env(), b().id)}
               >
-                {`Go back to #${b().to.number}`}
+                {`Go back to ${b().to === null ? 'a version' : `#${b().to}`}`}
               </Button>
             )}
           </Match>

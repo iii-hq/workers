@@ -152,18 +152,23 @@ export interface Now {
   bad: Bad | null
   /** What failed until it came, while it has no whole count of its own. */
   was: Bad | null
-  /** When the first one is over; null: it has one, or nothing failed when it came. */
+  /** When the first one is over; null: it has one, or nothing failed when it came, or nobody comes. */
   due: number | null
+  /** Nobody came since then, for a whole count: it failed until this version came, and no request says how it does. */
+  quiet: number | null
+  /** That it fails is told by the time alone, and by no count of its own. */
+  guess: boolean
 }
 /**
  * What fails now, and whether the version that came at `live` has to do with it: only by the time, and never a word on
  * whose fault it is. The stretch it came in has the one before it too, and says nothing of it alone. Where nothing
- * failed before that stretch the two can't be told apart, and it is said as it is counted.
+ * failed before that stretch the two can't be told apart, and it is said as it is counted; `wentBack`: but somebody
+ * went back for what failed already.
  */
-export function ownOf(b: Bars, live: number | null): Now {
+export function ownOf(b: Bars, live: number | null, wentBack = false): Now {
   const now = failingNow(b)
-  if (live === null || live <= b.from) return { bad: now, was: null, due: null }
-  const told = (bad: Bad | null): Now => ({ bad, was: null, due: null })
+  const told = (bad: Bad | null, guess = false): Now => ({ bad, was: null, due: null, quiet: null, guess })
+  if (live === null || live <= b.from) return told(now)
   const start = (at: number, step: number, round = Math.floor) => b.from + round((at - b.from) / step) * step
   const [came, first, asOf] = [start(live, b.every), start(live, b.every, Math.ceil), b.asOf ?? 0]
   if (now && now.from >= first) return told(now)
@@ -178,37 +183,45 @@ export function ownOf(b: Bars, live: number | null): Now {
   const has = (upTo: number) => b.requests.some((n, i) => n > 0 && startOf(b, i) >= first && startOf(b, i + 1) <= upTo)
   if (has(asOf)) return told(null)
   // Where not one request got through in the stretch it came in, none of its own did, if there were enough to say so.
-  const all = has(Number.POSITIVE_INFINITY) ? null : failed(came)
-  if (all && all.errors >= all.requests && (all.requests * (Math.min(asOf, first) - live)) / b.every >= 20)
-    return told(all)
-  const was = now && (now.from < came || asOf <= live) ? now : failingNow(slice(b, b.from, came))
-  if (!was) return told(now)
+  // Once nobody came for a quarter of an hour, those before it needn't have come evenly either.
+  const none = !has(Number.POSITIVE_INFINITY)
   const step = Math.min(b.every, QUARTER)
+  const all = none && asOf < first + step ? failed(came) : null
+  if (all && all.errors >= all.requests && (all.requests * (Math.min(asOf, first) - live)) / b.every >= 20)
+    return told(all, true)
+  const until = (to: number): Bad | null => failingNow(slice(b, b.from, to))
+  const was =
+    now && (now.from < came || asOf <= live || wentBack) ? now : (until(came) ?? (wentBack ? until(first) : null))
+  if (!was) return told(now)
+  if (none && asOf >= first + b.every) return { ...told(null), was, quiet: first }
   const quarter = start(live, step, Math.ceil)
   // Of an hour that has both, nobody can say more than that once a quarter of it is its own.
   if (b.every > step && asOf >= quarter + step) return told(now)
-  return { bad: null, was, due: Math.max(quarter, start(asOf, step)) + step }
+  return { ...told(null), was, due: Math.max(quarter, start(asOf, step)) + step }
 }
+/** The same of an environment: its version came when it did, and may be an older one again. */
+export const ownIn = (e: Env, bars: Bars = e.bars): Now => ownOf(bars, liveOf(e), e.current?.type === 'rollback')
 
 /**
  * When it began: the first restart around the first failing stretch says it
  * to the second, else the stretch's own start. Without requests, the first of
  * the restarts that led here. null: nothing says when, or the restarts
  * aren't answered yet (`undefined`): a first guess would name another version.
- * `live`: when the version that serves came. What was over by then isn't what
- * goes on now, unless each count since says so too. `until`: what failed until then.
+ * `e`: the version that serves there came at a time. What was over by then isn't
+ * what goes on now, unless each count since says so too. `until`: what failed until then.
  */
 export function beganAt(
   b: Bars | null,
   vitals: Vitals | null | undefined,
-  live: number | null = null,
+  e: Env | null = null,
   until = false,
 ): number | null {
   if (vitals === undefined) return null
-  const bad = b && ownOf(b, live)[until ? 'was' : 'bad']
+  const bad = b && (e ? ownIn(e, b)[until ? 'was' : 'bad'] : failingNow(b))
+  const live = (e && liveOf(e)) ?? 0
   const restarts = (vitals?.events ?? [])
-    .filter((e) => e.type !== 'scale' && (until || bad || e.at >= (live ?? 0)))
-    .map((e) => e.at)
+    .filter((x) => x.type !== 'scale' && (until || bad || x.at >= live))
+    .map((x) => x.at)
   if (b && bad) {
     const near = restarts.filter((at) => at >= bad.from - 5 * MINUTE && at < bad.from + b.every)
     return near.length ? Math.min(...near) : bad.from
@@ -251,11 +264,15 @@ export function mayBefore(b: Bars, live: number, from: number): boolean {
 
 // ── How an environment is ───────────────────────────────────────────────────
 
-/** `changed`: it failed until the version that serves came, and nobody can say yet how that one does. */
+/**
+ * `changed`: it failed until the version that serves came, and nobody can say yet how that one does. `quiet`: nor can
+ * they after its first whole count, for nobody came.
+ */
 export type State =
   | 'well'
   | 'failing'
   | 'changed'
+  | 'quiet'
   | 'back'
   | 'part'
   | 'waits'
@@ -268,6 +285,7 @@ export const WORD: Record<State, string> = {
   well: 'Well',
   failing: 'Failing',
   changed: 'Just changed',
+  quiet: 'Quiet',
   back: 'Came back',
   part: 'Partly up',
   waits: 'Waits for you',
@@ -285,6 +303,7 @@ export const WORST: readonly State[] = [
   'part',
   'going',
   'stopped',
+  'quiet',
   'well',
   'empty',
   'unread',
@@ -319,32 +338,33 @@ export interface Fresh {
   due: number | null
   /** It is over by iii cloud's own clock, and the count isn't here yet. */
   late: boolean
+  /** Nobody came since then. */
+  quiet: number | null
 }
 /** `not counted yet`, beside its name. */
-export const yetText = (f: Fresh | null): string => `not ${f?.due ? 'counted' : 'looked at'} yet`
+export const yetText = (f: Fresh | null): string =>
+  f?.quiet ? 'no request counted yet' : `not ${f?.due ? 'counted' : 'looked at'} yet`
 /** It failed until what serves came, and there is no word of that one yet. */
-export function freshOf(e: Env, bars: Bars = e.bars, { due } = ownOf(bars, liveOf(e))): Fresh | null {
+export function freshOf(e: Env, bars: Bars = e.bars, { due, quiet } = ownIn(e, bars)): Fresh | null {
   const live = liveOf(e)
+  if (quiet !== null && !e.uncounted)
+    return { says: 'No request came since. Whether it works isn’t known.', due: null, late: false, quiet }
   if (live !== null && due !== null && !e.uncounted) {
-    const says =
-      (bars.asOf ?? 0) <= live
-        ? 'What is counted is from before it.'
-        : due - live >= 2 * QUARTER
-          ? 'No request was counted since.'
-          : 'No whole count is its own yet.'
-    return { says, due, late: (e.health?.at ?? 0) >= due }
+    const says = (bars.asOf ?? 0) <= live ? 'What is counted is from before it.' : 'No whole count is its own yet.'
+    return { says, due, late: (e.health?.at ?? 0) >= due, quiet: null }
   }
   return e.health?.looping.length && !e.health.old && !loopingIn(e).length
     ? {
         says: 'What was seen of its workers is from before it. iii cloud looks at them every minute.',
         due: null,
         late: false,
+        quiet: null,
       }
     : null
 }
 
 /** How what serves is, whatever is on its way or waits. */
-export type Serves = 'well' | 'failing' | 'changed' | 'part' | 'starting' | 'unread'
+export type Serves = 'well' | 'failing' | 'changed' | 'quiet' | 'part' | 'starting' | 'unread'
 /**
  * `well` is only what is proven: its health was read, lately, all of it is up, and its requests don't fail. What
  * nobody read is `unread`, also where requests came in. `bars` is its day by the quarter of an hour when it was read,
@@ -352,9 +372,10 @@ export type Serves = 'well' | 'failing' | 'changed' | 'part' | 'starting' | 'unr
  */
 export function servesOf(e: Env, bars: Bars = e.bars): Serves {
   const h = e.health
-  const own = ownOf(bars, liveOf(e))
+  const own = ownIn(e, bars)
   if (own.bad || loopingIn(e).length) return 'failing'
-  const fresh = freshOf(e, bars, own) && 'changed'
+  const is = freshOf(e, bars, own)
+  const fresh = is && (is.quiet ? 'quiet' : 'changed')
   if (h?.status !== 'healthy' && (e.starting || isYoung(e))) return fresh ?? 'starting'
   if (!h || h.old) return fresh ?? 'unread'
   if (h.status === 'degraded') return 'part'
@@ -419,7 +440,7 @@ export function stories(
 ): Story[] {
   const out: Story[] = []
   for (const { env, bars, began, failing } of all) {
-    const now = ownOf(bars, liveOf(env)).bad
+    const now = ownIn(env, bars).bad
     for (const bad of badStretches(bars)) {
       // Up to the newest count of one that fails nothing is over, however few requests that is.
       const ongoing = bad.from === now?.from || (failing && bad.to >= endOf(bars) - bars.every)

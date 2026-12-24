@@ -62,7 +62,7 @@ export function readyTitle(ready: Ready, c: Crossing | null): string {
 }
 
 /** The way back to the version before, as it is known from the list of the projects. */
-const wayFrom = (world: World, env: Env, all: readonly Deployment[] | null | undefined): Way | null =>
+export const wayFrom = (world: World, env: Env, all: readonly Deployment[] | null | undefined): Way | null =>
   wayOf(all ?? [], world.bars(env), world.known(env.id).vitals)
 /**
  * The way back to the version before, held: with what it does in a line under

@@ -273,7 +273,11 @@ function EnvLine(props: {
       </Column>
       <Column width={COUNT} gap={2}>
         <Show when={current()}>{(d) => <ReleaseTag number={d().number} state="live" />}</Show>
-        <Text role="small" tone={failed() && props.state !== 'changed' ? 'danger' : 'muted'} maxLines={2}>
+        <Text
+          role="small"
+          tone={failed() && !['changed', 'quiet'].includes(props.state) ? 'danger' : 'muted'}
+          maxLines={2}
+        >
           {failed() ?? (isCounted(bars()) ? `${grouped(sum(bars().requests))} requests` : '')}
         </Text>
       </Column>
