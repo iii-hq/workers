@@ -4826,27 +4826,6 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     (result.unwrap(), calls, turn)
 }
 
-/// A reply that calls `harness::set-description` through `agent_call`, with
-/// or without reply text beside it, and `work_remains` when given.
-fn describe_reply(with_text: bool, work_remains: Option<bool>) -> Value {
-    let mut content = Vec::new();
-    if with_text {
-        content.push(json!({"type": "text", "text": "Fixed the login form."}));
-    }
-    let mut payload = json!({"description": "Fixing   the login form", "title": "Login form fix"});
-    if let Some(flag) = work_remains {
-        payload["work_remains"] = json!(flag);
-    }
-    content.push(json!({"type": "function_call", "id": "call_describe",
-        "function_id": "agent_call",
-        "arguments": {"function": "harness::set-description", "description": "Describe",
-            "payload": payload}}));
-    json!({"role": "assistant", "stop_reason": "function_call",
-        "model": "fake", "provider": "fake", "timestamp": 2,
-        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
-        "content": content})
-}
-
 /// A reply that calls `harness::todo` directly with one item per status,
 /// with or without reply text beside it.
 fn todo_reply(with_text: bool, statuses: &[&str]) -> Value {
@@ -4899,7 +4878,7 @@ async fn the_streamed_reply_ends_with_its_real_stop_reason() {
     let (_, calls, _) = run_on_fake_engine(
         json!({}),
         json!([]),
-        Some(describe_reply(false, None)),
+        Some(todo_reply(false, &["in_progress"])),
         json!({}),
         step_one,
     )
@@ -4917,98 +4896,10 @@ async fn the_streamed_reply_ends_with_its_real_stop_reason() {
     assert_eq!(final_write["stop_reason"], "function_call");
 }
 
-fn description_result(calls: &[(String, Value)]) -> Value {
-    calls
-        .iter()
-        .find(|(function, data)| {
-            function == "session::append" && data["message"]["role"] == "function_result"
-        })
-        .map(|(_, data)| data["message"].clone())
-        .expect("the call's result is written")
-}
-
-fn patch_metas(calls: &[(String, Value)]) -> Vec<&Value> {
-    calls
-        .iter()
-        .filter(|(function, _)| function == "session::patch-meta")
-        .map(|(_, data)| data)
-        .collect()
-}
-
 fn queues_a_step(calls: &[(String, Value)]) -> bool {
     calls
         .iter()
         .any(|(function, _)| function == "harness::turn")
-}
-
-/// Reply text beside a description that says no work remains is the final
-/// reply: the description is written once and the turn ends on the text with
-/// no further model step, so the answer is never asked for twice.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_beside_the_final_reply_ends_the_turn_on_it() {
-    for checkpoints in [
-        json!({}),
-        json!({"call_read": {"state": "done", "function_id": "shell::exec"}}),
-    ] {
-        let (result, calls, turn) = run_on_fake_engine(
-            checkpoints,
-            json!([]),
-            Some(describe_reply(true, Some(false))),
-            json!({}),
-            step_one,
-        )
-        .await;
-        assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-        assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
-        assert!(!queues_a_step(&calls), "no next step: {calls:?}");
-        let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
-        assert_eq!(chats, 1, "one generation");
-        let patches = patch_metas(&calls);
-        assert_eq!(patches.len(), 1, "{calls:?}");
-        assert_eq!(patches[0]["session_id"], "s");
-        assert_eq!(patches[0]["description"], "Fixing the login form");
-        assert_eq!(patches[0]["set"]["description_by"], "agent");
-        assert_eq!(patches[0]["title"], "Login form fix");
-        assert_eq!(patches[0]["set"]["title_by"], "agent");
-        assert!(
-            !calls.iter().any(|(f, _)| f == "session::set-meta"),
-            "descriptions are merged, never written whole"
-        );
-        let tools = calls
-            .iter()
-            .find(|(function, _)| function == "router::chat")
-            .map(|(_, data)| data["tools"].clone())
-            .unwrap();
-        let names: Vec<&str> = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|tool| tool["name"].as_str())
-            .collect();
-        assert_eq!(
-            names,
-            ["agent_call", "harness::set-description", "harness::todo"]
-        );
-        let result = description_result(&calls);
-        assert_eq!(result["function_id"], "harness::set-description");
-        assert_eq!(result["details"]["ok"], true);
-        assert!(result["details"]["next"].is_null(), "{result}");
-    }
-}
-
-/// `work_remains` true or missing: the text may announce work, so the step
-/// goes on like any call step, with a plain result.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_beside_text_with_work_remaining_asks_the_model_again() {
-    for flag in [Some(true), None] {
-        let (result, calls, turn) = generate(describe_reply(true, flag)).await;
-        assert_eq!(result.unwrap().next_step, Some(2), "{flag:?} {turn}");
-        assert!(queues_a_step(&calls), "{calls:?}");
-        assert!(turn["result"].is_null(), "{turn}");
-        assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
-        let result = description_result(&calls);
-        assert_eq!(result["details"], json!({"ok": true}), "{result}");
-    }
 }
 
 fn empty_reply() -> Value {
@@ -5018,8 +4909,8 @@ fn empty_reply() -> Value {
         "content": []})
 }
 
-/// Step 1 of a turn whose last step kept a reply beside a description and
-/// that has read up to the base user message.
+/// Step 1 of a turn whose last step kept a reply beside an open list and that
+/// has read up to the base user message.
 async fn step_one_keeping_a_reply(deps: Deps) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
@@ -5037,7 +4928,7 @@ async fn step_one_keeping_a_reply(deps: Deps) -> Result<TurnStepResult, HarnessE
 /// After a reply that went on, an empty end completes with that reply: a
 /// sub-agent's parent reads the result, not an empty string.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_end_after_a_reply_beside_a_description_keeps_the_reply() {
+async fn an_empty_end_after_a_reply_beside_an_open_list_keeps_the_reply() {
     let (result, _, turn) = generate_keeping(empty_reply()).await;
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
     assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
@@ -5099,31 +4990,6 @@ async fn a_new_user_message_drops_the_kept_reply() {
     assert!(turn["kept_reply"].is_null(), "{turn}");
 }
 
-/// A lone description after a kept reply goes on, whatever its flag: the
-/// kept reply's step said work remains, so it may only announce the work.
-/// The reply stays kept for an empty end.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lone_description_while_a_reply_is_kept_asks_the_model_again() {
-    let (result, calls, turn) = generate_keeping(describe_reply(false, Some(false))).await;
-    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert!(queues_a_step(&calls), "{calls:?}");
-    assert_eq!(
-        turn["kept_reply"], "Paris is the capital of France.",
-        "{turn}"
-    );
-}
-
-/// A lone description that goes on keeps the reply for the next step.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lone_description_that_goes_on_keeps_the_reply() {
-    let (result, _, turn) = generate_keeping(describe_reply(false, Some(true))).await;
-    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert_eq!(
-        turn["kept_reply"], "Paris is the capital of France.",
-        "{turn}"
-    );
-}
-
 async fn generate_keeping(
     reply: Value,
 ) -> (
@@ -5141,62 +5007,71 @@ async fn generate_keeping(
     .await
 }
 
-/// A description alone, with no text, goes on: there is no reply yet.
+/// A closing list alone, with no text, goes on: there is no reply yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_alone_in_its_step_asks_the_model_again() {
-    let (result, calls, _) = generate(describe_reply(false, Some(false))).await;
+async fn a_closing_todo_alone_in_its_step_asks_the_model_again() {
+    let (result, calls, _) = generate(todo_reply(false, &["completed"])).await;
     assert_eq!(result.unwrap().next_step, Some(2));
     assert!(queues_a_step(&calls));
 }
 
-/// Another call beside the description needs the model to read its result.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_beside_other_work_asks_the_model_again() {
-    let mut reply = describe_reply(true, Some(false));
-    reply["content"].as_array_mut().unwrap().push(
-        json!({"type": "function_call", "id": "call_hold",
-            "function_id": "agent_trigger",
-            "arguments": {"function": "test::hold", "payload": {}}}),
-    );
-    let (result, calls, turn) = generate(reply).await;
-    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert!(queues_a_step(&calls));
-}
-
-/// A refused write (the user wrote the description) still ends on the
-/// reply: the refusal stays in the result the model reads next turn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_description_beside_the_final_reply_still_ends_on_it() {
-    let (result, calls, turn) = run_on_fake_engine(
-        json!({}),
-        json!([]),
-        Some(describe_reply(true, Some(false))),
-        json!({"session::get": {"meta": {"session_id": "s",
-            "metadata": {"description_manual": true}}}}),
-        step_one,
-    )
-    .await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
-    assert!(patch_metas(&calls).is_empty(), "{calls:?}");
-    let result = description_result(&calls);
-    assert_eq!(result["details"]["ok"], false, "{result}");
-    assert_eq!(
-        result["details"]["reason"],
-        crate::description::USER_WROTE_IT
-    );
-}
-
-/// Degraded arguments never run and their flag is not trusted: the model
+/// Degraded arguments never run and their list is not trusted: the model
 /// reads why and the step goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_degraded_description_beside_text_asks_the_model_again() {
-    let mut reply = describe_reply(true, None);
-    reply["content"][1]["arguments"]["payload"] =
-        json!({"_partial": true, "description": "Fix", "work_remains": false});
+async fn a_degraded_todo_beside_text_asks_the_model_again() {
+    let mut reply = todo_reply(true, &["completed"]);
+    reply["content"][1]["arguments"]["_partial"] = json!(true);
     let (result, calls, turn) = generate(reply).await;
     assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert!(patch_metas(&calls).is_empty(), "{calls:?}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
+}
+
+/// `harness::set-description` is gone. A model that still calls it (an old
+/// agent profile, an old transcript) gets the ordinary answer for an unknown
+/// function, before any hook could hold the call for a person, and the turn
+/// goes on to the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_to_the_removed_set_description_is_an_unknown_function() {
+    let removed = "harness::set-description";
+    let payload = json!({"description": "Fixing the login form", "work_remains": false});
+    for (function_id, arguments) in [
+        (removed, payload.clone()),
+        (
+            "agent_call",
+            json!({"function": removed, "description": "Describe", "payload": payload}),
+        ),
+    ] {
+        let mut reply = todo_reply(true, &[]);
+        reply["content"][1] = json!({"type": "function_call", "id": "call_describe",
+            "function_id": function_id, "arguments": arguments});
+        let not_found = json!({"functions": [{"function_id": removed, "error": "not_found"}]});
+        let (result, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply),
+            holding_hook(not_found),
+            |deps| step_one_with_registry(deps, Some(&["test::hold"])),
+        )
+        .await;
+        assert_eq!(result.unwrap().next_step, Some(2), "{function_id} {turn}");
+        assert!(!pre_call_ran(&calls), "{calls:?}");
+        assert!(
+            !calls.iter().any(|(f, _)| f == "session::patch-meta"),
+            "{calls:?}"
+        );
+        let refusal = calls
+            .iter()
+            .find(|(f, data)| {
+                f == "session::append" && data["message"]["role"] == "function_result"
+            })
+            .map(|(_, data)| &data["message"])
+            .expect("the refusal is written");
+        assert_eq!(refusal["is_error"], true, "{refusal}");
+        assert_eq!(
+            refusal["details"]["error"]["code"], "function_not_found",
+            "{refusal}"
+        );
+    }
 }
 
 /// A user message after the watermark goes to the model, as after a
@@ -5213,7 +5088,7 @@ async fn a_waiting_user_message_keeps_the_final_reply_step_going() {
     let (result, calls, turn) = run_on_fake_engine(
         json!({}),
         json!([]),
-        Some(describe_reply(true, Some(false))),
+        Some(todo_reply(true, &["completed"])),
         json!({"session::messages": messages}),
         step_one,
     )
@@ -5239,11 +5114,11 @@ async fn step_one_at_the_step_cap(deps: Deps) -> Result<TurnStepResult, HarnessE
 /// At the step cap the final reply still ends the turn, as a text-only step
 /// does, not on the max_turns notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_final_reply_with_a_description_at_the_step_cap_completes() {
+async fn a_final_reply_with_a_closing_todo_at_the_step_cap_completes() {
     let (result, calls, turn) = run_on_fake_engine(
         json!({}),
         json!([]),
-        Some(describe_reply(true, Some(false))),
+        Some(todo_reply(true, &["completed"])),
         json!({}),
         step_one_at_the_step_cap,
     )
@@ -5317,7 +5192,7 @@ async fn a_json_turn_reaches_the_router_with_exactly_one_json_mechanism() {
     let (_, calls, _) = run_on_fake_engine(
         json!({}),
         json!([]),
-        Some(describe_reply(true, Some(false))),
+        Some(todo_reply(true, &["completed"])),
         native_model.clone(),
         step_one_under_schema_less_json,
     )
@@ -5329,7 +5204,7 @@ async fn a_json_turn_reaches_the_router_with_exactly_one_json_mechanism() {
     let (_, calls, _) = run_on_fake_engine(
         json!({}),
         json!([]),
-        Some(describe_reply(true, Some(false))),
+        Some(todo_reply(true, &["completed"])),
         native_model,
         step_one_under_json,
     )
@@ -5466,96 +5341,40 @@ async fn a_refused_native_schema_is_asked_again_once_with_submit_result() {
     assert!(turn["native_json_refused"].is_null(), "{turn}");
 }
 
-/// Provider-native JSON parses this step's text; under the submit_result
-/// fallback the step goes on like any call step, with no nudge.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_final_reply_with_a_description_follows_the_json_contract() {
-    let mut reply = describe_reply(true, Some(false));
-    reply["content"][0]["text"] = json!("{\"answer\": 42}");
-    let (result, _, turn) = run_on_fake_engine(
-        json!({}),
-        json!([]),
-        Some(reply.clone()),
-        json!({"router::models::supports": {"supported": true}}),
-        step_one_under_json,
-    )
-    .await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], json!({"answer": 42}), "{turn}");
-
-    let (result, calls, turn) = run_on_fake_engine(
-        json!({}),
-        json!([]),
-        Some(reply),
-        json!({}),
-        step_one_under_json,
-    )
-    .await;
-    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert!(turn["result"].is_null(), "{turn}");
-    assert_eq!(turn["validation_retries"], 0, "{turn}");
-    assert!(
-        !calls
-            .iter()
-            .any(|(f, data)| f == "session::append" && data["origin"]["validation"] == true),
-        "a plain call step, no submit_result nudge: {calls:?}"
-    );
-}
-
-/// A redelivered step whose description already ran ends on the reply
-/// without writing the description again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_redelivered_final_reply_step_writes_the_description_once() {
-    let (result, calls, turn) = run_on_fake_engine(
-        json!({"call_describe": {"state": "done", "function_id": "harness::set-description",
-            "entry_id": "e_t1_call_describe"}}),
-        json!([]),
-        Some(describe_reply(true, Some(false))),
-        json!({}),
-        step_one,
-    )
-    .await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
-    assert!(patch_metas(&calls).is_empty(), "{calls:?}");
-}
-
 /// Reply text beside a list with no open item is the final reply: the list
 /// is written once and the turn ends on the text with no further model step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_todo_beside_the_final_reply_ends_the_turn_on_it() {
-    let (result, calls, turn) = generate(todo_reply(true, &["completed", "completed"])).await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
-    let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
-    assert_eq!(chats, 1, "one generation");
-    let writes = todo_writes(&calls);
-    assert_eq!(writes.len(), 1, "{calls:?}");
-    assert_eq!(writes[0]["key"], "s");
-    assert_eq!(writes[0]["value"]["items"].as_array().unwrap().len(), 2);
-    assert!(
-        writes[0]["value"]["updated_at_ms"].is_number(),
-        "{}",
-        writes[0]
-    );
-    let results = todo_results(&calls);
-    assert_eq!(results.len(), 1, "{calls:?}");
-    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
-}
-
-/// A closing list and a closing description beside the reply both run, and
-/// the turn still ends on the text.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_todo_and_a_closing_description_beside_the_reply_end_the_turn() {
-    let mut reply = describe_reply(true, Some(false));
-    let todo = todo_reply(false, &["completed"])["content"][0].clone();
-    reply["content"].as_array_mut().unwrap().push(todo);
-    let (result, calls, turn) = generate(reply).await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
-    assert_eq!(chats, 1, "one generation");
-    assert_eq!(patch_metas(&calls).len(), 1, "{calls:?}");
-    assert_eq!(todo_writes(&calls).len(), 1, "{calls:?}");
+    for checkpoints in [
+        json!({}),
+        json!({"call_read": {"state": "done", "function_id": "shell::exec"}}),
+    ] {
+        let (result, calls, turn) = run_on_fake_engine(
+            checkpoints,
+            json!([]),
+            Some(todo_reply(true, &["completed", "completed"])),
+            json!({}),
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+        assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+        assert!(!queues_a_step(&calls), "no next step: {calls:?}");
+        let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
+        assert_eq!(chats, 1, "one generation");
+        let writes = todo_writes(&calls);
+        assert_eq!(writes.len(), 1, "{calls:?}");
+        assert_eq!(writes[0]["key"], "s");
+        assert_eq!(writes[0]["value"]["items"].as_array().unwrap().len(), 2);
+        assert!(
+            writes[0]["value"]["updated_at_ms"].is_number(),
+            "{}",
+            writes[0]
+        );
+        let results = todo_results(&calls);
+        assert_eq!(results.len(), 1, "{calls:?}");
+        assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+    }
 }
 
 /// An open item means work remains: the text may announce it, so the step
@@ -5569,15 +5388,20 @@ async fn a_todo_with_open_items_beside_text_asks_the_model_again() {
     assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
 }
 
-/// A lone list update, with no text, leaves the kept reply as it is.
+/// A lone list update, with no text, goes on and leaves the kept reply as it
+/// is, a closing one too: the kept reply's step said work remains, so it may
+/// only announce the work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lone_todo_while_a_reply_is_kept_keeps_it() {
-    let (result, _, turn) = generate_keeping(todo_reply(false, &["in_progress"])).await;
-    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert_eq!(
-        turn["kept_reply"], "Paris is the capital of France.",
-        "{turn}"
-    );
+    for status in ["in_progress", "completed"] {
+        let (result, calls, turn) = generate_keeping(todo_reply(false, &[status])).await;
+        assert_eq!(result.unwrap().next_step, Some(2), "{status} {turn}");
+        assert!(queues_a_step(&calls), "{calls:?}");
+        assert_eq!(
+            turn["kept_reply"], "Paris is the capital of France.",
+            "{status} {turn}"
+        );
+    }
 }
 
 /// Another call beside the list needs the model to read its result.
@@ -5645,12 +5469,7 @@ async fn offered_tools(functions: Value) -> Vec<Value> {
         json!([]),
         Some(text_reply(0.0)["message"].clone()),
         json!({ "turn_functions": functions }),
-        |deps| {
-            step_one_with_registry(
-                deps,
-                Some(&["harness::set-description", "harness::todo", "session::get"]),
-            )
-        },
+        |deps| step_one_with_registry(deps, Some(&["harness::todo", "session::get"])),
     )
     .await;
     result.unwrap_or_else(|e| panic!("{functions}: {e:?} {turn}"));
@@ -5691,10 +5510,7 @@ async fn harness_todo_is_offered_once_to_a_turn_that_may_call_something() {
             sorted.sort_unstable();
             assert_eq!(names, sorted, "{functions}");
         } else if functions["allow"][0] == "*" {
-            assert_eq!(
-                names,
-                ["agent_call", "harness::set-description", "harness::todo"]
-            );
+            assert_eq!(names, ["agent_call", "harness::todo"]);
         }
     }
 }
@@ -5960,7 +5776,7 @@ async fn a_step_that_does_anything_else_resets_the_cut_streak() {
     let (result, _, turn) = run_on_fake_engine(
         json!({}),
         json!([]),
-        Some(describe_reply(false, Some(true))),
+        Some(todo_reply(false, &["in_progress"])),
         json!({}),
         |deps: Deps| step_one_after_cuts(deps, 2),
     )

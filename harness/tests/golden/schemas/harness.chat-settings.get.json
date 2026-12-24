@@ -92,9 +92,10 @@
         "type": "object"
       },
       "DescriptionsSettings": {
+        "description": "[`ChatSettings::descriptions`].",
         "properties": {
           "agent_writes": {
-            "description": "Agents keep conversation descriptions up to date (`harness::set-description` is offered to the model).",
+            "description": "Always `false`, for older apps. `set` accepts a boolean and changes nothing.",
             "type": "boolean"
           }
         },
@@ -151,7 +152,12 @@
         "description": "The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset."
       },
       "descriptions": {
-        "$ref": "#/definitions/DescriptionsSettings"
+        "allOf": [
+          {
+            "$ref": "#/definitions/DescriptionsSettings"
+          }
+        ],
+        "description": "Always `{ agent_writes: false }`: agents no longer write conversation descriptions. Still answered because older apps read it."
       },
       "titles": {
         "allOf": [

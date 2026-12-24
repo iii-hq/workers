@@ -119,9 +119,6 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ObserversListRequest, ObserversListResponse>(OBSERVERS_LIST_ID),
         spec::<ObserversDisposeRequest, ObserversDisposeResponse>(OBSERVERS_DISPOSE_ID),
         // chat-projects phase 1
-        spec::<crate::description::SetDescriptionRequest, crate::description::SetDescriptionResponse>(
-            crate::description::SET_DESCRIPTION_ID,
-        ),
         spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
             crate::agent_extend::EXTEND_ID,
         ),

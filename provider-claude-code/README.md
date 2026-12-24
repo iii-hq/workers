@@ -208,10 +208,9 @@ iii call harness::harnesses::list
 `state` is `install` when the `claude` binary is missing or too old to have
 background sessions; `detail` says which.
 
-The conversation takes the name Claude Code gives its session, and Claude
-Code's one-line summary of the work as its description
-(`harness::agent-named`), as they change. A name or a description the person
-typed stays, and so does a sub-agent's name.
+The conversation takes the name Claude Code gives its session
+(`harness::agent-named`), as it changes. A name the person typed stays, and so
+does a sub-agent's name.
 
 ```bash
 # A conversation in a project folder.

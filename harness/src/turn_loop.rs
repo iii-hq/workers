@@ -1187,20 +1187,11 @@ async fn generate_step(
         expose,
     );
     record.native_names = native_names;
-    // `harness::set-description` and `harness::todo` are offered in every
-    // exposure mode, with their own descriptions, in place of any registry
-    // copy: set-description while the policy allows it and the Chat setting
-    // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
-    // to every turn that may call something and does not deny it.
-    let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
+    // `harness::todo` is offered in every exposure mode, with its own
+    // description, in place of any registry copy, to every turn that may call
+    // something and does not deny it.
     let todo = todo_tool(&policy);
-    decision_tools.retain(|tool| {
-        tool.name != crate::description::SET_DESCRIPTION_ID && tool.name != crate::todo::TODO_ID
-    });
-    if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
-        decision_tools.push(tool.clone());
-        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
-    }
+    decision_tools.retain(|tool| tool.name != crate::todo::TODO_ID);
     if expose == ExposeMode::Native && decision_tools.is_empty() {
         tracing::warn!(
             session_id = %record.session_id,
@@ -1216,9 +1207,6 @@ async fn generate_step(
         &decision_tools,
         record.options.response_language.as_ref(),
     );
-    if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
-        tools.push(tool);
-    }
     if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
         tools.push(tool);
     }
@@ -2485,15 +2473,15 @@ async fn finish_step(
         .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
-    // Reply text beside descriptions that all say no work remains and todo
-    // lists with no open item is the final reply: the turn ends on it with no
-    // extra model step, so the answer is never asked for twice. Anything else
-    // goes on as a call step. A kept reply never ends the turn by itself: its
-    // step said work remains, so it may only announce the work.
+    // Reply text beside todo lists with no open item is the final reply: the
+    // turn ends on it with no extra model step, so the answer is never asked
+    // for twice. Anything else goes on as a call step. A kept reply never ends
+    // the turn by itself: its step said work remains, so it may only announce
+    // the work.
     // The predicate reads the model's raw arguments: a list the reconciler
     // repairs costs one more step, never an early end.
-    let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
-    let ends_on_reply = crate::description::ends_on_reply(
+    let has_reply_text = ContentBlock::has_reply_text(&outcome.message.content);
+    let ends_on_reply = crate::todo::ends_on_reply(
         dispatch_calls
             .iter()
             .map(|call| (call.function_id.as_str(), &call.arguments)),
@@ -2501,25 +2489,25 @@ async fn finish_step(
         submit_call.is_some(),
     )
         // Under submit_result the result comes from that call: reply text
-        // beside a description goes on like any call step.
+        // beside a list goes on like any call step.
         && !matches!(
             strategy,
             crate::contract::OutputStrategy::SubmitResultJson { .. }
         );
     let only_bookkeeping = dispatch_calls
         .iter()
-        .all(|call| crate::description::is_bookkeeping(&call.function_id));
+        .all(|call| crate::todo::is_bookkeeping(&call.function_id));
     // A bookkeeping-only step with no text leaves the kept reply as it is.
     if !dispatch_calls.is_empty() && (has_reply_text || !only_bookkeeping) {
-        // A reply beside descriptions or todo lists that goes on stays the
-        // turn's answer if the next step ends with no text.
-        let describes_beside_reply = !ends_on_reply
+        // A reply beside todo lists that goes on stays the turn's answer if the
+        // next step ends with no text.
+        let lists_beside_reply = !ends_on_reply
             && matches!(strategy, crate::contract::OutputStrategy::Text)
             && submit_call.is_none()
             && has_reply_text
             && only_bookkeeping;
         record.kept_reply =
-            describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
+            lists_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
     }
 
     if !dispatch_calls.is_empty() {
@@ -2762,49 +2750,6 @@ async fn finish_step(
                     &data,
                     &entry_id,
                     &origin_with(&record.turn_id, &ask_annotations),
-                )
-                .await?;
-                call::apply_contract_updates_after_append(
-                    &mut record.function_contract_ledger,
-                    &call.id,
-                    Vec::new(),
-                );
-                mark_done(&mut record, &call.id, &entry_id);
-                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-                continue;
-            }
-
-            // harness::set-description is answered here too, like the ask:
-            // the turn's own session is the only one it writes (D1, D13),
-            // through one session::patch-meta. Never parks.
-            if call.function_id == crate::description::SET_DESCRIPTION_ID && namespace == implicit {
-                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
-                let mut data = Box::pin(set_description_result(
-                    &session,
-                    &record.session_id,
-                    call_args,
-                ))
-                .await;
-                let mut annotations = serde_json::Map::new();
-                crate::reconcile::settle_result(
-                    deps,
-                    &cfg,
-                    &mut data,
-                    &mut annotations,
-                    reconciled.as_ref().map(|r| r.changes.as_slice()),
-                    &namespace,
-                    &call.function_id,
-                    call_args,
-                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
-                )
-                .await;
-                append_function_result(
-                    &session,
-                    &record,
-                    call,
-                    &data,
-                    &entry_id,
-                    &origin_with(&record.turn_id, &annotations),
                 )
                 .await?;
                 call::apply_contract_updates_after_append(
@@ -3446,33 +3391,6 @@ async fn finish_step(
         &outcome.message,
     ))
     .await
-}
-
-/// Answer one in-turn `harness::set-description` for the turn's own session:
-/// read the conversation, decide, and write with one `session::patch-meta`.
-async fn set_description_result(
-    session: &SessionClient,
-    session_id: &str,
-    args: &Value,
-) -> call::ResultData {
-    let current = match session.summary(session_id).await {
-        Ok(Some(current)) => current,
-        Ok(None) => {
-            return crate::description::write_failed(&HarnessError::Dependency(format!(
-                "session {session_id} does not exist"
-            )));
-        }
-        Err(error) => return crate::description::write_failed(&error),
-    };
-    match crate::description::decide(args, &current, AgentMessage::now_ms()) {
-        crate::description::Decision::Answer(response) => crate::description::result(&response),
-        crate::description::Decision::Write { patch, response } => {
-            match session.patch_meta(session_id, &patch).await {
-                Ok(_) => crate::description::result(&response),
-                Err(error) => crate::description::write_failed(&error),
-            }
-        }
-    }
 }
 
 /// Answer one in-turn `harness::todo` for the turn's own session: decide,
@@ -4216,9 +4134,8 @@ async fn finalize_completed(
         _ => "completed",
     };
     crate::usage_report::report(deps, record, outcome, None).await;
-    // A conversation's first turn names it (chat-ux W3.3), in the background;
-    // the first terminal turn after its subagents refreshes the description.
-    crate::titles::after_turn(deps, record, terminal);
+    // A conversation's first turn names it (chat-ux W3.3), in the background.
+    crate::titles::after_turn(deps, record);
     // Sub-agent turns resolve the parent's pending call with their result.
     if let Some(parent) = record.parent.clone() {
         if parent_resolution_is_cancelled(
@@ -6901,16 +6818,6 @@ fn concrete_allowed_tools(
     }
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     (tools, names)
-}
-
-/// The `harness::set-description` definition offered to a turn, or `None` when its policy
-/// denies it or the Chat setting `descriptions.agent_writes` is off.
-fn description_tool(
-    policy: &CompiledPolicy,
-    agent_writes: bool,
-) -> Option<crate::types::model::AgentFunction> {
-    (agent_writes && policy.allows(crate::description::SET_DESCRIPTION_ID))
-        .then(crate::description::tool)
 }
 
 /// The `harness::todo` definition offered to a turn, or `None` when the turn may call

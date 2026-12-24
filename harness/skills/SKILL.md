@@ -123,14 +123,6 @@ Consumer-facing:
   `Header: answer` line per question (`(skipped)` for a question the user
   passed on; a dismissed card sends a notice instead). Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
-- `harness::set-description` — keep the conversation's one-line description
-  (and, once, its name) up to date. Offered as a function of its own in every turn
-  while the Chat setting `descriptions.agent_writes` is on; answered by the
-  turn loop for the turn's own session, so a direct call fails. Call it with
-  other calls or beside the reply text. `work_remains: false` beside your
-  final reply ends the turn on that reply with no extra step; when more work
-  follows, pass true. A description the
-  user wrote is never replaced (`The user wrote this description; leave it.`).
 - `harness::agent::extend { profile }` — add another directory agent profile's
   prompt (with the contracts it preloads) to this session's system prompt,
   from the next reply on. Model-facing and answered by the turn loop for the

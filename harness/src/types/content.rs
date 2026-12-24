@@ -145,6 +145,14 @@ impl ContentBlock {
         out
     }
 
+    /// Whether a message carries reply text (not only thinking or calls).
+    pub fn has_reply_text(blocks: &[ContentBlock]) -> bool {
+        blocks.iter().any(|block| match block {
+            ContentBlock::Text { text } => !text.trim().is_empty(),
+            _ => false,
+        })
+    }
+
     /// Drops the blank `Text` blocks of a message that carries something else.
     /// A picture sent with no words comes as an empty text block and the
     /// picture, and Anthropic refuses the whole request over that block. A
@@ -288,6 +296,13 @@ mod tests {
         let parsed: ContentBlock = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(parsed, file_block());
         assert_eq!(serde_json::to_value(&parsed).unwrap(), wire);
+    }
+
+    #[test]
+    fn blank_text_is_no_reply_text() {
+        assert!(ContentBlock::has_reply_text(&[ContentBlock::text("Done.")]));
+        assert!(!ContentBlock::has_reply_text(&[ContentBlock::text("  ")]));
+        assert!(!ContentBlock::has_reply_text(&[file_block()]));
     }
 
     #[test]

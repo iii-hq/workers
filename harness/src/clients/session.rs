@@ -151,14 +151,12 @@ struct ListSessionsResponse {
 }
 
 /// One session as `session::get` / `session::list` report it: the fields
-/// the projects, descriptions and context pane read.
+/// the projects, names and context pane read.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct SessionSummary {
     pub session_id: String,
     #[serde(default)]
     pub title: String,
-    #[serde(default)]
-    pub description: String,
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]

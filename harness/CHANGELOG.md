@@ -12,11 +12,10 @@
   for an agent whose own deadline ran out; an earlier harness keeps it as
   `other`.
 - **A conversation in another harness gets the name its agent gives it.**
-  `harness::agent-named {session_id, title?, description?}`, internal, for
-  the worker that runs the agent: the title replaces a client's provisional
-  one or the agent's last, never one the person typed, and the description
-  an empty one or the agent's last. Neither moves the conversation in the
-  list.
+  `harness::agent-named {session_id, title?}`, internal, for the worker that
+  runs the agent: the title replaces a client's provisional one or the
+  agent's last, never one the person typed, and does not move the
+  conversation in the list.
 - **Codex conversations run on their account** (harness-hub W8). A harness
   that describes `account_family` of a family another worker holds (`codex`,
   acp-client's built-in Codex) gets an account at each turn, resolved as
@@ -44,6 +43,17 @@
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+
+### Removed
+
+- **Agents no longer write a conversation's one-line description.** The tool
+  `harness::set-description` is gone, and a call to it gets the ordinary answer
+  for an unknown function. The harness still names a new conversation after its
+  first turn, but writes no description with the title and refreshes none later.
+  A sub-agent keeps the name its caller gave it. The setting
+  `descriptions.agent_writes` is gone too: a stored one is ignored,
+  `harness::chat-settings::get` always answers `false`, and `set` accepts it
+  and changes nothing. Descriptions already written stay in their conversations.
 
 ### Changed
 
@@ -316,9 +326,8 @@
   the blank block when it stores the message and when it builds a request, so a conversation
   already broken this way works again with its next message.
 - A sub-agent spawned with no `display.name` and no profile is named by the start of its task,
-  in place of a session id. One that names itself later (`title` in `harness::set-description`)
-  changes its `subagent_display.name` with its title, so every client shows the new name. One a
-  person renamed goes by its title among the files of `harness::context-items`.
+  in place of a session id. One a person renamed goes by its title among the files of
+  `harness::context-items`.
 - The context meter fills for a conversation another worker runs (an ACP agent, Claude Code).
   The context a harness worker reports was kept on its turn only, while the ADE's meter reads
   the `harness_context` row, so it said "waiting for usage" for good. Its breakdown shows one
@@ -543,7 +552,7 @@
   reset the count; any other reply does. The cut reply stays in the transcript but is not
   sent to the model again. Under a JSON output contract it keeps its validation retry. A
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
-  `harness::set-description`, a next step cut this way also goes on instead of ending on
+  an open `harness::todo` list, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
