@@ -298,6 +298,25 @@ pub(crate) enum Decision {
     Deny,
 }
 
+/// What `approval::approve-always`, when `decision` is for the session, and
+/// `approval::resolve` are called with. The gate takes an allow for a call in
+/// another namespace only from a client that names it, as the card does.
+fn decision_payloads(approval: &Approval, decision: Decision) -> (Option<Value>, Value) {
+    let mut resolve = json!({
+        "session_id": approval.session_id,
+        "function_call_id": approval.function_call_id,
+        "decision": if decision == Decision::Deny { "deny" } else { "allow" },
+    });
+    let mut always =
+        json!({ "session_id": approval.session_id, "function_id": approval.function_id });
+    if let Some(namespace) = approval.other_namespace() {
+        resolve["namespace"] = json!(namespace);
+        always["namespace"] = json!(namespace);
+    }
+    let always = (decision == Decision::AllowForSession).then_some(always);
+    (always, resolve)
+}
+
 /// A live approval event, kept while an `approval::list-pending` read is in
 /// flight and replayed over its snapshot, which may predate it.
 enum ApprovalEvent {
@@ -1286,14 +1305,7 @@ impl App {
             approval.session_id.clone(),
             approval.function_call_id.clone(),
         ));
-        let resolve = json!({
-            "session_id": approval.session_id,
-            "function_call_id": approval.function_call_id,
-            "decision": if decision == Decision::Deny { "deny" } else { "allow" },
-        });
-        let always = (decision == Decision::AllowForSession).then(
-            || json!({ "session_id": approval.session_id, "function_id": approval.function_id }),
-        );
+        let (always, resolve) = decision_payloads(&approval, decision);
         let function_id = approval.function_id;
         let (session_id, function_call_id) = (approval.session_id, approval.function_call_id);
         let engine = self.engine.clone();
@@ -3998,7 +4010,30 @@ mod tests {
             function_call_id: function_call_id.to_string(),
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
+            namespace: Some("default".to_string()),
+            implicit_namespace: Some("default".to_string()),
         }
+    }
+
+    #[test]
+    fn a_decision_names_the_namespace_of_a_call_held_for_another() {
+        let mut held = approval("s", "c");
+        let (always, resolve) = decision_payloads(&held, Decision::AllowForSession);
+        assert_eq!(
+            resolve,
+            json!({ "session_id": "s", "function_call_id": "c", "decision": "allow" })
+        );
+        assert_eq!(
+            always,
+            Some(json!({ "session_id": "s", "function_id": "shell::exec" }))
+        );
+
+        held.namespace = Some("laptop".to_string());
+        let (always, resolve) = decision_payloads(&held, Decision::AllowForSession);
+        assert_eq!(resolve["namespace"], "laptop");
+        assert_eq!(always.unwrap()["namespace"], "laptop");
+        let (always, resolve) = decision_payloads(&held, Decision::Deny);
+        assert_eq!((always, &resolve["decision"]), (None, &json!("deny")));
     }
 
     #[test]

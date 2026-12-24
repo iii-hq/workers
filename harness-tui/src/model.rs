@@ -1030,14 +1030,48 @@ pub struct Approval {
     pub function_call_id: String,
     #[serde(default)]
     pub function_id: String,
-    #[serde(default, alias = "args")]
+    /// As approval-gate passes them on: values under known credential names
+    /// hidden, long ones cut.
+    #[serde(default, alias = "args", alias = "arguments_excerpt")]
     pub arguments: Value,
+    /// The engine namespace the call runs in.
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// Where a call that names no namespace runs.
+    #[serde(default)]
+    pub implicit_namespace: Option<String>,
+}
+
+impl Approval {
+    /// The namespace of a call held for another one than a call that names
+    /// none runs in: the person must see it, and the decision must name it.
+    pub fn other_namespace(&self) -> Option<&str> {
+        let namespace = self.namespace.as_deref();
+        namespace.filter(|_| self.namespace != self.implicit_namespace)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A record as `approval::list-pending` and `on-pending-created` give it.
+    #[test]
+    fn a_held_call_keeps_its_arguments_and_the_namespace_it_runs_in() {
+        let held = |namespace: &str| -> Approval {
+            serde_json::from_value(json!({
+                "session_id": "s", "turn_id": "t", "function_call_id": "c",
+                "function_id": "shell::exec", "namespace": namespace, "implicit_namespace": "default",
+                "arguments_excerpt": { "command": "rm", "args": ["-r", "build"] },
+                "pending_at": 1, "depth": 0, "kind": "function", "status": "pending",
+            }))
+            .unwrap()
+        };
+        assert_eq!(held("default").arguments["args"][1], "build");
+        assert_eq!(held("default").other_namespace(), None);
+        assert_eq!(held("laptop").other_namespace(), Some("laptop"));
+    }
 
     #[test]
     fn an_image_only_reply_has_a_visible_source_for_artifacts() {

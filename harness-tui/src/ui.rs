@@ -1444,9 +1444,21 @@ fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App, lines: Vec<Line<'
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-/// The approval card's lines at `width`: a one-line summary, the exact
-/// arguments (the summary can hide what the call would really do), and
-/// the three choices.
+/// Where a call held for another namespace runs, on lines of its own and
+/// never cut: a decision made here tells the gate that the person saw it.
+fn namespace_lines(approval: &Approval, width: usize, indent: &'static str) -> Vec<Line<'static>> {
+    approval
+        .other_namespace()
+        .map_or_else(Vec::new, |namespace| {
+            let text = format!("runs in the namespace {namespace}");
+            let warn = Style::new().fg(theme::WARN);
+            wrap_hard(&text, width, warn, &[Span::raw(indent)])
+        })
+}
+
+/// The approval card's lines at `width`: a one-line summary, the arguments
+/// (the summary can hide what the call would really do), and the three
+/// choices.
 fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'static>> {
     let call = CallView {
         key: approval.function_call_id.clone(),
@@ -1475,6 +1487,7 @@ fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'sta
         vec![Span::styled(origin, theme::faint())],
         width,
     )];
+    lines.extend(namespace_lines(approval, width, "   "));
     if !approval.arguments.is_null() {
         let compact = serde_json::to_string(&approval.arguments).unwrap_or_default();
         let arguments = wrap_hard(&compact, width, theme::muted(), &[Span::raw("   ")]);
@@ -1485,7 +1498,7 @@ fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'sta
                 Span::raw("   "),
                 Span::styled(
                     format!(
-                        "… {} more lines (:approvals shows all)",
+                        "… {} more lines (Ctrl-K, Pending approvals)",
                         total - APPROVAL_ARGUMENT_LINES
                     ),
                     theme::faint(),
@@ -1963,6 +1976,7 @@ fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &mut App, key: Optio
             inner_width,
         ));
         if is_selected {
+            lines.extend(namespace_lines(approval, inner_width, "    "));
             let pretty = serde_json::to_string_pretty(&approval.arguments).unwrap_or_default();
             lines.extend(wrap_hard(
                 &pretty,
@@ -2514,6 +2528,25 @@ mod tests {
     use super::*;
     use crate::model::{AskOption, AskQuestion, Entry, build_items};
     use serde_json::json;
+
+    #[test]
+    fn the_namespace_of_a_held_call_is_whole_at_any_width() {
+        let held = |namespace: &str| -> Approval {
+            serde_json::from_value(json!({
+                "session_id": "s", "function_call_id": "c", "function_id": "shell::exec",
+                "namespace": namespace, "implicit_namespace": "default",
+            }))
+            .unwrap()
+        };
+        let name = "customer-laptop-berlin";
+        for width in [12, 38, 88] {
+            let lines = namespace_lines(&held(name), width, "   ");
+            let shown: String = lines.iter().map(|l| &*l.spans[1].content).collect();
+            assert_eq!(shown, format!("runs in the namespace {name}"), "{width}");
+            assert!(lines.iter().all(|line| line.width() <= width), "{width}");
+        }
+        assert!(namespace_lines(&held("default"), 88, "   ").is_empty());
+    }
 
     #[test]
     fn connect_card_offers_enter_and_esc_only_from_the_field() {
