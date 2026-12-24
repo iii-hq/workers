@@ -19,6 +19,7 @@ import {
   type ClassifyResponse,
   type MarkdownResponse,
 } from '../lib/api'
+import { pdfRowSummary } from './words'
 
 const HANDLED = new Set([
   'pdf::classify',
@@ -34,6 +35,7 @@ export function createPdfCallRenderer(_host: Host): FunctionCallRenderer {
     isMatch: (functionId) => HANDLED.has(functionId),
     tryRender: (message) => render(message),
     tryRenderPreview: (message) => render(message),
+    rowSummary: pdfRowSummary,
   }
 }
 

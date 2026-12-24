@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A database call's row says what it did.** "Added 1 row to orders in shop", "Delete all rows from
+  orders" while it waits for approval, and a transaction that was rolled back shows as failed with the
+  statement that broke it. Values stay off the row, also those a database quotes in its errors.
+
 ## 0.6.11
 
 Update if an agent or a client that you do not fully trust can call

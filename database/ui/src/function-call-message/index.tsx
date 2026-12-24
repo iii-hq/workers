@@ -50,6 +50,7 @@ import {
   parseTxResp,
   shortId,
 } from './parsers'
+import { databaseRowSummary } from './words'
 
 const MAX_ROWS = 50
 
@@ -398,6 +399,7 @@ export function createDatabaseCallRenderer(
         parseRequest(message.input).statements) ? (
         <Preview message={message} />
       ) : null,
+    rowSummary: databaseRowSummary,
     FunctionIdLabel,
   }
 }
