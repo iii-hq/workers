@@ -282,8 +282,9 @@ class BabysitTests(unittest.TestCase):
 
     def test_it_finds_the_worker_on_the_engine(self):
         find = section(self.text, "1. Find who watches it")
-        for needed in ("`engine::functions::list`", '"::watch"', '"::on-"', "which may not all be here"):
+        for needed in ("`engine::functions::list`", '"::watch"', '"::on-"', "What is not in that list is not here"):
             self.assertIn(needed, find)
+        self.assertNotIn("slack::", self.text)  # the engine knows what is there, not this text
 
     def test_it_observes_then_watches_then_reads_once_then_tells(self):
         start = section(self.text, "2. Start the watch, in this order")
@@ -299,6 +300,18 @@ class BabysitTests(unittest.TestCase):
                              ("3. When it notifies you", "end the old one as in step 2.4 (`unwatch`")):
             step = section(self.text, title)
             self.assertLess(step.index(first), step.index("remove the observer", step.index(first)))
+
+    def test_it_says_when_nothing_is_watched_yet(self):
+        start = " ".join(section(self.text, "2. Start the watch, in this order").split())
+        again = " ".join(section(self.text, "3. When it notifies you").split())
+        self.assertIn("`note` says PENDING", start)
+        self.assertIn("Still `preparing` means that it does not see changes yet: say so", start)
+        self.assertIn("`preparing` too, once you have said that it does not see changes", again)
+
+    def test_it_says_what_an_unwatch_left_behind(self):
+        again = " ".join(section(self.text, "3. When it notifies you").split())
+        self.assertIn("If `unwatch` failed or was declined, first say that the old watch still runs", again)
+        self.assertIn("`cleanup_pending`", section(self.text, "4. End it"))
 
     def test_the_released_github_watch_gets_its_three_settings(self):
         start = section(self.text, "2. Start the watch, in this order")
@@ -325,6 +338,7 @@ class BabysitTests(unittest.TestCase):
         event = section(self.text, "An event without a watch")
         for needed in ("filters", "both limits", "`once: false`", "`lifecycle.expires_in_ms`", "`lifecycle.max_fires`"):
             self.assertIn(needed, event)
+        self.assertIn("for the whole job, not for one observer: say which it was and ask", " ".join(event.split()))
 
     def test_a_missing_worker_is_asked_for_never_replaced_by_a_loop(self):
         missing = section(self.text, "Nothing here watches it")
