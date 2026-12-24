@@ -258,8 +258,8 @@ What the Chat gets:
 - **Model and effort.** The models are the ones Claude Code itself reports,
   a gateway's among them, each with its own efforts up to `max`, and your own
   (`harness.models`, below). The worker asks Claude Code when it starts and
-  then at most every 10 minutes, with no prompt, so it sends nothing to a
-  model; the last answer is served meanwhile. With no answer (no `claude`, or
+  then at most every 10 minutes (after a run that failed, every minute), with
+  no prompt, so it sends nothing to a model; the last answer is served meanwhile. With no answer (no `claude`, or
   one too old to say) the picker has a fixed list. An effort the model does
   not have runs at the next one below, and the conversation says so; a word
   that is no effort fails the turn. A model whose context window nobody said
@@ -1284,6 +1284,9 @@ harness:
       display_name: Large  # optional
       efforts: [low, high, max]  # optional; [] for a model with none to choose
 ```
+
+The models are those Claude Code reports, then those of the fixed list it does
+not report, such as Opus 5.5, unless its settings have `availableModels`.
 
 A model of `models` with the id of a reported one takes its place; what it
 leaves out stays as reported. For a new id, the name is the id and the efforts

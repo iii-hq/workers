@@ -20,27 +20,46 @@ fn rank(level: &str) -> Option<usize> {
     LEVELS.iter().position(|l| *l == level)
 }
 
-/// The effort `payload` names: the model's own word, which the Chat sends as
-/// `provider_options["claude-code"].reasoning_effort`, before the shared
-/// `thinking_level`, which has none for `max`. Claude Code has no word for
-/// no thinking: its lowest effort is the closest.
+/// The effort of a turn that wants none named: what the model, or the person's
+/// Claude Code settings, run at. Not the same as a turn that does not say,
+/// which goes on at the conversation's.
+pub const DEFAULT: &str = "default";
+
+/// The effort `payload` names: the `effort` picked in `model_options`, which is
+/// at its default when only others were picked. From a client without them
+/// `reasoning_effort`, the model's own word, or the shared `thinking_level`,
+/// which has none for `max`. Claude Code has no word for no thinking: its
+/// lowest effort is the closest.
 fn asked(payload: &Value) -> Result<Option<String>, String> {
-    let own = &payload["provider_options"][PROVIDER]["reasoning_effort"];
-    let named = if own.is_null() {
-        &payload["thinking_level"]
-    } else {
-        own
+    let picked = payload["model_options"].as_array().map(|picks| {
+        let effort = picks.iter().find(|pick| pick["id"] == "effort");
+        effort.map_or(&Value::Null, |pick| &pick["value"])
+    });
+    let older = || {
+        let named = ["reasoning_effort", "thinking_level"].map(|key| &payload[key]);
+        named.into_iter().find(|named| !named.is_null())
     };
-    let word = match named {
-        Value::Null => return Ok(None),
-        Value::String(word) => js::trim(word).to_ascii_lowercase(),
-        other => return Err(format!("The effort must be a word, not {other}.")),
+    let word = match picked.or_else(older) {
+        None => return Ok(None),
+        Some(Value::Null) => return Ok(Some(DEFAULT.to_string())),
+        Some(Value::String(word)) => js::trim(word).to_ascii_lowercase(),
+        Some(other) => return Err(format!("The effort must be a word, not {other}.")),
     };
-    Ok(match word.as_str() {
-        "" | "default" => None,
-        "off" | "minimal" => Some("low".to_string()),
-        _ => Some(word),
-    })
+    Ok(Some(match word.as_str() {
+        "" => DEFAULT.to_string(),
+        "off" | "minimal" => "low".to_string(),
+        _ => word,
+    }))
+}
+
+/// Whether a session started at `launched` runs as a turn that wants `want`
+/// asks.
+pub fn runs_at(want: Option<&str>, launched: Option<&str>) -> bool {
+    match want {
+        None => true,
+        Some(DEFAULT) => launched.is_none(),
+        named => named == launched,
+    }
 }
 
 /// What a model runs at when `asked` for an effort.
@@ -145,13 +164,27 @@ impl Worker {
 
     fn fitted(&self, id: &str, payload: &Value, model: Option<&str>) -> Result<Fit, String> {
         match asked(payload)? {
+            Some(level) if level == DEFAULT => Ok(Fit {
+                effort: Some(level),
+                told: None,
+            }),
             Some(level) => fit(&level, self.described(id, model).as_ref()),
             None => Ok(Fit::default()),
         }
     }
 
-    /// The effort `kept` from the conversation's last start, on `model`.
-    pub(crate) fn kept_effort(&self, kept: &str, model: Option<&str>) -> Option<String> {
+    /// The effort to start `claude` at on `model`: the turn's, or with none
+    /// said the one `kept` from the conversation's last start.
+    pub(crate) fn start_effort(
+        &self,
+        want: Option<&str>,
+        kept: Option<&str>,
+        model: Option<&str>,
+    ) -> Option<String> {
+        if let Some(want) = want {
+            return (want != DEFAULT).then(|| want.to_string());
+        }
+        let kept = kept?;
         let described = model.and_then(|m| super::described(&self.config, m));
         match fit(kept, described.as_ref()) {
             Ok(fit) => fit.effort,

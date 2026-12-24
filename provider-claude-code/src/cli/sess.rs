@@ -90,6 +90,8 @@ impl Launch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Want {
     pub model: Option<String>,
+    /// `default` for none named (`models::effort::DEFAULT`); None from a turn
+    /// that does not say.
     pub effort: Option<String>,
     /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
     /// that does not resolve the setting.

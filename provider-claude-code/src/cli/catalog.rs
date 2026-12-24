@@ -90,6 +90,14 @@ fn read_json(file: &Path) -> Option<Value> {
     serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()
 }
 
+/// Whether the person's settings, or their organization's, say which models may
+/// run.
+pub(crate) fn names_models(settings: &Value) -> bool {
+    let named = |settings: &Value| settings.get("availableModels").is_some();
+    let managed = || crate::cli::skip::managed_files();
+    named(settings) || managed().iter().filter_map(|f| read_json(f)).any(|s| named(&s))
+}
+
 /// The person's `settings.json`; a missing or broken one reads as no settings.
 pub(crate) fn settings(config_dir: &Path) -> Value {
     read_json(&config_dir.join("settings.json")).unwrap_or(Value::Null)
@@ -516,7 +524,7 @@ async fn claude_names(
 
 /// The cache of one config dir and binary: the last good list, and the run in progress.
 #[derive(Default)]
-struct Listed {
+struct CachedNames {
     at: Option<Instant>,
     names: Option<Names>,
     pending: bool,
@@ -527,9 +535,9 @@ struct Listed {
 
 type Key = (PathBuf, PathBuf);
 
-static LISTED: OnceLock<Mutex<HashMap<Key, Listed>>> = OnceLock::new();
+static LISTED: OnceLock<Mutex<HashMap<Key, CachedNames>>> = OnceLock::new();
 
-fn with_listed<T>(key: &Key, f: impl FnOnce(&mut Listed) -> T) -> T {
+fn with_listed<T>(key: &Key, f: impl FnOnce(&mut CachedNames) -> T) -> T {
     let mut map = LISTED
         .get_or_init(Default::default)
         .lock()

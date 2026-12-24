@@ -12,6 +12,7 @@ use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS};
 use crate::cli::folder::{Start, attach_command, start_step};
+use crate::cli::models::effort;
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
@@ -558,10 +559,7 @@ impl Worker {
                     .model
                     .as_ref()
                     .is_none_or(|m| Some(m) == l.model.as_ref())
-                && want
-                    .effort
-                    .as_ref()
-                    .is_none_or(|e| Some(e) == l.effort.as_ref())
+                && effort::runs_at(want.effort.as_deref(), l.effort.as_deref())
         });
         let fits_setup = launch
             .as_ref()
@@ -819,10 +817,8 @@ impl Worker {
             .model
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.model.clone()));
-        let effort = want.effort.clone().or_else(|| {
-            let kept = launch.as_ref()?.effort.as_deref()?;
-            self.kept_effort(kept, model.as_deref())
-        });
+        let kept = launch.as_ref().and_then(|l| l.effort.as_deref());
+        let effort = self.start_effort(want.effort.as_deref(), kept, model.as_deref());
         // What ends with the restart, for its notice (D392): the background
         // shells and monitors, and the account it ran on.
         let (ended_commands, was_in_use) = self

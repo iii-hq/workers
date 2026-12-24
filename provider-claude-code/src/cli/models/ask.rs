@@ -131,7 +131,12 @@ pub(super) async fn ask(
         ("NO_PROXY", past_proxy),
         ("no_proxy", past_proxy),
     ];
-    let mut settings = json!({ "disableAllHooks": true, "env": {} });
+    // Telemetry it cannot send it would keep in the person's folder.
+    let mut settings = json!({ "disableAllHooks": true, "env": { "DISABLE_TELEMETRY": "1" } });
+    // It can open a password manager, and only a gateway is asked with a key.
+    if gateway.is_none() {
+        settings["apiKeyHelper"] = "".into();
+    }
     for (name, value) in proxy {
         settings["env"][name] = value.into();
     }
@@ -155,6 +160,7 @@ pub(super) async fn ask(
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
         .envs(proxy)
+        .env("DISABLE_TELEMETRY", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

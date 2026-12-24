@@ -4,6 +4,22 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "ModelOptionPick": {
+        "description": "One pick from a model's `option_descriptors`: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "description": "Text or a boolean."
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
       "SessAccount": {
         "description": "The account a conversation runs on: the one the harness named for its last turn.",
         "properties": {
@@ -60,6 +76,17 @@
           "null"
         ]
       },
+      "model_options": {
+        "default": null,
+        "description": "What the person picked for the model, as `[{ id, value }]`. `effort` is the model's own word (`max`) and comes before both: one the model does not have is lowered, and the conversation says so; a word that is no effort fails the turn. Left out, it is at its default.",
+        "items": {
+          "$ref": "#/definitions/ModelOptionPick"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "parent_session_id": {
         "default": null,
         "description": "The iii session whose agent started this conversation as its sub-agent (`harness::spawn { harness: \"claude-code\" }`); on every turn of it. Such a conversation never starts in `bypassPermissions`, and a turn is never typed as the answer to its open card: only the person answers its cards (`delegated.rs`).",
@@ -75,9 +102,13 @@
           "null"
         ]
       },
-      "provider_options": {
+      "reasoning_effort": {
         "default": null,
-        "description": "`{ \"claude-code\": { \"reasoning_effort\": \"max\" } }`: the effort by the model's own name, before `thinking_level`. One the model does not have is lowered, and the conversation says so; a word that is no effort fails the turn."
+        "description": "The effort by the model's own name (`max`), from a client without `model_options`. It comes before `thinking_level`.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "retry": {
         "default": false,

@@ -16,28 +16,66 @@ fn model(efforts: &[&str]) -> Listed {
 }
 
 fn own(word: Value) -> Value {
-    json!({ "thinking_level": "low", "provider_options": { "claude-code": { "reasoning_effort": word } } })
+    json!({ "thinking_level": "low", "model_options": [{ "id": "effort", "value": word }] })
 }
 
 #[test]
 fn the_models_own_word_comes_before_the_shared_level() {
+    let other = json!({ "thinking_level": "low", "model_options": [{ "id": "x", "value": true }] });
     for (payload, expected) in [
         (own(json!("max")), Some("max")),
         (own(json!(" XHigh ")), Some("xhigh")),
-        (own(json!("default")), None),
-        (own(Value::Null), Some("low")),
-        // Another provider's options are not for this harness.
+        (own(json!("off")), Some("low")),
+        // At its default: named so, or only others were picked, or none.
+        (own(json!("default")), Some(DEFAULT)),
+        (own(Value::Null), Some(DEFAULT)),
+        (other, Some(DEFAULT)),
         (
-            json!({ "thinking_level": "high", "provider_options": { "openai": { "reasoning_effort": "max" } } }),
-            Some("high"),
+            json!({ "thinking_level": "low", "model_options": [] }),
+            Some(DEFAULT),
         ),
+        // An older client: the exact word, then the shared one.
+        (
+            json!({ "thinking_level": "low", "reasoning_effort": "max" }),
+            Some("max"),
+        ),
+        (json!({ "reasoning_effort": "default" }), Some(DEFAULT)),
+        (json!({ "thinking_level": "high" }), Some("high")),
         (json!({ "thinking_level": "off" }), Some("low")),
         (json!({ "thinking_level": "minimal" }), Some("low")),
+        // It does not say: the conversation's goes on.
+        (json!({ "model_options": null }), None),
         (json!({}), None),
     ] {
         assert_eq!(asked(&payload).unwrap().as_deref(), expected, "{payload}");
     }
     assert!(asked(&own(json!(3))).is_err());
+}
+
+// Prevents: Default picked after Max, and the conversation stays on Max.
+#[test]
+fn default_ends_the_effort_before_it_and_a_turn_that_does_not_say_keeps_it() {
+    for (want, launched, fits) in [
+        (None, Some("max"), true),
+        (Some(DEFAULT), Some("max"), false),
+        (Some(DEFAULT), None, true),
+        (Some("max"), Some("max"), true),
+        (Some("low"), Some("max"), false),
+        (Some("low"), None, false),
+    ] {
+        assert_eq!(runs_at(want, launched), fits, "{want:?} {launched:?}");
+    }
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let starts = |want, kept| w.start_effort(want, kept, None);
+    assert_eq!(starts(Some(DEFAULT), Some("max")), None);
+    assert_eq!(starts(None, Some("max")).as_deref(), Some("max"));
+    assert_eq!(starts(Some("low"), Some("max")).as_deref(), Some("low"));
+    assert_eq!(starts(None, None), None);
+    // It is wanted, and nothing the model lacks.
+    let payload = json!({ "session_id": "s", "model_options": [] });
+    let wanted = (Some(DEFAULT.to_string()), None);
+    assert_eq!(w.turn_effort("s", &payload, None), wanted);
 }
 
 #[test]
@@ -89,7 +127,7 @@ async fn turn(w: &Arc<Worker>, root: &Path, text: &str, name: &str, word: &str) 
         "cwd": root.join("acme-web").to_string_lossy(), "model": name, "provider": "claude-code",
         "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
         "user_entry_id": format!("e_{text}"),
-        "provider_options": { "claude-code": { "reasoning_effort": word } },
+        "model_options": [{ "id": "effort", "value": word }],
     });
     assert_eq!(w.effort_refusal(&payload), None);
     assert_eq!(w.on_turn(payload).await, json!({ "accepted": true }));
@@ -143,7 +181,7 @@ async fn the_chosen_effort_is_on_the_command_line() {
     assert_eq!(told(&w), 0);
 
     let refused = json!({ "session_id": "s_ana", "turn_id": "t_x", "model": "claude-opus-5-6",
-        "provider_options": { "claude-code": { "reasoning_effort": "hihg" } } });
+        "model_options": [{ "id": "effort", "value": "hihg" }] });
     assert!(
         w.effort_refusal(&refused)
             .unwrap()
