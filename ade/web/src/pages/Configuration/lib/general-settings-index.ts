@@ -18,7 +18,6 @@ export const GENERAL_ANCHOR = {
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
   projects: 'settings-general-projects',
-  sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
   autocompact: 'settings-general-autocompact',
@@ -137,24 +136,6 @@ const PROJECT_FIELDS: SettingsSearchField[] = [
     description: 'Group folders and the chats started in them.',
     keywords: ['project', 'folders', 'group', 'new project', 'colour', 'color'],
     anchor: A.projects,
-  },
-]
-
-/** Chat › Session descriptions, on an engine with the chat settings. */
-const DESCRIPTION_FIELDS: SettingsSearchField[] = [
-  {
-    key: 'session-descriptions',
-    label: 'Session descriptions',
-    trail: ['Chat'],
-    description: 'A one-line summary on each chat.',
-    keywords: [
-      'description',
-      'agent',
-      'summary',
-      'set-description',
-      'up to date',
-    ],
-    anchor: A.sessionDescriptions,
   },
 ]
 
@@ -341,14 +322,13 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts, Skip permission prompts and
+ * Claude Code accounts, Skip permission prompts and
  * Auto-compact only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
   chat: {
     projects?: boolean
-    descriptions?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
     autocompact?: boolean
@@ -359,7 +339,6 @@ export function generalSearchFields(
     ...BASE_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
-    ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),

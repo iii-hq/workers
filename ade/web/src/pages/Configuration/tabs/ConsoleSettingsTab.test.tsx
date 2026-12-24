@@ -36,7 +36,6 @@ let host: HTMLElement | null = null
 beforeEach(() => {
   setChatCapabilitiesForTests({
     chatSettings: true,
-    setDescription: true,
     autocompact: true,
   })
   seedChatSettingsForTests({
@@ -72,15 +71,10 @@ afterEach(() => {
 })
 
 describe('Settings › Chat on a phone (390 px)', () => {
-  // The env-p3 acceptance: "Session descriptions" kept its switch label on
-  // one line beside a text column squeezed to a letter a line. The row
-  // stacks its control under a 30rem container, as the Auto-compact row
-  // beside it does.
-  it('stacks the Session descriptions control under 30rem', () => {
-    const row = document.getElementById(GENERAL_ANCHOR.sessionDescriptions)
-    expect(row?.textContent).toContain('Session descriptions')
-    expect(row?.textContent).toContain('Agents keep descriptions up to date')
-    expect(row?.getAttribute('data-layout')).toBe('auto')
+  // The env-p3 acceptance: a control kept its label on one line beside a text
+  // column squeezed to a letter a line. A row stacks it under a 30rem
+  // container instead.
+  it('stacks the Auto-compact control under 30rem', () => {
     expect(
       document
         .getElementById(GENERAL_ANCHOR.autocompact)
@@ -121,7 +115,6 @@ describe('Settings › Chat › Skip permission prompts', () => {
     act(() => {
       setChatCapabilitiesForTests({
         chatSettings: true,
-        setDescription: true,
         autocompact: true,
         harnessRetry: true,
         harnesses: true,

@@ -97,7 +97,7 @@ interface ConversationRowProps {
    */
   kind?: ConversationKind
   /**
-   * Save "Conversation details" (name, description, switch, project). Absent,
+   * Save "Conversation details" (name, project). Absent,
    * the dialog's name is all that is saved, through `onRename`.
    */
   onSaveDetails?: (draft: ConversationDetailsDraft) => Promise<void> | void
@@ -105,8 +105,6 @@ interface ConversationRowProps {
   projects?: readonly ChatProject[]
   /** Move the conversation to a project, or `none` ("No project"). */
   onMoveToProject?: (projectId: string) => Promise<void> | void
-  /** Show "Let the agent keep it up to date" in the details. */
-  agentSwitch?: boolean
   /** The listed conversations: Details reads a sub-agent's account from its parent. */
   conversations?: readonly Conversation[]
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
@@ -166,7 +164,6 @@ export function ConversationRow({
   onSaveDetails,
   projects,
   onMoveToProject,
-  agentSwitch = false,
   conversations,
   finishedUnseen = false,
   archived = false,
@@ -468,7 +465,6 @@ export function ConversationRow({
         onSave={saveDetails}
         returnFocusTo={rowRef}
         projects={depth === 0 ? projects : undefined}
-        agentSwitch={agentSwitch}
         conversations={conversations}
       />
     </div>

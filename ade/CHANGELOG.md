@@ -8,6 +8,10 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date"; "Session descriptions" is gone from Settings; and the
+  command palette shows and searches a chat's name only. Names work as before, and a chat that
+  has a description keeps it in the store, unread.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

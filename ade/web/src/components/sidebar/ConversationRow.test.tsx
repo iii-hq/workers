@@ -121,7 +121,6 @@ describe('ConversationRow row actions', () => {
       <ConversationRow
         conversation={conversation('Watch PR checks', {
           status: 'done',
-          description: 'Draft PR open',
           waitingOn: { observers: 2, labels: ['checks finish', 'PR merged'] },
         })}
         active={false}
@@ -134,9 +133,8 @@ describe('ConversationRow row actions', () => {
     expect(html).toContain(
       'title="Waiting on 2 observers: checks finish, PR merged"',
     )
-    // One line: no status words and no description under the title.
+    // One line: no status words under the title.
     expect(html).not.toContain('Waiting on 2 observers</span>')
-    expect(html).not.toContain('Draft PR open')
   })
 
   it('lets working, error and question states win over a waiting observer', () => {

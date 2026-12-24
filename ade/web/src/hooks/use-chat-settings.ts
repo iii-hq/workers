@@ -2,8 +2,7 @@
  * The harness's chat settings (`harness::chat-settings::*`, chat-projects
  * §1.2.5) for the whole tab: read once when the engine has them, kept current
  * by `harness::chat-settings::on-changed`, written as a server-side merge.
- * Phase 1 reads `descriptions.agent_writes` (Session descriptions); phase 3
- * the global `autocompact` (Settings › Chat › Auto-compact, §3.3.1);
+ * Phase 3 reads the global `autocompact` (Settings › Chat › Auto-compact, §3.3.1);
  * claude-code-skip-permissions §1 `claude_code.skip_permissions` (Settings ›
  * Chat › Skip permission prompts).
  */
@@ -152,9 +151,6 @@ export interface ChatSettingsApi {
    * (off), never shown as what applies.
    */
   loaded: boolean
-  /** Agents write descriptions (`descriptions.agent_writes`, default true). */
-  agentWrites: boolean
-  setAgentWrites: (on: boolean) => Promise<void>
   /**
    * The global auto-compact (phase 3); off until the settings are read, and
    * on an engine without it.
@@ -194,22 +190,6 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       available,
       settings: current.settings,
       loaded: current.settings !== null,
-      agentWrites: current.settings?.descriptions.agent_writes ?? true,
-      setAgentWrites: async (on: boolean) => {
-        const before = current.settings
-        if (before) {
-          set({
-            ...before,
-            descriptions: { ...before.descriptions, agent_writes: on },
-          })
-        }
-        try {
-          set(await setChatSettings({ descriptions: { agent_writes: on } }))
-        } catch (err) {
-          set(before)
-          throw err
-        }
-      },
       autocompact: parseGlobalAutocompact(current.settings?.autocompact),
       setAutocompact: async (next: GlobalAutocompact) => {
         const before = current.settings

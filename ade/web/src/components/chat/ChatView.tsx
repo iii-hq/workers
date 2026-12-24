@@ -799,7 +799,7 @@ export function ChatView({
     if (phoneViewport) setAsideSheetOpen(false)
     else setAsideHideSeq((seq) => seq + 1)
   }, [phoneViewport])
-  // The name and the description open Conversation details (§1.3.5).
+  // The name opens Conversation details (§1.3.5).
   const canEditDetails =
     conversationsCtx !== null &&
     !side &&
@@ -4880,7 +4880,6 @@ export function ChatView({
             conversationsCtx.saveDetails(conversation.id, draft)
           }
           projects={chatProjects.available ? chatProjects.projects : undefined}
-          agentSwitch={chatCaps.setDescription && chatSettings.agentWrites}
           provider={chatProvider}
           lockedResolution={lockedAccount ? accountResolution : null}
         />
