@@ -121,6 +121,26 @@ Two different "custom" things — don't conflate them:
   `session::messages` unless `include_custom` is set, never counted in
   `message_count`, and never matches a `roles` filter.
 
+### A result without its output
+
+A `function_result` can lose its output to save disk space (nothing removes
+one yet). It keeps every other field; `content` is one text block, such as
+`[Output of shell::exec removed to save disk space: was 182 KB]`, and
+`details` is
+
+```typescript
+{ output_removed: {
+    original_bytes: number; at: number;   // epoch ms
+    exit_code?: 0;                        // a command that ended well
+    pull_requests?: string[];             // the GitHub links in the output
+    accounts?: string[];                  // the ids and addresses it named
+} }
+```
+
+Check for `output_removed` before you read `details` as the function's own
+return, and show the note. The output is gone: only calling the function
+again gets one like it.
+
 ## 4. Function catalog
 
 All functions are registered with JSON Schemas (`iii call engine::workers::info

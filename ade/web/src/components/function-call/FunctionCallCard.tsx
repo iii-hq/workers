@@ -20,6 +20,8 @@ import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
+import { RemovedOutputNote } from '@/components/function-call/RemovedOutputNote'
+import { removedOutput } from '@/components/function-call/removed-output'
 import {
   firstNonNull,
   firstRendered,
@@ -788,6 +790,7 @@ export function FunctionCallCard({
     if (pending) setOpen(true)
   }, [pending])
 
+  const removed = removedOutput(message.output)
   const errored = !pending && !running && isErrorOutput(message.output)
   // A browser call that failed for want of Chromium offers the fix inline.
   const chromiumMissing =
@@ -846,7 +849,7 @@ export function FunctionCallCard({
   const rowMeta = (
     <FunctionCallRowMeta
       durationMs={message.durationMs}
-      output={rawOutput}
+      output={removed ? { exit_code: removed.exitCode } : rawOutput}
       status={status}
       waiting={waitingOnPerson}
     />
@@ -1018,7 +1021,11 @@ export function FunctionCallCard({
             ) : (
               <>
                 <ValuePane label="request" value={rawInput} />
-                <ValuePane label="response" value={rawOutput} stacked />
+                {removed ? (
+                  <RemovedOutputNote note={removed.note} />
+                ) : (
+                  <ValuePane label="response" value={rawOutput} stacked />
+                )}
               </>
             )
           ) : null}

@@ -187,14 +187,14 @@ whose result a model wrote, is not on it. It would go when its chat was
 compacted past it more than 2 days ago, or when the chat has been idle for
 more than 30 days (a sub-agent's: 2). These always stay: messages and
 answers, failed steps, results with a picture, a file or other bytes (as
-base64 too), outputs under 4 KB, what another branch also holds, and the last
-two turns of the person's in an idle chat (not in a sub-agent's or an
-automation's). Chats that work or wait for an answer, and the chats below
-them, are left out. The report has the chats checked and skipped (by reason),
-the results and bytes that would go (by rule and by function), the same for
-what stays only because its function is not listed (the ten largest
-functions), the ten largest chats, the picture data in results, and the
-superseded lines still in the files.
+base64 too), results that name more than 20 accounts, outputs under 4 KB,
+what another branch also holds, and the last two turns of the person's in an
+idle chat (not in a sub-agent's or an automation's). Chats that work or wait
+for an answer, and the chats below them, are left out. The report has the
+chats checked and skipped (by reason), the results and bytes that would go
+(by rule and by function), the same for what stays only because its function
+is not listed (the ten largest functions), the ten largest chats, the picture
+data in results, and the superseded lines still in the files.
 
 A session records the harness that runs it: the agent loop, its tools and
 its sign-in. `session::create` and `session::ensure` take `harness` (a worker

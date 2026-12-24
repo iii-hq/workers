@@ -11,11 +11,16 @@
 //! holds. [`removable`] knows the one result: failed steps, pictures, files
 //! and other bytes, and small ones. And only a function listed in
 //! [`readers`] may lose output at all.
+//!
+//! [`cut_output`] makes the form a result has without its output.
 
+mod cut_form;
 mod readers;
 mod turns;
 
 pub use turns::{TurnBoundary, turn_boundaries};
+
+pub use cut_form::{OUTPUT_REMOVED, cut_output};
 
 use std::collections::HashMap;
 
@@ -346,7 +351,16 @@ fn is_subagent(meta: &SessionMeta) -> bool {
 /// The bytes a result's output takes, or `None` when it stays whatever its
 /// age and its function.
 fn removable(content: &[ContentBlock], details: &RawJson, is_error: bool) -> Option<u64> {
-    if is_error || returned_values(content, details)?.iter().any(must_stay) {
+    if is_error {
+        return None;
+    }
+    let returned = returned_values(content, details)?;
+    let already_cut = |value: &Value| value.get(OUTPUT_REMOVED).is_some();
+    if returned
+        .iter()
+        .any(|value| already_cut(value) || must_stay(value))
+        || cut_form::accounts(&returned).len() > cut_form::MAX_ACCOUNTS
+    {
         return None;
     }
     let has_bytes =
