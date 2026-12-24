@@ -408,6 +408,13 @@ describe('pull requests', () => {
       counts: { running: 0 },
     })
     expect(withCounts(later, { 'o/r#9': null })[0].checks).toBeNull()
+    // Old stays old through a full read without an answer, and only then.
+    const old = withCounts(first, { 'o/r#9': 'old' })
+    expect(old[0]).toEqual({ ...first[0], checksOld: true })
+    down = ['checks']
+    expect((await read(old))[0].checksOld).toBe(true)
+    down = []
+    expect((await read(old))[0].checksOld).toBeUndefined()
     // Answered, and gone: it goes.
     down = []
     const gone = { ...first[0], number: 7 }

@@ -15,6 +15,9 @@ export const SLOW_ROUND = 6
     they start a while after a push, and one that fails at once ends before
     the others have started. */
 const FIRST_ROUNDS = { none: SLOW_ROUND, ended: 2 }
+/** How many reads in a row may go unanswered (offline, signed out, GitHub's
+    limit) before a count is old: it is then read at the slow pace too. */
+export const MISSED_READS = 3
 
 /** A chat's tab in the background is `visibility: hidden`, a closed drawer
     `display: none`; both keep what is in them mounted. */
@@ -24,13 +27,15 @@ function onScreen(element: HTMLElement | null): boolean {
   return element.checkVisibility?.() !== false
 }
 
-/** The counts an answer brought, by pull request; null: it has no checks. */
-export type LiveCounts = Readonly<Record<string, CheckCounts | null>>
+/** What reading again brought, by pull request. Null: it has no checks. `old`:
+    nobody answers, so what is shown is only the last known. */
+export type LiveCounts = Readonly<Record<string, CheckCounts | null | 'old'>>
 
 /**
  * Reads the checks of the open pull requests again while they are on screen:
  * running ones every 20 seconds, others at first and then every two minutes.
- * `onCounts` gets what was answered; a read that failed is left out.
+ * `onCounts` gets what was answered; a read that failed is left out until
+ * `MISSED_READS` of them in a row make the count `old`.
  */
 export function useLiveChecks({
   rows,
@@ -62,6 +67,7 @@ export function useLiveChecks({
     let alive = true
     let reading = false
     let rounds = 0
+    const missed = new Map<string, number>()
     const round = async () => {
       const { open, read, shown } = latest.current
       if (reading || !read) return
@@ -69,8 +75,8 @@ export function useLiveChecks({
       if (document.visibilityState === 'hidden' || !onScreen(shown())) return
       rounds += 1
       const slow = rounds % SLOW_ROUND === 0
-      const due = open.filter(({ counts }) => {
-        if (counts && counts.running > 0) return true
+      const due = open.filter(({ counts, checksOld }) => {
+        if (counts && counts.running > 0 && !checksOld) return true
         const first = counts ? FIRST_ROUNDS.ended : FIRST_ROUNDS.none
         return slow || rounds <= first
       })
@@ -81,13 +87,20 @@ export function useLiveChecks({
       )
       reading = false
       if (!alive) return
-      const got: Record<string, CheckCounts | null> = {}
+      const got: Record<string, CheckCounts | null | 'old'> = {}
       let settled = false
       due.forEach((row, index) => {
         const checks = answers[index]
-        if (!checks) return
+        const key = pullRequestKey(row)
+        if (!checks) {
+          const misses = (missed.get(key) ?? 0) + 1
+          missed.set(key, misses)
+          if (misses >= MISSED_READS) got[key] = 'old'
+          return
+        }
+        missed.delete(key)
         const next = checks.length > 0 ? countChecks(checks) : null
-        got[pullRequestKey(row)] = next
+        got[key] = next
         const ended = row.counts?.running && !next?.running
         if (ended || (slow && row.autoMerge)) settled = true
       })

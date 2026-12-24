@@ -4,7 +4,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type PullRequestRow, withCounts } from '@/lib/chat-aside'
 import type { CheckBucket, CheckCounts } from '@/lib/pull-request-checks'
-import { LIVE_CHECKS_MS, SLOW_ROUND, useLiveChecks } from './use-live-checks'
+import {
+  LIVE_CHECKS_MS,
+  MISSED_READS,
+  SLOW_ROUND,
+  useLiveChecks,
+} from './use-live-checks'
 
 const counts = (running: number, failed = 0): CheckCounts => ({
   total: 10,
@@ -131,6 +136,38 @@ describe('useLiveChecks', () => {
     expect(read).toHaveBeenCalledTimes(2)
     expect(shown[0]).toMatchObject({ checks: 'pending', counts: counts(4) })
     expect(settled).not.toHaveBeenCalled()
+  })
+
+  it('calls the count old and slows down when nobody answers any more', async () => {
+    read.mockResolvedValue(null)
+    await render([pr()])
+    await rounds(MISSED_READS - 1)
+    expect(shown[0].checksOld).toBeUndefined()
+    await rounds(1)
+    expect(shown[0]).toMatchObject({ checksOld: true, counts: counts(4) })
+    // From here on once every slow round.
+    await rounds(SLOW_ROUND * 3 - MISSED_READS)
+    expect(read).toHaveBeenCalledTimes(MISSED_READS + 3)
+    expect(settled).not.toHaveBeenCalled()
+    // One answer, and it is live again.
+    read.mockResolvedValue(answer(2))
+    await rounds(SLOW_ROUND)
+    expect(shown[0].checksOld).toBeUndefined()
+    expect(shown[0].counts).toEqual(counts(2))
+    read.mockClear()
+    await rounds(2)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts only reads missed in a row', async () => {
+    read
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(answer(3))
+      .mockResolvedValue(null)
+    await render([pr()])
+    await rounds(5)
+    expect(shown[0].checksOld).toBeUndefined()
   })
 
   it('looks whether GitHub merged one that waits for it', async () => {
