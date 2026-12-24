@@ -1449,8 +1449,17 @@ impl Town {
             .signs
             .iter()
             .any(|s| *s >= from.max(self.change) && *s < until);
+        // The limit of requests alone when nothing is known of those before: nearly all of them failed, and it was
+        // something else that failed them. The note has the numbers.
+        let requests = v.seen.as_ref().and_then(|s| s.requests.as_ref());
+        let nearly_all = self.of == Of::Requests
+            && note.ends_with(" requests had failed.")
+            && requests.is_some_and(|r| {
+                r.before.is_none() && crate::counts::nearly_all((r.failed, r.counted))
+            });
         // The limit of a clock that is wrong: it says a time from after the change, or from before another took its place.
-        (!there && self.off == 0.0).then(|| "it came back, and was never there".into())
+        (!there && self.off == 0.0 && !nearly_all)
+            .then(|| "it came back, and was never there".into())
     }
 
     /// When it was there, though it was not seen.

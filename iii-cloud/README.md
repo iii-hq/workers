@@ -429,7 +429,8 @@ And what it says, and doesn't:
 - **Nobody came before the version.** When failed requests are all that showed the problem, and nobody used
   the app in the hour before that version, or the version is older than about 7 days, it says that the problem
   is back only when at least 9 in 10 requests fail, and 10 or more. When fewer do, it says `not_known` with
-  the numbers, and the agent isn't sent back: read them.
+  the numbers, and the agent isn't sent back: read them. When something else fails that many, it says that the
+  problem is back: iii cloud has no reason for a failed request. The note has the numbers.
 - **Other words, same failures.** When the change only makes the error say something else, it is `not_seen`
   while as many requests fail. The failed requests are told beside it.
 - **Another version by then.** It was there again at `came_back_at`. When that is found at a later look,
