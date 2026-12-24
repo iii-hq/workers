@@ -16,6 +16,7 @@ pub mod configuration;
 pub mod connect;
 pub mod console;
 pub mod copy;
+pub mod counts;
 pub mod crashes;
 pub mod create;
 pub mod ctx;

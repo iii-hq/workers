@@ -438,6 +438,11 @@ pub fn tell(ctx: &Ctx, id: &str) {
     }) else {
         return;
     };
+    // Whoever listens may be an agent.
+    let row = HandoffRow {
+        verify: row.verify.clone().map(Verify::for_agent),
+        ..row
+    };
     let summary = match row.acts.last() {
         Some(a) => format!("the agent's {:?} is {:?}", a.action, a.outcome).to_lowercase(),
         None => format!("the hand-off may go as far as {:?}", row.reach).to_lowercase(),

@@ -9,12 +9,13 @@ use chrono::{DateTime, Duration, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::counts::{Counts, Tally, Times as Counting};
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res};
 use crate::fold::crash;
 use crate::live::Live;
 use crate::moment::{
-    self, ByOthers, Counted, Evidence, Flow, Health, Moment, Version, stamp, time,
+    self, ByOthers, Counted, Evidence, Flow, Health, HealthEvent, Moment, Version, stamp, time,
 };
 use crate::power::{Act, ActOutcome, Acted};
 use crate::redact::HIDDEN;
@@ -23,8 +24,8 @@ use crate::said::{
     sentence_of,
 };
 use crate::seen::{
-    COUNTS_MINUTES, Counts, Fact, HOURS, Look, MOST_MINUTES, Missing, NOT_SAID, NewError, Times,
-    Verdict, WORSE, are, is_restart, later, may_be, never, unread, weighed,
+    COUNTS_MINUTES, DAY_HOURS, Fact, HOURS, Look, MOST_MINUTES, Missing, NOT_SAID, NewError, Times,
+    Verdict, WORSE, are, enough, is_restart, later, may_be, never, unread, weighed,
 };
 use crate::types::*;
 
@@ -32,8 +33,9 @@ pub use crate::seen::{Doubt, DoubtKind, RequestsBefore, Seen, SeenLog, SeenQueue
 
 /// Shorter says nothing.
 const LEAST_MINUTES: i64 = 5;
-/// iii cloud counts requests in steps of 5 minutes: less than three of them is not a count.
-const REQUESTS_MINUTES: i64 = 15;
+/// Failed requests alone take longer: what iii cloud surely counted begins 10 minutes after the change or so, and ends 5
+/// before the last look.
+const REQUESTS_MINUTES: i64 = 25;
 /// What the version before still says while it goes, and what the log is late by.
 const SETTLE_SECONDS: u64 = 30;
 const EVERY_SECONDS: u64 = 30;
@@ -55,6 +57,10 @@ const SENTENCE: usize = 160;
 /// A clock that is further behind than this is not looked for: nothing is known then. A later look begins as long before
 /// the end of the last one: a line may come late.
 const REACH_HOURS: i64 = 2;
+/// iii cloud keeps the log this long.
+const KEPT_HOURS: u64 = 7 * 24;
+/// A first watch that ends later than this after its time is told as a later look: the worker was away.
+const NEWS_SECONDS: u64 = 3600;
 /// The evidence of the start, and of the newest times it came back.
 const SHOWED_MAX: usize = 5;
 
@@ -63,7 +69,8 @@ pub struct Verify {
     pub state: VerifyState,
     /// When what the agent changed went live.
     pub since: String,
-    /// The end of the first watch: it is as long as the problem took to show, from 5 to 30 minutes.
+    /// The end of the first watch: it is as long as the problem took to show, from 5 to 30 minutes. At least 25 when
+    /// failed requests are all that showed it.
     pub until: String,
     /// The deployment that brought it. Absent for a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,13 +86,14 @@ pub struct Verify {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub came_back_at: Option<String>,
     /// What was seen, and from when to when. With `verifying`, so far. With `not_known` only when failed requests are all
-    /// that showed the problem: some still fail, and iii cloud doesn't say which.
+    /// that showed the problem: some failed since the change, and iii cloud doesn't say which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
     /// What a person should weigh. There may be none, and two of one kind.
     #[serde(default)]
     pub doubts: Vec<Doubt>,
-    /// It is looked at again then, for a day at most. The next look can still find it: `came_back`.
+    /// It is looked at again then: for a day at most, and once more for the lines that came late. The next look can still
+    /// find it: `came_back`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_look_at: Option<String>,
 }
@@ -119,14 +127,14 @@ pub enum VerifyState {
     /// The problem was looked for in all of the time from `seen.from` to `seen.to`, and was not there. It doesn't say
     /// that it is gone: `doubts` says what to weigh.
     NotSeen,
-    /// The problem is there again, or what runs there is worse than before the change. `note` says which.
+    /// The problem is there again, or the worker it is about is not ready. `note` says which.
     CameBack,
     /// It could not be looked for. `note` says why.
     NotKnown,
 }
 
 /// Something the log said.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Words {
     /// A sentence of the evidence: by its id, or by its words from the same worker, whatever level it has now.
     Known(String, Option<String>, String),
@@ -204,8 +212,10 @@ impl Live {
     pub fn verified(&self) -> Option<Verify> {
         let mut v = self.verify.clone()?;
         let over = matches!(v.state, VerifyState::NotSeen | VerifyState::NotKnown);
-        if let (true, Some(seen), Some(sign)) = (over, &v.seen, Sign::all(self)) {
-            v.doubts.extend(weighed(&sign, seen));
+        if let (true, Some(seen), Some(sign), Some(since)) =
+            (over, &v.seen, Sign::all(self), time(&v.since))
+        {
+            v.doubts.extend(weighed(&sign, seen, since));
             v.doubts.sort_by_key(|d| d.kind);
         }
         Some(v)
@@ -229,9 +239,6 @@ pub struct Baseline {
     pub health: Option<String>,
     /// The workers that were not ready, or had restarted.
     pub workers: Vec<moment::WorkerHealth>,
-    pub restarts: usize,
-    /// This many requests failed, of that many.
-    pub failed: Option<(u64, u64)>,
 }
 
 impl Baseline {
@@ -239,8 +246,6 @@ impl Baseline {
         Self {
             health: e.health.clone(),
             workers: e.workers.clone(),
-            restarts: e.events.iter().filter(|x| is_restart(&x.kind)).count(),
-            failed: e.traffic.as_ref().map(|t| (t.errors, t.requests)),
         }
     }
 }
@@ -349,7 +354,7 @@ fn piece_of(head: &str, line: &str) -> Option<String> {
 }
 
 /// What said that something was wrong, taken from the moment and its evidence.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Sign {
     /// What the log said.
     said: Vec<Words>,
@@ -361,8 +366,8 @@ pub(crate) struct Sign {
     unseen: bool,
     /// Requests failed: this many of the window's, of that many. Zero of zero when it was not counted.
     pub failed: Option<(u64, u64)>,
-    /// Something restarted: the worker or the group the moment names (None: any).
-    pub restarted: Option<(Option<String>, Option<String>)>,
+    /// What restarted, of what the moment names: the group and the worker (None: iii cloud didn't say).
+    pub restarted: Vec<(Option<String>, Option<String>)>,
     /// It is one of requests: as many failed while it was said, and as often.
     pub requests: bool,
     /// Of the requests of its time, this many failed, of that many.
@@ -376,6 +381,11 @@ pub(crate) struct Sign {
     /// The longest it went without showing, and whether it was only said once.
     pub every: Option<Duration>,
     pub once: bool,
+    /// When it was last there in the newest evidence, and until when that is.
+    last: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    /// For how long it had not been there when it was changed.
+    pub gap: Option<Duration>,
     /// When the version that had it went live.
     pub live: Option<DateTime<Utc>>,
 }
@@ -393,6 +403,7 @@ impl Sign {
         let mut sign = Sign::of(m, first, live);
         // Those are from a change on.
         all.for_each(|e| sign.add(Sign::of(m, e, time(&e.from))));
+        sign.gap = l.clock.gap_ms.map(Duration::milliseconds);
         Some(sign)
     }
 
@@ -411,7 +422,12 @@ impl Sign {
             }
         }
         self.failed = self.failed.or(new.failed);
-        self.restarted = self.restarted.take().or(new.restarted);
+        for r in new.restarted {
+            if !self.restarted.contains(&r) {
+                self.restarted.push(r);
+            }
+        }
+        (self.last, self.until) = (self.last.max(new.last), self.until.max(new.until));
         self.requests |= new.requests;
         self.share = self.share.filter(|s| s.0 > 0).or(new.share);
         self.at.extend(new.at);
@@ -460,15 +476,18 @@ impl Sign {
                 found = errors(false);
             }
             out.said = found.iter().map(|s| Words::of(s)).collect();
-            let restarts: Vec<_> = e
-                .events
-                .iter()
-                .filter(|x| is_restart(&x.kind) && may_be(x, &m.group, &m.worker))
-                .filter_map(|x| time(&x.at))
-                .collect();
+            let own = |x: &&HealthEvent| is_restart(x) && may_be(x, &m.group, &m.worker);
+            let restarts: Vec<_> = e.events.iter().filter(own).collect();
+            for x in &restarts {
+                let of = (x.group.clone(), x.worker.clone());
+                if !out.restarted.contains(&of) {
+                    out.restarted.push(of);
+                }
+            }
+            let restarts: Vec<_> = restarts.iter().filter_map(|x| time(&x.at)).collect();
             if !restarts.is_empty() {
-                out.restarted = Some((m.group.clone(), m.worker.clone()));
                 out.every = restarts.windows(2).map(|w| w[1] - w[0]).max();
+                out.last = restarts.iter().copied().max();
                 showed.push(restarts);
             }
             if traffic.is_some_and(|t| t.errors > 0) {
@@ -491,6 +510,13 @@ impl Sign {
             || traffic.is_some_and(|t| t.errors >= count && failing_at(&t.buckets, &out.at));
         let known = || at.iter().chain(&showed).flatten().copied();
         out.span = known().min().zip(known().max());
+        out.last = out.last.max(at.iter().flatten().copied().max());
+        out.until = time(&e.to);
+        // It may have stopped by itself before the hand-off. Not all of a long log is read.
+        let capped = e.log.as_ref().is_some_and(|l| l.capped);
+        if let (Some(last), Some(until), false) = (out.last, out.until, capped) {
+            out.every = out.every.max(Some(until - last));
+        }
         let after = |all: &Vec<DateTime<Utc>>, live| {
             all.iter()
                 .map(|at| *at - live)
@@ -518,13 +544,33 @@ impl Sign {
         !self.said.is_empty()
     }
 
+    /// How many failed with it, of how many, when that is what it does.
+    pub fn failing(&self) -> Option<(u64, u64)> {
+        self.share.filter(|s| self.requests && s.0 > 0)
+    }
+
     /// Failed requests are all that showed it.
     pub fn requests_alone(&self) -> bool {
-        self.failed.is_some() && self.said.is_empty() && self.restarted.is_none()
+        self.failed.is_some() && self.said.is_empty() && self.restarted.is_empty()
     }
 
     fn nothing(&self) -> bool {
-        self.said.is_empty() && self.failed.is_none() && self.restarted.is_none()
+        self.said.is_empty() && self.failed.is_none() && self.restarted.is_empty()
+    }
+
+    /// For how long it had not been there at `since`. `last`: when it was, as far as the two hours before that tell.
+    fn stopped(&self, since: DateTime<Utc>, last: Option<DateTime<Utc>>) -> Duration {
+        let reach = Duration::hours(REACH_HOURS);
+        // Without a gap to those the evidence says it itself.
+        let known = self.last.filter(|_| self.until >= Some(since - reach));
+        let gap = last.max(known).map_or(reach, |last| since - last);
+        gap.max(Duration::zero())
+    }
+
+    /// It is one of what restarted when the problem was that.
+    fn is_restart(&self, e: &HealthEvent) -> bool {
+        let may_be = |(group, worker): &(_, _)| may_be(e, group, worker);
+        is_restart(e) && self.restarted.iter().any(may_be)
     }
 
     /// The workers it is about: any of them when that is not known.
@@ -543,7 +589,7 @@ impl Sign {
 
     /// As long as it took to show, in the steps iii cloud counts in, from 5 to 30 minutes. 30 when that is not known.
     fn minutes(&self) -> i64 {
-        let least = match self.said.is_empty() && self.restarted.is_none() {
+        let least = match self.said.is_empty() && self.restarted.is_empty() {
             true => REQUESTS_MINUTES,
             false => LEAST_MINUTES,
         };
@@ -769,10 +815,11 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
     true
 }
 
-/// What `v` is after a look, and what an agent hears of it when it came back.
+/// What `v` is after a look, and what an agent hears of it when it came back: that, and what else is a fact there.
 struct After {
     verify: Verify,
     why: &'static str,
+    beside: String,
 }
 
 impl After {
@@ -780,6 +827,7 @@ impl After {
         let back = verdict.state == VerifyState::CameBack;
         Self {
             why: verdict.why,
+            beside: String::new(),
             verify: Verify {
                 state: verdict.state,
                 note: (verdict.state != VerifyState::NotSeen).then_some(verdict.note),
@@ -791,6 +839,15 @@ impl After {
             },
         }
     }
+
+    /// Nothing new comes of it.
+    fn as_it_was(v: &Verify) -> Self {
+        Self {
+            verify: v.clone(),
+            why: "",
+            beside: String::new(),
+        }
+    }
 }
 
 type Values = HashMap<String, (Option<String>, Option<String>)>;
@@ -800,8 +857,14 @@ trait Source: Sync {
     fn now(&self) -> DateTime<Utc>;
     /// So many seconds: they are shorter in a test.
     fn secs(&self, n: u64) -> Duration;
-    fn health(&self, window: Span) -> impl Future<Output = Res<Health>> + Send;
-    fn serves(&self) -> impl Future<Output = Res<Option<Version>>> + Send;
+    /// The events of `window`: those of these workers before any other's.
+    fn health(
+        &self,
+        window: Span,
+        workers: &[Option<String>],
+    ) -> impl Future<Output = Res<Health>> + Send;
+    /// What serves, and all that is listed of what was live.
+    fn serves(&self) -> impl Future<Output = Res<(Option<Version>, Vec<Version>)>> + Send;
     /// The value of each variable, and when it was written.
     fn values(&self) -> impl Future<Output = Res<Values>> + Send;
     fn counted(&self, window: Span) -> impl Future<Output = Res<Counted>> + Send;
@@ -854,12 +917,12 @@ impl Source for Cloud<'_> {
     fn secs(&self, n: u64) -> Duration {
         Duration::from_std(self.ctx.secs(n)).unwrap_or_default()
     }
-    async fn health(&self, window: Span) -> Res<Health> {
-        moment::health(self.ctx, &self.base(), window, &[]).await
+    async fn health(&self, window: Span, workers: &[Option<String>]) -> Res<Health> {
+        moment::health(self.ctx, &self.base(), window, workers, &[]).await
     }
-    async fn serves(&self) -> Res<Option<Version>> {
+    async fn serves(&self) -> Res<(Option<Version>, Vec<Version>)> {
         let of = crate::power::serves(self.ctx, &self.h.team_id, &self.h.environment_id);
-        Ok(of.await?.version)
+        of.await.map(|s| (s.version, s.went))
     }
     async fn values(&self) -> Res<Values> {
         let all = crate::values::stored(self.ctx, &self.h.team_id, &self.h.environment_id).await;
@@ -904,44 +967,64 @@ async fn look<S: Source>(s: &S, l: &Live, v: &Verify, clock: &mut Clock) -> Opti
     let (m, sign) = (l.moment.as_ref()?, Sign::all(l)?);
     let (since, until) = (time(&v.since)?, time(&v.until)?);
     let planned = v.next_look_at.as_deref().and_then(time);
-    let (settle, every) = (settle(s), s.secs(COUNTS_MINUTES as u64 * 60));
+    let settle = settle(s);
     let (now, from) = (s.now(), since + settle);
-    let newest = match planned {
-        Some(_) => None,
-        None => clock.hear(s, m, &sign, v, since).await,
-    };
+    let mut newest = None;
+    if planned.is_none() {
+        newest = clock.hear(s, m, &sign, v, since).await;
+    }
     if now <= from || planned.is_some_and(|at| now < at) {
         // What the clock heard first is kept.
-        let waits = v.state == VerifyState::Verifying;
-        return waits.then(|| After {
-            verify: v.clone(),
-            why: "",
-        });
+        return (v.state == VerifyState::Verifying).then(|| After::as_it_was(v));
     }
     let mut p = Look::none(m, &sign, since, until);
-    p.before = v.seen.as_ref().filter(|_| v.state == VerifyState::NotSeen);
+    p.first = v.state == VerifyState::Verifying;
+    p.before = v.seen.as_ref().filter(|_| !p.first);
     p.then = l.before.clone().unwrap_or_default();
-    let looked = p.before.and_then(|b| time(&b.to)).unwrap_or(from);
+    // Until then all was looked at, and what was changed served.
+    let looked = v.seen.as_ref().and_then(|b| time(&b.to)).unwrap_or(from);
     (p.serves, p.replaced) = serves(s, l, v, looked).await;
-    let end = p.replaced.as_ref().map(|r| r.1);
+    // What is told ends with the first day.
+    let day = since + s.secs(DAY_HOURS * 3600);
+    let end = p.replaced.as_ref().map(|r| r.1).filter(|at| *at < day);
+    let end = end.or((now > day + settle).then_some(day));
     let late = s.secs(GIVE_UP_SECONDS);
     p.goal = planned.map_or(until, |at| at - late);
-    p.goal = end.map_or(p.goal, |end| end.min(p.goal));
-    // The restart the agent asked for ended when that was ready.
-    let begins = if v.restart.is_some() { since } else { from };
-    let health = s.health((begins, end.unwrap_or(now))).await;
-    p.health = health.map_err(unread);
-    let counted = s.counted((from - every, now)).await;
-    let counts = |c| Counts::of(&c, from, end, every);
-    p.counts = counted.map(counts).map_err(unread);
+    p.goal = end.map_or(p.goal, |end| p.goal.min(end - near(s)));
+    let last = now >= p.goal + settle;
+    let given_up = now >= planned.unwrap_or(until) + late;
+    let window = (
+        from.max(looked - Duration::hours(REACH_HOURS)),
+        // A clock may be a little ahead.
+        end.unwrap_or(now + settle),
+    );
+    let gone = now - window.0 > s.secs(KEPT_HOURS * 3600);
+    if gone {
+        (p.health, p.again) = (Err(never(GONE)), Err(never(GONE)));
+    } else {
+        // The restart the agent asked for ended when that was ready.
+        let begins = if v.restart.is_some() { since } else { from };
+        let span = (begins, end.unwrap_or(now));
+        let health = s.health(span, &sign.workers(m)).await.map_err(unread);
+        // The first watch reads all of it each time.
+        let reaches = p.before.map_or(from, |_| looked);
+        p.again = clock.restarted(&sign, &health, reaches, end.is_some());
+        p.health = health;
+        clock.counts(s, &mut p, (from, end)).await;
+        if planned.is_some() {
+            let heard = s.newest(from, m.worker.as_deref()).await.ok();
+            newest = heard.map(|n| n.map(|t| now - t));
+            p.old = p.old.max(now - looked);
+        }
+    }
     p.newest = newest;
     p.from = clock.counts_from().unwrap_or(from + near(s));
     p.to = now - clock.late().map_or(settle, |late| late.max(settle));
     p.to = end.map_or(p.to, |end| p.to.min(end - near(s)));
 
-    let last = now >= p.goal + settle;
-    let given_up = now >= planned.unwrap_or(until) + late;
-    let counted = p.counts.as_ref().is_ok_and(|c| c.as_of >= Some(p.goal));
+    // What was counted less than a minute ago may not be told yet.
+    let counted = p.counts.as_ref().ok().and_then(|c| c.as_of);
+    let counted = counted.is_some_and(|at| at >= p.goal && now - at >= near(s));
     // iii cloud goes through all of the log once: when nothing else is waited for.
     let ready = given_up || planned.is_some() || counted && p.to >= p.goal && p.runs().is_ok();
     let whole = last && ready;
@@ -950,17 +1033,13 @@ async fn look<S: Source>(s: &S, l: &Live, v: &Verify, clock: &mut Clock) -> Opti
         m,
         sign: &sign,
         clock,
-        // A clock may be a little ahead.
-        window: (
-            from.max(looked - Duration::hours(REACH_HOURS)),
-            end.unwrap_or(now + settle),
-        ),
+        window,
         from,
         end,
     };
     match (whole, p.before) {
-        // It took its place at once.
-        _ if log.window.0 >= log.window.1 => (),
+        // It took its place at once, or iii cloud has it no more.
+        _ if gone || window.0 >= window.1 => (),
         (false, _) => log.glance(&mut p).await,
         (true, None) => {
             p.beside(s, end.unwrap_or(now)).await;
@@ -975,77 +1054,110 @@ async fn look<S: Source>(s: &S, l: &Live, v: &Verify, clock: &mut Clock) -> Opti
     let verdict = p.verdict();
     let state = verdict.state;
     if verdict.later && !given_up || !whole && state != VerifyState::CameBack {
-        // So far.
-        let verify = Verify {
-            seen: p.seen(),
-            ..v.clone()
-        };
-        let waits = v.state == VerifyState::Verifying;
-        return waits.then_some(After { verify, why: "" });
+        // So far. When nobody could say what serves, the time that was looked at goes on from before that.
+        let mut after = After::as_it_was(v);
+        if p.serves.is_ok() && p.replaced.is_none() {
+            after.verify.seen = p.seen();
+        }
+        return (v.state == VerifyState::Verifying).then_some(after);
     }
-    let next = HOURS
-        .into_iter()
-        .map(|h| since + s.secs(h * 3600))
-        .find(|at| *at > now);
+    if clock.gap_ms.is_none() && whole && (p.silent.is_ok() || sign.requests_alone()) {
+        clock.gap_ms = gap(s, m, &sign, since).await;
+    }
+    let known = Sign {
+        gap: clock.gap_ms.map(Duration::milliseconds),
+        ..sign.clone()
+    };
+    let mut hours = HOURS.into_iter().map(|h| since + s.secs(h * 3600));
+    let next = hours.find(|at| *at > now);
     let next = next.filter(|_| p.replaced.is_none());
     let next = match state {
         VerifyState::CameBack => None,
-        VerifyState::NotSeen => next.filter(|_| !p.enough()),
+        // It was long enough by the look before this one: this one was for the lines that came late.
+        VerifyState::NotSeen => next.filter(|_| {
+            let over = p.before.is_some_and(|seen| enough(&known, seen, since));
+            !over || now < since + s.secs(REACH_HOURS as u64 * 3600)
+        }),
         _ => next.filter(|_| verdict.later || p.before.is_some()),
     };
-    // What was seen before one that could not be done stays true.
-    let kept = state == VerifyState::NotKnown && p.before.is_some();
+    // What was seen before one that could not be done stays true, and what this one counted is told with it. Of requests
+    // alone those that failed are all there is to tell.
+    let fails = sign.requests_alone() && p.requests().is_some_and(|r| r.failed > 0);
+    let told = fails && p.serves.is_ok();
+    let kept = state == VerifyState::NotKnown && p.before.is_some() && !told;
     let mut after = match kept {
-        true => After {
-            verify: v.clone(),
-            why: "",
-        },
+        true => After::as_it_was(v),
         false => After::of(v, verdict, now),
     };
     let of = &mut after.verify;
     of.next_look_at = next.map(stamp);
-    if !kept {
-        // With requests alone, the numbers say what could not be told from them.
-        let tells = state != VerifyState::NotKnown || sign.requests_alone();
-        of.seen = p.seen().filter(|_| tells);
+    match (&mut of.seen, &p.serves) {
+        // These may be of another version.
+        (_, Err(_)) => (),
+        (Some(seen), _) => (seen.requests, seen.queue) = (p.requests(), p.queue()),
+        (None, _) => {
+            // With requests alone, the numbers say what could not be told from them.
+            let tells = state != VerifyState::NotKnown || sign.requests_alone();
+            of.seen = p.seen().filter(|_| tells);
+        }
     }
-    if state != VerifyState::CameBack && of.seen.is_some() {
-        // Those of the first watch stay.
+    if state == VerifyState::CameBack {
+        if p.before.is_none() {
+            after.beside = p.facts();
+        }
+        return Some(after);
+    }
+    if of.seen.is_some() {
+        // Those of the first watch stay, but for what the log does now.
         of.doubts = match p.before {
             None => p.doubts(),
-            Some(_) => v.doubts.clone(),
+            Some(_) => {
+                let heard = p.newest.is_some();
+                let mut all = v.doubts.clone();
+                all.retain(|d| !heard || d.kind != DoubtKind::LateLog);
+                all.extend(p.late_log());
+                if let Some(around) = p.around() {
+                    all.retain(|d| d.kind != DoubtKind::Around);
+                    all.push(around);
+                }
+                all
+            }
         };
         let seen = of.seen.as_ref().filter(|_| !kept);
-        of.doubts.extend(
-            p.replaced
-                .iter()
-                .map(|(what, _)| Doubt::replaced(what, seen)),
-        );
+        let replaced = p.replaced.iter().filter(|r| r.1 < day);
+        of.doubts
+            .extend(replaced.map(|(what, _)| Doubt::replaced(what, seen)));
+        if let (Ok(counts), Ok(_)) = (&p.counts, &p.serves) {
+            clock.tally = counts.tally.clone();
+        }
     }
     Some(after)
 }
 
-/// Whether what was changed is what serves; or what took its place, and when. What took it at a time nobody knows did
-/// after `looked`, for all that is known.
+/// Whether what was changed is what serves; or what took its place first, and when. A time that nobody knows is `looked`:
+/// until then it served.
 async fn serves<S: Source>(
     s: &S,
     l: &Live,
     v: &Verify,
     looked: DateTime<Utc>,
 ) -> (Fact<()>, Option<(String, DateTime<Utc>)>) {
-    let at = |t: &Option<String>| t.as_deref().and_then(time).unwrap_or(looked);
     let read = async || -> Fact<Option<(String, DateTime<Utc>)>> {
         let changed = v.deployment_id.as_ref().or(l.served.as_ref());
         let changed = changed.ok_or_else(|| never(NOT_SAID))?;
-        match s.serves().await.map_err(unread)? {
-            Some(now) if now.deployment_id == *changed => (),
-            Some(now) => {
-                return Ok(Some((
-                    format!("#{} took its place", now.number),
-                    at(&now.since),
-                )));
-            }
-            None => return Ok(Some(("nothing served there any more".into(), looked))),
+        let (now, went) = s.serves().await.map_err(unread)?;
+        let live = |v: &Version| v.since.as_deref().and_then(time);
+        let own = |v: &&Version| v.deployment_id == *changed;
+        let mine = went.iter().chain(&now).find(own).and_then(live);
+        // It may have been live between two looks only.
+        let after = went.iter().filter_map(|v| Some((live(v)?, v)));
+        let after = after.filter(|(at, v)| !own(v) && mine.is_some_and(|mine| *at > mine));
+        let name = |v: &Version| format!("#{} took its place", v.number);
+        match (after.min_by_key(|(at, _)| *at), now) {
+            (Some((at, first)), _) => return Ok(Some((name(first), at))),
+            (None, Some(now)) if own(&&now) => (),
+            (None, Some(now)) => return Ok(Some((name(&now), looked))),
+            (None, None) => return Ok(Some(("nothing served there any more".into(), looked))),
         }
         // The newest value the agent gave each variable.
         let set =
@@ -1060,11 +1172,19 @@ async fn serves<S: Source>(
         }
         let now = s.values().await.map_err(unread)?;
         let none = (None, None);
-        let mut set = set
-            .into_iter()
-            .map(|a| (a, now.get(&a.target).unwrap_or(&none)));
-        let other = set.find(|(a, now)| now.0 != a.value);
-        Ok(other.map(|(a, now)| (format!("{} was changed again", a.target), at(&now.1))))
+        // iii cloud says when it was last written, not whether that was the first time since the change.
+        let since = time(&v.since).map(|at| at + settle(s));
+        let again = |(value, at): &(Option<String>, Option<String>), a: &Acted| {
+            let how = match (*value == a.value, at.as_deref().and_then(time) > since) {
+                (false, _) => "changed",
+                (true, true) => "saved",
+                (true, false) => return None,
+            };
+            Some(format!("{} was {how} again", a.target))
+        };
+        let mut set = set.into_iter();
+        let again = set.find_map(|a| again(now.get(&a.target).unwrap_or(&none), a));
+        Ok(again.map(|what| (what, looked)))
     };
     match read().await {
         Ok(replaced) => (Ok(()), replaced),
@@ -1115,7 +1235,7 @@ async fn ready_again(ctx: &Ctx, h: &Handoff, r: &Restart, asked: DateTime<Utc>) 
     let after =
         |s: u64| ctx.cloud_time() >= asked + Duration::from_std(ctx.secs(s)).unwrap_or_default();
     let read = async {
-        let health = moment::health(ctx, &base, (asked, ctx.cloud_time()), &[]).await?;
+        let health = moment::health(ctx, &base, (asked, ctx.cloud_time()), &[], &[]).await?;
         let engine = match r.target == ENGINE {
             true => Some(moment::engine(ctx, &base).await?),
             false => None,
@@ -1147,7 +1267,7 @@ async fn ready_again(ctx: &Ctx, h: &Handoff, r: &Restart, asked: DateTime<Utc>) 
         || engine_went
         || health.events.iter().any(|e| match r.target == ENGINE {
             true => e.kind == "engine_restart",
-            false => is_restart(&e.kind) && r.is_of(e.group.as_deref()),
+            false => is_restart(e) && r.is_of(e.group.as_deref()),
         });
     match ready {
         true if went || after(RESTART_SECONDS) => Again::Yes,
@@ -1162,11 +1282,15 @@ async fn ready_again(ctx: &Ctx, h: &Handoff, r: &Restart, asked: DateTime<Utc>) 
 /// Keep what a look found, and tell it. What came back in the first watch goes to the agent, which waits for it. Later,
 /// only to the person: nobody may be there by then, and no agent starts by itself.
 async fn keep(ctx: &Arc<Ctx>, h: &Handoff, of: &Verify, after: After, clock: Option<Clock>) {
-    let (state, waits) = (after.verify.state, of.state == VerifyState::Verifying);
+    // One that ended long after its time is told as a later look: nobody waits for it any more.
+    let over = time(&of.until).map(|until| until + Cloud { ctx, h }.secs(NEWS_SECONDS));
+    let state = after.verify.state;
+    let waits = of.state == VerifyState::Verifying && over.is_some_and(|at| ctx.cloud_time() < at);
     let what = format!(
-        "{} {}",
+        "{} {}{}",
         after.why,
-        after.verify.note.as_deref().unwrap_or_default()
+        after.verify.note.as_deref().unwrap_or_default(),
+        after.beside
     );
     // A later change is looked at from its own start.
     let kept = change(ctx, &h.id, of, |l| {
@@ -1242,16 +1366,10 @@ async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: Option<String>) {
 }
 
 impl Look<'_> {
-    /// What the first watch reads once beside the log: the requests before the problem, and, when none failed with it,
-    /// the queues that did.
+    /// What the first watch reads once beside the log: when no request failed with the problem, the queues that did.
     async fn beside<S: Source>(&mut self, s: &S, to: DateTime<Utc>) {
-        let (sign, every) = (self.sign, s.secs(COUNTS_MINUTES as u64 * 60));
-        if let (Ok(counts), Some(live)) = (&mut self.counts, sign.live)
-            && let Ok(then) = s.counted((live - Duration::hours(1) - every, live)).await
-        {
-            counts.before(&then, live, every);
-        }
-        if let (Some(span), false) = (sign.span, sign.requests || sign.restarted.is_some())
+        let sign = self.sign;
+        if let (Some(span), false) = (sign.span, sign.requests || !sign.restarted.is_empty())
             && let Ok(Some(all)) = s.flows().await
         {
             let (workers, from) = (sign.workers(self.m), self.since);
@@ -1264,9 +1382,6 @@ impl Look<'_> {
 
     /// A later look goes on from `before`.
     async fn go_on<S: Source>(&mut self, s: &S, before: &Seen, to: DateTime<Utc>) {
-        if let (Ok(counts), Some(r)) = (&mut self.counts, &before.requests) {
-            counts.before = r.before.map(|b| (b.failed, b.counted));
-        }
         if let Some(queue) = &before.queue
             && let Ok(Some(all)) = s.flows().await
         {
@@ -1437,19 +1552,15 @@ impl<S: Source> Reading<'_, S> {
             ));
         }
         // What a clock that is behind writes after the change has a time from before it.
-        if let Some((before, _)) = self
-            .clock
-            .before
-            .as_ref()
-            .filter(|_| self.window.0 == self.from)
-        {
+        let counted = self.clock.before.as_ref();
+        if let Some((before, _)) = counted.filter(|_| self.window.0 == self.from) {
             let earlier = (self.from - Duration::hours(REACH_HOURS), self.from);
             let count = times_said(self.s, self.m, self.sign, earlier).await;
-            let count =
+            let (count, _) =
                 count.ok_or_else(|| later("The log from before the change could not be read."))?;
             if count > *before {
                 return Err(never(
-                    "The log has the problem again, with a time from before the change: what wrote it has a clock that is behind. Look at it yourself.",
+                    "The log has the problem again, with a time from before the change: what wrote it has a clock that is behind, or those lines came late. Look at it yourself.",
                 ));
             }
         }
@@ -1538,6 +1649,8 @@ fn unread_part(all: bool, told: &Log) -> Option<Missing> {
     })
 }
 
+const GONE: &str =
+    "It was looked at too late: iii cloud keeps the log for 7 days. Look at it yourself.";
 const TOO_LONG: &str = "The log is too long to read all of it. Look at it yourself.";
 
 /// None of `told` is a line of the sign but for a part that is hidden.
@@ -1550,10 +1663,13 @@ fn blurred(sign: &Sign, told: &Log) -> Fact<()> {
 }
 
 const BLURRED: &str = "The log says the same line again but for a part that is hidden, so it may be the same problem. Look at it yourself.";
+const TOO_MANY: &str =
+    "More happened there than iii cloud lists, so nobody knows whether it restarted.";
 const SAME_LINE: &str = "The log says the same line again, and is too long to tell whether for the same cause. Look at it yourself.";
 const NOT_ALONE: &str = "The log is too long to read all of it, and this line can't be looked for by itself. Look at it yourself.";
 
-/// Whether the log's clock is right, and how late its lines come: it can't be asked, only watched.
+/// What is kept from look to look: whether the log's clock is right, and how late its lines come, which can't be asked, only
+/// watched; what iii cloud counted; and how it was before the change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Clock {
@@ -1565,6 +1681,16 @@ pub struct Clock {
     /// How often the problem was said before the change, and when that was counted: once all that was said until then had
     /// come. More of them later were said after that, whatever time they say. None: the worker was away.
     before: Option<(u64, String)>,
+    /// For how long the problem had not been there when it was changed. That is looked at for two hours at most. None: not
+    /// known.
+    gap_ms: Option<i64>,
+    /// How often the workers of a problem that is a restart had restarted when the first look found that they didn't since the
+    /// change.
+    restarts: Option<u64>,
+    tally: Tally,
+    /// How many requests failed before the version that had the problem, once that was read.
+    calm: Option<RequestsBefore>,
+    calm_read: bool,
 }
 
 impl Clock {
@@ -1602,9 +1728,84 @@ impl Clock {
         if self.before.is_none() && come.is_some_and(|come| come <= now && now <= come + near) {
             let long = (from - Duration::hours(REACH_HOURS), from);
             let count = times_said(s, m, sign, long).await;
-            self.before = count.map(|n| (n, stamp(now)));
+            self.before = count.map(|(n, _)| (n, stamp(now)));
         }
         newest.map(|n| n.map(|t| now - t))
+    }
+
+    /// How often what the problem is about restarted since `looked`, and when first. iii cloud lists its newest events only:
+    /// when those are all from after that, how often its workers restarted tells it.
+    fn restarted(
+        &mut self,
+        sign: &Sign,
+        health: &Fact<Health>,
+        looked: DateTime<Utc>,
+        ended: bool,
+    ) -> Fact<Option<(u64, Option<DateTime<Utc>>)>> {
+        if sign.restarted.is_empty() {
+            return Ok(None);
+        }
+        let health = health.as_ref().map_err(Missing::clone)?;
+        let events = health.events.iter().filter(|e| sign.is_restart(e));
+        let events: Vec<_> = events.collect();
+        let is = |a: &Option<String>, b: &str| a.as_deref().is_none_or(|a| a == b);
+        let workers = health.all.iter().filter(|w| {
+            let mut all = sign.restarted.iter();
+            all.any(|(group, worker)| is(group, &w.group) && is(worker, &w.worker))
+        });
+        let count: u64 = workers.map(|w| w.restarts).sum();
+        // Those of another version began again, and those after the first day are not told.
+        let before = self.restarts.filter(|_| !ended);
+        let more = before.and_then(|n| count.checked_sub(n));
+        let first = events.iter().filter_map(|e| time(&e.at)).min();
+        let times = more.unwrap_or(0).max(events.len() as u64);
+        match (events.is_empty(), health.listed_from > Some(looked), more) {
+            (false, _, _) | (_, true, Some(1..)) => Ok(Some((times, first))),
+            (_, true, None) => Err(later(TOO_MANY)),
+            _ => {
+                if health.checked_at >= Some(looked) {
+                    self.restarts.get_or_insert(count);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// What iii cloud counted since the change, beside what it had before the version with the problem.
+    async fn counts<S: Source>(
+        &mut self,
+        s: &S,
+        p: &mut Look<'_>,
+        (from, end): (DateTime<Utc>, Option<DateTime<Utc>>),
+    ) {
+        let (now, every) = (s.now(), s.secs(COUNTS_MINUTES as u64 * 60));
+        let start = self.tally.until().unwrap_or(from - every);
+        let counted = match s.counted((start, now)).await {
+            Ok(counted) => counted,
+            Err(e) => return p.counts = Err(unread(e)),
+        };
+        self.tally.begins(counted.as_of, from, every);
+        let near = near(s);
+        let (live, since) = (p.sign.live, p.since);
+        let times = Counting {
+            now,
+            since,
+            from,
+            end,
+            every,
+            near,
+        };
+        let mut counts = Counts::of(&counted, &self.tally, times);
+        if let (Some(live), Some(_), false) = (live, counts.since, self.calm_read)
+            // iii cloud may tell it in parts of two hours.
+            && let Ok(then) = s.counted((live - Duration::hours(4) - every, live)).await
+        {
+            self.calm_read = true;
+            let calm = crate::counts::before(&then, live, every);
+            self.calm = calm.map(|(failed, counted)| RequestsBefore { counted, failed });
+        }
+        counts.before = self.calm.map(|b| (b.failed, b.counted));
+        p.counts = Ok(counts);
     }
 
     /// From when on nothing that was said is missed.
@@ -1616,6 +1817,26 @@ impl Clock {
     fn late(&self) -> Option<Duration> {
         self.app_ms.or(self.own_ms).map(Duration::milliseconds)
     }
+}
+
+/// For how long the problem had not been there when it was changed, in ms. None: not known.
+async fn gap<S: Source>(s: &S, m: &Moment, sign: &Sign, since: DateTime<Utc>) -> Option<i64> {
+    let earlier = (since - Duration::hours(REACH_HOURS), since);
+    let (_, mut last) = times_said(s, m, sign, earlier).await?;
+    if sign.requests_alone() {
+        let then = s.counted(earlier).await.ok()?;
+        let failed = then.parts.iter().filter(|x| x.errors > 0);
+        last = failed.map(|x| since.min(x.at + then.step)).max();
+    }
+    if !sign.restarted.is_empty() {
+        let health = s.health(earlier, &sign.workers(m)).await.ok()?;
+        let own = health.events.iter().filter(|e| sign.is_restart(e));
+        last = last.max(own.filter_map(|e| time(&e.at)).max());
+        if last.is_none() && health.listed_from > Some(earlier.0) {
+            return None;
+        }
+    }
+    Some(sign.stopped(since, last).num_milliseconds())
 }
 
 fn settle<S: Source>(s: &S) -> Duration {
@@ -1656,20 +1877,24 @@ async fn words<S: Source>(
     Some(s.said(asked, Crashed::Kept).await.map_err(unread))
 }
 
-/// How often the lines of the sign are in `window`, whatever caused them. None: not all that could be one was read.
-async fn times_said<S: Source>(s: &S, m: &Moment, sign: &Sign, window: Span) -> Option<u64> {
-    let mut all = 0;
+/// How often the lines of the sign are in `window`, whatever caused them, and when last. None: not all that could be one was
+/// read.
+async fn times_said<S: Source>(
+    s: &S,
+    m: &Moment,
+    sign: &Sign,
+    window: Span,
+) -> Option<(u64, Option<DateTime<Utc>>)> {
+    let (mut all, mut last) = (0, None);
     for of in &sign.sought {
         let own = words(s, m, sign, of, window).await?.ok()?;
         all_read(true, &own).then_some(())?;
-        all += own
-            .groups
-            .iter()
-            .filter(|g| of.is_like(g))
-            .map(|g| g.count)
-            .sum::<u64>();
+        for g in own.groups.iter().filter(|g| of.is_like(g)) {
+            all += g.count;
+            last = last.max(time(&g.last));
+        }
     }
-    Some(all)
+    Some((all, last))
 }
 
 /// From when to when.
@@ -1789,7 +2014,7 @@ mod tests {
         l.showed_again(then);
         let both = Sign::all(&l).unwrap();
         assert_eq!(both.said, [known("no label"), known("no ink")]);
-        assert_eq!((both.sought.len(), both.restarted.is_some()), (2, true));
+        assert_eq!((both.sought.len(), both.restarted.len()), (2, 1));
         assert_eq!(
             (one.took, both.took),
             (Some(Duration::minutes(25)), one.took)
@@ -1863,18 +2088,23 @@ mod tests {
     #[test]
     fn restarts_of_what_the_moment_names() {
         let mut e = evidence(vec![]);
-        e.events = vec![HealthEvent {
-            at: t(3),
-            kind: "restart".into(),
+        // iii cloud tells of a crash twice when it is one of a crash loop.
+        let crash = |minute: u32, kind: &str| HealthEvent {
+            at: t(minute),
+            kind: kind.into(),
             group: Some("jobs".into()),
             worker: Some("mail".into()),
-        }];
+        };
+        e.events = [(3, "restart"), (8, "restart"), (8, "crashloop")]
+            .map(|(minute, kind)| crash(minute, kind))
+            .into();
         let mut m = moment();
         m.worker = Some("orders".into());
         assert!(sign(&m, &e).nothing());
         m.worker = Some("mail".into());
         let s = sign(&m, &e);
-        assert_eq!(s.restarted, Some((None, Some("mail".into()))));
+        assert_eq!(s.restarted, [(Some("jobs".into()), Some("mail".into()))]);
+        assert_eq!(s.every, Some(Duration::minutes(5)));
         // Never less than five.
         assert_eq!(s.minutes(), 5);
     }
@@ -1958,7 +2188,7 @@ mod tests {
             }],
         });
         let s = sign(&m, &e);
-        assert_eq!((s.failed, s.minutes()), (Some((30, 90)), 15));
+        assert_eq!((s.failed, s.minutes()), (Some((30, 90)), 25));
     }
 
     #[test]

@@ -34,7 +34,9 @@ const COMMITS_MAX: usize = 30;
 const FILES_MAX: usize = 80;
 /// Topics whose queues are looked at.
 const TOPICS_MAX: usize = 50;
-const EVENTS_MAX: usize = 30;
+pub(crate) const EVENTS_MAX: usize = 30;
+/// So many events iii cloud lists, the newest.
+pub(crate) const LISTED: usize = 50;
 const POINTS_MAX: usize = 48;
 
 /// iii cloud keeps logs and traffic for 7 days.
@@ -482,7 +484,7 @@ pub(crate) fn version_of(d: &Value) -> Option<Version> {
 }
 
 /// It served: iii cloud leaves a version that was live `ready` when another takes its place.
-fn was_live(d: &Value) -> bool {
+pub(crate) fn was_live(d: &Value) -> bool {
     d.get("status").and_then(Value::as_str) == Some("ready")
 }
 
@@ -621,13 +623,27 @@ pub(crate) struct Health {
     pub workers: Vec<WorkerHealth>,
     pub events: Vec<HealthEvent>,
     pub details: Vec<MomentLine>,
+    /// iii cloud's list is full: what was before this is not in it.
+    pub listed_from: Option<DateTime<Utc>>,
 }
 
-/// How the environment is now, and the restarts and health events of a window.
+/// The newest `EVENTS_MAX` of them: those of these workers and of the engine before any other's. Oldest first.
+pub(crate) fn newest<T>(
+    mut events: Vec<(DateTime<Utc>, T)>,
+    own: impl Fn(&T) -> bool,
+) -> Vec<(DateTime<Utc>, T)> {
+    events.sort_by_key(|(at, e)| std::cmp::Reverse((own(e), *at)));
+    events.truncate(EVENTS_MAX);
+    events.sort_by_key(|(at, _)| *at);
+    events
+}
+
+/// How the environment is now, and the restarts and health events of a window: those of `workers` before any other's.
 pub(crate) async fn health(
     ctx: &Ctx,
     base: &str,
     window: (DateTime<Utc>, DateTime<Utc>),
+    workers: &[Option<String>],
     secrets: &[String],
 ) -> Res<Health> {
     let body = ctx.call(&Req::get(format!("{base}/health"))).await?;
@@ -650,11 +666,13 @@ pub(crate) async fn health(
         .into_iter()
         .flatten()
         .filter_map(|e| Some((time(&text(e, "/at")?)?, e)))
-        .filter(|(at, _)| (window.0..=window.1).contains(at))
         .collect();
-    events.sort_by_key(|(at, _)| *at);
-    let skip = events.len().saturating_sub(EVENTS_MAX);
-    let events = &events[skip..];
+    let oldest = events.iter().map(|(at, _)| *at).min();
+    let listed_from = oldest.filter(|_| events.len() >= LISTED);
+    events.retain(|(at, _)| (window.0..=window.1).contains(at));
+    let events = newest(events, |e| {
+        name(e, "/worker").is_none_or(|w| workers.contains(&Some(w)))
+    });
     Ok(Health {
         status: name(&body, "/status"),
         engine: name(&body, "/engine"),
@@ -686,6 +704,7 @@ pub(crate) async fn health(
                 })
             })
             .collect(),
+        listed_from,
     })
 }
 
@@ -759,21 +778,19 @@ pub(crate) struct Counted {
     pub parts: Vec<Part>,
 }
 
-/// iii cloud spreads what it counted evenly over the time since it last did, so one request may be in two parts, half in
-/// each.
+/// iii cloud spreads what it counted over the time since it last did, in whole numbers: a request may be told in the part
+/// before its own, or in the one after.
 #[derive(Debug, Clone)]
 pub(crate) struct Part {
     pub at: DateTime<Utc>,
-    pub requests: f64,
-    pub errors: f64,
+    pub requests: u64,
+    pub errors: u64,
 }
 
-/// How many requests failed in these parts, and how many there were. One that failed is never none.
+/// How many requests failed in these parts, and how many there were.
 pub(crate) fn sum<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u64, u64) {
     let add = |(e, r), p: &Part| (e + p.errors, r + p.requests);
-    let (errors, requests) = parts.into_iter().fold((0.0, 0.0), add);
-    let errors = (errors - 1e-6).ceil() as u64;
-    (errors, errors.max(requests.round() as u64))
+    parts.into_iter().fold((0, 0), add)
 }
 
 /// The requests from `start` to `end`, in parts: one counts when any of it is inside.
@@ -794,15 +811,14 @@ pub(crate) async fn counted(
     let body = ctx
         .call(&Req::get(format!("{base}/traffic")).query("period", period))
         .await?;
-    let step = chrono::Duration::seconds(number(&body, "step_seconds").clamp(60, 86_400) as i64);
-    let many = |b: &Value, k: &str| b.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+    let step = chrono::Duration::seconds(number(&body, "step_seconds").clamp(1, 86_400) as i64);
     let parts = list(&body, "buckets")?
         .iter()
         .filter_map(|b| {
             Some(Part {
                 at: time(&text(b, "/start")?)?,
-                requests: many(b, "requests"),
-                errors: many(b, "errors"),
+                requests: number(b, "requests"),
+                errors: number(b, "errors"),
             })
         })
         .filter(|p| p.at + step > start && p.at <= end)
@@ -1077,8 +1093,9 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
         let id = m.request.as_ref()?.trace_id.as_deref()?;
         Some(within(trace(ctx, &base, window, id, secrets)).await)
     };
+    let worker = [m.worker.clone()];
     let (health, usage, traffic, log, traced, commits) = tokio::join!(
-        within(health(ctx, &base, window, secrets)),
+        within(health(ctx, &base, window, &worker, secrets)),
         within(usage(ctx, &base, around)),
         within(traffic(ctx, &base, window)),
         // It has a time of its own, and waits for its turn.

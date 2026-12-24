@@ -1125,6 +1125,8 @@ pub(crate) struct Serving {
     /// The serving deployment as iii cloud lists it.
     pub raw: Option<Value>,
     pub moving: Option<Version>,
+    /// All that iii cloud lists of those that were live.
+    pub went: Vec<Version>,
 }
 
 pub(crate) async fn serving(ctx: &Ctx, sel: &Selected) -> Res<Serving> {
@@ -1178,10 +1180,12 @@ pub(crate) async fn serves(ctx: &Ctx, team: &str, environment: &str) -> Res<Serv
             )
         })
         .find_map(version_of);
+    let went = all.iter().filter(|d| crate::moment::was_live(d));
     Ok(Serving {
         version,
         raw,
         moving,
+        went: went.filter_map(version_of).collect(),
     })
 }
 
