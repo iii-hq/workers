@@ -847,6 +847,7 @@ dependencies = [
  "iii-sdk",
  "iii-secret-shapes",
  "libc",
+ "memchr",
  "rand 0.8.8",
  "reqwest",
  "schemars",

@@ -4036,6 +4036,10 @@ pub struct LogEvent {
     /// answered with another error) or `unreachable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Why every word of `line` is `[redacted]`, to be shown as it is: a `.env` of the project couldn't be read, and
+    /// others can observe the screen that follows this log. Without it, `[redacted]` stands for a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
 }
 
 /// `iii-cloud::on-stream` event: one event of a followed deployment or machines stream.
@@ -4053,6 +4057,9 @@ pub struct StreamEvent {
     /// On `end`: as in `LogEvent`; a deployment's follow also ends with `stream_ended` after its terminal status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// As in `LogEvent`, for the words of a log in `event`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

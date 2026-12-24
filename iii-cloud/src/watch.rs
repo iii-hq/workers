@@ -429,7 +429,7 @@ fn record_with(
     // (the stored record is compared with the cloud's, so it keeps its own value).
     let mut event = deploy.clone();
     event.from_console = ctx.store.read(|s| s.from_console(deploy));
-    crate::agent_log::told(&mut event);
+    crate::agent_log::told(ctx, &mut event);
     ctx.emit(EventKind::Deploy, &deploy.id, terminal, summary, &event);
     crate::power::deployment_moved(ctx, deploy);
     crate::verify::landed(ctx, deploy);

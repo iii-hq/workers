@@ -136,6 +136,95 @@ async fn a_dropped_connection_opens_again_from_the_last_event_id_and_the_end_clo
     );
 }
 
+/// A screen from before this version can be observed by others, so it gets the log as an agent does. When a `.env` can't
+/// be read no word is left: each event with words says why, and what to do.
+#[tokio::test]
+async fn a_live_log_without_its_words_says_why() {
+    let server = MockServer::start().await;
+    let h = connected(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    let project = json!({
+        "path": dir.path(), "repository": "acme/courier", "cloud_project_id": "p", "cloud_project_name": "courier",
+        "team_id": TEAM, "environment_id": ENV, "mode": "worktree", "used_at": "2026-12-23T00:00:00Z"
+    });
+    let recent: RecentProject = serde_json::from_value(project).unwrap();
+    h.ctx.store.update(|s| s.recent_projects.push(recent));
+    let base = format!("/api/v1/teams/{TEAM}/environments/{ENV}");
+    let line = json!({"type": "line", "line": {"worker": "orders", "message": "no connection to tide-lamp-9431"}});
+    let log =
+        json!({"type": "log", "log": {"worker": "orders", "message": "built with tide-lamp-9431"}});
+    let tail = format!(
+        "event: line\ndata: {line}\n\nevent: gap\ndata: {}\n\nevent: end\ndata: {{\"type\":\"end\"}}\n\n",
+        json!({"type": "gap", "missed": 5})
+    );
+    let events = format!(
+        "event: log\ndata: {log}\n\nevent: status\ndata: {}\n\n",
+        json!({"status": "ready"})
+    );
+    for (at, told) in [("logs/tail", tail), ("deployments/d1/events", events)] {
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/{at}")))
+            .respond_with(sse(&told))
+            .mount(&server)
+            .await;
+    }
+    let file = dir.path().join(".env");
+    let mut told = 0;
+    let mut follow = async |id: &str| {
+        follow_logs(&h.ctx, logs(None, id)).await.unwrap();
+        pushed(&h, told + 3).await;
+        let of = StreamFollowRequest {
+            environment_id: ENV.into(),
+            kind: StreamKind::Deployment,
+            deployment_id: Some("d1".into()),
+            follow_id: Some(format!("{id}-d")),
+        };
+        follow_stream(&h.ctx, of).await.unwrap();
+        let all = pushed(&h, told + 6).await.split_off(told);
+        told += 6;
+        all
+    };
+    let says = |all: &[Value]| {
+        all.iter()
+            .map(|e| e.get("unhidden").cloned())
+            .collect::<Vec<_>>()
+    };
+    // One that nobody else can observe has it whole.
+    std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+    let whole = follow("page").await;
+    assert_eq!(
+        whole[0]["line"]["message"],
+        "no connection to tide-lamp-9431"
+    );
+    assert_eq!(says(&whole), vec![None; 6]);
+    h.ctx.overheard.lock().unwrap().insert("o".into(), None);
+    let left = follow("older").await;
+    assert_eq!(left[0]["line"]["message"], "[redacted]");
+    assert_eq!(left[3]["event"]["log"]["message"], "[redacted]");
+    let why = left[0]["unhidden"].as_str().unwrap();
+    assert!(
+        why.contains(".env") && why.contains("couldn't be read"),
+        "{why}"
+    );
+    assert!(
+        why.contains("the words of the log are left out here"),
+        "{why}"
+    );
+    assert!(
+        why.ends_with("Update the iii app, or reload the page, to read them."),
+        "{why}"
+    );
+    let why = Some(json!(why));
+    assert_eq!(says(&left), [why.clone(), None, None, why, None, None]);
+    // Once it can be read, the words are there and nothing is said.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, "PAY_KEY=tide-lamp-9431\n").unwrap();
+    let hidden = follow("read").await;
+    assert_eq!(hidden[0]["line"]["message"], "no connection to [redacted]");
+    assert_eq!(says(&hidden), vec![None; 6]);
+}
+
 #[tokio::test]
 async fn a_refused_stream_ends_the_follow_with_its_reason_and_is_not_tried_again() {
     for (status, reason) in [(404, "not_found"), (403, "not_allowed"), (422, "error")] {

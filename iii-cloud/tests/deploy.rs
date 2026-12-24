@@ -2591,7 +2591,8 @@ async fn the_lines_of_a_deployment_hide_what_the_env_file_holds() {
         if !gives {
             make(&file);
         }
-        failed_release(&s, &lines, Some("pnpm migrate")).await;
+        let command = "PGPASSWORD=tide-lamp-9431 pnpm migrate";
+        failed_release(&s, &lines, Some(command)).await;
         // This worker reads the deployment by itself: it doesn't open it.
         let page = as_person(watch(ctx, ask())).await.unwrap();
         assert_eq!(pipe.as_ref().map_or(0, Pipe::asked), 0);
@@ -2605,7 +2606,10 @@ async fn the_lines_of_a_deployment_hide_what_the_env_file_holds() {
         let all = json!(agents).to_string();
         assert!(!all.contains("copper-lantern-river"), "{all}");
         let failure = agents.failure.unwrap();
-        assert_eq!(failure.title, "The release command failed: `pnpm migrate`");
+        let command = "PGPASSWORD=[redacted] pnpm migrate";
+        assert_eq!(failure.release_command.as_deref(), Some(command));
+        let title = format!("The release command failed: `{command}`");
+        assert_eq!(failure.title, title);
         let status = iii_cloud::status::status(ctx, StatusRequest::default());
         let status = json!(as_agent("a-chat", status).await.unwrap()).to_string();
         assert!(status.contains(DEP_ID) && !status.contains("copper-lantern-river"));
@@ -2627,6 +2631,135 @@ async fn the_lines_of_a_deployment_hide_what_the_env_file_holds() {
                     "{why}"
                 );
             }
+        }
+    }
+}
+
+/// Anybody hears the events, and an agent reads a deployment: its last lines hide there what the log hides. The person's
+/// page has them as they are.
+#[tokio::test]
+async fn the_lines_of_a_deployment_hide_from_an_agent_what_the_log_hides() {
+    use support::keys::{BODY, TAIL, shown};
+    use support::live::{as_agent, as_person};
+    const VALUE: &str = "q8Z/7tR+x2Lm9Kd3v==";
+    let s = setup(plan(false)).await;
+    let ctx = &s.h.ctx;
+    std::fs::write(s.ws.join(".env.local"), format!("PAY_KEY={VALUE}\n")).unwrap();
+    let key = [
+        format!("shop: {BODY}"),
+        format!("shop: {TAIL}"),
+        "shop: -----END PRIVATE KEY-----".into(),
+    ];
+    let mut lines = vec![
+        "migrating 12 tables",
+        "password=tide-lamp-9431",
+        "asked with sk-proj-aB3xK9mQ2vL7aB3xK9mQ2vL7",
+        r"paid with q8Z\/7tR+x2Lm9Kd3v\u003d\u003d",
+        "shop: -----BEGIN PRIVATE KEY-----",
+    ];
+    lines.extend(key.iter().map(String::as_str));
+    lines.push("error: ELIFECYCLE Command exited 1");
+    failed_release(&s, &lines, Some("pnpm migrate")).await;
+    let ask = || WatchRequest {
+        handoff_id: None,
+        deployment_id: Some(DEP_ID.into()),
+    };
+    let page = as_person(watch(ctx, ask())).await.unwrap();
+    let whole = json!(page).to_string();
+    for said in ["tide-lamp-9431", "sk-proj-aB3x", BODY] {
+        assert!(whole.contains(said), "{said}: {whole}");
+    }
+    let agents = json!(as_agent("a-chat", watch(ctx, ask())).await.unwrap()).to_string();
+    let status = iii_cloud::status::status(ctx, StatusRequest::default());
+    let status = json!(as_agent("a-chat", status).await.unwrap()).to_string();
+    let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+    for (to, told) in [("watch", agents), ("status", status), ("events", events)] {
+        assert!(told.contains("migrating 12 tables"), "{to}: {told}");
+        assert!(told.contains("Command exited 1"), "{to}: {told}");
+        for hidden in ["tide-lamp", "sk-proj-aB3x", "7tR", "Lm9Kd3v"] {
+            assert!(!told.contains(hidden), "{to} {hidden}: {told}");
+        }
+        assert_eq!(shown(&told), None, "{to}: {told}");
+    }
+}
+
+/// The release command is the project's own words, in a deployment and in the brief of who fixes it. What is secret in it
+/// is for the person, also when the deployment has no line of a log.
+#[tokio::test]
+async fn an_agent_reads_no_password_in_the_release_command() {
+    use support::live::{as_agent, as_person};
+    const SHOWN: &str = "PGPASSWORD=[redacted] pnpm migrate --key [redacted]";
+    for lines in [&["ELIFECYCLE Command exited 1"][..], &[]] {
+        let s = setup(plan(false)).await;
+        let ctx = &s.h.ctx;
+        std::fs::write(s.ws.join(".env.local"), "PAY_KEY=q8Z/7tR+x2Lm\n").unwrap();
+        let command = "PGPASSWORD=tide-lamp-9431 pnpm migrate --key q8Z/7tR+x2Lm";
+        failed_release(&s, lines, Some(command)).await;
+        if lines.is_empty() {
+            let none = json!({"lines": [], "next_cursor": null});
+            Mock::given(method("GET"))
+                .and(path_regex(r"/logs$"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(none))
+                .with_priority(1)
+                .mount(&s.server)
+                .await;
+            // Whose lines would be among them.
+            Mock::given(method("GET"))
+                .and(path_regex(r"/health$"))
+                .respond_with(ResponseTemplate::new(503))
+                .with_priority(1)
+                .mount(&s.server)
+                .await;
+        }
+        let ask = || WatchRequest {
+            handoff_id: None,
+            deployment_id: Some(DEP_ID.into()),
+        };
+        let title = |command: &str| format!("The release command failed: `{command}`");
+        let page = as_person(watch(ctx, ask())).await.unwrap();
+        assert_eq!(page.log_tail.is_empty(), lines.is_empty());
+        let page = page.failure.unwrap();
+        assert_eq!(page.release_command.as_deref(), Some(command));
+        assert_eq!(page.title, title(command));
+        assert_eq!(page.log_tail, lines);
+        let agents = as_agent("a-chat", watch(ctx, ask())).await.unwrap();
+        assert_eq!(agents.unhidden, None);
+        let failure = agents.failure.unwrap();
+        assert_eq!(failure.release_command.as_deref(), Some(SHOWN));
+        assert_eq!(failure.title, title(SHOWN));
+        let fix = HandoffRequest {
+            check_id: Some("chk".into()),
+            kind: HandoffKind::DeployFix,
+            deployment_id: Some(DEP_ID.into()),
+            text: None,
+            candidate: None,
+            problem_ids: None,
+            draft: None,
+            mode: None,
+            intent: None,
+            context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
+        };
+        as_person(iii_cloud::handoff::create(ctx, fix))
+            .await
+            .unwrap();
+        let status = iii_cloud::status::status(ctx, StatusRequest::default());
+        let status = as_agent("a-chat", status).await.unwrap();
+        let brief = status.handoff_brief.clone().unwrap().deploy.unwrap();
+        assert_eq!(brief.release_command.as_deref(), Some(SHOWN));
+        assert_eq!(brief.title, Some(title(SHOWN)));
+        let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+        let sent = json!(*s.h.fake.calls.lock().unwrap()).to_string();
+        for (to, told) in [
+            ("status", json!(status).to_string()),
+            ("events", events),
+            ("the agent's chat", sent),
+        ] {
+            assert!(!told.contains("tide-lamp"), "{to}: {told}");
+            assert!(!told.contains("7tR"), "{to}: {told}");
         }
     }
 }
