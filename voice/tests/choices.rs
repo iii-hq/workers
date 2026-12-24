@@ -1932,11 +1932,19 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
             "tts": { "backend": "router", "router": { "model": model } }
         }))
         .await;
+        world.bus.answer(
+            "router::provider::list",
+            json!({
+                "providers":[{"id":"second"}, {"id":"first"}]
+            }),
+        );
         let catalog = |provider: &str| {
             world.bus.answer(
                 "router::models::list",
                 json!({
-                    "models":[{"provider":provider, "id":format!("{provider}::voice")}]
+                    "models":[{"provider":"second", "id":"non-default"},
+                              {"provider":"absent", "id":"offline"},
+                              {"provider":provider, "id":"voice"}]
                 }),
             )
         };
@@ -1947,16 +1955,22 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
         };
         catalog("first");
         let first = report().await;
-        assert_eq!(first.chat_router_model.as_deref(), Some("first::voice"));
+        assert_eq!(first.chat_router_provider.as_deref(), Some("first"));
         assert!(first.chat_problem.is_none());
         let request = || speak::Request {
             text: "Example".into(),
             require_provider: true,
-            if_router_model: first.chat_router_model.clone(),
+            if_router_provider: first.chat_router_provider.clone(),
             if_instance: Some(first.worker_instance.clone()),
             if_tts_revision: Some(first.tts_revision),
             ..Default::default()
         };
+        let refused = speak::Request {
+            agreed: Some(vec!["second".into()]),
+            ..request()
+        };
+        assert!(speak::handle(&world.state, refused).await.is_err());
+        let looks = world.bus.asked("router::provider::list").len();
         let before = world.bus.asked("router::models::list").len();
         for provider in ["first", "second"] {
             catalog(provider);
@@ -1965,13 +1979,18 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
         assert_eq!(world.bus.asked("router::models::list").len(), before);
         let sent = world.bus.asked("router::speak");
         assert_eq!(sent.len(), 2);
+        assert_eq!(world.bus.asked("router::provider::list").len(), looks);
         for payload in sent {
             assert_eq!(payload["provider"], "first");
-            assert_eq!(payload["model"], "first::voice");
+            if model.is_empty() {
+                assert!(payload["model"].is_null());
+            } else {
+                assert_eq!(payload["model"], "voice");
+            }
         }
         assert_eq!(
-            report().await.chat_router_model.as_deref(),
-            Some("second::voice")
+            report().await.chat_router_provider.as_deref(),
+            Some("second")
         );
         assert!(speak::handle(&world.state, request()).await.is_err());
         world
@@ -1980,4 +1999,31 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
         assert!(report().await.chat_problem.is_some());
         assert_eq!(world.bus.asked("router::speak").len(), 2);
     }
+}
+
+#[tokio::test]
+async fn voice_chat_never_guesses_between_owners_of_a_bare_model() {
+    let world = World::new(json!({
+        "tts": { "backend": "router", "router": { "model": "shared" } }
+    }))
+    .await;
+    world.bus.answer(
+        "router::models::list",
+        json!({
+            "models":[{"provider":"second","id":"shared"},{"provider":"first","id":"shared"}]
+        }),
+    );
+    let report = voice::functions::doctor::handle(&world.state, Default::default())
+        .await
+        .unwrap();
+    assert!(report.chat_router_provider.is_none());
+    assert!(report.chat_problem.is_some());
+    let guessed = speak::Request {
+        text: "Example".into(),
+        require_provider: true,
+        if_router_provider: Some("first".into()),
+        ..Default::default()
+    };
+    assert!(speak::handle(&world.state, guessed).await.is_err());
+    assert!(world.bus.asked("router::speak").is_empty());
 }

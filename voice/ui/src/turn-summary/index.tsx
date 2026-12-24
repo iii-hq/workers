@@ -42,7 +42,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     const shown = report !== null && report.chat_controls !== false
     const [lastReply, setLastReply] = useState<SpokenReply | null>(null)
     const [selected, setSelected] = useState('')
-    const [autoSession, setAutoSession] = useState<{ id: string; via: string; instance?: string; revision?: number; routerModel?: string } | null>(null)
+    const [autoSession, setAutoSession] = useState<{ id: string; via: string; instance?: string; revision?: number; routerProvider?: string } | null>(null)
     const [autoError, setAutoError] = useState<string | null>(null)
     const route = report && readingRoute(report.tts)
     // Where the text goes: a session never follows it to somewhere else by itself.
@@ -51,7 +51,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     const chatProblem = report?.chat_problem ?? (route?.state === 'off' ? 'Reading is off.' : undefined)
     const autoRead = autoSession?.id === sessionId && autoSession.via === via && autoSession.instance === report?.worker_instance
       && (via === 'local' || autoSession.revision === report?.tts_revision)
-      && autoSession.routerModel === report?.chat_router_model
+      && autoSession.routerProvider === report?.chat_router_provider
       && report?.chat_controls !== false && route !== null && !chatProblem
     // A refresh must neither resubscribe mid-reply nor silently take a local
     // session to a provider. Each queued chunk keeps its route checks.
@@ -150,11 +150,11 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
           <span className="voice-sub">Reading sends chat text to a speech provider.</span>
         ) : null}
         {chatProblem ? <span className="voice-sub">{chatProblem}</span>
-          : report.chat_router_model ? <span className="voice-sub">Voice chat default: {report.chat_router_model}</span> : null}
+          : report.chat_router_provider ? <span className="voice-sub">Voice chat provider: {report.chat_router_provider}</span> : null}
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
           title={chatProblem ?? 'Read replies as they arrive.'}
           disabled={!!chatProblem}
-          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : { id: sessionId, via, instance: report.worker_instance, revision: report.tts_revision, routerModel: report.chat_router_model }); if (autoRead) onStop() }}>
+          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : { id: sessionId, via, instance: report.worker_instance, revision: report.tts_revision, routerProvider: report.chat_router_provider }); if (autoRead) onStop() }}>
           <Volume2 size={16} />
           {autoRead ? 'Voice chat on' : 'Voice chat'}
         </button>
