@@ -51,6 +51,8 @@
 //!   default `initialize` answer advertises.
 //! - `additional_directories` (default false): the default `initialize`
 //!   answer advertises `sessionCapabilities.additionalDirectories`.
+//! - `system_prompt` (default false): the default `initialize` answer
+//!   advertises `sessionCapabilities.systemPrompt`.
 //! - `delete` (default false): the default `initialize` answer advertises
 //!   `sessionCapabilities.delete` (v2: `capabilities.session.delete`), and
 //!   `session/delete` is answered `{}`; without it, it is not found.
@@ -501,6 +503,9 @@ impl Agent {
         if self.script["additional_directories"] == json!(true) {
             session["additionalDirectories"] = json!({});
         }
+        if self.script["system_prompt"] == json!(true) {
+            session["systemPrompt"] = json!({});
+        }
         if self.script["delete"] == json!(true) {
             session["delete"] = json!({});
         }
@@ -540,6 +545,9 @@ impl Agent {
         let mut caps = json!({"resume": {}, "close": {}, "list": {}});
         if self.script["additional_directories"] == json!(true) {
             caps["additionalDirectories"] = json!({});
+        }
+        if self.script["system_prompt"] == json!(true) {
+            caps["systemPrompt"] = json!({});
         }
         if self.script["delete"] == json!(true) {
             caps["delete"] = json!({});

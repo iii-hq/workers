@@ -228,6 +228,133 @@ Chrome ships the profile and keeps its sandbox. When nothing is found, session c
 error that starts with `chromium_missing:` and says how to fix it; the ADE
 recognises the marker and offers the install.
 
+### A Chromium from another worker
+
+`chromium_provider` names a worker that supplies the interactive Chromium,
+the way `secrets` names a `backend` worker for its values. It suits a
+patched Chromium build that has to be downloaded with its owner's licence
+key, or launched with switches and environment of its own:
+
+```yaml
+browser:
+  chromium_provider:
+    worker: vendor-chromium   # serves vendor-chromium::browser::launch
+    timeout_ms: 10000         # 1000-60000, for asking it; a download is not counted
+```
+
+Each launch of the shared browser (the first live tab after boot, or after
+every tab went to sleep) first checks with the engine that the named worker
+serves `<worker>::browser::launch`, then calls it with only
+`{ os, arch, headless }`. The worker name is a plain name (letters, digits,
+`.`, `_`, `-`), since it also names the folder its builds are kept in. The
+worker answers:
+
+```json
+{
+  "build": {
+    "id": "vendor-146.0.7680.177",
+    "url": "https://downloads.example.com/146.0.7680.177",
+    "headers": { "Authorization": "Bearer <licence>" },
+    "sha256": "<archive sha-256, 64 lowercase hex>",
+    "format": "tar.gz",
+    "executable": "chrome"
+  },
+  "args": { "add": ["--vendor-switch=1"], "drop": ["enable-automation"] },
+  "env": { "VENDOR_LICENSE_KEY": "<licence>" }
+}
+```
+
+- **The build is a download, never a path.** A registry worker may run in a
+  VM or on another machine, so the browser fetches `url` itself (https;
+  plain http only on loopback) and keeps the archive only when its SHA-256
+  is `sha256`. `headers` go only to `url`'s own origin: redirects are
+  followed by hand, never off https, and a redirect to another host (a
+  storage host's signed URL) gets none of them. Nothing is decompressed in
+  transit, so the bytes hashed are the archive's own. The archive (`tar.gz`
+  or `zip`; one top-level folder is taken as its root) is unpacked into
+  `<cache root>/provided/<worker>/<id>/` by one rename, every link in it
+  must lead inside it (followed through other links), and it is reused while `.provided.json` there names
+  the same hash and executable. `current` and `previous` name the last two builds
+  installed or reused; on Linux, older builds are removed unless a process
+  still runs them. A launch waits up to two minutes for a download (so the
+  first tab after a new build can take that long on top of `timeout_ms`);
+  past that the browser launches its own Chromium, the download goes on,
+  and the build is used from the next launch. A build whose install failed
+  is not tried again for ten minutes. Off Linux, where the worker cannot
+  tell which builds are running, a build folder that no longer holds what
+  its id was checked as is never replaced; the error names it, to remove. How far to trust a build is the
+  provider's decision, as `executable` is the operator's: it names the
+  hash, the browser holds the download to it.
+- **`args.add`** are `--switch` or `--switch=value`. A switch the browser
+  passes too gets the provider's values after its own where those add up
+  (`--disable-features`, `--enable-features`, `--enable-blink-features`);
+  any other default with a value it replaces only by dropping it too.
+  Switches that decide
+  where the browser is driven from, its profile, its sandbox, what it trusts
+  or where its traffic goes (`--remote-debugging-*`, `--user-data-dir`,
+  `--profile-directory`, `--password-store`, `--use-mock-keychain`,
+  `--no-sandbox` and the other sandbox switches, `--proxy-server`,
+  `--load-extension`, `--headless`, ...), and those the browser sets itself
+  (`--window-size`, `--force-device-scale-factor`, ...), are refused, as are
+  the network service's sandbox and filters (`NetworkServiceSandbox`, ...)
+  and site isolation (`IsolateOrigins`, `site-per-process`) in
+  `--disable-features`, and an in-process network service
+  (`NetworkServiceInProcess2`) in `--enable-features`: a
+  guard against a provider unsettling what the browser owns, not a sandbox
+  for the build, which is code the provider chose.
+- **`args.drop`** names switches chromiumoxide adds by default
+  (`enable-automation`, `disable-background-networking`, ...) to leave out;
+  nothing else can be dropped, and neither can `password-store` and
+  `use-mock-keychain`, which decide how the shared profile's saved logins
+  are encrypted.
+- **`env`** is set in the launched process's environment only, never on its
+  command line. The loader's and C library's variables (`LD_*`, `DYLD_*`,
+  `GCONV_PATH`, `GLIBC_TUNABLES`), proxies (`HTTP_PROXY`, `HTTPS_PROXY`,
+  `ALL_PROXY`, `NO_PROXY`) and `SSLKEYLOGFILE` are refused.
+
+Header and environment values are never logged, never shown in
+`browser::chromium::status`, and a failed launch of a provided build is
+logged with its exit status only, since its stderr may repeat them. A
+provider that fails says so with `{ "error": { "code" } }`; the browser
+passes on only `not_configured`, `unsupported_platform`, `unavailable` and
+`refused` (anything else is `unrecognized`) and never the provider's message.
+
+The reply itself carries those values, so a provider that returns a
+credential must keep it from everyone but the browser worker:
+
+- Register `<worker>::browser::launch` with `observable: false`: an observer
+  would get a copy of the reply.
+- Set `III_DISABLE_TRACE_PAYLOADS=1` on the provider's process. The SDK
+  otherwise copies the reply into the engine's traces, and redacts only names
+  it knows (`Authorization`, but not `VENDOR_LICENSE_KEY`). The browser worker
+  does not need the setting for this: the SDK records a call's payloads only
+  in the worker that serves the function.
+- Keep the credential out of thrown errors: their message reaches the traces
+  whatever those two settings say. Fail with the `error` reply above.
+- Answer only the worker named `browser` in the provider's own namespace. The
+  caller is the connection the engine stamps on the invocation
+  (`caller.worker_id`), mapped to its worker name and namespace through
+  `engine::workers::list`; never go by a name or id the caller sends. Refuse
+  an invocation that carries an `activation` (an observer that names this
+  function as its target): its caller is not who placed the observer.
+
+Whenever the provider cannot be used (no such worker, another worker
+serving that id, no answer in time, an error, an answer that breaks the
+rules above, a download that does not match or is still running, or a build
+that does not start), the browser launches its own Chromium exactly as
+without the setting, and a provided build that aborts for want of a sandbox
+does not turn the sandbox off for the browser's own Chromium. The profile is
+shared, though: a provided build on another Chromium version than the
+browser's own means every switch between the two opens a profile the other
+version last wrote, and the newer one may upgrade it in a way the older one
+cannot read back (Chromium's usual profile-downgrade limit).
+`browser::chromium::status` reports the provider's part in the latest
+launch as `provider`: `state` (`unasked`, `asking`, `installing`, `ready`,
+`launched` or `failed`), `build`, `path`, and for a failure a fixed `code`
+with the browser's own `detail` (and `exit_code` for `launch_failed`;
+`settings_changed` when the settings changed while the provider was asked).
+Scrapling's browser tiers never ask the provider.
+
 ### Engines
 
 Interactive sessions run on one of three engines, all driven over the Chrome
@@ -914,6 +1041,7 @@ Restart after changing a startup-snapshotted value.
 browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
+  # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
   data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
