@@ -239,7 +239,7 @@ own GitHub login. Run `iii-cloud::status {refresh: true}` to see the pull reques
 
 Your job ends when `check {run: true}` passed on the commit. Tell the person
 to review and deploy on the page: the "Merge and deploy…" button for production
-(its dialog merges and deploys), "Deploy <commit> to <env>" for any other
+(its dialog merges and deploys), the "Deploy" button for any other
 environment (an assisted deploy). Only the person deploys, merges, confirms a
 waiting deployment, rolls back, or writes variables and settings:
 `iii-cloud::deploy` and `iii-cloud::api::write` are denied to you, and you

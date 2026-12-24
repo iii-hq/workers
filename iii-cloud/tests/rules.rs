@@ -2017,6 +2017,23 @@ fn no_skill_or_agent_file_tells_the_agent_to_stage_everything() {
     }
 }
 
+/// The agent repeats the name it reads here, and the person looks for that button (D-220): no button of the
+/// page has the commit in its name.
+#[test]
+fn the_skills_name_the_deploy_button_as_the_page_does() {
+    for file in [
+        "skills/SKILL.md",
+        "skills/onboarding.md",
+        "agents/cloud-ready.md",
+        "README.md",
+    ] {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+        assert!(!text.contains("\"Deploy <"), "{file}");
+        assert!(text.contains("\"Deploy\""), "{file}");
+    }
+}
+
 #[test]
 fn the_stream_worker_moves_even_without_a_port_in_the_file() {
     let mut next = 50_000;

@@ -100,7 +100,7 @@ is live when a deployment fails them. For production, open the pull request
 from your fix branch (`gh pr create --base <environment branch> --head <fix branch>`)
 and press
 "Merge and deploy" on the `iii cloud` page. Any other environment gets an assisted
-deploy: press "Deploy <commit> to <env>". The local run reads the environment's
+deploy: press "Deploy". The local run reads the environment's
 console config over the compose file, as a deployment does.
 
 `manifest=<path>` checks another `worker-compose*.yaml` of the repository
