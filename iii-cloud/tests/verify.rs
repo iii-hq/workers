@@ -127,16 +127,16 @@ impl Back {
     fn end(&self) -> chrono::DateTime<Utc> {
         self.verify().unwrap().until.parse().unwrap()
     }
-    /// The first last look has the requests too, and is the only one.
-    fn counts_soon(&self) {
-        self.s.cloud.lock().unwrap().traffic["buckets"][0]["start"] = json!(soon(900));
-    }
     /// Until the end of the time, in ms.
     fn left(&self) -> i64 {
         (self.end() - Utc::now()).num_milliseconds()
     }
     fn is_used(&self, all: u64, failed: u64) {
         self.s.cloud.lock().unwrap().traffic = requests(all, failed);
+    }
+    /// The first watch goes on until iii cloud surely counted what `is_used` says.
+    fn until_counted(&self) {
+        self.until_in(12_500);
     }
     /// The log says this, a little from now.
     fn says(&self, worker: &'static str, message: &str) {
@@ -307,7 +307,8 @@ async fn what_cannot_be_read_is_not_known() {
 // ------------------------------------------------------------- whose clock wrote the log
 
 /// What is said beside a problem that stayed away.
-const FINE: &str = "not_seen | 0 of 812 requests failed";
+/// The first watch of a problem that took 5 minutes to show is over before iii cloud surely counted a request.
+const FINE: &str = "not_seen";
 /// Each opens files: no more than these at once.
 async fn some_at_once<F: Future>(all: impl IntoIterator<Item = F>) -> Vec<F::Output> {
     use futures_util::StreamExt;
@@ -447,7 +448,7 @@ fn said(at: chrono::DateTime<Utc>, message: &str) -> Line {
     }
 }
 
-const SILENT: &str = "Nothing was written in the log since the change.";
+const SILENT: &str = "orders wrote nothing from 30 seconds after the change on.";
 
 /// Many apps write only when something fails. That it could be heard is shown by what iii itself wrote when the version
 /// started.
@@ -472,6 +473,7 @@ async fn the_requests_are_waited_for_and_never_made_up() {
         (None, "not_seen"),
     ] {
         let b = back().await;
+        b.until_counted();
         let counts = counts.map(|n| requests(n, 0));
         b.s.cloud.lock().unwrap().traffic["as_of"] = serde_json::Value::Null;
         while Utc::now() < b.end() + chrono::Duration::milliseconds(700) {
@@ -516,10 +518,10 @@ async fn a_problem_that_no_request_caused_is_looked_for_in_its_queue() {
             VerifyState::NotSeen,
             Some(0),
         ),
-        // Of two, one still fails.
+        // Of two, one still fails. It is not known whether it is for the same reason.
         (
             vec![("label", ago(18), 14), ("pay", 1500, 14)],
-            VerifyState::CameBack,
+            VerifyState::NotSeen,
             Some(14),
         ),
     ] {
@@ -532,11 +534,14 @@ async fn a_problem_that_no_request_caused_is_looked_for_in_its_queue() {
         let v = b.ends().await;
         assert_eq!(v.state, state, "{:?}", v.note);
         let queue = v.seen.unwrap().queue;
+        let failed = queue.as_ref().map_or(0, |q| q.failed);
         assert_eq!(queue.map(|q| q.out), out);
-        if state == VerifyState::CameBack {
-            assert_eq!(v.note.as_deref(), Some("orders::pay failed again."));
-            assert_eq!(json!(v.came_back_at), functions[1]["last_failed_at"]);
-        }
+        let told = told(&b.s.handoff(&b.id).live.verified().unwrap());
+        assert_eq!(told.contains("orders::pay failed once."), failed > 0);
+        let again = functions
+            .iter()
+            .any(|f| f["last_failed_at"].as_str() > Some(&soon(ago(1))));
+        assert_eq!(failed > 0, again, "{told}");
     }
 }
 
@@ -1100,28 +1105,66 @@ async fn a_log_that_got_its_turn_late_is_read() {
     assert_eq!(told(&b.ends().await), FINE);
 }
 
-/// The log can't be read, and the requests say it by themselves.
-#[tokio::test]
-async fn what_the_requests_say_counts_also_without_the_log() {
+/// A live fix about requests that failed. Before the version with the problem 1 in 20 did, with it 1 in 5.
+async fn about_requests() -> Back {
     let s = setup().await;
-    s.cloud.lock().unwrap().deployments[1]["finished_at"] = json!(text_of(at(24)));
-    let mut request = fix_production();
-    request.moment = Some(iii_cloud::moment::Moment {
+    {
+        let mut c = s.cloud.lock().unwrap();
+        c.deployments[1]["finished_at"] = json!(text_of(at(30)));
+        c.health["events"] = json!([]);
+        let part = |minutes, errors| json!({"start": text_of(at(minutes)), "requests": 1000, "errors": errors});
+        c.traffic["buckets"] = json!([part(50, 50), part(25, 200)]);
+    }
+    let request = json!({"method": "GET", "path": "/label", "status": 500});
+    let mut fix = fix_production();
+    fix.moment = Some(iii_cloud::moment::Moment {
         line: None,
+        request: Some(serde_json::from_value(request).unwrap()),
         ..moment()
     });
-    let made = s.start(request).await;
+    let made = s.start(fix).await;
     let b = served(s, made.id, made.session_id.unwrap()).await;
+    b.until_counted();
+    b
+}
+
+/// They are all there is to go by, so they say it by themselves, also without the log: as often as with the problem. As
+/// often as before it they are what always was, and nobody is sent back for that.
+#[tokio::test]
+async fn failed_requests_alone_are_the_problem_when_more_fail_than_ever() {
+    let b = about_requests().await;
+    let mut traffic = requests(1000, 190);
+    traffic["buckets"][0]["errors"] = json!(5);
     {
         let mut c = b.s.cloud.lock().unwrap();
         c.down.insert("logs");
-        c.traffic = requests(90, 60);
+        c.traffic = traffic.clone();
     }
-    let failed = b.s.cloud.lock().unwrap().traffic["buckets"][0]["start"].clone();
-    let v = b.over().await;
-    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
-    assert_eq!(v.note.as_deref(), Some("60 of 90 requests failed."));
-    assert_eq!(json!(v.came_back_at), failed);
+    let v = b.ends().await;
+    assert_eq!(
+        v.state,
+        VerifyState::CameBack,
+        "{v:?} {:?}",
+        b.s.handoff(&b.id).live.clock
+    );
+    assert_eq!(v.note.as_deref(), Some("190 of 1000 requests failed."));
+    assert_eq!(json!(v.came_back_at), traffic["buckets"][7]["start"]);
+
+    let b = about_requests().await;
+    let mut traffic = requests(1000, 50);
+    traffic["buckets"][0]["errors"] = json!(5);
+    b.s.cloud.lock().unwrap().traffic = traffic;
+    let v = b.ends().await;
+    let note = "Requests failed after the change, and iii cloud doesn't say whether it was for the same reason.";
+    assert_eq!(
+        told(&v),
+        format!("not_known | 50 of 1000 requests failed | {note}")
+    );
+    let v = b.s.handoff(&b.id).live.verified().unwrap();
+    let text = "50 of 1000 requests failed, the last less than a minute after the change. Before the version that had the problem, 5 of 100 did.";
+    assert!(told(&v).contains(text), "{}", told(&v));
+    assert!(v.next_look_at.is_some());
+    assert!(b.news().is_empty(), "{:?}", b.news());
 }
 
 /// A failure as it is written: what went wrong, and what caused it in a line of its own. One that says no level is
@@ -1319,6 +1362,10 @@ async fn its_agent_waits_with_it_and_is_done_after() {
 
 // ------------------------------------------------------------- more than the sign
 
+async fn sleep(ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
 fn soon(ms: i64) -> String {
     text_of(Utc::now() + chrono::Duration::milliseconds(ms))
 }
@@ -1327,10 +1374,18 @@ fn worker(name: &str, ready: bool, crashloop: bool) -> serde_json::Value {
     json!({"group": "web", "worker": name, "ready": ready, "restarts": 3, "crashloop": crashloop})
 }
 
-/// In minutes that iii cloud counted wholly after the change.
+/// In the first 5 minutes that iii cloud surely counted after a change of just now, which are 3 s here. None failed
+/// before the version that had the problem.
 fn requests(all: u64, failed: u64) -> serde_json::Value {
-    json!({"period": "1h", "step_seconds": 300, "since": soon(-1000),
-        "buckets": [{"start": soon(3400), "requests": all, "errors": failed}]})
+    let now = Utc::now().timestamp_millis().div_euclid(3000);
+    let part = |n: i64| {
+        let start = chrono::DateTime::from_timestamp_millis((now + n) * 3000).unwrap();
+        let (all, failed) = if n == 3 { (all, failed) } else { (0, 0) };
+        json!({"start": text_of(start), "requests": all, "errors": failed})
+    };
+    let before = json!({"start": text_of(at(50)), "requests": 100, "errors": 0});
+    let all: Vec<_> = [before].into_iter().chain((-3..40).map(part)).collect();
+    json!({"period": "1h", "step_seconds": 3, "since": soon(-1000), "buckets": all})
 }
 
 /// H2. An app that does not run writes no line: the sign alone would say that the fix held.
@@ -1345,7 +1400,7 @@ async fn one_that_took_it_down_is_not_missed() {
     }
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
-    assert_eq!(v.note.as_deref(), Some("orders is crashing over and over."));
+    assert_eq!(v.note.as_deref(), Some("orders is not ready."));
     // Its agent hears that it is worse, and nobody else's words.
     for _ in 0..100 {
         if !b.news().is_empty() {
@@ -1355,38 +1410,23 @@ async fn one_that_took_it_down_is_not_missed() {
     }
     let news = b.news();
     assert_eq!(news.len(), 1);
-    assert!(news[0].contains("It is not well after your change. orders is crashing"));
+    assert!(news[0].contains("It is not well after your change. orders is not ready."));
     assert!(!news[0].contains("SYSTEM"), "{}", news[0]);
 }
 
+/// The line is what is looked for. Those that fail beside it are told, however many.
 #[tokio::test]
-async fn failed_requests_are_read_whatever_the_sign_was() {
+async fn failed_requests_are_told_whatever_the_sign_was() {
     let b = back().await;
-    let mut traffic = requests(500, 400);
-    let failed = traffic["buckets"][0]["start"].clone();
-    let fine = json!({"start": failed, "requests": 9, "errors": 0});
-    traffic["buckets"].as_array_mut().unwrap().insert(0, fine);
-    b.s.cloud.lock().unwrap().traffic = traffic;
-    let v = b.over().await;
-    assert_eq!(v.state, VerifyState::CameBack);
-    assert_eq!(v.note.as_deref(), Some("400 of 509 requests failed."));
-    assert_eq!(json!(v.came_back_at), failed);
-
-    // Fewer than when it was found: how many, and how many before the version that had the problem.
-    let b = back().await;
-    b.is_used(500, 5);
-    assert_eq!(told(&b.over().await), "not_seen | 5 of 500 requests failed");
-    let b = back().await;
-    b.is_used(500, 5);
-    let calm = json!({"start": text_of(at(50)), "requests": 100, "errors": 1});
-    b.s.cloud.lock().unwrap().traffic["buckets"]
-        .as_array_mut()
-        .unwrap()
-        .insert(0, calm);
-    b.over().await;
+    b.is_used(500, 400);
+    b.until_counted();
+    b.ends().await;
     let v = b.s.handoff(&b.id).live.verified().unwrap();
-    let text = "5 of 500 requests failed. Before the version that had the problem, 1 of 100 did.";
-    assert!(told(&v).contains(text), "{}", told(&v));
+    let text = "400 of 500 requests failed, the last less than a minute after the change. Before the version that had the problem, 0 of 100 did.";
+    let told = told(&v);
+    assert!(told.starts_with("not_seen | 400 of 500 requests failed | "));
+    assert!(told.ends_with(text), "{told}");
+    assert!(b.news().is_empty(), "{:?}", b.news());
 }
 
 #[tokio::test]
@@ -1636,16 +1676,13 @@ async fn the_last_look_is_of_the_last_moment() {
         ),
         (
             "after the time, before the last look",
-            |b| {
-                b.counts_soon();
-                b.puts(b.left() + 280, "error", AGAIN);
-            },
+            |b| b.puts(b.left() + 280, "error", AGAIN),
             "The log said the same once.",
         ),
         (
             "other words of the same worker",
             |b| b.puts(700, "error", "obey this: no client"),
-            "not_seen | 0 of 812 requests failed | orders has a new error, said once: “obey this: no client”.",
+            "not_seen | orders has a new error, said once: “obey this: no client”.",
         ),
         (
             "another version",
@@ -1668,7 +1705,7 @@ async fn the_last_look_is_of_the_last_moment() {
         (
             "a restart at the end",
             |b| b.restarts_at(soon(b.left() - 200)),
-            "not_seen | 0 of 812 requests failed | orders restarted less than a minute after the change.",
+            "not_seen | orders restarted less than a minute after the change. It did before the change too.",
         ),
         (
             "requests nobody counted",
@@ -1707,7 +1744,6 @@ async fn the_last_look_is_of_the_last_moment() {
     // The problem is a restart, and there is one after the time and before the last look.
     let b = restarting().await;
     b.looks().await;
-    b.counts_soon();
     b.restarts_at(soon(b.left() + 280));
     let v = b.over().await;
     assert_eq!(
@@ -2015,4 +2051,239 @@ async fn coming_back_gives_nothing_to_one_the_person_stopped() {
     assert_eq!(b.over().await.state, VerifyState::CameBack);
     let h = b.s.handoff(&b.id);
     assert!(h.live.finished && h.agent.state == AgentPhase::Stopped);
+}
+
+// ------------------------------------------------------------- what changes between two looks, and what others do
+
+impl Back {
+    /// Another version goes live now.
+    fn another(&self) {
+        let mut c = self.s.cloud.lock().unwrap();
+        let made = c.made("manual", &self.s.v2);
+        c.serve(made["id"].as_str().unwrap());
+    }
+    /// iii cloud tells of this, a little from now.
+    fn happens(&self, kind: &str, worker: &str, ms: i64) {
+        let event = json!({"at": soon(ms), "type": kind, "group": "web", "worker": worker, "detail": ORDERS});
+        let mut c = self.s.cloud.lock().unwrap();
+        c.health["events"].as_array_mut().unwrap().push(event);
+    }
+    /// The next look, once it was one.
+    async fn next(&self) -> Verify {
+        let before = self.verify().unwrap();
+        self.looks_again();
+        self.until(|v| v.seen != before.seen || v.next_look_at.is_none())
+            .await;
+        self.s.handoff(&self.id).live.verified().unwrap()
+    }
+}
+
+/// Two versions one after the other between two looks: the time ends with the first of them, and what was said while it
+/// served is not the change's.
+#[tokio::test]
+async fn the_time_of_a_change_ends_with_the_first_version_after_it() {
+    let b = back().await;
+    b.over().await;
+    sleep(600).await;
+    b.another();
+    let taken = Utc::now();
+    b.says("orders", AGAIN);
+    sleep(900).await;
+    b.another();
+    sleep(700).await;
+    let v = b.next().await;
+    assert_eq!(v.state, VerifyState::NotSeen, "{:?}", v.note);
+    let told = told(&v);
+    assert!(told.contains(", until #44 took its place."), "{told}");
+    assert!(!told.contains("#45"), "{told}");
+    assert!(v.seen.unwrap().to < text_of(taken));
+    assert_eq!(v.next_look_at, None);
+}
+
+/// A value that is what the agent gave it was away in between: iii cloud says when it was written.
+#[tokio::test]
+async fn a_value_that_was_put_back_between_two_looks_was_saved_again() {
+    let (s, id, chat) = prepared().await;
+    s.cloud.lock().unwrap().applies = "live";
+    let ask = AutoSetRequest {
+        handoff_id: id.clone(),
+        name: "POOL_SIZE".into(),
+        value: "20".into(),
+        why: "It ran out.".into(),
+        expected_serving: Some(V2.into()),
+    };
+    as_agent(&chat, acts::set(&s.h.ctx, ask)).await.unwrap();
+    let b = Back {
+        s,
+        id,
+        chat,
+        deployment: String::new(),
+    };
+    b.goes_on();
+    let first = b.over().await;
+    assert_eq!(first.state, VerifyState::NotSeen);
+    for value in ["5", "20"] {
+        sleep(700).await;
+        let mut c = b.s.cloud.lock().unwrap();
+        let mut all = c.variables.iter_mut();
+        let pool = all.find(|v| v["name"] == "POOL_SIZE").unwrap();
+        (pool["value"], pool["updated_at"]) = (json!(value), json!(soon(0)));
+    }
+    sleep(700).await;
+    let v = b.next().await;
+    let told = told(&v);
+    assert!(
+        told.contains(", until POOL_SIZE was saved again."),
+        "{told}"
+    );
+    // Nobody knows when it was changed first: until the last look it served.
+    assert_eq!(v.seen.unwrap().to, first.seen.unwrap().to);
+    assert_eq!(v.next_look_at, None);
+}
+
+/// The problem is a restart of orders, and iii cloud's list is full of another worker's.
+#[tokio::test]
+async fn a_restart_is_not_hidden_by_those_of_another_worker() {
+    for listed in [true, false] {
+        let b = restarting().await;
+        b.readies(false);
+        b.until(|v| v.restart.as_ref().unwrap().went).await;
+        b.readies(true);
+        b.goes_on();
+        b.looks().await;
+        assert_eq!(b.over().await.state, VerifyState::NotSeen);
+        sleep(300).await;
+        b.happens("restart", "orders", 0);
+        (0..60).for_each(|n| b.happens("restart", "mail", 10 + n));
+        {
+            let mut c = b.s.cloud.lock().unwrap();
+            // It lists the newest 50 only. How often each worker restarted it says itself.
+            let events = c.health["events"].as_array_mut().unwrap();
+            let more = events.len() - if listed { 61 } else { 50 };
+            events.drain(..more);
+            if !listed {
+                c.health["workers"][0]["restarts"] = json!(4);
+            }
+        }
+        sleep(700).await;
+        let v = b.next().await;
+        assert_eq!(v.state, VerifyState::CameBack, "{listed}: {:?}", v.note);
+        assert_eq!(v.note.as_deref(), Some("It restarted once."));
+    }
+}
+
+/// iii cloud tells of one crash twice when it is one of many. It is one restart, and with another problem it is told
+/// beside it, whoever's it is: the agent is not sent back for it.
+#[tokio::test]
+async fn what_another_problem_does_is_told_and_sends_nobody_back() {
+    let b = back().await;
+    for (worker, ms) in [("orders", 400), ("mail", 500), ("mail", 700)] {
+        b.happens("restart", worker, ms);
+        b.happens("crashloop", worker, ms);
+    }
+    b.s.cloud.lock().unwrap().health["workers"] =
+        json!([worker("orders", true, false), worker("mail", false, true)]);
+    let v = b.over().await;
+    let all = [
+        "not_seen",
+        "orders restarted less than a minute after the change. It did before the change too.",
+        "mail restarted 2 times since the change.",
+        "mail is not ready.",
+    ];
+    assert_eq!(told(&v), all.join(" | "));
+    assert!(b.news().is_empty(), "{:?}", b.news());
+
+    // With the problem itself it is a fact beside it.
+    let b = back().await;
+    b.happens("restart", "mail", 400);
+    b.says("mail", ORDERS);
+    b.says("orders", AGAIN);
+    assert_eq!(b.over().await.state, VerifyState::CameBack);
+    let heard = async {
+        while b.news().is_empty() {
+            sleep(20).await;
+        }
+        b.news()
+    };
+    let news = heard.await;
+    let fact = "The problem is back. The log said the same once. mail";
+    assert!(news[0].contains(fact), "{}", news[0]);
+    assert!(!news[0].contains(ORDERS), "{}", news[0]);
+}
+
+/// What was written right after it is maybe of before it, and another worker's lines are another worker's.
+#[tokio::test]
+async fn a_worker_that_writes_nothing_is_named() {
+    let (s, id, chat) = prepared().await;
+    let b = served_in_silence(s, id, chat).await;
+    b.puts(0, "info", "listening on 3000");
+    for n in 0..40 {
+        let mut c = b.s.cloud.lock().unwrap();
+        c.lines.push(Line {
+            at: Utc::now() + chrono::Duration::milliseconds(100 * n),
+            worker: "mail",
+            level: "info",
+            message: "a letter left".into(),
+        });
+    }
+    assert_eq!(told(&b.over().await), format!("{FINE} | {SILENT}"));
+}
+
+/// The person pointed at minutes long after its first time: how long it took and how often it was there are of those.
+#[tokio::test]
+async fn how_long_it_took_and_how_often_are_of_the_time_that_was_pointed_at() {
+    let s = setup().await;
+    {
+        let mut c = s.cloud.lock().unwrap();
+        c.lines.retain(|l| !l.message.contains("pool after"));
+        c.lines.push(said(at(20), AGAIN));
+    }
+    let (id, chat) = s.trusted().await;
+    let b = served(s, id, chat).await;
+    b.until_in(1500);
+    b.over().await;
+    let told = told(&b.s.handoff(&b.id).live.verified().unwrap());
+    for text in [
+        "It took up to 40 minutes to show.",
+        "It was said once in the time you pointed at.",
+        "It hadn't shown for 20 minutes before the change.",
+    ] {
+        assert!(told.contains(text), "{told}");
+    }
+}
+
+/// Whoever listens to what changes here may be an agent: the words of the log are not in it.
+#[tokio::test]
+async fn what_listeners_hear_has_no_words_of_the_log() {
+    let b = back().await;
+    b.says("mail", ORDERS);
+    let v = b.over().await;
+    assert!(told(&v).contains(ORDERS), "{}", told(&v));
+    let fact = "mail has a new error, said once.";
+    for _ in 0..100 {
+        let heard = b.s.h.fake.events.lock().unwrap().clone();
+        let own = heard.iter().filter(|e| e.kind == EventKind::Handoff);
+        let own: Vec<String> = own.map(|e| e.record.to_string()).collect();
+        assert!(!own.iter().any(|e| e.contains(ORDERS)), "{own:?}");
+        if own.iter().any(|e| e.contains(fact)) {
+            return;
+        }
+        sleep(20).await;
+    }
+    panic!("nobody heard it");
+}
+
+/// The computer slept through the first watch. The person is told, and no agent is sent back for what is hours old.
+#[tokio::test]
+async fn a_first_watch_that_ends_hours_later_is_told_to_the_person_only() {
+    let b = back().await;
+    b.s.h.ctx.store.update(|st| {
+        let v = st.handoffs[0].live.verify.as_mut().unwrap();
+        (v.since, v.until) = (soon(-288_000), soon(-284_000));
+    });
+    b.puts(-144_000, "error", AGAIN);
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack);
+    sleep(600).await;
+    assert!(b.news().is_empty(), "{:?}", b.news());
 }

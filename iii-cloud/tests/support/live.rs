@@ -158,7 +158,16 @@ impl Cloud {
             ["health"] => ok(self.now(&self.health, "checked_at")),
             ["machines"] => ok(self.machines.clone()),
             ["machines", "usage"] => ok(self.usage.clone()),
-            ["traffic"] => ok(self.now(&self.traffic, "as_of")),
+            ["traffic"] => {
+                // Read every 5 minutes, half a minute after they began: every 3 s here.
+                let mut of = self.traffic.clone();
+                if of.get("as_of").is_none() {
+                    let last = (Utc::now() + self.ahead).timestamp_millis() - 300;
+                    let last = last.div_euclid(3000) * 3000 + 300;
+                    of["as_of"] = json!(text_of(DateTime::from_timestamp_millis(last).unwrap()));
+                }
+                ok(of)
+            }
             ["variables"] => ok(json!({"variables": self.variables})),
             ["plan"] => ok(
                 json!({"can_deploy": true, "fingerprint": "fp-1", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}),
