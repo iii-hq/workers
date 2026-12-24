@@ -5330,6 +5330,39 @@ impl World {
     }
 }
 
+/// D-217: the branch of the next fix began over the one before, which went live as one commit of GitHub's: the
+/// pull request had the title of the fix that was live already.
+#[tokio::test]
+async fn a_pull_request_says_what_its_own_fix_changes() {
+    for (commits, others) in [(1, false), (2, true)] {
+        let (w, ..) = ready_before_the_turn_ends("squash").await;
+        if commits == 2 {
+            w.write("more", "x");
+            w.sends_as("Fix the rest of the first").await;
+        }
+        if others {
+            w.main_moves();
+        }
+        w.merges_on_github(41, "--squash");
+        w.rests().await;
+        let live = w.commit();
+        w.ask(errors(&w, "api")).await;
+        w.may_go_on(4).await;
+        // As a branch that went on over it, whatever this worker does with its own copy.
+        git(&w.worktree(), &["fetch", "-q", "origin"]);
+        git(&w.worktree(), &["reset", "-q", "--hard", &live]);
+        git(&w.worktree(), &["merge", "-q", "--no-edit", "origin/main"]);
+        w.finishes("two", "Fix the second").await;
+        let gh = w.asked_gh();
+        let opened = gh.split("gh pr create").last().unwrap();
+        let says = format!("{commits} {others}: {opened}");
+        assert!(
+            opened.contains("--title Fix the second --body ##"),
+            "{says}"
+        );
+    }
+}
+
 /// D-172: #41 and #42 went live by the merge of #42 on GitHub, after its agent was done, which no turn
 /// tells the worker. The next fix has nothing of theirs to take along, and #41 is closed for the one it
 /// went live with.

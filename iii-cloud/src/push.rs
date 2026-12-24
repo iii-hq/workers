@@ -773,17 +773,21 @@ async fn pull_request(
 
 /// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,
 /// from the first one on, without the lines that say who wrote them, then the check's report. `over`:
-/// the commit it began at, whose messages are of an earlier fix. No title: it has only merges.
+/// the commit it began at, whose messages are of an earlier fix, as are those of what went live since. No title:
+/// it has only merges.
 async fn says(
     ws: &Path,
     base: &str,
     over: Option<&str>,
     report: &str,
 ) -> Res<(Option<String>, String)> {
+    let live = live_in_another_commit(ws, base).await;
     let not = [
-        Some(format!("^origin/{base}")),
-        over.map(|c| format!("^{c}")),
+        Some(format!("origin/{base}")),
+        over.map(str::to_owned),
+        live,
     ];
+    let not: Vec<String> = not.iter().flatten().map(|c| format!("^{c}")).collect();
     let mut args = vec![
         "log",
         "-z",
@@ -792,7 +796,7 @@ async fn says(
         "--format=%B",
         "HEAD",
     ];
-    args.extend(not.iter().flatten().map(String::as_str));
+    args.extend(not.iter().map(String::as_str));
     let log = git(ws, &args).await?;
     let all = log.split('\0').map(|message| {
         let mine = |line: &&str| !line.to_ascii_lowercase().starts_with("co-authored-by:");
@@ -805,6 +809,32 @@ async fn says(
     let title = Some(title.trim()).filter(|t| !t.is_empty());
     let body = format!("{}\n\n{}", rest.trim(), report.trim());
     Ok((title.map(str::to_owned), body.trim().to_owned()))
+}
+
+/// The newest of the branch's own commits that `base` has in another one: a squash leaves one there, and the
+/// branch goes on over its own. To merge it would change nothing. None too when git can't say.
+async fn live_in_another_commit(ws: &Path, base: &str) -> Option<String> {
+    let base = format!("origin/{base}");
+    let not = format!("^{base}");
+    let own = [
+        "log",
+        "--format=%H",
+        "--no-merges",
+        "-n",
+        "50",
+        "HEAD",
+        &not,
+    ];
+    let files = git(ws, &["rev-parse", &format!("{base}^{{tree}}")])
+        .await
+        .ok()?;
+    for commit in git(ws, &own).await.ok()?.lines() {
+        let merged = git(ws, &["merge-tree", "--write-tree", &base, commit]).await;
+        if merged.is_ok_and(|tree| tree.trim() == files.trim()) {
+            return Some(commit.to_owned());
+        }
+    }
+    None
 }
 
 /// The title of a pull request whose commits say nothing of their own. Its number has no "#": on
