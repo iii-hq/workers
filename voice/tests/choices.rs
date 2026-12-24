@@ -2477,6 +2477,15 @@ async fn a_model_that_is_removed_is_told_to_every_screen() {
     assert_eq!(world.events(), [("options".to_string(), String::new())]);
 }
 
+// A missing router::speak triggers a provider lookup to explain the failure.
+// These tests follow successful chunks on a pinned route.
+fn answer_chat_speech(bus: &Bus) {
+    bus.answer(
+        "router::speak",
+        json!({"provider": "first", "model": "voice", "audio_base64": "AAEC"}),
+    );
+}
+
 #[tokio::test]
 async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
     for model in ["", "voice"] {
@@ -2509,6 +2518,7 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
         let first = report().await;
         assert_eq!(first.chat_router_provider.as_deref(), Some("first"));
         assert!(first.chat_problem.is_none());
+        answer_chat_speech(&world.bus);
         let request = || speak::Request {
             text: "Example".into(),
             require_provider: true,
@@ -2526,7 +2536,7 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
         let before = world.bus.asked("router::models::list").len();
         for provider in ["first", "second"] {
             catalog(provider);
-            let _ = speak::handle(&world.state, request()).await;
+            speak::handle(&world.state, request()).await.unwrap();
         }
         assert_eq!(world.bus.asked("router::models::list").len(), before);
         let sent = world.bus.asked("router::speak");
@@ -2582,6 +2592,7 @@ async fn a_failed_doctor_lookup_keeps_the_chat_provider_only_for_the_same_route(
             .answer(providers, json!({"providers":[{"id":"first"}]}));
         let first = report().await;
         assert_eq!(first.chat_router_provider.as_deref(), Some("first"));
+        answer_chat_speech(&world.bus);
         let request = || speak::Request {
             text: "Example".into(),
             require_provider: true,
@@ -2607,7 +2618,7 @@ async fn a_failed_doctor_lookup_keeps_the_chat_provider_only_for_the_same_route(
             world.bus.answer(providers, json!({}));
             unchanged().await;
         }
-        let _ = speak::handle(&world.state, request()).await;
+        speak::handle(&world.state, request()).await.unwrap();
         let sent = world.bus.asked("router::speak");
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["provider"], "first");
