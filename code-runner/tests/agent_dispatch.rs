@@ -136,56 +136,6 @@ async fn guest_observers_cannot_observe_or_target_operator_functions() {
     }
 }
 
-/// The queue calls any function from its own connection, and a schedule made by a guest reads as the person's: through
-/// either a guest would reach every function refused above, also what the person alone does in iii cloud.
-#[tokio::test]
-async fn a_guest_has_nothing_called_later_for_it() {
-    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
-    let node = IIIEngine::new(iii.clone());
-    let python = IIIBridge::new(iii);
-    for later in [
-        "engine::queue::enqueue",
-        "iii::durable::publish",
-        "iii::queue::redrive",
-        "iii::queue::redrive_message",
-        "queue::publish",
-        "queue::redrive",
-        "queue::redrive-message",
-        "queue::redrive-messages",
-        "queue::replace",
-        "cron::schedules::create",
-        "cron::schedules::update",
-        "cron::schedules::resume",
-        "cron::schedules::run",
-    ] {
-        let target = node.observe(json!({
-            "source": { "function_id": "state::on-changed" },
-            "target": later,
-            "options": { "id": "app::watch" },
-        }));
-        let soon = Duration::from_millis(100);
-        for refused in [
-            tokio::time::timeout(soon, node.call(later.into(), json!({}), 10_000, None))
-                .await
-                .map(|r| r.map(|_| ())),
-            tokio::time::timeout(soon, python.call(later.into(), json!({}), 10_000))
-                .await
-                .map(|r| r.map(|_| ())),
-            tokio::time::timeout(soon, target)
-                .await
-                .map(|r| r.map(|_| ())),
-        ] {
-            let error = refused
-                .expect("refused without waiting on the engine")
-                .expect_err("refused");
-            assert!(
-                error.contains(later) && error.contains("Call it from the turn"),
-                "{error}"
-            );
-        }
-    }
-}
-
 #[tokio::test]
 async fn ordinary_calls_still_reach_the_transport() {
     let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));

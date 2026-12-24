@@ -243,9 +243,10 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   YAML, JSON, TOML and HCL); and what a value has on its second line when it goes on there after a `\` or a `+`.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
 - **An agent can still get round it to deploy or promote.** Its own call to any of these is refused. A call that it puts
-  in a queue, once you say yes to it, or in a schedule is not, and the code it runs with `code-runner` can still deploy.
-  Making a secret and cloning are refused by the worker itself when the call says that an agent asked, or comes from a
-  queue, a schedule, an observer or `code-runner`. It can't tell a program from you: an agent that you let run
+  in a queue or in a schedule is not: it needs your yes, unless you gave the agent full access. The code it runs with
+  `code-runner` asks nobody: it can deploy, and it can put a promotion in a queue or in a schedule. Making a secret and
+  cloning are refused by the worker itself when the call says that an agent asked, or comes from a queue, a schedule, an
+  observer or `code-runner`. It can't tell a program from you: an agent that you let run
   `iii call` in a shell calls as you do.
 
 ## Automatic mode
