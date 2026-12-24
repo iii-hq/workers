@@ -199,6 +199,7 @@ export const beginnings = (other: string | null): string[] => [
 /** What each code means for the person, and what to do about it. */
 export const CODES: Record<string, string> = {
   bad_answer: 'The answer made no sense. Update the canvas worker, then try again',
+  bad_package: 'What arrived can’t be taken in. Ask whoever sent it to send it again',
   bad_request: 'The canvas worker can’t use it as it is. Change it, then try again',
   broken_canvas: 'Its file can’t be read. Ask an agent to repair it',
   busy: 'The engine is busy. Try again in a moment',
