@@ -809,6 +809,48 @@ async fn a_moment_longer_than_a_page_where_the_window_begins_is_not_whole() {
     }
 }
 
+/// The same, and iii cloud answers no further back: the answer that goes past that moment says both, and that every line
+/// was read only since the moment. The next call doesn't come back to it.
+#[tokio::test]
+async fn a_moment_longer_than_a_page_is_told_also_where_the_reading_stopped_before_it() {
+    let many = (0..70).map(|i| (50.0, i));
+    let older = (0..45).map(|i| (60.0 + 5.0 * f64::from(i), 100 + i));
+    let lines = many.chain(older);
+    let lines = lines.map(|(ago, i)| by(ago, "courier", "error", &format!("Order {i} accepted")));
+    let w = world_with(5_000.0, 50, lines.collect(), Some(100.0), Duration::ZERO).await;
+    let id = w.said(90.0, 0.0).await.groups[0].id.clone();
+    let page = lines_within(&w.h.ctx, ask_lines(&w, &id, 3_000.0, None), LONG);
+    let page = page.await.unwrap();
+    assert!(page.cursor.is_some());
+    let capped = page.capped.unwrap();
+    assert_eq!(capped.reason, CapReason::Failed);
+    assert!(capped.message.starts_with("One moment"), "{capped:?}");
+    assert!(capped.message.contains("didn't answer"), "{capped:?}");
+    assert!(capped.at.unwrap() > w.search.time(50.1));
+}
+
+/// A part of a time that is long over was looked through, and the rest of it, shorter than a minute, never was: nothing
+/// is added to it any more, so it is looked through now, at its end too.
+#[tokio::test]
+async fn a_short_time_that_is_long_over_is_looked_through_to_its_end() {
+    for (first, then) in [((1_000.0, 990.0), 1_030.0), ((1_050.0, 1_040.0), 1_000.0)] {
+        let labels = (0..600).map(|i| l(990.0 + f64::from(i) * 0.1, format!("Label {i} printed")));
+        let mut lines: Vec<L> = labels.collect();
+        lines.push(l(first.1 + 5.0, "TypeError: no van 1"));
+        lines.push(l(then, "TypeError: no van 2"));
+        let w = world(3_600.0, 200, lines).await;
+        let said = errors(&w, first.0, first.1).await;
+        assert_eq!(said.groups[0].count, 1);
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            to: w.search.time(990.0),
+            ..ask_lines(&w, &said.groups[0].id, 1_050.0, None)
+        };
+        let (lines, _, capped) = walk(&w, ask).await;
+        assert_eq!((lines.len(), capped), (2, None), "{first:?}");
+    }
+}
+
 /// Many lines of the same moment, over the edge of a page: none twice, none lost.
 #[tokio::test]
 async fn lines_of_one_moment_are_read_once_each() {

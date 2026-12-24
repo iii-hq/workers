@@ -459,6 +459,19 @@ enum Side {
     Before,
 }
 
+/// The errors of a window once they are read: when each was written, and whether it may have a cause in another line.
+type Errors = watch::Receiver<Option<Vec<(i64, bool)>>>;
+
+/// Whether the crashes of a window are looked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asking {
+    /// Those known are enough.
+    No,
+    /// Its end may wait for a later call.
+    ButTheEnd,
+    All,
+}
+
 /// Which lines of a window are read.
 #[derive(Clone, Copy)]
 enum Which<'w> {
@@ -1146,7 +1159,7 @@ impl<'a> Reader<'a> {
             },
             async {
                 let (first, more) = self.first(window, quiet).await;
-                let looked = self.look(window, &first, side, known).await;
+                let looked = self.look(window, &first, side, Some(known)).await;
                 (first, more, looked)
             }
         );
@@ -1257,7 +1270,7 @@ impl<'a> Reader<'a> {
         window: Window,
         first: &Newest,
         side: Side,
-        errors: watch::Receiver<Option<Vec<(i64, bool)>>>,
+        errors: Option<Errors>,
     ) -> Looked {
         if side == Side::Before {
             // A crash that wasn't found since the version has nothing to be compared with.
@@ -1322,7 +1335,7 @@ impl<'a> Reader<'a> {
         window: Window,
         first: &Newest,
         side: Side,
-        errors: watch::Receiver<Option<Vec<(i64, bool)>>>,
+        errors: Option<Errors>,
     ) -> Looked {
         // Another call that looks through the same log finds most of it for this one.
         let turn = self.turn();
@@ -1341,7 +1354,9 @@ impl<'a> Reader<'a> {
             ..window
         };
         let mut until = None;
-        if side == Side::Since {
+        if side == Side::Since
+            && let Some(errors) = errors
+        {
             until = self.later(rest, errors).await;
         }
         let asked = Window {
@@ -1432,11 +1447,7 @@ impl<'a> Reader<'a> {
     /// Since when `window` was never looked through, when that can wait: for a minute, unless a version went live since;
     /// in a quiet app, whose version is no longer new, where no worker left, hardly an error was written and no crash was
     /// found, for a quarter of an hour.
-    async fn later(
-        &self,
-        window: Window,
-        mut errors: watch::Receiver<Option<Vec<(i64, bool)>>>,
-    ) -> Option<i64> {
+    async fn later(&self, window: Window, mut errors: Errors) -> Option<i64> {
         let key = self.key(WORDS[0]);
         let left = self.missing(&key, window);
         let last = left.first()?;
@@ -1702,8 +1713,8 @@ impl<'a> Reader<'a> {
     }
 
     /// The crashes of `window` for the lines of one sentence: those known already, or, to `ask`, those looked for now.
-    async fn crashes(&self, window: Window, ask: bool, lines: &[Line]) -> Crashes {
-        if !ask {
+    async fn crashes(&self, window: Window, ask: Asking, lines: &[Line]) -> Crashes {
+        if ask == Asking::No {
             return self.told(window, None).await;
         }
         let first = self.newest(window, Which::Level(None)).await;
@@ -1720,10 +1731,9 @@ impl<'a> Reader<'a> {
             };
         }
         self.live.send_replace(Some(None));
-        let errors = watch::Sender::new(Some(Vec::new()));
-        let looked = self
-            .look(window, &first, Side::Since, errors.subscribe())
-            .await;
+        let none = watch::Sender::new(Some(Vec::new()));
+        let errors = (ask == Asking::ButTheEnd).then(|| none.subscribe());
+        let looked = self.look(window, &first, Side::Since, errors).await;
         let problems: Vec<Line> = lines.iter().rev().cloned().collect();
         self.around(window, Side::Since, &looked, &problems).await;
         self.told(window, looked.until).await
@@ -3373,8 +3383,12 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
             // answer that told the sentence, or else looked for.
             let marked = !sought.say(&wanted).is_empty();
             let mut more = false;
-            for ask in [false, true] {
-                if ask && !more && !sought.say(&wanted).is_empty() {
+            // What is asked for ends now: of its last minute, a later call tells more. Nobody comes back for another part.
+            let new = read.to >= window.to && reader.now - window.to <= MINUTE;
+            let all = if new { Asking::ButTheEnd } else { Asking::All };
+            for ask in [Asking::No, all] {
+                let asks = ask != Asking::No;
+                if asks && !more && !sought.say(&wanted).is_empty() {
                     break;
                 }
                 let mut crashes = reader.crashes(read, ask, &sought.lines).await;
@@ -3385,7 +3399,8 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                 // They matter only for a sentence that iii cloud marks no line of. One that is found among those known
                 // may be in what wasn't looked through too, but for the last minute, which waits for a later call.
                 let missing = sought.say(&wanted).is_empty();
-                let counts = |g: &&Window| missing || !marked && g.len() > MINUTE + LATE;
+                let waits = |g: &Window| new && g.to >= read.to && g.len() <= MINUTE + LATE;
+                let counts = |g: &&Window| missing || !marked && !waits(g);
                 let last = crashes.covers[..ASKED].iter().filter_map(|c| {
                     let to = c.gaps.iter().filter(counts).map(|g| g.to).max()?;
                     let reason = c.stop.as_ref().map_or(CapReason::Time, |s| s.reason);
@@ -3393,7 +3408,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                 });
                 let last = last.max_by_key(|s| s.at);
                 more = last.is_some();
-                if ask && last.is_some() {
+                if asks && last.is_some() {
                     stop = last;
                 }
                 if let Some(at) = sought.cut {
@@ -3425,10 +3440,28 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         true => last,
         false => (stop.as_ref()).and_then(|s| onward(s, last, (at, told), window.from)),
     };
-    let capped = stop.filter(|_| !more).map(|s| s.told(false, PROBLEMS));
-    // A moment this answer passes.
+    let stop = stop.filter(|_| !more);
+    // The newest of the moments this answer passes. It is told also where the reading stopped further back: the call that
+    // goes on from there doesn't come back to it.
     let end = next.map_or(window.from, |(at, _)| at);
-    let lost = lost.iter().find(|g| end <= g.from && g.from <= at);
+    let lost = lost.iter().filter(|g| end <= g.from && g.from <= at);
+    let capped = match (stop, lost.max_by_key(|g| g.to)) {
+        (None, None) => None,
+        (Some(stop), None) => Some(stop.told(false, PROBLEMS)),
+        (None, Some(moment)) => Some(Capped {
+            at: Some(stamp(moment.to)),
+            reason: CapReason::Lines,
+            message: ONE_MOMENT.into(),
+        }),
+        (Some(stop), Some(moment)) => {
+            let told = stop.told(false, PROBLEMS);
+            Some(Capped {
+                at: Some(stamp(moment.to.max(stop.at))),
+                message: format!("{ONE_MOMENT} {}", told.message),
+                ..told
+            })
+        }
+    };
     let way = match way {
         Some(Way::Marked) => ".l",
         Some(Way::All) => ".a",
@@ -3439,11 +3472,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     Ok(SaidLines {
         lines: found,
         cursor: next.map(|(at, n)| format!("{at}.{n}{way}")),
-        capped: capped.or(lost.map(|moment| Capped {
-            at: Some(stamp(moment.to)),
-            reason: CapReason::Lines,
-            message: ONE_MOMENT.into(),
-        })),
+        capped,
         unhidden: known.unhidden,
     })
 }
