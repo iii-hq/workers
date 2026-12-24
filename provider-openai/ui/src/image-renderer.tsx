@@ -21,6 +21,7 @@ import { errorMessage, formatBytes, unwrapEnvelope } from '@iii-dev/console-ui/f
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, Copy, ImageOff } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
+import { imageRowSummary } from './words'
 
 const PREFIX = 'provider::openai::'
 export const GENERATE_ID = `${PREFIX}image::generate`
@@ -262,6 +263,7 @@ export function createImageRenderer(host: Host): FunctionCallRenderer {
     tryRenderPreview: () => null,
     // The picture is the artifact: keep it visible when a call group collapses.
     tryRenderDisplay: (message) => renderSettled(host, message),
+    rowSummary: (message) => imageRowSummary(message, parseImageDetails(message.output)?.path),
     FunctionIdLabel,
     metadata: { display: true },
   }
