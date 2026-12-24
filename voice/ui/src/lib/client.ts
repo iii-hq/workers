@@ -73,7 +73,7 @@ export function speak(iii: ExtensionIii, req: SpeakRequest, attempts = 1): Promi
 export function speakFromReport(
   iii: ExtensionIii,
   req: SpeakRequest,
-  report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance' | 'tts_revision'>,
+  report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance' | 'tts_revision' | 'chat_router_model'>,
   playback: 'manual' | 'queued' = 'manual',
 ): Promise<SpeakResponse> {
   const route = readingRoute(report.tts)
@@ -85,6 +85,7 @@ export function speakFromReport(
     ...req,
     local_only: localOnly,
     require_provider: playback === 'queued' || undefined,
+    if_router_model: playback === 'queued' ? report.chat_router_model : undefined,
     if_speech_version: playback === 'queued' && pinned ? undefined : report.speech_version,
     if_instance: report.worker_instance,
     if_tts_revision: localOnly ? undefined : report.tts_revision,

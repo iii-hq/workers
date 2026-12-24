@@ -786,7 +786,14 @@ pub async fn models(iii: &IIIClient, modality: &str) -> Result<Vec<RouterSpeechM
 
 /// What stands in the way of the router engine, in one sentence, or `None`.
 pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
-    match models(iii, modality).await {
+    model_problem(&models(iii, modality).await, modality)
+}
+
+pub(crate) fn model_problem(
+    models: &Result<Vec<RouterSpeechModel>, String>,
+    modality: &str,
+) -> Option<String> {
+    match models {
         Ok(list) if list.is_empty() => Some(format!(
             "llm-router lists no {} models; install a speech provider (for example \
              provider-elevenlabs) and add its key in Settings",
@@ -797,7 +804,7 @@ pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
             }
         )),
         Ok(_) => None,
-        Err(e) => Some(e),
+        Err(e) => Some(e.clone()),
     }
 }
 

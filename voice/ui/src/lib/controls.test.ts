@@ -424,6 +424,33 @@ describe('chat read-aloud controls use current availability on every attempt', (
     expect(all(view())).toContain('Reading sends chat text to a speech provider.')
   })
 
+  it('pins the displayed default and stops when a refresh names another owner', async () => {
+    const first = { ...through('router'), worker_instance: 'boot', tts_revision: 1, chat_router_model: 'alpha::one' }
+    const { toggle, change, call, view } = await voiceChat(first)
+    expect(all(view())).toContain('alpha::one')
+    const stream = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2].streaming!
+    stream.onChunk('One.')
+    const [synthesize] = playback.enqueue.mock.calls[0]
+    await synthesize()
+    expect(call.mock.calls[0][1]).toMatchObject({ if_router_model: 'alpha::one', require_provider: true })
+    await change(undefined, { ...first, chat_router_model: 'beta::one' })
+    expect(toggle().props['aria-pressed']).toBe(false)
+    expect(playback.stop).toHaveBeenCalled()
+  })
+
+  it('explains an unresolved default and disables automatic reading only', async () => {
+    const first = through('router')
+    const { toggle, change, view } = await voiceChat(first)
+    const reason = 'Voice chat cannot identify the router provider.'
+    await change(undefined, { ...first, chat_problem: reason })
+    expect(toggle().props.disabled).toBe(true)
+    expect(toggle().props.title).toBe(reason)
+    expect(all(view())).toContain(reason)
+    await change(undefined, first)
+    expect(toggle().props.disabled).toBe(false)
+    expect(toggle().props['aria-pressed']).toBe(false)
+  })
+
   it('stops automatic reading when the service changes behind the same router', async () => {
     const first = { ...through('router'), tts_revision: 1 }
     const { toggle, change } = await voiceChat(first)

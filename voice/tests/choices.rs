@@ -1924,3 +1924,60 @@ async fn a_model_that_is_removed_is_told_to_every_screen() {
     assert!(remove("whisper-tiny").await);
     assert_eq!(world.events(), [("options".to_string(), String::new())]);
 }
+
+#[tokio::test]
+async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
+    for model in ["", "voice"] {
+        let world = World::new(json!({
+            "tts": { "backend": "router", "router": { "model": model } }
+        }))
+        .await;
+        let catalog = |provider: &str| {
+            world.bus.answer(
+                "router::models::list",
+                json!({
+                    "models":[{"provider":provider, "id":format!("{provider}::voice")}]
+                }),
+            )
+        };
+        let report = async || {
+            voice::functions::doctor::handle(&world.state, Default::default())
+                .await
+                .unwrap()
+        };
+        catalog("first");
+        let first = report().await;
+        assert_eq!(first.chat_router_model.as_deref(), Some("first::voice"));
+        assert!(first.chat_problem.is_none());
+        let request = || speak::Request {
+            text: "Example".into(),
+            require_provider: true,
+            if_router_model: first.chat_router_model.clone(),
+            if_instance: Some(first.worker_instance.clone()),
+            if_tts_revision: Some(first.tts_revision),
+            ..Default::default()
+        };
+        let before = world.bus.asked("router::models::list").len();
+        for provider in ["first", "second"] {
+            catalog(provider);
+            let _ = speak::handle(&world.state, request()).await;
+        }
+        assert_eq!(world.bus.asked("router::models::list").len(), before);
+        let sent = world.bus.asked("router::speak");
+        assert_eq!(sent.len(), 2);
+        for payload in sent {
+            assert_eq!(payload["provider"], "first");
+            assert_eq!(payload["model"], "first::voice");
+        }
+        assert_eq!(
+            report().await.chat_router_model.as_deref(),
+            Some("second::voice")
+        );
+        assert!(speak::handle(&world.state, request()).await.is_err());
+        world
+            .bus
+            .answer("router::models::list", json!({"models":[]}));
+        assert!(report().await.chat_problem.is_some());
+        assert_eq!(world.bus.asked("router::speak").len(), 2);
+    }
+}

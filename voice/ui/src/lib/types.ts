@@ -104,6 +104,7 @@ export type SpeakRequest = {
   if_instance?: string
   if_tts_revision?: number
   require_provider?: boolean
+  if_router_model?: string
   local_only?: boolean
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */
@@ -193,6 +194,8 @@ export interface DoctorResponse {
   speech_version?: number
   worker_instance?: string
   tts_revision?: number
+  chat_router_model?: string
+  chat_problem?: string
   /** Saved by Voice Setup after the selected models are ready. */
   setup_completed?: boolean
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */
