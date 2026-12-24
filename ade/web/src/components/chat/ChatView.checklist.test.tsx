@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { saveScreenReaderLevel } from '@/lib/screen-reader-level'
 import type { Conversation } from '@/types/chat'
 import type { ChecklistState } from './checklist/checklist'
 
@@ -145,8 +146,10 @@ it('does not read again for a render that changes neither', async () => {
   expect(read).toHaveBeenCalledTimes(1)
 })
 
-it('tells a screen reader where the list stands', async () => {
+it('tells a screen reader that hears each step where the list stands', async () => {
+  saveScreenReaderLevel('everything')
   await show(chat)
+  localStorage.removeItem('iii-screen-reader-level')
   const said = [...host.querySelectorAll('[role="status"]')].map(
     (s) => s.textContent,
   )

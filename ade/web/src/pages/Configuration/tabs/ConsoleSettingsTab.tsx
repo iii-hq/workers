@@ -73,8 +73,10 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { ChatDetailRow } from './ChatDetailRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { ScreenReaderRow } from './ScreenReaderRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -554,6 +556,8 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <ChatDetailRow />
+          <ScreenReaderRow />
         </SettingsList>
       </SettingsSection>
 

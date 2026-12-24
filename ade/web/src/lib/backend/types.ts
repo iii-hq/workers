@@ -109,6 +109,8 @@ export type StreamEvent =
       entryId?: string
       /** The assistant output above is preserved evidence, not a successful result. */
       partialResultAvailable?: boolean
+      /** The turn itself completed: its result broke the output contract. */
+      completed?: boolean
       /** The code `harness::send` was refused with (`harness_mismatch`). */
       code?: string
     }

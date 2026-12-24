@@ -196,6 +196,70 @@
   outline-offset: -2px;
 }
 
+.chat-tool-row__main[data-linked] {
+  position: relative;
+}
+
+.chat-tool-row__toggle {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+/* The row clips what lies outside it, an outer ring included. */
+.chat-tool-row__toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* One line in parts, so a long name is cut and never dropped whole. */
+.chat-tool-row__sentence {
+  display: flex;
+  min-width: 0;
+}
+
+.chat-tool-row__sentence > * {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* The shimmer paints the text through its own box, which has to hold it. */
+.chat-tool-row__title
+  > .function-call-shimmer:has(> .chat-tool-row__sentence) {
+  display: block;
+}
+
+/* Above the toggle, which covers the rest of the line. */
+.chat-tool-row__sentence > .chat-tool-row__link {
+  position: relative;
+  z-index: 2;
+  min-width: 4ch;
+  flex-shrink: 1000;
+  border-radius: 4px;
+  /* Not `inherit`: a running row's text is transparent over its shimmer. */
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--color-ink-ghost);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.chat-tool-row__sentence > .chat-tool-row__link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .chat-tool-row__sentence > .chat-tool-row__link:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
 .chat-tool-row__text {
   display: flex;
   min-width: 0;

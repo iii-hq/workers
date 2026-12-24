@@ -9,6 +9,7 @@ import {
 import { useId, useState } from 'react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
 import { Pressable } from '@/components/ui/Pressable'
+import { useScreenReaderLevel } from '@/lib/screen-reader-level'
 import { cn } from '@/lib/utils'
 import {
   type Checklist,
@@ -118,10 +119,12 @@ export function ChecklistGroups({
 
 /**
  * What a screen reader hears as the list moves: the strip is not announced
- * by itself, and it leaves the page once the list is done.
+ * by itself, and it leaves the page once the list is done. A list is steps, so
+ * it speaks at the level that reads each step (`lib/screen-reader-level.ts`).
  */
 export function ChecklistStatus({ lists }: { lists: ChecklistState }) {
   const { list, finished } = lists
+  const spoken = useScreenReaderLevel() === 'everything'
   const open = checklistShown(list)
   const newest = finished[0]?.finishedAt ?? 0
   // The newest finished list while a step was open: a newer one, once no step is, is this list done. A cleared list adds none, and a read that lost the finished ones holds none newer.
@@ -136,7 +139,7 @@ export function ChecklistStatus({ lists }: { lists: ChecklistState }) {
   }
   return (
     <span role="status" className="sr-only">
-      {text}
+      {spoken ? text : ''}
     </span>
   )
 }

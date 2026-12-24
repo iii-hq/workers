@@ -9,12 +9,13 @@ import {
 describe('ModelWaitingIndicator', () => {
   afterEach(() => vi.useRealTimers())
 
-  it('renders the animated wordmark as a named live status', () => {
+  it('renders the animated wordmark as a named status that is not spoken', () => {
     const html = renderToStaticMarkup(
       <ModelWaitingIndicator label="dispatching model" />,
     )
 
     expect(html).toContain('role="status"')
+    expect(html).toContain('aria-live="off"')
     expect(html).toContain('aria-label="dispatching model"')
     expect(html).toContain('data-active="true"')
     expect(html.match(/model-waiting-wordmark-segment/g)).toHaveLength(3)

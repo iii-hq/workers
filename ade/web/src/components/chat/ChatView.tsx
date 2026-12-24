@@ -173,6 +173,7 @@ import {
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
+import { loadScreenReaderLevel } from '@/lib/screen-reader-level'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
@@ -258,6 +259,7 @@ import {
   optionChanges,
   useAgentOptions,
 } from './agent-options/use-agent-options'
+import { TurnAnnouncer } from './announcements/TurnAnnouncer'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -2200,7 +2202,12 @@ export function ChatView({
           if (announcementId) {
             announcedApprovalIdsRef.current.add(announcementId)
           }
-          announcer.announceAssertive(
+          // Above `status` the agent's words may be being read: don't cut in.
+          const say =
+            loadScreenReaderLevel() === 'status'
+              ? announcer.announceAssertive
+              : announcer.announce
+          say(
             actionRequiredText(
               event.functionId,
               event.namespace,
@@ -2257,6 +2264,7 @@ export function ChatView({
       }
     },
     [
+      announcer.announce,
       announcer.announceAssertive,
       conversation.id,
       onAppendMessage,
@@ -3454,6 +3462,8 @@ export function ChatView({
                 createdAt: Date.now(),
               }
               onAppendMessage(conversationId, notice)
+              // `TurnAnnouncer` says how a turn ended, in every tab.
+              if (event.entryId && !event.completed) break
               if (event.reason === 'error') {
                 announcer.announceAssertive(noticeContent)
               } else {
@@ -4679,7 +4689,7 @@ export function ChatView({
                 {/* Status sits OUTSIDE the group — it is state, not a control.
  The dot alone carries it (green ready, pulsing accent
  working, red error); the word lives in the tooltip and in an
- sr-only role="status" span so transitions still announce.
+ sr-only span (`TurnAnnouncer` speaks the transitions).
                 `self-stretch px-1` turns a 6px dot into a full-height hover
  target without letting an error widen the header. */}
                 <Tooltip>
@@ -4697,7 +4707,7 @@ export function ChatView({
                           }
                           pulse={streamingIndicator}
                         />
-                        <span role="status" className="sr-only">
+                        <span className="sr-only">
                           {streamingIndicator
                             ? 'working'
                             : conversation.status === 'error'
@@ -4994,6 +5004,13 @@ export function ChatView({
           </RegisteredObserverStatusProvider>
         </ChatFileNavigation>
         <LiveRegion announcement={announcer.announcement} />
+        <TurnAnnouncer
+          conversation={conversation}
+          messages={shownMessages}
+          working={streamingIndicator}
+          questions={awaitingQuestions}
+          onFailure={announcer.announceAssertive}
+        />
         {modelSwitch.dialog}
         {harnessSwitch.dialog}
         {readOnly ? (

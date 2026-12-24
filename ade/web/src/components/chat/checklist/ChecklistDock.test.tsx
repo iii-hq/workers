@@ -2,7 +2,8 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { saveScreenReaderLevel } from '@/lib/screen-reader-level'
 import {
   ChecklistDock,
   ChecklistGroups,
@@ -116,6 +117,19 @@ describe('ChecklistStatus', () => {
     vi.unstubAllGlobals()
     return texts
   }
+
+  beforeEach(() => saveScreenReaderLevel('everything'))
+  afterEach(() => localStorage.clear())
+
+  it('is steps: silent unless each step is read', async () => {
+    saveScreenReaderLevel('messages')
+    expect(
+      await said(
+        { list, finished: [done(1)] },
+        { list: null, finished: [done(2), done(1)] },
+      ),
+    ).toEqual(['', ''])
+  })
 
   it('says where the list stands, then that it is done', async () => {
     expect(
