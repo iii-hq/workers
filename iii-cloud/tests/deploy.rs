@@ -2727,25 +2727,19 @@ async fn an_agent_reads_no_password_in_the_release_command() {
         let failure = agents.failure.unwrap();
         assert_eq!(failure.release_command.as_deref(), Some(SHOWN));
         assert_eq!(failure.title, title(SHOWN));
-        let fix = HandoffRequest {
+        // The brief of the fix of that deployment: the page's own begins with its target, and needs a repository.
+        let ready = HandoffRequest {
             check_id: Some("chk".into()),
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some(DEP_ID.into()),
-            text: None,
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            kind: HandoffKind::Ready,
+            ..Default::default()
         };
-        as_person(iii_cloud::handoff::create(ctx, fix))
+        as_person(iii_cloud::handoff::create(ctx, ready))
             .await
             .unwrap();
+        ctx.store.update(|st| {
+            let h = &mut st.handoffs[0];
+            (h.kind, h.deployment_id) = (HandoffKind::DeployFix, Some(DEP_ID.into()));
+        });
         let status = iii_cloud::status::status(ctx, StatusRequest::default());
         let status = as_agent("a-chat", status).await.unwrap();
         let brief = status.handoff_brief.clone().unwrap().deploy.unwrap();
