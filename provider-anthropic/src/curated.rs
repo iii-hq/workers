@@ -119,23 +119,22 @@ pub fn supports_fast(model_id: &str) -> bool {
 /// gateway prefixes, suffixes and dates count
 /// (`anthropic.claude-opus-5-5-20260901-v1:0`) but a dated Fable 5
 /// (`claude-fable-5-20261101`) is not taken for 5.2, nor an unknown version
-/// such as `fable-5-20`. The 5.6 pair is also matched as gateways spell it
-/// with a dot (`anthropic/claude-opus-5.6`). An unknown model is sent the
-/// forced choice and a refusal surfaces as Anthropic's own permanent error.
+/// such as `fable-5-20`. A dotted version, as some gateways spell it
+/// (`anthropic/claude-opus-5.6`), matches like the dashed one. An unknown
+/// model is sent the forced choice and a refusal surfaces as Anthropic's own
+/// permanent error.
 pub fn supports_forced_tool_choice(model: &str) -> bool {
     const REFUSING: &[&str] = &[
         "opus-5-5",
         "opus-5-6",
-        "opus-5.6",
         "sonnet-5-5",
         "sonnet-5-6",
-        "sonnet-5.6",
         "fable-5-1",
         "fable-5-2",
         "mythos-5-1",
         "mythos-5-2",
     ];
-    let id = model.to_ascii_lowercase();
+    let id = model.to_ascii_lowercase().replace('.', "-");
     !REFUSING.iter().any(|family| has_segment(&id, family))
 }
 

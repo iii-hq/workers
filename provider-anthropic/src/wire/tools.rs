@@ -145,7 +145,13 @@ mod tests {
             "claude-sonnet-5-6@20261201",
             "global.anthropic.claude-opus-5-6",
             "us.anthropic.claude-sonnet-5-6-20261201-v1:0",
-            // The dotted 5.6 spelling some gateways use.
+            // The dotted spelling some gateways use.
+            "anthropic/claude-opus-5.5",
+            "anthropic/claude-sonnet-5.5",
+            "anthropic/claude-fable-5.1",
+            "anthropic/claude-fable-5.2",
+            "anthropic/claude-mythos-5.1",
+            "anthropic/claude-mythos-5.2",
             "anthropic/claude-opus-5.6",
             "anthropic/claude-sonnet-5.6-20261201",
             "Claude-Sonnet-5.6",
@@ -191,6 +197,8 @@ mod tests {
             "anthropic/claude-sonnet-5.60",
             "claude-opus-5-7",
             "claude-sonnet-5.7",
+            "anthropic/claude-fable-5.20",
+            "anthropic/claude-opus-4.8",
             "claude-opus-6",
             "claude-opus-5-20261201",
             "claude-sonnet-5@20261201",
