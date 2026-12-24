@@ -421,6 +421,32 @@ describe('what was typed, once the page is left', () => {
     await host.press('field:notify near_km')
     expect([shown(host, 'exact'), there('take-back')]).toEqual([30, true])
   })
+  it('is asked for no more once another person signs in, who can type', async () => {
+    const of = inside()
+    const w = giveInside(worker(world()), of)
+    const was = w.more[WRITE]
+    w.more[WRITE] = () => {
+      throw new HostError('timeout', 'No answer')
+    }
+    // Each try takes 25 seconds, and then nobody knows.
+    slowly(w, WRITE, 25_000)
+    await open(of, w)
+    await host.press('field:notify near_km')
+    await edits(host, w, 'exact', [], [30])
+    const { connection } = status() as { connection: Json }
+    w.status = status({
+      connection: { ...connection, user: { id: 'user-leo', name: 'Leo', email: 'leo@acme.example' } },
+    })
+    await pass(host, w, 31_000)
+    const asked = sent().length
+    w.more[WRITE] = was
+    await pass(host, w, 120_000)
+    expect([sent().length, draft(of)]).toEqual([asked, []])
+    if (!there('exact')) await host.press('field:notify near_km')
+    await edits(host, w, 'exact', [], [44])
+    await pass(host, w, 10_000)
+    expect([sent().slice(asked), draft(of)]).toEqual([[near(44)], [['notify', 'near_km', 44]]])
+  })
   it('is another person’s to nobody', async () => {
     const of = inside()
     const w = giveInside(worker(world()), of)

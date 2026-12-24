@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Bars } from '../src/model/api'
-import { failedBefore } from '../src/model/day'
+import { mayBefore } from '../src/model/day'
 import { app, FOLD, PHONE, read, type Worker, worker } from './fake'
 import { mended, watching, withHands } from './hands'
 import { giveInside, inside } from './inside'
@@ -63,17 +63,21 @@ const says = async (w: Worker) => {
   await host.tick(600)
   return { ...env, back, needs, title: read(host, 'activity-title')[0], text: read(host).join(' ') }
 }
+const MAY = 'It may have failed before #57 came.'
 const NEVER = /about when|the time of|about the time/i
 
 describe('a failing that was there before the version that came to mend it', () => {
-  const ALREADY = 'It already failed when #57 came.'
   it('A: from minute 1 of the bar on, #57 at minute 13: the way back is no bright one, and why is said', async () => {
     const live = BAR + 13 * MINUTE
     const it = await says(made([live - 3 * HOUR, live], all(1)))
     expect(it.button).toEqual(['Go back to a version', 'outline'])
     // None of its own bars failed, which alone would speak for it.
-    expect(it.line).toBe(`#56 served for 3 hours before it. ${ALREADY}`)
-    expect(it.back).toEqual(['Hold to go back to #56', 'outline', expect.stringMatching(/^It already failed/)])
+    expect(it.line).toBe(`#56 served for 3 hours before it. ${MAY}`)
+    expect(it.back).toEqual([
+      'Hold to go back to #56',
+      'outline',
+      expect.stringMatching(/^It may have failed before #57 came\. /),
+    ])
     expect(it.needs).toContain('It began in the same 15 minutes in which #57 went live.')
     expect(it.title).toBe(`It began ${AGO}`)
     expect(it.text).not.toMatch(NEVER)
@@ -85,14 +89,14 @@ describe('a failing that was there before the version that came to mend it', () 
     const it = await says(w)
     expect([it.button, it.line]).toEqual([
       ['Go back to a version', 'outline'],
-      `#56 served for 5 h 52 min before it. ${ALREADY}`,
+      `#56 served for 5 h 52 min before it. ${MAY}`,
     ])
     expect(it.needs).toContain('It began in the same hour in which #57 went live.')
   })
   it('C: two in the bar, #56 at minute 2 and #57 at minute 11: both are named, and neither is a bright way back', async () => {
     const it = await says(made([BAR + 2 * MINUTE, BAR + 11 * MINUTE], all(2)))
     expect(it.button).toEqual(['Go back to a version', 'outline'])
-    expect(it.line).toBe('#56 served for 9 minutes before it. It may have failed before #57 came.')
+    expect(it.line).toBe(`#56 served for 9 minutes before it. ${MAY}`)
     expect(it.back[1]).toBe('outline')
     expect(it.needs).toContain('It began in the same 15 minutes in which #56 and #57 went live.')
     expect(it.title).toBe(`It began ${AGO}`)
@@ -104,14 +108,14 @@ describe('a failing that was there before the version that came to mend it', () 
     const w = made([live - hours * HOUR, live], (i) => ({ requests: 10, errors: i >= 90 ? 6 : i >= 70 ? 4 : 0 }))
     const it = await says(w)
     expect(it.button).toEqual(['Go back to a version', 'outline'])
-    expect(it.line).toContain(ALREADY)
+    expect(it.line).toContain(MAY)
   })
   // No request goes to it: its restarts alone say that it fails, each to the second.
   it.each([
     ['from 40 minutes before #57', -40, ['Go back to a version', 'outline'], true],
     ['from when #57 was on its way', -1, ['Back to #56', 'primary'], false],
     ['from 2 minutes after #57', 2, ['Back to #56', 'primary'], false],
-  ])('a worker that restarts %s', async (_, first, button, already) => {
+  ])('a worker that restarts %s', async (_, first, button, may) => {
     const live = NOW - 100 * MINUTE
     const deaths = [0, 10, 21, 33, 47, 60, 75].map((m) => live + (first + m) * MINUTE)
     const w = worker(world({ deaths }))
@@ -123,10 +127,10 @@ describe('a failing that was there before the version that came to mend it', () 
     await host.mount('env', { id: 'cour-prod' })
     await host.tick(1000)
     expect([host.prop(BACK, 'text'), host.prop(BACK, 'kind')]).toEqual(button)
-    expect(read(host, 'back-line')[0].includes(ALREADY)).toBe(already)
+    expect(read(host, 'back-line')[0].includes(MAY)).toBe(may)
     await host.mount('back', { env: 'cour-prod' })
     await host.tick(1000)
-    expect([host.prop('hold-back', 'kind'), read(host, 'then')[0].includes(ALREADY)]).toEqual([button[1], already])
+    expect([host.prop('hold-back', 'kind'), read(host, 'then')[0].includes(MAY)]).toEqual([button[1], may])
   })
   it('I: the page has no bright hold for one of which requests failed, nor for one nobody counted', async () => {
     const [from, to] = [BAR - 10 * HOUR, BAR - 2 * HOUR]
@@ -156,9 +160,85 @@ describe('a failing that was there before the version that came to mend it', () 
         ['Back to #56', 'primary'],
         ['Hold to go back to #56', 'primary'],
       ])
-      expect(it.text + it.line).not.toMatch(/already failed|may have failed/)
+      expect(it.text + it.line).not.toMatch(/already failed|may have/)
       host.dispose()
     }
+  })
+})
+
+describe('a version that was well to its end, and the next one breaks it', () => {
+  /** `fails`: what part fails so many minutes after #57 went live; `deaths`: when a worker restarted, by the same clock. */
+  const broken = (into: number, fails: (m: number) => number, { served = 3, deaths = [] as number[] } = {}) => {
+    const live = BAR + into * MINUTE
+    const w = worker(world({ deaths: deaths.map((m) => live + m * MINUTE) }))
+    one(w, 56).finished_at = iso(live - served * HOUR)
+    Object.assign(one(w, 57), { created_at: iso(live - 4 * MINUTE), started_at: iso(live - 4 * MINUTE) })
+    one(w, 57).finished_at = iso(live)
+    w.cloud.deployments['cour-prod'] = w.cloud.deployments['cour-prod'].filter(
+      (d) => Number(d.number) >= 56 || Date.parse(String(d.finished_at)) < live - (served + 1) * HOUR,
+    )
+    w.cloud.days['cour-prod'] = w.cloud.days['cour-prod'].map((q, i) => {
+      const since = Array.from({ length: 15 }, (_, m) => (DAY_FROM + i * QUARTER - live) / MINUTE + m)
+      const errors = since.reduce((a, m) => a + (m < 0 ? 0 : 40 * fails(m)), 0)
+      return { ...q, requests: 600, errors: Math.round(errors) }
+    })
+    if (!deaths.length) Object.assign(w.cloud.projects[0].envs[0], { looping: [], health: 'healthy' })
+    return w
+  }
+  const at = async (w: Worker) => {
+    host = await app(giveInside(w, inside()), { env: PHONE })
+    await host.mount('env', { id: 'cour-prod' })
+    await host.tick(1000)
+    const env = [host.prop(BACK, 'text'), host.prop(BACK, 'kind'), read(host, 'back-line')[0]]
+    await host.mount('back', { env: 'cour-prod' })
+    await host.tick(1000)
+    return { env, back: [host.prop('hold-back', 'kind'), read(host, 'then')[0]], side: read(host, 'side:56').slice(-2) }
+  }
+  const DIES = [1, 13, 25, 37, 49, 61, 73]
+  it.each<[string, () => Worker]>([
+    ['L: all fail for 6 minutes, and then 3 of 10', () => broken(3, (m) => (m < 6 ? 1 : 0.3))],
+    [
+      'M: a worker dies after a minute, and each 12 minutes again',
+      () => broken(8, (m) => (DIES.some((d) => m >= d && m < d + 2) ? 1 : 0), { deaths: DIES }),
+    ],
+    [
+      'Q: all fail; one worker had restarted 2 minutes before #57 was sent',
+      () => broken(9, () => 1, { deaths: [-6, ...DIES] }),
+    ],
+    [
+      'R: no request fails, and workers die; one had restarted 50 minutes before',
+      () => broken(9, () => 0, { deaths: [-50, ...DIES] }),
+    ],
+  ])('is never said to have failed: that is in doubt. %s', async (_, make) => {
+    const { env, back } = await at(make())
+    expect(env).toEqual(['Go back to a version', 'outline', `#56 served for 3 hours before it. ${MAY}`])
+    expect(back).toEqual(['outline', expect.stringMatching(/^It may have failed before #57 came\. /)])
+  })
+  // The day's bars don't have its start, and all that they have of it was well.
+  it.each([
+    // The page has the week as well, and a longer part in it.
+    ['N', 30, '30 hours', '4 of 67,200 failed in 28 hours'],
+    ['O', 9 * 24, '9 days', '54,000 requests in 22 hours, none failed'],
+  ])('%s: is the brightest way back after %d hours too, by the part of it that was counted', async (_, served, long, said) => {
+    const { env, back, side } = await at(broken(3, () => 1, { served }))
+    expect(env).toEqual([
+      'Back to #56',
+      'primary',
+      `Press and hold. #56 served for ${long} before it, and none of 54,000 requests failed in the 22 hours that can be told apart.`,
+    ])
+    expect([back[0], side]).toEqual(['primary', [`Served ${long}`, said]])
+  })
+  it('and not where some of that part failed, or it may have', async () => {
+    const w = broken(3, () => 1, { served: 30 })
+    w.cloud.days['cour-prod'] = w.cloud.days['cour-prod'].map((q, i) => (i > 20 && i < 50 ? { ...q, errors: 60 } : q))
+    const { env, back } = await at(w)
+    expect([...env.slice(0, 2), back[0]]).toEqual(['Go back to a version', 'outline', 'outline'])
+    expect(env[2]).toBe(
+      '#56 served for 30 hours before it, and 1,740 of 54,000 requests failed in the 22 hours that can be told apart.',
+    )
+    host.dispose()
+    const doubt = await at(broken(13, (m) => (m < 6 ? 1 : 0.1), { served: 30 }))
+    expect(doubt.env).toEqual(['Go back to a version', 'outline', `#56 served for 30 hours before it. ${MAY}`])
   })
 })
 
@@ -229,7 +309,7 @@ it('and nothing of when it went live where it never did', async () => {
   expect(read(host, 'got').join(' ')).not.toContain('#57 went live')
 })
 
-describe('whether it failed already', () => {
+describe('whether it may have failed before', () => {
   const LIVE = NOW - 90 * MINUTE
   /** Six hours of bars; a version came at `into` of the 20th, and of what came from `broke` on `rate` fails. */
   const bars = (broke: number, rate: number, each = 600, until = 24): Bars => {
@@ -252,25 +332,25 @@ describe('whether it failed already', () => {
   it('is seen from five minutes on, whatever part fails, and is never held against one that began it', () => {
     for (const rate of [1, 0.3, 0.1])
       for (let into = 0; into < 15; into++) {
-        expect(failedBefore(bars(into, rate), LIVE + into * MINUTE, before), `${rate} ${into}`).toBe(false)
+        expect(mayBefore(bars(into, rate), LIVE + into * MINUTE, before), `${rate} ${into}`).toBe(false)
         for (let broke = -40; broke <= into - 5; broke++)
-          expect(failedBefore(bars(broke, rate), LIVE + into * MINUTE, before), `${rate} ${broke} ${into}`).toBe(true)
+          expect(mayBefore(bars(broke, rate), LIVE + into * MINUTE, before), `${rate} ${broke} ${into}`).toBe(true)
       }
   })
-  it('is not known while no later bar says how much of it fails, of too few requests, and of two in one bar', () => {
+  it('is in doubt while no later bar says how much of it fails, of too few requests, and of two in one bar', () => {
     const live = LIVE + 9 * MINUTE
-    expect(failedBefore(bars(9, 1, 600, 21), live, before)).toBe(null)
-    expect(failedBefore(bars(9, 1, 6, 22), live, before)).toBe(null)
+    expect(mayBefore(bars(9, 1, 600, 21), live, before)).toBe(true)
+    expect(mayBefore(bars(9, 1, 6, 22), live, before)).toBe(true)
     // Four came in its own bar, of the hundreds of the next ones.
     const quiet = bars(9, 1)
     const at = (all: readonly number[], n: number) => all.map((x, i) => (i === 20 ? n : x))
-    expect(failedBefore({ ...quiet, requests: at(quiet.requests, 4), errors: at(quiet.errors, 3) }, live, before)).toBe(
-      null,
+    expect(mayBefore({ ...quiet, requests: at(quiet.requests, 4), errors: at(quiet.errors, 2) }, live, before)).toBe(
+      true,
     )
-    expect(failedBefore(bars(9, 1), live, LIVE + 2 * MINUTE)).toBe(null)
+    expect(mayBefore(bars(9, 1), live, LIVE + 2 * MINUTE)).toBe(true)
   })
   it('is no question where nothing fails, nor of what began a bar later', () => {
-    expect(failedBefore(bars(0, 0), LIVE, before)).toBe(false)
-    expect(failedBefore(bars(20, 1), LIVE + 9 * MINUTE, before)).toBe(false)
+    expect(mayBefore(bars(0, 0), LIVE, before)).toBe(false)
+    expect(mayBefore(bars(20, 1), LIVE + 9 * MINUTE, before)).toBe(false)
   })
 })

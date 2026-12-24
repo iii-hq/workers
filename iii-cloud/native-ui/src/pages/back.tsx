@@ -21,7 +21,7 @@ import {
 import { backKey, goBack, isBusy, versionKey, waitsFor } from '../actions'
 import type { Changes, Deployment, Env, Preview } from '../model/api'
 import { isBad } from '../model/day'
-import { fewer, servedFor, type Turn, timeOf, wayOf } from '../model/deploys'
+import { type Count, fewer, servedFor, type Turn, timeOf, wayOf } from '../model/deploys'
 import { type Back, backTo, inTheWay, wayBack } from '../model/versions'
 import { and, grouped, lasting, many, titleOf, why } from '../model/words'
 import { answerOf, FN, type Kept, now, previewAsk, useRead, useWait, useWorld, type World } from '../store'
@@ -74,8 +74,8 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
   /** All that is known of how it was speaks for it: the brightest thing to do is that, and no other. */
   const sound = () => {
     const turn = h.turns().find((t) => t.d.id === back()?.target.id)
-    const c = turn && h.count(turn)
-    return !!c?.requests && !isBad(c.requests, c.errors) && !way()?.already
+    const c = (turn && h.count(turn)) ?? way()?.count
+    return !!c?.requests && !isBad(c.requests, c.errors) && !way()?.bad
   }
   const wide = () => room() !== 'phone'
   const [file, setFile] = createSignal<string | null>(null)
@@ -110,7 +110,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                   <Small align="center" maxLines={4} testTag="then">
                     {waits()
                       ? `Reading ${lacks()}…`
-                      : `${way()?.already ? `${way()?.already} ` : ''}${lacks() ? `Couldn’t read ${lacks()}. ` : ''}#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
+                      : `${way()?.doubt ? `${way()?.doubt} ` : ''}${lacks() ? `Couldn’t read ${lacks()}. ` : ''}#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
                   </Small>
                 </Column>
               </>
@@ -152,7 +152,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                 </Show>
               </Row>
               <Row gap={12} align="stretch" testTag="both">
-                <Side history={h} id={b().target.id} word="Comes back" hue={props.hue()} />
+                <Side history={h} id={b().target.id} word="Comes back" hue={props.hue()} part={way()?.count} />
                 <Side history={h} id={b().serving.id} word="Serves now" hue={props.hue()} />
               </Row>
               <Show when={`${b().target.id} ${b().serving.id}`} keyed>
@@ -199,7 +199,14 @@ function Nowhere(props: { history: History }) {
 
 const shaOf = (d: Deployment) => d.sha?.slice(0, 7) ?? 'no commit'
 /** One of the two: its "i", how long it served and what failed meanwhile. */
-function Side(props: { history: History; id: string; word: string; hue: Hue }) {
+function Side(props: {
+  history: History
+  id: string
+  word: string
+  hue: Hue
+  /** Of one from before all that is counted: how it was in the part that is. */
+  part?: Count | null
+}) {
   const h = () => props.history
   const turn = createMemo<Turn | undefined>(() =>
     h()
@@ -210,7 +217,7 @@ function Side(props: { history: History; id: string; word: string; hue: Hue }) {
     <Show when={turn()}>
       {(t) => {
         const bars = createMemo(() => h().served(t()))
-        const counted = createMemo(() => h().count(t()))
+        const counted = createMemo(() => h().count(t()) ?? props.part)
         const served = () => servedFor(t(), now())
         return (
           <Card weight={1} testTag={`side:${t().d.number}`} gap={8} selected={!t().d.current}>

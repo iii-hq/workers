@@ -27,7 +27,12 @@ type Id = Pick<Field, 'worker' | 'key'>
 
 const SAVING = 'Saving what you typed'
 const [all, setAll] = createSignal<ReadonlyMap<string, Typed>>(new Map())
-leaves.push(() => void setAll(new Map()))
+/** How many signed in one after the other: what one of them typed is never sent as the next. */
+let people = 0
+leaves.push(() => {
+  people++
+  setAll(new Map())
+})
 const nameOf = (env: Env, f: Id) => `${env.id} ${idOf(f)}`
 const put = (name: string, t?: Typed) =>
   setAll((had) => new Map([...had].filter(([x]) => x !== name).concat(t ? [[name, t]] : [])))
@@ -77,6 +82,7 @@ async function go(env: Env): Promise<void> {
     const say = (more: Partial<Typed>) => {
       if (still()) put(name, (t = { ...(t as Typed), ...more }))
     }
+    const who = people
     const send = () => setDraft(env, { [worker]: { [key]: value } }, idOf({ worker, key }))
     let [came, late]: [Came<Config> | null, boolean] = [iii.env.online ? await send() : null, false]
     for (let n = 1; came?.is === 'not_known'; n++) {
@@ -87,7 +93,7 @@ async function go(env: Env): Promise<void> {
       ])
       late = known !== undefined
       // The same once more is one change: it has the same key.
-      came = late ? (known ?? null) : await send()
+      came = late || who !== people ? (known ?? null) : await send()
     }
     const now =
       came?.is === 'done'
