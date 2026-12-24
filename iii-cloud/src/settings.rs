@@ -8,7 +8,7 @@ use crate::ctx::Ctx;
 use crate::place::{ordinary, secret_name};
 use crate::power::{Caller, persons_call};
 use crate::redact::{HIDDEN, unescaped};
-use crate::veil::{Says, about_one, plain_address, says};
+use crate::veil::{Says, about_one, counted, plain_address, says};
 
 /// Whoever may call `api::write` reads the same values there, whole: the person's screens, which save what they read,
 /// and their CLI.
@@ -55,7 +55,7 @@ fn entries(answer: &mut Value, hidden: &mut u32) {
 fn value(name: &str, of: &mut Value, hidden: &mut u32) {
     let shown = match of {
         Value::String(text) => shown(name, text),
-        Value::Number(_) => (says(name) == Says::Secret).then(|| HIDDEN.to_string()),
+        Value::Number(_) => is_number(name).then(|| HIDDEN.to_string()),
         Value::Array(all) => return all.iter_mut().for_each(|v| value(name, v, hidden)),
         Value::Object(inner) => {
             let own = label(inner);
@@ -86,9 +86,10 @@ pub fn shown(name: &str, text: &str) -> Option<String> {
     {
         return None;
     }
-    // `MAX_TOKENS` is a number like any other.
-    let number = bare.bytes().all(|c| c.is_ascii_digit() || c == b'.');
-    let own = !about_one(name) && (says(name) == Says::Secret || !number && secret_name(name));
+    let own = match bare.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        true => is_number(name),
+        false => !about_one(name) && (says(name) == Says::Secret || secret_name(name)),
+    };
     let mut out = String::with_capacity(text.len());
     let mut rest = String::new();
     let mut from = 0;
@@ -110,6 +111,11 @@ pub fn shown(name: &str, text: &str) -> Option<String> {
         return Some(HIDDEN.into());
     }
     (out != text).then_some(out)
+}
+
+/// The name of a number that is a secret, `ADMIN_PIN`. `MAX_TOKENS` is how many.
+fn is_number(name: &str) -> bool {
+    says(name) == Says::Secret && !counted(name)
 }
 
 fn hook(text: &str) -> bool {
@@ -295,6 +301,7 @@ mod tests {
             ("LOG_LEVEL", "info"),
             ("POOL_SIZE", "10"),
             ("MAX_TOKENS", "4096"),
+            ("API_KEYS_TOTAL", "3"),
             ("TOKEN_TTL", "3600"),
             ("AUTH", "true"),
             ("API_TOKEN", "${API_TOKEN}"),

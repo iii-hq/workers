@@ -295,7 +295,7 @@ fn how_many(name: &str) -> bool {
 }
 
 /// The same, or what became of so many: `tokens_in`, `secrets_loaded`, `otp_sent`, `password_expires_on`.
-fn counted(name: &str) -> bool {
+pub fn counted(name: &str) -> bool {
     let words = words(name);
     let last = words.last().map_or("", String::as_str);
     how_many(name) || matches!(last, "in" | "on" | "loaded" | "sent" | "total")
