@@ -178,10 +178,11 @@ export async function installedWorkerNames(options?: {
     getIiiClient(),
     fetchEngineWorkersList(options),
   ])
-  const own = client.connection?.namespace
+  // Unset: the console joined the default one.
+  const own = client.connection?.namespace ?? 'default'
   return new Set(
     list.workers
-      .filter((worker) => !own || !worker.namespace || worker.namespace === own)
+      .filter((worker) => !worker.namespace || worker.namespace === own)
       .map((worker) => worker.name)
       .filter((name): name is string => typeof name === 'string'),
   )
@@ -586,15 +587,22 @@ async function composeAdd(
 export async function waitForWorkers(
   names: readonly string[],
   { report, signal }: Pick<RunContext, 'report' | 'signal'>,
+  /** Looks for a reason to give up, at first and when `source` is called; a
+      throw ends the wait. */
+  giveUp?: { source: ObservedSource; check: () => Promise<void> },
 ): Promise<void> {
   let waiting = [...names]
   await waitForEvents<undefined>({
     handler: 'iii::console::onboarding::workers',
-    sources: [{ function_id: WORKERS_CHANGED_FN }],
+    sources: [
+      { function_id: WORKERS_CHANGED_FN },
+      ...(giveUp ? [giveUp.source] : []),
+    ],
     check: async () => {
       const connected = await installedWorkerNames()
       waiting = names.filter((worker) => !connected.has(worker))
       if (waiting.length === 0) return { value: undefined }
+      await giveUp?.check()
       report({ note: `Waiting for ${waiting.join(', ')} to connect` })
       return null
     },
