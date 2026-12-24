@@ -391,7 +391,7 @@ it('attaches a listed session to a new chat on its agent, with the title it is s
   await attachSession(
     'acp-opencode',
     { ...session, title: null },
-    'app · Dec 10',
+    'app · 10 Dec',
   )
   expect(call.mock.calls[1][1]).toMatchObject({
     title: 'app · Dec 10',

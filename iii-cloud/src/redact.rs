@@ -32,6 +32,78 @@ fn passwords(text: &str) -> Vec<(usize, usize)> {
     found
 }
 
+/// `text` with each `%XX` undone, once.
+pub fn unescaped(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let hex = |at: usize| (*bytes.get(at)? as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (one, ..) => {
+                out.push(one);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `text` with the signature of every signed link hidden: without it the link opens nothing. `None` when it has none.
+pub fn redact_signatures(text: &str) -> Option<String> {
+    let spans = signatures(text);
+    (!spans.is_empty()).then(|| hide(text, spans))
+}
+
+/// Where the signatures of a text's links are: `X-Amz-Signature`, `X-Goog-Signature`, `Signature`, `sig`.
+fn signatures(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    if !text.contains("://") {
+        return found;
+    }
+    // The same length: its places are the text's.
+    let low = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = low[from..].find("://") {
+        let start = from + at + 3;
+        let end = low[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
+            .map_or(low.len(), |n| start + n);
+        let mut asked = low[start..end].find('?').map_or(end, |n| start + n);
+        while let Some(at) = low[asked..end].find("sig") {
+            let name = asked + at;
+            asked = name + 3;
+            let rest = &low[asked..end];
+            let rest = match rest.strip_prefix("nature") {
+                Some(rest) => rest,
+                // `sig` alone, never the end of another word.
+                None if low[..name].ends_with(['?', '&', ';']) => rest,
+                None => continue,
+            };
+            let Some(value) = rest.strip_prefix('=').or_else(|| rest.strip_prefix("%3d")) else {
+                continue;
+            };
+            let value = end - value.len();
+            let stop = low[value..end]
+                .find(['&', ';', '#', '\\'])
+                .into_iter()
+                .chain(low[value..end].find("%26"))
+                .min()
+                .map_or(end, |n| value + n);
+            if stop > value {
+                found.push((value, stop));
+            }
+            asked = stop;
+        }
+        from = end;
+    }
+    found
+}
+
 /// `text` with each of `spans` (in order, apart from each other) hidden.
 fn hide(text: &str, spans: Vec<(usize, usize)>) -> String {
     let mut out = String::with_capacity(text.len());
@@ -180,8 +252,8 @@ fn joined(mut a: Vec<(usize, usize)>, b: Vec<(usize, usize)>) -> Vec<(usize, usi
     out
 }
 
-/// A value as a writer may have written it: as it is, JSON-escaped, YAML single-quoted, and each
-/// line of 8 characters or more of a value of several.
+/// A value as a writer may have written it: as it is, JSON-escaped (a `/` too), YAML single-quoted, as in an address, and
+/// each line of 8 characters or more of a value of several.
 fn forms(value: &str) -> Vec<String> {
     let json = serde_json::to_string(value).unwrap_or_default();
     let json = json
@@ -193,6 +265,14 @@ fn forms(value: &str) -> Vec<String> {
         json.to_string(),
         value.replace('\'', "''"),
     ];
+    forms.extend(["\\/", "\\u002f", "\\u002F", "%2F", "%2f"].map(|slash| json.replace('/', slash)));
+    let coded = value.bytes().map(|byte| match byte {
+        b'-' | b'.' | b'_' | b'~' => char::from(byte).to_string(),
+        _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    });
+    let coded: String = coded.collect();
+    forms.extend([coded.replace("%20", "+"), coded]);
     if value.contains('\n') {
         let lines = value.lines().map(str::trim).filter(|l| l.len() >= 8);
         forms.extend(lines.map(str::to_string));
@@ -394,10 +474,30 @@ mod tests {
         ] {
             assert_eq!(all.hide(text), hidden, "{text}");
         }
+        // As JSON or an address may have it.
+        let slashes = hider(&["a/b+c/d=="]);
+        for coded in [
+            r"a/b+c/d==",
+            r"a\/b+c\/d==",
+            r"a\u002fb+c\u002fd==",
+            r"a%2Fb%2Bc%2Fd%3D%3D",
+            r"a%2fb+c%2fd==",
+        ] {
+            assert_eq!(
+                slashes.hide(&format!("at {coded}.")),
+                "at [redacted].",
+                "{coded}"
+            );
+        }
+        let spaces = hider(&["ab gh&ij"]);
+        assert_eq!(
+            spaces.hide("ab%20gh%26ij, ab+gh%26ij"),
+            "[redacted], [redacted]"
+        );
         let whole = hider(&["redis://ana:pw@cache"]);
         assert_eq!(whole.hide("at redis://ana:pw@cache/0"), "at [redacted]/0");
         assert_eq!(hider(&[]).hide("x://a:b"), "x://a:b");
-        assert_eq!((all.longest, hider(&["ab"]).longest), (11, 0));
+        assert_eq!((all.longest, hider(&["ab"]).longest), (12, 0));
     }
 
     /// Values that begin with each other, in a text made of them: still one pass.

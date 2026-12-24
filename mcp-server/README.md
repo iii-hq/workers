@@ -634,7 +634,14 @@ The worker never queries the directory for skill content.
 The four tools for legacy clients are `search` (query, optional worker namespace and offset),
 `describe` (function_id), `skills` (list, or read a listed id) and `call`
 (function_id and input). Search combines the directory's installed results
-with optional phrase hints and a worker fallback. Directory settings govern
+with optional phrase hints and a worker fallback. When the directory finds nothing
+the client may read or cannot be asked, or when a match has no description now,
+the answer has a `note` that says so, since a short list alone reads as "no such
+function". It never says whether a function outside the grant was found. A failed
+search in which no name matched is an error. With a namespace every function the
+client may read of that worker is matched, whatever the directory answers, so only
+a match without a description is noted, and a failed search is no error.
+Directory settings govern
 whether search queries also reach a registry or a judge. Results larger
 than 100,000 bytes are refused. Disabled operations cannot be invoked
 through the ordinary gateway tool names.

@@ -18,6 +18,7 @@ pub mod chat;
 pub mod config;
 pub mod delegated;
 pub mod edit;
+pub mod ended;
 pub mod folder;
 pub mod held;
 pub mod hooks;

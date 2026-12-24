@@ -1,0 +1,6 @@
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    ref(qualifiedName: $branch) { id target { oid } }
+  }
+}

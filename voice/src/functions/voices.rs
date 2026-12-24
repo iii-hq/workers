@@ -312,7 +312,7 @@ pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleRespon
     if choice.kind == choices::Kind::Off {
         return Err(NOT_READING.into());
     }
-    if let Some(problem) = choices::refusal(Side::Reading, &choice) {
+    if let Some(problem) = choices::refusal(&facts, Side::Reading, &choice) {
         return Err(problem.into());
     }
     let language = language.or_else(|| match &pick {

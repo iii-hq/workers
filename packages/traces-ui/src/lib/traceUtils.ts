@@ -1,3 +1,4 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useCallback, useRef, useState } from 'react'
 import type { VisualizationSpan } from './traceTransform'
 
@@ -17,12 +18,16 @@ export function classifySpanType(span: VisualizationSpan): SpanType {
 
 export function formatTimestamp(timestampMs: number): string {
   const date = new Date(timestampMs)
-  return date.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    fractionalSecondDigits: 3,
+  return formatDateTime(date, {
+    locale: 'en-US',
+    date: false,
+    time: {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      fractionalSecondDigits: 3,
+    },
   })
 }
 
