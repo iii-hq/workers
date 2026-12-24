@@ -207,6 +207,15 @@ pub fn record(
             .to_owned(),
         _ => item.title.clone().unwrap_or_default(),
     };
+    // A message another session sent is read whole before it is let through,
+    // and only the conversation has it: the item says so, and nothing of it.
+    let title = match item.kind {
+        ItemKind::Message => format!(
+            "{}: read it in the conversation to deliver or decline it",
+            item.summary
+        ),
+        _ => item.summary.clone(),
+    };
     let subject = item
         .reference
         .function_id
@@ -224,7 +233,7 @@ pub fn record(
         source: PROVIDER.to_owned(),
         kind: kind.to_owned(),
         severity,
-        title: item.summary.clone(),
+        title,
         description,
         subject,
         actions,
@@ -466,6 +475,7 @@ mod tests {
         for (kind, expected) in [
             (ItemKind::Permission, "action_required"),
             (ItemKind::Trust, "action_required"),
+            (ItemKind::Message, "action_required"),
             (ItemKind::Terminal, "failure"),
             (ItemKind::RelayFailed, "failure"),
         ] {
@@ -476,6 +486,26 @@ mod tests {
             assert!(record.actions.is_empty(), "{kind:?}");
             assert_eq!(record.id, "default:harness:attention:ask:s_1:q_9");
         }
+    }
+
+    /// A message another session sent, held until the person lets it through,
+    /// is no message of a channel (`message` is the control plane's own kind)
+    /// and no question to answer from a list: it says who sent it and where
+    /// it is answered.
+    #[test]
+    fn a_held_message_says_who_sent_it_and_that_it_is_answered_in_the_conversation() {
+        let mut held = question();
+        held.kind = ItemKind::Message;
+        held.risk = Risk::High;
+        held.summary = "Message from Release checklist".into();
+        let record = record("default", &held, None, None).unwrap();
+        assert_eq!(record.kind, "action_required");
+        assert_eq!(
+            record.title,
+            "Message from Release checklist: read it in the conversation to deliver or decline it"
+        );
+        assert_eq!(record.description, "Release notes");
+        assert!(record.actions.is_empty());
     }
 
     #[test]
