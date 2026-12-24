@@ -5096,6 +5096,7 @@ esac
             assert!(!turn.left);
             // The one that runs again says so; the one handed over is new.
             assert_eq!(turn.sign_in_retried, !handed_over);
+            assert_eq!(turn.sign_in_label.is_some(), !handed_over);
             assert_eq!(turn.want.is_some(), handed_over);
             assert_eq!(read(&root.join("out/starts")).lines().count(), 1);
             std::fs::write(root.join("out/go_start"), "").unwrap();
