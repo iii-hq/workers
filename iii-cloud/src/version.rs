@@ -964,24 +964,11 @@ async fn compose(pair: &Pair, commit: &str) -> Result<Option<Value>, String> {
         Blob::Bytes(bytes, false) => bytes,
     };
     // A program's own thread: the largest takes a while.
-    match tokio::task::spawn_blocking(move || settings(&bytes)).await {
+    match tokio::task::spawn_blocking(move || crate::yaml::read(&bytes)).await {
         Ok(Ok(settings)) => Ok(Some(settings)),
         Ok(Err(why)) => told(why),
         Err(_) => told("couldn't be read."),
     }
-}
-
-/// The compose file as a value.
-fn settings(bytes: &[u8]) -> Result<Value, &'static str> {
-    // Nothing yet, or only comments.
-    let says = |line: &[u8]| {
-        let line = line.trim_ascii();
-        !line.is_empty() && !line.starts_with(b"#") && line != b"---"
-    };
-    if !bytes.split(|b| *b == b'\n').any(says) {
-        return Ok(Value::Null);
-    }
-    crate::yaml::read(bytes)
 }
 
 /// The folder of each container that has one, from the repository's root.
@@ -1592,60 +1579,6 @@ mod tests {
                 ("containers.courier.scale", Some("1"), Some("2"), false),
             ]
         );
-    }
-
-    /// The reader takes a time that grows with the square of the depth: it isn't asked.
-    #[test]
-    fn a_compose_file_made_to_be_deep_is_refused_before_it_is_read() {
-        let started = std::time::Instant::now();
-        let steps = |n: usize, text: &dyn Fn(usize) -> String| (0..n).map(text).collect::<String>();
-        for (what, text) in [
-            (
-                "lists",
-                format!("a: {}{}", "[".repeat(200_000), "]".repeat(200_000)),
-            ),
-            ("open lists", format!("a: {}", "[".repeat(400_000))),
-            (
-                "names",
-                format!("a: {}{}", "{a: ".repeat(90_000), "}".repeat(90_000)),
-            ),
-            ("one line", format!("a:\n{}x", "- ".repeat(200_000))),
-            ("names of names", format!("{}x", "? ".repeat(200_000))),
-            ("tabs", format!("a:\n{}x", "-\t".repeat(200_000))),
-            ("lines", steps(700, &|n| format!("{}k:\n", " ".repeat(n)))),
-            (
-                "lines of lists",
-                steps(700, &|n| format!("{}-\n", " ".repeat(n))),
-            ),
-            (
-                "lists in lines",
-                steps(60, &|n| format!("{}k: [\n", " ".repeat(n))),
-            ),
-        ] {
-            let told = settings(text.as_bytes());
-            assert!(
-                told.is_err_and(|why| why.contains("one inside the other")),
-                "{what}"
-            );
-        }
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
-        // What a large project writes is read: many lines, few levels.
-        let container = |n: usize| {
-            let settings = steps(60, &|k| format!("      SETTING_{k}: \"[{k}\"\n"));
-            format!("  worker{n}:\n    ports: [80, {{a: [1]}}]\n    environment:\n{settings}")
-        };
-        let text = format!(
-            "containers:\n{}",
-            steps(1, &container).replace("\"[", "\"")
-                + &steps(150, &container)
-                    .replace("\"[", "\"")
-                    .replace("worker", "w")
-        );
-        assert!(settings(text.as_bytes()).is_ok());
-        // Nothing in it yet is a file without settings.
-        for text in ["", "\n\n", "# nothing yet\n", "---\n# later\n"] {
-            assert_eq!(settings(text.as_bytes()), Ok(Value::Null), "{text:?}");
-        }
     }
 
     /// `${CITY:-${CITY:-…}}` is a few letters for each more that it says; it takes no longer than its length.

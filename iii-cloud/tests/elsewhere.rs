@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::FutureExt;
 use iii_cloud::error::CloudError;
 use iii_cloud::follow::{follow_logs, follow_stream};
 use iii_cloud::generate::{SecretGenerate, generate};
+use iii_cloud::place::chosen_to_write;
 use iii_cloud::secret::provide;
 use iii_cloud::types::*;
 use iii_cloud::values::{save, skip, values};
@@ -348,6 +350,48 @@ async fn only_the_person_sets_a_value_in_an_environment_that_isnt_in_use() {
     assert_eq!(w.writes().len(), 5 * the_person().len());
 }
 
+/// Another environment is taken into use while a call looks whether it may: it writes in the one in use, or not at all.
+#[tokio::test]
+async fn an_environment_taken_into_use_meanwhile_lets_no_call_through() {
+    let w = world().await;
+    let used = w.h.ctx.store.read(|s| s.project.clone()).unwrap();
+    let mut other = used.clone();
+    other.environment.as_mut().unwrap().id = PROD.into();
+    other.path = "/of/another".into();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let folder = Some(PathBuf::from(&used.path));
+    let ended = || done.load(std::sync::atomic::Ordering::Relaxed);
+    let (mut wrote, mut refused) = (0, 0);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !ended() {
+                for now in [&other, &used] {
+                    w.h.ctx.store.update(|s| s.project = Some(now.clone()));
+                }
+            }
+        });
+        let started = std::time::Instant::now();
+        // As often as it takes to see both, and then some.
+        while (wrote + refused < 2_000 || wrote.min(refused) < 20)
+            && started.elapsed().as_secs() < 20
+        {
+            let call = Some(called_by("queue", false));
+            let to = chosen_to_write(&w.h.ctx, Some(ENV));
+            match iii_sdk::scope(call, to).now_or_never() {
+                Some(Ok(to)) if to.in_use && to.folder == folder => wrote += 1,
+                Some(Err(e)) if e.code == "PERSON_ONLY" => refused += 1,
+                // It asks iii cloud about an environment that isn't in use.
+                _ => {
+                    refused = -1;
+                    break;
+                }
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert!(wrote >= 20 && refused >= 20, "{wrote} {refused}");
+}
+
 /// What a queue, a schedule and the code of an agent could do in the one in use, they still can.
 #[tokio::test]
 async fn whoever_set_a_value_in_the_environment_in_use_still_does() {
@@ -641,6 +685,42 @@ async fn a_folder_put_to_another_environment_meanwhile_keeps_its_values() {
         "{error:?}"
     );
     assert_eq!(read(&w.folder), "STRIPE_KEY=the-persons-own\n");
+}
+
+/// A compose file over the limits: whether the run needs the name isn't known, so the value goes to iii cloud alone, and
+/// each answer says so. Nor is one kept here that iii cloud refused: it may be the vault's.
+#[tokio::test]
+async fn a_value_that_is_not_written_for_the_compose_file_is_told() {
+    let w = world().await;
+    w.used(TEST, WorkspaceMode::Checkout);
+    std::fs::write(w.folder.join(".env"), "STRIPE_KEY=before\n").unwrap();
+    let many: String = (0..301).map(|n| format!("  c{n}: {{}}\n")).collect();
+    std::fs::write(
+        w.folder.join("worker-compose.yaml"),
+        format!("{COMPOSE}{many}"),
+    )
+    .unwrap();
+    let says = |e: Option<iii_cloud::error::WorkerError>| {
+        let e = e.expect("it is told");
+        assert_eq!(e.code, "LOCAL_NOT_SAVED");
+        assert!(e.message.contains("too many containers"), "{e:?}");
+        assert!(e.message.contains("STRIPE_KEY isn't written"), "{e:?}");
+    };
+    let item = json!({"name": "STRIPE_KEY", "from": "typed", "type": "secret", "value": VALUE});
+    let request = json!({"environment_id": TEST, "items": [item]});
+    let saved = save(&w.h.ctx, serde_json::from_value(request).unwrap());
+    let result = saved.await.unwrap().results.remove(0);
+    assert!(result.ok);
+    says(result.error);
+    let told = w.give(TEST, "STRIPE_KEY", VALUE).await.unwrap();
+    assert_eq!(told.cloud, Some(CloudOutcome::Set));
+    assert_eq!(told.local_skipped, Some(LocalSkip::WriteFailed));
+    says(told.error);
+    assert_eq!(w.writes().len(), 2);
+    w.refuses(500, "INTERNAL", "Something broke.");
+    let told = w.give(TEST, "STRIPE_KEY", VALUE).await.unwrap();
+    assert_eq!(told.local_skipped, Some(LocalSkip::CloudFailed));
+    assert_eq!(read(&w.folder), "STRIPE_KEY=before\n");
 }
 
 /// A `.env` that is no plain file is neither waited for nor read, and everything else here goes on.

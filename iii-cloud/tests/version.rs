@@ -1362,8 +1362,13 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
         ("lists of lists", format!("a0: &a0 x\n{deep}"), "too large"),
         (
             "a list in a list, and so on",
-            format!("a: {}{}\n", "[".repeat(60_000), "]".repeat(60_000)),
+            format!("a: {}{}\n", "[".repeat(9_000), "]".repeat(9_000)),
             "one inside the other",
+        ),
+        (
+            "more of them",
+            format!("a: {}{}\n", "[".repeat(60_000), "]".repeat(60_000)),
+            "too many lists",
         ),
         (
             "a long name over many settings",
@@ -1398,6 +1403,7 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
     let settings = |all: String| format!("containers:\n  courier:\n    environment:\n{all}");
     for (what, file, count) in [
         ("forty in each other", settings(city(0, &nested(40))), 1),
+        ("a long chain", settings(city(0, &nested(40_000))), 1),
         (
             "many chains",
             settings((0..150).map(|n| city(n, &nested(90))).collect()),

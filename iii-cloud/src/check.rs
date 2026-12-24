@@ -949,8 +949,12 @@ pub struct Selected {
 
 /// The selected environment, its workspace and team.
 pub fn selected(ctx: &Ctx) -> Res<Selected> {
-    let cfg_conn = ctx.store.read(|s| s.project.clone());
-    let project = cfg_conn.ok_or_else(CloudError::no_project)?;
+    let project = ctx.store.read(|s| s.project.clone());
+    selected_of(ctx, &project.ok_or_else(CloudError::no_project)?)
+}
+
+/// The same of a project that was read already.
+pub fn selected_of(ctx: &Ctx, project: &crate::types::Project) -> Res<Selected> {
     let (Some(ws), Some(env)) = (project.workspace.clone(), project.environment.clone()) else {
         return Err(CloudError::no_project());
     };
@@ -1508,6 +1512,23 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         plan_workers: plan_workers.as_deref(),
     });
     let mut here_problems = here_problems;
+    // A compose file that is there and isn't read: nothing of it was looked at.
+    let file = manifest_path.as_deref().unwrap_or("worker-compose.yaml");
+    if manifest.is_none()
+        && let Some(why) = Manifest::left_out(&sel.workspace, file)
+    {
+        let mut unread = crate::local::here(
+            "COMPOSE_FILE_NOT_READ",
+            "The compose file was not checked here".into(),
+            Some(format!(
+                "{why} So it isn't checked here, and the run here can't start. iii cloud reads it by itself."
+            )),
+            Owner::Agent,
+            Some(file.to_string()),
+        );
+        unread.severity = Severity::Warn;
+        here_problems.push(unread);
+    }
     // Why the local `iii` is missing, with the setting that fixes it.
     if let Err(why) = &iii_probe
         && let Some(p) = here_problems

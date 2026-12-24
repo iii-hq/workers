@@ -33,7 +33,9 @@ const ENV_FILES: usize = 300;
 fn parts(bytes: &[u8]) -> Result<Value, &'static str> {
     fn names(value: &Value) -> usize {
         match value {
-            Value::String(text) => text.matches("${").count() + text.matches("://").count(),
+            Value::String(text) => {
+                text.matches("${").count() + usize::from(vault_reference(text).is_some())
+            }
             Value::Array(items) => items.iter().map(names).sum(),
             Value::Object(fields) => fields.values().map(names).sum(),
             _ => 0,
@@ -55,7 +57,7 @@ fn parts(bytes: &[u8]) -> Result<Value, &'static str> {
 }
 
 /// The first line of `text`, but for its comments, that has each of the references in it: what starts with `begins`
-/// and goes on to where `ends` says. A file with many that don't end isn't read at all ([`crate::yaml`]).
+/// and goes on to where `ends` says, if it ends there. Each part of a line is gone through once.
 fn first_lines<'t>(
     text: &'t str,
     begins: &str,
@@ -64,10 +66,19 @@ fn first_lines<'t>(
     let mut found = HashMap::new();
     let lines = (1u32..).zip(text.lines());
     for (n, line) in lines.filter(|(_, l)| !l.trim_start().starts_with('#')) {
-        for (at, _) in line.match_indices(begins) {
-            if let Some(end) = ends(&line[at + begins.len()..]) {
-                found.entry(&line[at..at + begins.len() + end]).or_insert(n);
+        let mut rest = line;
+        while let Some(at) = rest.find(begins) {
+            let from = &rest[at..];
+            let Some(end) = ends(&from[begins.len()..]) else {
+                break;
+            };
+            let (whole, after) = from.split_at(begins.len() + end);
+            // One that doesn't end may stand before it.
+            let last = whole.rfind(begins).unwrap_or(0);
+            for one in [whole, &whole[last..]] {
+                found.entry(one).or_insert(n);
             }
+            rest = after;
         }
     }
     found
@@ -878,6 +889,14 @@ pub fn worktree_env(workspace: &Path, m: &Manifest) -> Vec<(String, String)> {
     out
 }
 
+/// Why a `.env` of the run that is there can't be read.
+fn env_unread(workspace: &Path, m: &Manifest) -> Option<String> {
+    [workspace, m.dir.as_path()].iter().find_map(|dir| {
+        let e = bounded::text(&dir.join(".env"), bounded::WRITTEN).err()?;
+        (e.kind() == std::io::ErrorKind::Other).then(|| e.to_string())
+    })
+}
+
 /// Names the compose file reads with an empty default (`${NAME:-}`) and no read without a default.
 /// iii cloud gives them their saved value when it has one, so the run here must too.
 pub fn empty_default_variables(m: &Manifest) -> Vec<String> {
@@ -1623,6 +1642,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
         }
         // `${NAME}` with no default and no value here (the run's `.env`, or
         // the folder's env files it fills from), outside resource bindings.
+        let env_unread = env_unread(i.workspace, m);
         let mut env: Vec<String> = worktree_env(i.workspace, m)
             .into_iter()
             .map(|(k, _)| k)
@@ -1705,6 +1725,13 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
                         Owner::Person,
                         None,
                     );
+                    // It may be there.
+                    if let Some(why) = &env_unread {
+                        unset.title = format!("{name} can't be read here");
+                        unset.detail = Some(format!(
+                            "The run here needs it, and its `.env` can't be read: {why}. Put it in a plain file, or in another env file of your folder."
+                        ));
+                    }
                     unset.variable = Some(name.to_string());
                     out.push(unset);
                 }
@@ -2182,6 +2209,27 @@ mod tests {
             assert!(Manifest::load(dir.path(), None).is_none(), "{most}");
             let why = Manifest::left_out(dir.path(), "worker-compose.yaml").unwrap();
             assert!(why.contains("too many"), "{why}");
+        }
+        // An address in a text is no name of a setting; a secret of the vault is one.
+        let urls = |of: &str, n: usize| {
+            let each: String = (0..n).map(|i| format!("      - {of}{i}\n")).collect();
+            format!("containers:\n  a:\n    config_override:\n{each}")
+        };
+        for (file, read) in [
+            (urls("https://a.example/", 3 * NAMES), true),
+            (urls("secret://A", NAMES), true),
+            (urls("secret://A", NAMES + 1), false),
+        ] {
+            write(&file).unwrap();
+            assert_eq!(Manifest::load(dir.path(), None).is_some(), read);
+        }
+        // Many that don't end, where nothing but the search for their line sees them; the one after them is found.
+        for ends in ["", "}"] {
+            let open = "${".repeat(1_500_000);
+            let file = format!("containers:\n  a:\n    b: c # {open}{ends}\n    d: ${{D}}\n");
+            write(&file).unwrap();
+            let uses = Manifest::load(dir.path(), None).unwrap().reads();
+            assert_eq!((uses.len(), uses[0].line), (1, Some(4)));
         }
         // And a `.env` with a name on each of its lines.
         write("containers: {}\n").unwrap();

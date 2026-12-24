@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::check::{Selected, selected, selected_for};
+use crate::check::{Selected, selected, selected_for, selected_of};
 use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::secret::Written;
 use crate::store::State;
-use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, WorkspaceMode};
+use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, Project, WorkspaceMode};
 use crate::veil;
 
 /// An environment one of the person's teams has.
@@ -162,19 +162,28 @@ impl Chosen {
         written
     }
 
+    /// The one in use, from one reading: another project may be taken into use at any moment.
+    pub fn here(ctx: &Ctx) -> Res<Chosen> {
+        let project = ctx.store.read(|s| s.project.clone());
+        let project = project.ok_or_else(CloudError::no_project)?;
+        let sel = selected_of(ctx, &project)?;
+        Ok(Chosen::of(project, sel))
+    }
+
     /// The one in use (or a hand-off's), of the project in use.
     pub fn in_use(ctx: &Ctx, sel: Selected) -> Res<Chosen> {
-        let project = ctx
-            .store
-            .read(|s| s.project.clone())
-            .ok_or_else(CloudError::no_project)?;
-        Ok(Chosen {
+        let project = ctx.store.read(|s| s.project.clone());
+        Ok(Chosen::of(project.ok_or_else(CloudError::no_project)?, sel))
+    }
+
+    fn of(project: Project, sel: Selected) -> Chosen {
+        Chosen {
             sel,
             folder: Some(PathBuf::from(project.path)),
             known: Some(project.environments),
             project: project.cloud_project.map(|p| p.id),
             in_use: true,
-        })
+        }
     }
 
     /// The environments of its project, this one included.
@@ -198,17 +207,22 @@ impl Chosen {
     }
 }
 
-/// [`chosen`], to write a value there.
+/// [`chosen`], to write a value there. Who may is judged by the same reading of the one in use as where it goes: another
+/// one may be taken into use at any moment.
 pub async fn chosen_to_write(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
+    let here = Chosen::here(ctx);
     if let Some(id) = environment_id {
-        may_write(ctx, id)?;
+        may_write(&here, id)?;
     }
-    chosen(ctx, environment_id).await
+    chosen_from(ctx, environment_id, here).await
 }
 
-/// In another environment than the one in use only the person sets a value.
-pub fn may_write(ctx: &Ctx, environment: &str) -> Res<()> {
-    if selected(ctx).is_ok_and(|here| here.env.id == environment) {
+/// In another environment than `here`, the one in use, only the person sets a value.
+pub fn may_write(here: &Res<Chosen>, environment: &str) -> Res<()> {
+    if here
+        .as_ref()
+        .is_ok_and(|here| here.sel.env.id == environment)
+    {
         return Ok(());
     }
     crate::generate::only_the_person("sets a value in an environment that isn't in use")
@@ -217,10 +231,13 @@ pub fn may_write(ctx: &Ctx, environment: &str) -> Res<()> {
 /// The environment `environment_id` names, as iii cloud has it now; without one, or when it is the
 /// one in use, what is in use.
 pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
-    let here = selected(ctx);
+    chosen_from(ctx, environment_id, Chosen::here(ctx)).await
+}
+
+async fn chosen_from(ctx: &Ctx, environment_id: Option<&str>, here: Res<Chosen>) -> Res<Chosen> {
     let named = match (environment_id, here) {
-        (None, here) => return Chosen::in_use(ctx, here?),
-        (Some(id), Ok(here)) if id == here.env.id => return Chosen::in_use(ctx, here),
+        (None, here) => return here,
+        (Some(id), Ok(here)) if id == here.sel.env.id => return Ok(here),
         (Some(id), _) => id,
     };
     let place = find(ctx, named).await?;
