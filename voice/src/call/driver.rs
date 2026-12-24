@@ -28,7 +28,7 @@ use crate::functions::speak;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::problem::Side;
-use crate::session::{self, Output, Session, Sessions, now_ms};
+use crate::session::{self, Output, Session, Sessions, TakenBack, now_ms};
 use crate::speech_text::TextFormat;
 
 /// The observers of a call call it. Only their activations count.
@@ -234,6 +234,8 @@ pub struct Call {
     pub session_id: String,
     /// The dictation session that hears the person, until the call ends.
     ear: Mutex<Option<Ear>>,
+    /// Of all the sessions that hear them in it.
+    taken_back: TakenBack,
     line: Line,
     notes: mpsc::UnboundedSender<Note>,
     observers: Vec<ObserverHandle>,
@@ -359,6 +361,23 @@ impl Call {
         })
     }
 
+    /// What the person says and nobody wrote yet goes to nobody, and is not in
+    /// the account of the call. For one that ends, or that has ended.
+    pub fn take_back(&self) {
+        self.taken_back.say();
+    }
+
+    /// Whether `agreed` has no yes to who hears the person now.
+    async fn heard_without(&self, iii: &IIIClient, agreed: &Agreed) -> bool {
+        let had = match &*self.ear.lock().await {
+            Some(ear) => ear.session.lock().await.had.clone(),
+            None => return false,
+        };
+        agreed::held(iii, had, Side::Listening, agreed)
+            .await
+            .is_err()
+    }
+
     /// End the call and wait until nothing of it runs.
     async fn finish(&self, reason: EndReason) {
         let _ = self.notes.send(Note::End(reason));
@@ -459,6 +478,11 @@ impl Calls {
         let _starting = self.starting.lock().await;
         for call in self.open_calls() {
             if call.session_id == start.session_id {
+                // The last word of the person on who hears them: what they were
+                // saying in the other one goes by it too.
+                if call.heard_without(&state.iii, &start.agreed).await {
+                    call.take_back();
+                }
                 // To the last: its end must not stop a turn of the new one.
                 call.finish(EndReason::Replaced).await;
             }
@@ -475,6 +499,7 @@ impl Calls {
             ear: Mutex::new(Some(Ear {
                 session: session.clone(),
             })),
+            taken_back: session.lock().await.taken_back.clone(),
             line: Line::default(),
             notes: notes.clone(),
             observers: observe(&state.iii, &start.session_id),
@@ -2322,6 +2347,10 @@ mod tests {
     }
 
     fn kept(id: &str, ear: Option<Arc<Mutex<Session>>>) -> Kept {
+        let taken_back = match &ear {
+            Some(ear) => ear.try_lock().unwrap().taken_back.clone(),
+            None => TakenBack::default(),
+        };
         let (notes, _inbox) = mpsc::unbounded_channel();
         let (over_tx, over) = watch::channel(None);
         let (done_tx, done) = watch::channel(false);
@@ -2330,6 +2359,7 @@ mod tests {
             token: format!("token of {id}"),
             session_id: format!("side chat of {id}"),
             ear: Mutex::new(ear.map(|session| Ear { session })),
+            taken_back,
             line: Line::default(),
             notes,
             observers: Vec::new(),

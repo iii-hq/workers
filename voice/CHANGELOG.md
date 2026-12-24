@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
+  person who takes back their yes to who listens. What they were saying goes to
+  nobody and is not in `turns`. Without it the last words are written as before,
+  by the service that was listening.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
@@ -52,6 +56,11 @@
 
 ### Fixed
 
+- **A call that takes the place of another doesn't have its last sentence written
+  by a service that the new one has no yes to.** With `agreed` in the new `start`,
+  that sentence is dropped.
+- **A dictation stopped with `discard` sends nothing after it.** A chunk of sound
+  still on its way in could close the sentence and have it written all the same.
 - **A yes can be given to a server with a long address.** The refusal of a call with
   `agreed` could name the service "agreed" in the place of its id.
 - **A dictation no longer makes a caller without a name wait 5 seconds** at its

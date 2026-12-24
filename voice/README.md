@@ -153,6 +153,9 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
   goes on as it was. The one list is for who listens and for who reads.
+- **A yes taken back in the middle** ends the call or the dictation:
+  `voice::call::stop` or `voice::dictation::stop`, with `discard: true`. Without
+  it the last sentence still goes to who listens, to be written.
 - **The clean-up has its own**, in `voice::dictation::stop`: `cleanup.provider`
   beside the options that listen is who tidies (`local: true` runs on the
   engine's own machine and needs no yes). Without it neither the text nor the
@@ -743,6 +746,14 @@ iii call voice::call::stop call_id=c_… call_token=…
   turn to be sent had not come (`takes_back` names the message such a one had
   been given). That goes for every end but `failed`. The agent stops at once,
   and `duration_secs` counts until the end was asked for.
+- **`stop` with `discard: true` drops that sentence instead**: from then on none
+  of its sound goes to who listens, and it is not in `turns`. It also works while
+  another `stop` still waits for the last words. A sentence that ended just
+  before may be on its way: a request through the router can't be called back,
+  so the service may still get that one, and its text is dropped. One that goes
+  while it is said is given up halfway, and the connection to a server of your
+  own is closed. A second `start` in the same side chat drops the sentence of the
+  first call too, when its `agreed` doesn't name who was listening there.
 - `stop` returns the call's `turns`, who said or did what, when and for how
   long, and answers the same for ten minutes after the end.
   `harness::side-chat::summarize { session_id, items: true }` then says what
