@@ -55,7 +55,7 @@ impl AppState {
         dispatcher: Arc<dyn EventDispatcher>,
         marks: Arc<dyn MarkStore>,
     ) -> Self {
-        let resume = Resume::new(marks, cfg.limits.max_catch_up_messages);
+        let resume = Resume::new(marks, &cfg.limits);
         let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
         Self {
             pool: Arc::new(ImapPool::new(cell.clone())),
@@ -240,9 +240,7 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
 pub async fn apply_config(state: &AppState, cfg: WorkerConfig) -> Result<(), String> {
     cfg.validate()?;
     let structural = state.snapshot().await.boot_signature() != cfg.boot_signature();
-    state
-        .resume
-        .set_max_catch_up(cfg.limits.max_catch_up_messages);
+    state.resume.set_limits(&cfg.limits);
     let next = Arc::new(cfg);
     if !structural {
         *state.cell.write().await = next;
@@ -500,6 +498,7 @@ accounts:
         let mut next = (*state.snapshot().await).clone();
         next.limits.max_recipients = 3;
         next.limits.max_catch_up_messages = 7;
+        next.limits.poll_interval_ms = 90_000;
         apply_config(&state, next).await.unwrap();
         assert_eq!(state.snapshot().await.limits.max_recipients, 3);
         assert_eq!(
@@ -509,6 +508,14 @@ accounts:
                 .load(std::sync::atomic::Ordering::Relaxed),
             7,
             "running listeners see the new catch-up limit"
+        );
+        assert_eq!(
+            state
+                .resume
+                .poll_interval_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+            90_000,
+            "and the new interval"
         );
         assert!(state.idle.lock().await.is_empty());
     }

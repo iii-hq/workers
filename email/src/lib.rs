@@ -9,12 +9,11 @@
 //!     `email::get`, `email::search`, `email::flag`, `email::move`,
 //!     `email::attachment::get`.
 //!   * [`provider::smtp`] — outbound transport via `lettre`.
-//!   * [`provider::imap`] — persistent connections + IDLE push. No polling:
-//!     server `EXISTS` notifications drive fan-out. If a server lacks the
-//!     `IDLE` capability, the account fails to register at startup with
-//!     `E610`.
-//!   * [`events`] — `email::on-new-mail`, the observable function each IDLE
-//!     push calls, and its dispatcher.
+//!   * [`provider::imap`] — persistent connections + IDLE push: server `EXISTS`
+//!     notifications drive fan-out. A server without `IDLE` is asked on an
+//!     interval, only while something observes.
+//!   * [`events`] — `email::on-new-mail`, the observable function called for
+//!     each new message, and its dispatcher.
 //!   * [`manifest`] — `--manifest` payload exposed to the iii registry.
 
 pub mod config;

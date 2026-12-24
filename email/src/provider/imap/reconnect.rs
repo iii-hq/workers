@@ -1,5 +1,5 @@
 //! Event-driven reconnect backoff. We sleep ONLY between connect attempts —
-//! never as a substitute for IDLE.
+//! never to look for mail.
 
 use std::time::Duration;
 

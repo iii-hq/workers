@@ -1,12 +1,11 @@
 # email
 
 Email worker for the iii engine. SMTP send + real-time IMAP read with
-`IDLE` push. The worker refuses to fall back to polling: an IMAP server
-without `IDLE` fails fast at startup with `E610`. Each inbound message is a
-call of `email::on-new-mail`, made the moment the server pushes `EXISTS`;
-observe that function to react to new mail. Mail that landed while the
-listener was away is announced only if you
-[turn that on](#after-a-reconnect-or-a-restart).
+`IDLE` push. Each inbound message is a call of `email::on-new-mail`, made the
+moment the server pushes `EXISTS`; observe that function to react to new
+mail. A server without `IDLE` is asked on an interval instead, only while
+something observes. Mail that landed while the listener was away is announced
+only if you [turn that on](#after-a-reconnect-or-a-restart).
 
 Accounts, limits, and logins live in the worker's `configuration` entry
 (hot-reloaded; see Configuration below), so a compose file is the whole
@@ -153,6 +152,7 @@ containers:
         send_timeout_ms: 30000
         imap_connect_timeout_ms: 15000
         max_catch_up_messages: 0              # most messages one catch-up announces; 0: off
+        poll_interval_ms: 60000               # how often a server without IDLE is asked, 10000 to 1500000
 ```
 
 `${NAME}` placeholders are expanded by the configuration worker against the
@@ -207,7 +207,7 @@ https://myaccount.google.com/apppasswords — the worker accepts both spaced
 
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
-| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, or, with `limits.max_catch_up_messages` above 0, the listener reconnects and finds mail that arrived while it was away |
+| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, a look at a server without `IDLE` finds one, or, with `limits.max_catch_up_messages` above 0, the listener reconnects and finds mail that arrived while it was away |
 
 `email::on-new-mail` is private: only this worker calls it, and any worker
 may observe it. Its handler returns the event it is called with, so an
@@ -260,19 +260,41 @@ The event (`NewMailEvent`), for each inbound message:
 ```
 
 The call is event-driven off the server's `EXISTS` push, within
-milliseconds of a new message landing in the watched folder. The worker
-watches every folder listed in an account's `imap.folders`; an observer of a
-folder no account lists receives nothing. While nothing observes the
-function, the worker builds no event.
+milliseconds of a new message landing in the watched folder. On a server
+without `IDLE` the worker looks every `limits.poll_interval_ms` (default one
+minute) while something observes the function. The worker watches every folder
+listed in an account's `imap.folders`; an observer of a folder no account
+lists receives nothing. While nothing observes the function, the worker builds
+no event.
+
+On a server without `IDLE`:
+
+- **What a look finds is live mail,** whatever `limits.max_catch_up_messages`
+  says, also when the server had dropped the quiet connection and the look
+  needs a new one.
+- **When the last observer leaves,** the worker notes where the folder ends and
+  then asks the server nothing. Once something observes again, it announces the
+  mail from before that point, since it arrived while observed: an observer
+  that takes one event and leaves gets the others when it is back. Mail of the
+  time in between is passed over, up to the moment the server answers again:
+  a second or two after the observer is back, over ten seconds when the quiet
+  connection turns out dead, longer when the server is away. With catch-up on,
+  everything not announced yet is a catch-up instead when that takes more than
+  ten seconds.
+- **After a restart of the worker or a change to any account, or when a look
+  comes more than ten minutes late** because the server was away or the machine
+  slept, whatever was not announced yet is a catch-up, as described below:
+  passed over by default. With catch-up on, this may also announce mail of a
+  time in which nothing observed.
 
 ### After a reconnect or a restart
 
-By default, mail that arrived while a listener was away (after a dropped
-connection, a worker restart or an account change) is not announced. To
-catch up on it, set `limits.max_catch_up_messages` to the most messages one
-catch-up may announce (100, say). The same message can then come twice, with
-the same `event_id`: have the observer skip one it has handled, and keep those
-where they survive its own restart.
+By default, mail that arrived while a listener was away (after a worker
+restart, an account change or, on a server with `IDLE`, a dropped connection)
+is not announced. To catch up on it, set `limits.max_catch_up_messages` to
+the most messages one catch-up may announce (100, say). The same message can
+then come twice, with the same `event_id`: have the observer skip one it has
+handled, and keep those where they survive its own restart.
 
 Each listener keeps the last UID it announced per account, folder, IMAP
 host, port and login, with the folder's `UIDVALIDITY`, in the `state`
@@ -299,12 +321,13 @@ between before it goes back to `IDLE`, oldest first.
   header fetch that fails (or gets no answer for the message) is retried
   until a later message is announced; a search the server refuses is tried
   again at its next push, or once the server has sent nothing for 29
-  minutes. A message whose fetch ends the session (the server closes the
-  connection, answers with something the client cannot parse, or does not
-  answer within two minutes) is tried by three sessions in a row, then
-  passed over with a warning, so it does not hold up the mail after it; each
-  of those reconnects waits longer. With catch-up off the next session
-  passes it over.
+  minutes (at the next look on a server without `IDLE`). A message whose
+  fetch ends the session (the server closes the connection, answers with
+  something the client cannot parse, or does not answer within two minutes)
+  is tried by three sessions in a row, then passed over with a warning, so it
+  does not hold up the mail after it; each of those reconnects waits longer.
+  On a server with `IDLE` and with catch-up off, the next session passes it
+  over.
 - **Who receives it:** a catch-up reaches the observers there when it
   runs. At a start, once the mark is loaded and the folder searched, it
   waits up to two seconds for the engine to report the observers it
@@ -370,7 +393,7 @@ cargo run --release -- --url ws://127.0.0.1:49134 --config ./docs/examples/confi
 ```
 
 The worker registers 8 functions plus `email::on-new-mail`, then spawns one
-persistent IMAP+IDLE supervisor per `(account, folder)` configured with
+persistent IMAP listener per `(account, folder)` configured with
 `provider: imap`. Reads (`list`/`get`/`search`/`flag`/`move`/`attachment::get`)
 borrow an on-demand session from a separate pool so the half-duplex IMAP
 socket is never shared with the supervisor.
@@ -447,7 +470,6 @@ cargo test --all-features
 | `E607` | Account has no configured login and no credential is stored for it |
 | `E608` | Credential payload missing `username` / `password`, or `username` / `access_token` for an OAuth credential |
 | `E609` | Address parse / MIME build failure |
-| `E610` | IMAP server lacks IDLE — refusing to fall back to polling |
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake / greeting failed |

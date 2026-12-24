@@ -1,10 +1,11 @@
 //! Real-time IDLE listener. Server pushes `EXISTS` → we fetch the new UIDs
-//! and dispatch via [`crate::events::dispatcher`]. NO polling: the timers are
-//! the RFC 2177 IDLE refresh (29 minutes without any response from the
-//! server, after which the listener searches above its mark once, as after
-//! any wake), the backoff between reads of a mark store that does not answer
-//! at a start, a start's short wait for the observers the engine reports, and
-//! how long the server may take to answer a command.
+//! and dispatch via [`crate::events::dispatcher`]. NO polling here
+//! ([`super::poll`] serves a server without IDLE): the timers are the RFC 2177
+//! IDLE refresh (29 minutes without any response from the server, after which
+//! the listener searches above its mark once, as after any wake), the backoff
+//! between reads of a mark store that does not answer at a start, a start's
+//! short wait for the observers the engine reports, and how long the server
+//! may take to answer a command.
 //!
 //! Each start (first connect, reconnect, restart) resumes from the mark
 //! [`super::resume`] stored for the folder, so mail that landed while the
@@ -111,7 +112,7 @@ where
 /// none is left or none of a batch could be announced. The first search that
 /// succeeds after a start is the catch-up: capped, and once the observers are
 /// known. A search the server refuses is tried again at the next wake.
-async fn announce_new<T>(
+pub(super) async fn announce_new<T>(
     session: &mut async_imap::Session<T>,
     feed: &Feed,
     high_water: &mut HighWater,
@@ -129,11 +130,20 @@ where
                 account = %feed.place.account,
                 folder = %feed.place.folder,
                 high_water = before,
-                "imap IDLE: the server refused the search for new mail; tried again at the \
-                 next push or refresh"
+                "imap: the server refused the search for new mail; tried again at the \
+                 next push, refresh or look"
             );
             return Ok(());
         };
+        new_uids.retain(|uid| !high_water.arrived_unobserved(*uid));
+        let passed_over = high_water.unobserved.iter().map(|(_, through)| *through);
+        if let Some(through) = passed_over.max()
+            && new_uids.is_empty()
+            && high_water.uid < through
+        {
+            high_water.uid = through;
+            high_water.save(feed).await;
+        }
         let due = std::mem::replace(&mut high_water.due, Due::Nothing);
         match due {
             Due::Nothing => {}
@@ -157,7 +167,7 @@ where
                 folder = %feed.place.folder,
                 new_uid_count = new_uids.len(),
                 high_water = before,
-                "imap IDLE: new uids fetched"
+                "imap: new uids fetched"
             );
             announce(session, feed, new_uids, high_water).await?;
         }
@@ -169,7 +179,10 @@ where
 
 /// Where the listener starts: the stored mark when it still applies, with
 /// what is above it due as a catch-up, else `UIDNEXT - 1`.
-async fn resume_point<T>(session: &mut async_imap::Session<T>, feed: &Feed) -> Result<HighWater>
+pub(super) async fn resume_point<T>(
+    session: &mut async_imap::Session<T>,
+    feed: &Feed,
+) -> Result<HighWater>
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
@@ -196,6 +209,8 @@ where
         uid_validity: mailbox.uid_validity,
         uid: 0,
         due: Due::Nothing,
+        unobserved: Vec::new(),
+        waits_for_observer: false,
     };
 
     match resume::start(stored, mailbox.uid_validity, uid_next) {
@@ -212,7 +227,7 @@ where
                 account = %account,
                 folder = %folder,
                 high_water = after,
-                "imap IDLE: resuming from the stored mark"
+                "imap: resuming from the stored mark"
             );
             high_water.uid = after;
             high_water.due = Due::CatchUp { below: uid_next };
@@ -234,7 +249,7 @@ async fn capped(feed: &Feed, high_water: &mut HighWater, uids: Vec<u32>) -> Vec<
                 account = %feed.place.account,
                 folder = %feed.place.folder,
                 skipped = caught.skipped,
-                "imap IDLE: catch-up is off (limits.max_catch_up_messages: 0); \
+                "imap: catch-up is off (limits.max_catch_up_messages: 0); \
                  mail that arrived while away is not announced"
             );
         } else {
@@ -246,7 +261,7 @@ async fn capped(feed: &Feed, high_water: &mut HighWater, uids: Vec<u32>) -> Vec<
                 skipped_through = through,
                 announced = caught.announce.len(),
                 max_catch_up,
-                "imap IDLE: more mail arrived while away than \
+                "imap: more mail arrived while away than \
                  limits.max_catch_up_messages; older messages are not announced"
             );
         }
@@ -270,13 +285,36 @@ enum Due {
 }
 
 /// The highest UID announced, and the `UIDVALIDITY` it belongs to.
-struct HighWater {
-    uid_validity: Option<u32>,
-    uid: u32,
+pub(super) struct HighWater {
+    pub(super) uid_validity: Option<u32>,
+    pub(super) uid: u32,
     due: Due,
+    /// The UIDs above the first and up to the second of each pair arrived
+    /// while nothing observed: passed over ([`super::poll`]).
+    pub(super) unobserved: Vec<(u32, u32)>,
+    /// Whether a message that finds no observer stays above the mark, to be
+    /// announced once something observes again, instead of being passed over.
+    pub(super) waits_for_observer: bool,
 }
 
 impl HighWater {
+    /// The mail above the mark is live: no catch-up is due for it.
+    pub(super) fn nothing_missed(&mut self) {
+        if self.owes_catch_up() {
+            self.due = Due::Nothing;
+        }
+    }
+
+    /// Whether the catch-up of a start has not run yet.
+    pub(super) fn owes_catch_up(&self) -> bool {
+        matches!(self.due, Due::CatchUp { .. })
+    }
+
+    fn arrived_unobserved(&self, uid: u32) -> bool {
+        let mut times = self.unobserved.iter();
+        times.any(|(after, through)| uid > *after && uid <= *through)
+    }
+
     /// The mark to keep; none without UIDVALIDITY, since it could not be
     /// checked on the next start.
     fn mark(&self) -> Option<Mark> {
@@ -300,7 +338,7 @@ impl HighWater {
             folder = %feed.place.folder,
             high_water = self.uid,
             ?reason,
-            "imap IDLE: starting from the newest message"
+            "imap: starting from the newest message"
         );
         if reason != PrimeReason::StoreUnavailable {
             self.save(feed).await;
@@ -315,7 +353,7 @@ impl HighWater {
 /// Whether the connection still answers; an error when it is gone. A `NOOP`
 /// the server refuses is an answer too. (`Session::noop` takes a stream that
 /// just ended, as when the server closes it cleanly, for success.)
-async fn still_there<T>(session: &mut async_imap::Session<T>) -> Result<()>
+pub(super) async fn still_there<T>(session: &mut async_imap::Session<T>) -> Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
@@ -328,7 +366,9 @@ where
 }
 
 /// Announces `uids` in order, moving and saving the mark after each call:
-/// with catch-up on, a crash in between announces that message again on restart.
+/// with catch-up on, a crash in between announces that message again on
+/// restart. Stops at the first one nothing observes when `high_water` waits
+/// for an observer.
 async fn announce<T>(
     session: &mut async_imap::Session<T>,
     feed: &Feed,
@@ -351,7 +391,7 @@ where
                 folder = %folder,
                 uid,
                 sessions = MAX_LOST_FETCHES,
-                "imap IDLE: fetching this message ended every session that tried; \
+                "imap: fetching this message ended every session that tried; \
                  passed over, email::on-new-mail is not called for it"
             );
             if uid > high_water.uid {
@@ -379,7 +419,7 @@ where
                     account = %account,
                     folder = %folder,
                     uid,
-                    "imap IDLE: new message; dispatching email::on-new-mail"
+                    "imap: new message; dispatching email::on-new-mail"
                 );
                 // Not at info: a catch-up may find many, observed or not.
                 tracing::debug!(
@@ -388,7 +428,7 @@ where
                     uid,
                     from = summary.from.as_deref().unwrap_or(""),
                     subject = summary.subject.as_deref().unwrap_or(""),
-                    "imap IDLE: new message's sender and subject"
+                    "imap: new message's sender and subject"
                 );
                 let delivery = feed
                     .dispatcher
@@ -404,6 +444,10 @@ where
                         ts: summary.ts,
                     })
                     .await;
+                if delivery == Delivery::Unobserved && high_water.waits_for_observer {
+                    // The observer left since the pass began.
+                    return Ok(());
+                }
                 if delivery != Delivery::Sent {
                     // Nothing observes, or the call failed: passed over, as
                     // live mail always was; it must not hold up the folder.
@@ -412,7 +456,7 @@ where
                         folder = %folder,
                         uid,
                         ?delivery,
-                        "imap IDLE: email::on-new-mail not delivered; passed over"
+                        "imap: email::on-new-mail not delivered; passed over"
                     );
                 }
                 if uid > high_water.uid {

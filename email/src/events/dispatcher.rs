@@ -31,6 +31,12 @@ pub trait EventDispatcher: Send + Sync {
     /// a catch-up at a start waits for it, so it does not run before the
     /// engine has reported them.
     async fn observers_known(&self) {}
+
+    /// Whether anything observes `email::on-new-mail` now: a listener that
+    /// has to ask the server for new mail asks only then.
+    fn observed(&self) -> bool {
+        true
+    }
 }
 
 /// How long a start's catch-up waits for the observers the engine reports
@@ -49,17 +55,21 @@ impl EngineDispatcher {
 
 #[async_trait]
 impl EventDispatcher for EngineDispatcher {
+    fn observed(&self) -> bool {
+        self.iii.is_observed(ON_NEW_MAIL_FN)
+    }
+
     async fn observers_known(&self) {
         // The engine sends the function's observers with its registration;
         // without any, the catch-up goes ahead after the wait.
         let deadline = tokio::time::Instant::now() + OBSERVERS_WAIT;
-        while !self.iii.is_observed(ON_NEW_MAIL_FN) && tokio::time::Instant::now() < deadline {
+        while !self.observed() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
     async fn dispatch(&self, event: Event) -> Delivery {
-        if !self.iii.is_observed(ON_NEW_MAIL_FN) {
+        if !self.observed() {
             return Delivery::Unobserved;
         }
         let (account, folder, uid) = (event.account.clone(), event.folder.clone(), event.uid);

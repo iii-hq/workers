@@ -41,6 +41,7 @@ fn config_defaults_apply() {
     assert_eq!(cfg.limits.send_timeout_ms, 30_000);
     assert_eq!(cfg.limits.imap_connect_timeout_ms, 15_000);
     assert_eq!(cfg.limits.max_catch_up_messages, 0);
+    assert_eq!(cfg.limits.poll_interval_ms, 60_000);
 }
 
 #[test]

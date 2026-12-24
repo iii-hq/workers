@@ -16,27 +16,35 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// What every IDLE listener resumes with: where marks are kept, and the most
-/// messages one catch-up announces (`limits.max_catch_up_messages`, updated
-/// when the configuration changes).
+use crate::config::Limits;
+
+/// What every listener resumes with: where marks are kept, the most messages
+/// one catch-up announces (`limits.max_catch_up_messages`), and how often one
+/// without `IDLE` looks (`limits.poll_interval_ms`). Both limits are updated
+/// when the configuration changes.
 #[derive(Clone)]
 pub struct Resume {
     pub marks: Arc<dyn MarkStore>,
     pub max_catch_up: Arc<AtomicUsize>,
+    pub poll_interval_ms: Arc<AtomicU64>,
 }
 
 impl Resume {
-    pub fn new(marks: Arc<dyn MarkStore>, max_catch_up: usize) -> Self {
+    pub fn new(marks: Arc<dyn MarkStore>, limits: &Limits) -> Self {
         Self {
             marks,
-            max_catch_up: Arc::new(AtomicUsize::new(max_catch_up)),
+            max_catch_up: Arc::new(AtomicUsize::new(limits.max_catch_up_messages)),
+            poll_interval_ms: Arc::new(AtomicU64::new(limits.poll_interval_ms)),
         }
     }
 
-    pub fn set_max_catch_up(&self, max: usize) {
-        self.max_catch_up.store(max, Ordering::Relaxed);
+    pub fn set_limits(&self, limits: &Limits) {
+        self.max_catch_up
+            .store(limits.max_catch_up_messages, Ordering::Relaxed);
+        self.poll_interval_ms
+            .store(limits.poll_interval_ms, Ordering::Relaxed);
     }
 }
 

@@ -15,11 +15,11 @@ The transport is chosen per account in `config.yaml` — `provider: smtp`
 for send-only accounts, `provider: imap` for two-way accounts that also
 need to read and react to inbound mail.
 
-The worker refuses to fall back to polling. If an IMAP server does not
-advertise the `IDLE` capability, the supervisor fails at startup with
-`E610`. Each inbound message is a call of `email::on-new-mail`, made by an
+Each inbound message is a call of `email::on-new-mail`, made by an
 `IDLE`-driven dispatcher the moment a server-side `EXISTS` notification
-lands; observers of that function receive it. Credentials never live in this worker —
+lands; observers of that function receive it. A server without `IDLE` is
+asked on an interval instead, only while something observes. Credentials
+never live in this worker —
 every IMAP login and every `email::send` calls `auth::get_token` against
 `harness/auth-credentials` under provider key `email::<account>`.
 
@@ -51,8 +51,6 @@ every IMAP login and every `email::send` calls `auth::get_token` against
 - Not an OAuth flow runner — it logs in (`XOAUTH2`) with the access token
   `auth::get_token` hands it; obtaining and refreshing that token is the
   vault's job.
-- Not a polling fallback — IMAP servers without `IDLE` fail fast with
-  `E610` so the failure stays visible instead of silently degrading.
 - Not a credential store — every connect re-fetches the secret from
   `harness/auth-credentials`. Pair the two workers; deploying `email`
   alone is unsupported.
@@ -159,7 +157,8 @@ Event payload per inbound message:
 The call is event-driven off the IMAP server's `EXISTS` push —
 within milliseconds of a new message landing in the watched folder. Mail
 that landed while the listener was away is announced when it reconnects only
-if `limits.max_catch_up_messages` is above `0`, its default.
+if `limits.max_catch_up_messages` is above `0`, its default. On a server
+without `IDLE`, the call comes with the next look, whatever that limit says.
 
 ### Delivery semantics
 
@@ -193,7 +192,6 @@ envelope.
 | `E607` | No credential stored for the account |
 | `E608` | Credential payload missing `username` / `password`, or `username` / `access_token` for an OAuth credential |
 | `E609` | Address parse / MIME build failure |
-| `E610` | IMAP server lacks IDLE — refusing to fall back to polling |
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake / greeting failed |

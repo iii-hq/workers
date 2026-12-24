@@ -133,6 +133,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
             number('send_timeout_ms', 'Send timeout (ms)', undefined, { min: 1 }),
             number('imap_connect_timeout_ms', 'IMAP connection timeout (ms)', undefined, { min: 1 }),
             number('max_catch_up_messages', 'Most messages announced after an outage', 'Zero turns the catch-up off.', { min: 0 }),
+            number('poll_interval_ms', 'Look for new mail every (ms)', 'Only on a server without IDLE.', { min: 10000, max: 1500000 }),
           ]),
         ],
       },
@@ -156,6 +157,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
       'limits.send_timeout_ms',
       'limits.imap_connect_timeout_ms',
       'limits.max_catch_up_messages',
+      'limits.poll_interval_ms',
     ],
   },
   {
