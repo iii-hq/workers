@@ -93,9 +93,10 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 
 ## Reading what runs
 
-Questions about an app that is already in iii cloud ("is production healthy?",
-"show me yesterday's errors", "why did #19 expire?") are answered with
-`iii-cloud::api {method: "GET", path, query?}`. Never put `?` in `path`: the
+Of an app that is already in iii cloud, "show me yesterday's errors" is
+`iii-cloud::logs::said`, "what changed in #19?" is `iii-cloud::version::changes`
+(both hide the secrets they can tell), and the rest ("is production healthy?",
+"why did #19 expire?") is `iii-cloud::api {method: "GET", path, query?}`. Never put `?` in `path`: the
 filters go in `query`. In a hand-off the ids come from the brief (`team_id`, `environment_id`). For
 the other projects on this machine, `iii-cloud::status` has `recent_projects`
 (`team_id`, `cloud_project_id`, `environment_id`). A folder that is gone stays in it with
