@@ -146,6 +146,7 @@ export const SESSION_FUNCTIONS = [
   'session::on-created',
   'session::on-message-added',
   'session::on-message-updated',
+  'session::on-message-streamed',
   'session::on-status-changed',
   'session::on-meta-updated',
   'session::on-deleted',
@@ -180,6 +181,27 @@ export type MessageUpdatedEvent = {
   message: AgentMessage
   revision: number
   origin?: Record<string, unknown>
+  timestamp: number
+}
+
+/**
+ * What one write to a streaming reply changed. The write that ends it is a
+ * `MessageUpdatedEvent` alone. Newer than the other events: an older
+ * session-manager never sends it.
+ */
+export type MessageStreamedEvent = {
+  session_id: string
+  entry_id: string
+  revision: number
+  /** The revision `changes` apply to; absent when they hold every block. */
+  after?: number
+  /** How many content blocks the message has now. */
+  blocks: number
+  changes: Array<
+    /** `append` goes on the block's `text`, which was `at` long before. */
+    | { index: number; at: number; append: string }
+    | { index: number; block: ContentBlock }
+  >
   timestamp: number
 }
 
