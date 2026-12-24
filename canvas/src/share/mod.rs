@@ -8,7 +8,31 @@
 //! as they are, whatever they say.
 //!
 //! What comes is checked whole beside the library before any of it is moved in
-//! ([`receive`]).
+//! ([`receive`]). From then on it is in, or it isn't: a disk that refuses, or a
+//! worker that is stopped, in the middle of it ends either way, and the same
+//! package can be delivered again until it is answered.
+//!
+//! # For the functions to come
+//!
+//! Nothing here can be called yet. Whoever writes what calls it keeps to this:
+//!
+//! - **Notes that go back to who sent the canvas make no round here.** Sending
+//!   them to an agent of this engine does ([`Canvas::send_notes`]), and a round
+//!   of this engine's own is how [`receive`] tells that a copy went its own way:
+//!   the next rounds would then arrive as another canvas, beside this one. They
+//!   leave the canvas some other way, and it stays the sender's.
+//! - **Only a person sends a canvas again that was deleted there.** The answer
+//!   to its new rounds is [`Ask`] with [`Why::Gone`], and [`pack`] would bring it
+//!   back. The other reasons can be answered without asking anybody; a canvas
+//!   that is deleted while such an answer is on its way does come back, for
+//!   nothing in a package says yet that no person sent it.
+//! - **An error isn't an answer.** Until one of [`Arrived`] comes back, the same
+//!   bytes are delivered again: a new package would have the same number.
+//! - **Who sends is told, before it goes**, what [`Packed`] says: the pictures
+//!   that carry the place they were taken in, and how many of the oldest rounds
+//!   go without how they looked. What becomes of those places isn't decided.
+//!
+//! [`Canvas::send_notes`]: crate::folder::Canvas::send_notes
 
 mod bundle;
 mod check;
