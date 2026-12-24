@@ -614,7 +614,7 @@ jobs:
   # what Windows and a Mac do in their own way, and only the release pipeline
   # compiled for them. The screens have no part in it: stubbed dist assets let
   # build.rs skip pnpm. discover's canvas_packages gates it: only the crate that
-  # seals and the folders that take in.
+  # seals, what takes in, and their tests.
   # ──────────────────────────────────────────────────────────────
   canvas-packages:
     name: "canvas: packages from another engine (${{ matrix.os }})"

@@ -222,8 +222,15 @@ ADE_WEB_PATHS = {"cursor/src/provider-icon.ts"}
 
 # The canvas-packages job (ci.yml) takes a package from another engine in on
 # macOS and Windows. Those runners cost more, so it runs only for the crate that
-# seals packages and for the code that takes them in, not for all of canvas.
-CANVAS_PACKAGES_PREFIXES = ("crates/sealed-package/", "canvas/src/share/", "canvas/src/folder/")
+# seals packages, for the code that takes them in with the renames of each
+# system, and for its own tests, not for all of canvas.
+CANVAS_PACKAGES_PREFIXES = (
+    "crates/sealed-package/",
+    "canvas/src/share/",
+    "canvas/src/folder/",
+    "canvas/src/held.rs",
+    "canvas/tests/share",
+)
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
