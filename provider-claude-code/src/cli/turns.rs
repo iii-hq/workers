@@ -968,6 +968,11 @@ impl Worker {
         }
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
+        // A side chat's first start (`fork.rs`): never without its copy.
+        let first_of_copy = self.with(id, |s| s.unsent_copy) == Some(true);
+        if first_of_copy && !has_transcript {
+            return Err(EnsureError::Failed(crate::cli::fork::COPY_GONE.into()));
+        }
         let cwd_path = Path::new(&cwd);
         let mut flags = self.launch_flags(
             id,
@@ -1128,6 +1133,7 @@ impl Worker {
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
+            s.unsent_copy = false;
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks,
@@ -1226,7 +1232,7 @@ impl Worker {
             (Some(_), true) => self.moved_label(id, was_in_use.as_deref()).await,
             _ => None,
         };
-        let line = if claude.is_none() {
+        let line = if claude.is_none() || first_of_copy {
             format!(
                 "Claude Code is running in the background ({how}). To open the same terminal: {attach}"
             )
@@ -1306,6 +1312,7 @@ impl Worker {
 
     /// `<ns>::harness::turn`.
     pub async fn on_turn(self: &Arc<Self>, payload: Value) -> Value {
+        let payload = crate::cli::fork::with_note(payload);
         let session_id = payload["session_id"]
             .as_str()
             .unwrap_or_default()
@@ -3256,6 +3263,7 @@ impl Worker {
     pub async fn forget(self: &Arc<Self>, id: &str) {
         // For the guard on `claude rm`, before the conversation goes.
         let transcript = self.transcript_for_rm(id);
+        let unsent = self.unsent_copy(id);
         let removed = {
             let mut w = self.world();
             let Some(mut s) = w.sessions.remove(id) else {
@@ -3301,6 +3309,10 @@ impl Worker {
             }
             Some((running, config, cwd, launching)) => {
                 self.set_pane(id, None);
+                // Not while its first start is under way.
+                if unsent.is_some() && running.is_none() && launching.try_lock().is_ok() {
+                    crate::cli::fork::remove_copy(unsent.as_deref());
+                }
                 if let Some(session) = running {
                     let b = &session.bg;
                     let _ = bg::stop(&config, b).await;

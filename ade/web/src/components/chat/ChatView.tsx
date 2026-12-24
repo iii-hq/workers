@@ -151,6 +151,7 @@ import {
   compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
+  harnessOpensSideChats,
   harnessSwitchBlock,
   refreshHarnessCatalog,
   useHarnessCatalog,
@@ -748,7 +749,10 @@ export function ChatView({
   })
   // Side chats from the engine (`harness::side-chat::*`), several per
   // conversation; without them the pane keeps its own one-fork side chat.
-  const engineSideChats = asideEnabled && chatCaps.sideChats
+  // A harness that opens none (H34) offers no new one, and no fork of the
+  // pane's own either; the ones already made stay listed.
+  const sideChatsOpen = !harnessUi || harnessOpensSideChats(harness)
+  const engineSideChats = asideEnabled && (chatCaps.sideChats || !sideChatsOpen)
   const conversationMetadata = conversation.sessionMetadata
   const dismissedPrKeys = useMemo(
     () =>
@@ -902,7 +906,7 @@ export function ChatView({
   )
   const sideChatValue = useMemo(
     () =>
-      asideEnabled
+      asideEnabled && sideChatsOpen
         ? {
             ask: askInSideChat,
             quotedIds: new Set(heldQuotes.map((quote) => quote.messageId)),
@@ -917,6 +921,7 @@ export function ChatView({
         : null,
     [
       asideEnabled,
+      sideChatsOpen,
       askInSideChat,
       heldQuotes,
       engineSideChats,
@@ -4381,6 +4386,10 @@ export function ChatView({
               enabled: () => asideVisible,
               run: hideAside,
             },
+          ]
+        : []),
+      ...(asideEnabled && sideChatsOpen
+        ? [
             {
               id: 'ask-in-side-chat',
               title: 'Ask in side chat',
@@ -4408,6 +4417,7 @@ export function ChatView({
     streamingIndicator,
     readOnly,
     asideEnabled,
+    sideChatsOpen,
     asideVisible,
     hideAside,
     showAside,
@@ -5376,6 +5386,7 @@ export function ChatView({
               finishedChecklists={checklists.finished}
               itemCount={contextCount}
               engineSideChats={engineSideChats}
+              newSideChats={sideChatsOpen}
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
               onVisibleChange={setAsideVisible}

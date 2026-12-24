@@ -88,6 +88,12 @@ pub struct TurnOpts {
     /// the harness; a send never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// What the agent is told with the message and the transcript does not
+    /// show: that this is a side chat, on its first message, and how to
+    /// answer a `summarize` with `items` (chat-harnesses H34). Set only by
+    /// the harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// The context window as the owning worker last reported it, in tokens.
@@ -180,6 +186,10 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// The turn's [`TurnOpts::note`], for a retry that hands its message
+    /// over again; no later message carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl ExtTurnRecord {
@@ -208,6 +218,7 @@ impl ExtTurnRecord {
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
+            note: None,
         }
     }
 
@@ -233,6 +244,7 @@ impl ExtTurnRecord {
             effort: false,
             permissions: false,
             delegation: false,
+            side_chats: false,
         }
     }
 }
@@ -448,6 +460,17 @@ pub async fn send(
     target: ForeignTarget,
     stored: Option<StoredSession>,
 ) -> Result<SendResponse, HarnessError> {
+    // A side chat runs on its conversation's model, effort and folder, as an
+    // iii one (chat-harnesses H34): its lock is enforced before anything
+    // below reads the request.
+    let mut req = req;
+    let side_chat = match (req.session_id.clone(), stored.as_ref()) {
+        (Some(id), Some(stored)) => {
+            crate::side_chat::foreign::prepare_send(deps, &target, &id, &stored.metadata, &mut req)
+                .await?
+        }
+        _ => None,
+    };
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
         return Err(HarnessError::InvalidRequest(
@@ -515,6 +538,7 @@ pub async fn send(
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
         parent_session_id: None,
+        note: side_chat.as_ref().and_then(|side| side.note.clone()),
     };
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
@@ -688,6 +712,9 @@ pub async fn send(
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
     drop(guard);
+    if let Some(side) = side_chat {
+        crate::side_chat::after_send(deps, &response.session_id, side.send).await;
+    }
     Ok(response)
 }
 
@@ -1118,6 +1145,7 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        note: opts.note.clone(),
     };
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1694,6 +1722,8 @@ async fn settle(
     if end.harness_ended {
         withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
+    // Before clients hear the turn completed, as iii's loop does.
+    crate::side_chat::foreign::record_summary(&session, &done).await;
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = if holds_queue(&done) {
         Vec::new()
@@ -1843,7 +1873,11 @@ async fn relaunch_locked(
     message: Option<&(AgentMessage, String)>,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
-    let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
+    let opts = TurnOpts {
+        note: failed.note.clone().filter(|_| message.is_some()),
+        ..failed.opts()
+    };
+    let (turn_id, refused) = launch(deps, target, session_id, message, opts).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -1981,7 +2015,7 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
 /// Stores a foreign turn's context where the ADE's meter reads it live, the
 /// row iii's own generations write (`harness_context`). Best effort: the
 /// next report writes it again, and `harness::status` answers from the turn.
-async fn store_context(deps: &Deps, rec: &ExtTurnRecord) {
+pub(crate) async fn store_context(deps: &Deps, rec: &ExtTurnRecord) {
     let Some(mut snapshot) = foreign_snapshot(rec) else {
         return;
     };
@@ -2233,6 +2267,21 @@ pub async fn run_liveness(deps: Arc<Deps>) {
             _ = tokio::time::sleep(Duration::from_millis(pass.next_check_ms)) => {}
         }
     }
+}
+
+/// Write the record a side chat starts from (chat-harnesses H34), and the
+/// context it inherits.
+pub(crate) async fn seed(deps: &Deps, record: ExtTurnRecord) -> Result<(), HarnessError> {
+    if !swap_record(deps, None, Some(&record)).await? {
+        return Err(HarnessError::State(format!(
+            "session {} already has a turn record",
+            record.session_id
+        )));
+    }
+    if record.context.is_some() {
+        store_context(deps, &record).await;
+    }
+    Ok(())
 }
 
 /// Drop a deleted session's record, and tell a running turn's worker to

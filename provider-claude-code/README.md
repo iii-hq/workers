@@ -689,6 +689,27 @@ The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
 
+### Side chats
+
+A side chat of a conversation (`harness::side-chat::open`, chat-harnesses part
+8) runs on a copy of its Claude Code session. `claude-code::harness::fork-point`
+reads the conversation's transcript and says where the copy can end: at the
+newest reply whose tool calls all returned, or at the reply the person chose.
+`claude-code::harness::fork` makes the copy with Claude Code's print mode and a
+command it runs itself (`/rename Side chat`), so it takes about a second and no
+tokens, and the conversation is only read, also while it works.
+
+Nothing runs until the side chat's first message, which starts the copy in the
+background like any conversation, on the same account and folder and in the
+permission mode of the side chat's own rules. A side chat closed before that
+leaves nothing: its copy is deleted. After it, the session ends with the side
+chat, as a deleted conversation's does, and Claude Code keeps the transcript.
+The first question reads the whole conversation, from the prompt cache while it
+is still there.
+
+The description declares `side_chats: true` and `side_chat_voice: false`: a
+side chat cannot be talked in yet.
+
 ### Messages from other sessions
 
 Claude Code sessions of the same computer can write to each other

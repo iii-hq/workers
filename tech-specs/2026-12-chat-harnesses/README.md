@@ -173,6 +173,8 @@ keeps its harness whatever a later `ensure` names.
       background: boolean; // <id>::background::* lists its background shells and monitors (H26)
       permissions: boolean; // permission cards v2 and <id>::permissions::* (H27–H31)
       delegation: boolean;  // its worker runs an iii agent's sub-agent clamped (H32); iii: false
+      side_chats: boolean;  // harness::side-chat::open takes its conversations (H34); iii: true
+      side_chat_voice: boolean; // a side chat of it takes words said aloud (H37); iii: true
     };
   }>;
 }
@@ -740,6 +742,54 @@ permissions, so the person, never the agent, decides what it may do.
 // <ns>::harness::turn gains, for a sub-agent's turn:
 //   parent_session_id: string    the iii session whose agent started it
 ```
+
+## Part 8 (2026-12-24): side chats of another harness's conversations
+
+`harness::side-chat::open` read only iii's own turn record, so a conversation
+that runs on Claude Code answered `nothing_to_fork` ("no turn yet") however
+long it was. Its agent keeps its own session, so copying the Chat's transcript
+would not help either: the side chat would show the conversation and know
+nothing of it. The worker that runs the agent copies its session.
+
+| # | Decision | Why |
+|---|---|---|
+| H34 | Two capabilities: `side_chats` (the harness's conversations open side chats) and `side_chat_voice` (one can be talked in). Absent reads `false`, iii declares both. A harness that declares `side_chats` registers `<ns>::harness::fork-point` and `<ns>::harness::fork`; `open` routes there by the conversation's harness, not by a name in the code. Without it `open` answers `side_chat_unsupported`. An app offers side chats on a foreign conversation only when its catalogue row says `side_chats: true`: with an older engine the field is not there and nothing is offered; an older app with a newer engine shows the refusal's own message. | Codex and the ACP agents are refused with their name until their workers can do it, and gain it with no change in the apps. |
+| H35 | "Up to a reply" is a row of the agent's own transcript. No entry named: the newest reply whose calls all returned, with what they returned, also while a turn runs. An entry named: that reply and the results of its calls; when one of its calls still runs, what the reply said before the call. A message of the person's or a notice stands for the reply before it. A reply still being written, or one the agent's transcript does not hold, is refused (`side_chat_point_unavailable`, with the reason), never replaced by another point. The Chat's copy ends at the same place (`through_entry_id`). | The two copies must say the same: a side chat that knows more than it shows, or less, misleads the person. |
+| H36 | provider-claude-code copies with `claude -p --resume <uuid> --fork-session --session-id <new> --resume-session-at <row> "/rename Side chat"`, hooks and MCP servers off. The command is Claude Code's own, so no request goes to the model. Nothing runs in the background until the side chat's first message, which continues the copy with `claude --bg --resume <new>`, all flags, and the permission mode of the side chat's own rules. A copy nobody wrote in is deleted with its side chat. | `claude --bg --resume … --resume-session-at` ignores the row without a word (2.1.358) and copies the whole conversation. An empty side chat must not leave a background session behind. The conversation may run in accept edits or bypass: that was given to it, not to the side chat. |
+| H37 | The lock is an iii side chat's: model, effort, folder and Claude Code account of the conversation's last turn. `<ns>::harness::turn` gets `note`, text for the agent that the Chat does not show: on the first message, that this is a side chat, that the conversation goes on elsewhere and may still run what it was running, and not to carry on its work; on a `summarize` with `items`, how to number them. A send with `options.voice` is refused (`unsupported_by_harness`, `what: "side_chat_voice"`): the notice that a reply is read aloud, and a message giving way to a card that waits for a tap, are iii's loop's alone. | Without the note the agent of a copy made in the middle of a turn takes itself for the conversation and may go on with its work, in the same folder. |
+| H38 | A sub-agent's conversation opens none (`side_chat_point_unavailable`, `reason: "sub_agent"`): neither an iii agent's sub-agent in another harness (H32) nor Claude Code's own. | Its turns run with an agent's leave, a side chat's with the person's. |
+
+```ts
+// <ns>::harness::fork-point
+{ session_id: string; entry_id?: string }
+→ { found: true; entry_id: string; through_entry_id: string; point: string }
+| { found: false; reason: "no_reply" | "not_in_session" | "still_writing" | "sub_agent" | "not_followed" }
+
+// <ns>::harness::fork            the conversation's session is only read
+{ session_id: string; side_session_id: string; point: string }
+→ { forked: true } | { forked: false; message: string }
+
+// harness::side-chat::open
+// harness/rejected {"code":"side_chat_unsupported","harness"}
+// harness/rejected {"code":"side_chat_point_unavailable","reason","entry_id"}
+// harness/rejected {"code":"side_chat_copy_failed"}        the message has the agent's own words
+```
+
+Measured with Claude Code 2.1.358 on a small conversation (Haiku, 30 thousand
+tokens of context): the copy itself takes about a second and no tokens. The
+side chat's first question read 30,376 tokens from the prompt cache and wrote
+1,039; one opened in the middle of a turn read 35,517 and wrote 1,033. So a
+first question costs the conversation's length at the cached price while the
+cache lives, and at the full price after it expired, as the conversation's own
+next message would.
+
+Open:
+
+- Talking in a side chat of Claude Code (H37) needs the read-aloud notice and
+  the give-way of a message in provider-claude-code.
+- A "quick talk" (a side chat on a faster model) is a side chat whose lock
+  names another model. It needs an option of `open`, and pays for the whole
+  conversation without the cache.
 
 ## Milestones
 

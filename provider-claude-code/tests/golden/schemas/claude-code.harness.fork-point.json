@@ -1,0 +1,66 @@
+{
+  "description": "Internal: where a side chat of the conversation can start (chat-harnesses H34): the reply entry_id names, or the newest whose calls all returned. Answers { found: true, entry_id (the reply's), through_entry_id (the last transcript entry the copy holds), point (for claude-code::harness::fork) }, or { found: false, reason: no_reply | not_in_session | still_writing | sub_agent | not_followed }. Reads the Claude Code transcript, also while a turn runs, and changes nothing.",
+  "function_id": "claude-code::harness::fork-point",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::harness::fork-point`'s request.",
+    "properties": {
+      "entry_id": {
+        "default": null,
+        "description": "The transcript entry of the reply to start from; default: the newest whose calls all returned.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "The conversation's iii session.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ForkPointRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::harness::fork-point`'s answer.",
+    "properties": {
+      "entry_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "found": {
+        "type": "boolean"
+      },
+      "point": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reason": {
+        "description": "Not found: no_reply | not_in_session | still_writing | sub_agent | not_followed.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "through_entry_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "found"
+    ],
+    "title": "ForkPointAnswer",
+    "type": "object"
+  }
+}

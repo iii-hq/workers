@@ -48,7 +48,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation } }] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, side_chat_voice } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -60,7 +60,9 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
      card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
-     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32). `mark` names the \
+     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); one with \
+     `side_chats` opens side chats of its conversations (harness::side-chat::open, H34), and one with \
+     `side_chat_voice` too takes words said aloud in them. `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
      `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
      \"codex\"), null for none.";
@@ -143,6 +145,14 @@ pub const OPTIONS_SUFFIXES: [&str; 4] = [
 
 /// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
 pub const RELEASE_SUFFIX: &str = "::harness::release";
+
+/// What a harness that declares `side_chats` registers to say where a side
+/// chat of its conversation can start (chat-harnesses H34).
+pub const FORK_POINT_SUFFIX: &str = "::harness::fork-point";
+
+/// What it registers to copy the agent's session up to there for the side
+/// chat, with the conversation left as it is.
+pub const FORK_SUFFIX: &str = "::harness::fork";
 
 /// What a routable harness registers to continue an agent session started outside iii. The import calls it; this harness only keeps agents from it.
 pub const ADOPT_SUFFIX: &str = "::harness::adopt";
@@ -276,6 +286,18 @@ pub struct HarnessCapabilities {
     /// sub-agents itself and declares none.
     #[serde(default)]
     pub delegation: bool,
+    /// `harness::side-chat::open` takes its conversations (chat-harnesses
+    /// H34): its worker copies the agent's own session up to a reply, in
+    /// `<namespace>::harness::fork-point` and `<namespace>::harness::fork`.
+    /// Without it the harness refuses with `side_chat_unsupported`, and the
+    /// clients offer none.
+    #[serde(default)]
+    pub side_chats: bool,
+    /// A side chat of it can be talked in (`options.voice`): its agent is
+    /// told how to answer words said aloud, and a message gives way to what
+    /// waits for the person's tap.
+    #[serde(default)]
+    pub side_chat_voice: bool,
 }
 
 /// One harness in the catalogue.
@@ -377,6 +399,8 @@ pub fn iii_entry() -> HarnessEntry {
             background: false,
             permissions: false,
             delegation: false,
+            side_chats: true,
+            side_chat_voice: true,
         },
     }
 }
@@ -1090,6 +1114,9 @@ pub struct ForeignTarget {
     /// sub-agent safely. With `permissions`, it may run one
     /// (`harness::spawn { harness }`, chat-harnesses H32).
     pub delegation: bool,
+    /// The harness declares `side_chats`: its conversations can have side
+    /// chats (chat-harnesses H34).
+    pub side_chats: bool,
 }
 
 /// Where a send runs.
@@ -1143,6 +1170,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
                 delegation: entry.capabilities.delegation,
+                side_chats: entry.capabilities.side_chats,
             },
         );
     }
@@ -1377,7 +1405,7 @@ mod tests {
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
-             delegation }"
+             delegation, side_chats, side_chat_voice }"
         ));
     }
 
@@ -2043,6 +2071,7 @@ mod tests {
                 effort: false,
                 permissions: false,
                 delegation: false,
+                side_chats: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

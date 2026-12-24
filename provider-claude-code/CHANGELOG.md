@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Side chats** (chat-harnesses part 8). `claude-code::harness::fork-point`
+  and `claude-code::harness::fork` (internal) copy a conversation's Claude
+  Code session up to a reply for a side chat, with no request to the model and
+  without touching the conversation, also while it works. The copy starts in
+  the background with the side chat's first message, in the permission mode of
+  the side chat's own rules. The harness row declares `side_chats`; it does not
+  declare `side_chat_voice`. Needs a harness with side chats of other
+  harnesses; an older one ignores all of it.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in

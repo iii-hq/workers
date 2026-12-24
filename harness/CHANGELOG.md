@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Side chats of conversations that run in another harness** (chat-harnesses
+  part 8). `harness::side-chat::open` on a Claude Code conversation answered
+  `nothing_to_fork`, whatever its length. A harness that declares
+  `capabilities.side_chats` now copies its agent's session up to a reply, also
+  while the conversation works, and the side chat runs on the conversation's
+  model, effort, folder and account. `close`, `keep` and `summarize` work as
+  before. New refusals: `side_chat_unsupported`, `side_chat_point_unavailable`
+  and `side_chat_copy_failed`. `<namespace>::harness::turn` gains `note`.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

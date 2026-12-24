@@ -35,6 +35,21 @@ pub const STEER_DESC: &str = "Internal: a message sent while a Chat turn runs, t
      Code at once so its model reads it at its next step (chat-harnesses H24); refused, the \
      harness queues it for after the turn.";
 
+pub const FORK_POINT_ID: &str = "claude-code::harness::fork-point";
+pub const FORK_POINT_DESC: &str = "Internal: where a side chat of the conversation can start \
+     (chat-harnesses H34): the reply entry_id names, or the newest whose calls all returned. \
+     Answers { found: true, entry_id (the reply's), through_entry_id (the last transcript entry \
+     the copy holds), point (for claude-code::harness::fork) }, or { found: false, reason: \
+     no_reply | not_in_session | still_writing | sub_agent | not_followed }. Reads the Claude \
+     Code transcript, also while a turn runs, and changes nothing.";
+
+pub const FORK_ID: &str = "claude-code::harness::fork";
+pub const FORK_DESC: &str = "Internal: copies the conversation's Claude Code session up to point \
+     for the side chat side_session_id (chat-harnesses H34), on the same account and folder, \
+     with no request to the model; the conversation's session is only read. Nothing runs until \
+     the side chat's first turn, which continues the copy in a background session of its own. \
+     Answers { forked: true }, or { forked: false, message }.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -414,6 +429,11 @@ pub struct Capabilities {
     /// person's own conversations (`cli/delegated.rs`). The harness starts a
     /// sub-agent only in a harness that declares it.
     pub delegation: bool,
+    /// Its conversations open side chats (chat-harnesses H34):
+    /// `claude-code::harness::fork-point` and `claude-code::harness::fork`.
+    pub side_chats: bool,
+    /// A side chat of it takes words said aloud (`options.voice`).
+    pub side_chat_voice: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -453,6 +473,51 @@ pub struct TurnRequest {
     /// person answers its cards (`delegated.rs`).
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// Typed after the message, for Claude Code alone: the Chat's transcript
+    /// does not show it. A slash command goes without.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `claude-code::harness::fork-point`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForkPointRequest {
+    /// The conversation's iii session.
+    pub session_id: String,
+    /// The transcript entry of the reply to start from; default: the newest
+    /// whose calls all returned.
+    #[serde(default)]
+    pub entry_id: Option<String>,
+}
+
+/// `claude-code::harness::fork-point`'s answer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ForkPointAnswer {
+    pub found: bool,
+    pub entry_id: Option<String>,
+    pub through_entry_id: Option<String>,
+    pub point: Option<String>,
+    /// Not found: no_reply | not_in_session | still_writing | sub_agent |
+    /// not_followed.
+    pub reason: Option<String>,
+}
+
+/// `claude-code::harness::fork`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForkRequest {
+    pub session_id: String,
+    /// The side chat's iii session.
+    pub side_session_id: String,
+    /// `claude-code::harness::fork-point`'s.
+    pub point: String,
+}
+
+/// `claude-code::harness::fork`'s answer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ForkAnswer {
+    pub forked: bool,
+    /// Why not.
+    pub message: Option<String>,
 }
 
 /// Whether the worker took the turn.
@@ -845,6 +910,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
+        spec::<ForkPointRequest, ForkPointAnswer>(FORK_POINT_ID, FORK_POINT_DESC),
+        spec::<ForkRequest, ForkAnswer>(FORK_ID, FORK_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),
         spec::<NoInput, CommandList>(COMMANDS_ID, COMMANDS_DESC),
         spec::<SessionDeleted, ()>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),

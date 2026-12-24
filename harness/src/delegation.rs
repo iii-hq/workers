@@ -416,6 +416,7 @@ pub(crate) async fn spawn(
         thinking_level: options.thinking_level,
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
+        note: None,
     };
     // A stop that came while the child was being set up.
     let started = match stopping(deps, parent) {

@@ -638,6 +638,69 @@ pub async fn start(
     }
 }
 
+/// How long the copy of a session may take: the harness waits 18 s.
+const COPY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Copies the session `uuid` up to its transcript row `row` into the new
+/// session `copy`, with no request to the model: the prompt is a command
+/// Claude Code runs itself, and naming the copy is what it leaves. The
+/// session `uuid` is only read. Hooks and MCP servers stay out of it.
+pub async fn copy_up_to(
+    config: &Config,
+    cwd: &Path,
+    uuid: &str,
+    row: &str,
+    copy: &str,
+) -> Result<()> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--resume",
+        uuid,
+        "--fork-session",
+        "--session-id",
+        copy,
+        "--resume-session-at",
+        row,
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+    ]
+    .map(str::to_string)
+    .to_vec();
+    let command = "/rename Side chat".to_string();
+    // Both tries within the one limit: the harness waits a little longer than
+    // that, and a copy made after it gave up would belong to nothing.
+    let until = std::time::Instant::now() + COPY_TIMEOUT;
+    let run = |args: Vec<String>| async move {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        claude(config, Some(cwd), &args, left).await
+    };
+    let (mut ok, mut out) = run([args.clone(), vec![command.clone()]].concat()).await?;
+    // The folder's sign-in changed since the session started. The copy asks
+    // nothing of either account; the side chat's first turn settles whose it
+    // is (`owner.rs`).
+    if !ok && out.contains(ALLOW_SWITCH) {
+        args.push(ALLOW_SWITCH.to_string());
+        (ok, out) = run([args, vec![command]].concat()).await?;
+    }
+    if !ok {
+        let said = out.trim();
+        return Err(anyhow!(
+            "{}",
+            if said.is_empty() {
+                "it did not say why."
+            } else {
+                said
+            }
+        ));
+    }
+    Ok(())
+}
+
+const ALLOW_SWITCH: &str = "--allow-account-switch";
+
 /// How long `start` waits between listings for the session it started.
 const LISTED_DELAYS_MS: [u64; 10] = [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000];
 /// How long `start` keeps asking, listings and pauses together (a listing

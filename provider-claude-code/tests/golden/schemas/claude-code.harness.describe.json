@@ -46,6 +46,14 @@
             "description": "`harness::retry` re-runs a failed turn.",
             "type": "boolean"
           },
+          "side_chat_voice": {
+            "description": "A side chat of it takes words said aloud (`options.voice`).",
+            "type": "boolean"
+          },
+          "side_chats": {
+            "description": "Its conversations open side chats (chat-harnesses H34): `claude-code::harness::fork-point` and `claude-code::harness::fork`.",
+            "type": "boolean"
+          },
           "steer": {
             "description": "A message sent while a turn runs goes into it (`claude-code::harness::steer`).",
             "type": "boolean"
@@ -64,6 +72,8 @@
           "model",
           "permissions",
           "retry",
+          "side_chat_voice",
+          "side_chats",
           "steer",
           "stop"
         ],

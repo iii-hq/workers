@@ -521,6 +521,9 @@ pub struct Sess {
     /// Transcript lines about such messages, from while the worker was away
     /// and not handled yet.
     pub away: Vec<Value>,
+    /// A side chat's copy of its conversation (`fork.rs`) that Claude Code
+    /// has not run yet: its first turn starts it.
+    pub unsent_copy: bool,
     /// The last prompt Claude Code read, by the id it gives each turn of its
     /// own (`turnPromptId`, a hook's `prompt_id`), and when.
     pub prompt: Option<(String, u64)>,
@@ -690,6 +693,7 @@ impl Sess {
             peer_prompt: false,
             due: Vec::new(),
             away: Vec::new(),
+            unsent_copy: false,
             prompt: None,
             stop_owed: None,
             term_by_hand: None,
@@ -818,6 +822,9 @@ pub struct SavedSession {
     /// [`Sess::due`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub due: Vec<Due>,
+    /// [`Sess::unsent_copy`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsent_copy: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

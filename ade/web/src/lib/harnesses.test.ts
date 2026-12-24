@@ -7,6 +7,7 @@ import {
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
+  harnessOpensSideChats,
   harnessPickable,
   harnessStateLabel,
   harnessSwitchBlock,
@@ -95,6 +96,7 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       switch_from: false,
       switch_to: false,
       background: false,
+      side_chats: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
     // No worker named: the id stands in, as the describe contract defaults it.
@@ -135,6 +137,27 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       switch_from: false,
       switch_to: false,
     })
+  })
+
+  it('opens side chats on iii always, and on a harness whose row says so (H34)', () => {
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        { id: 'iii', name: 'iii', capabilities: { stop: true } },
+        { id: 'claude-code', capabilities: { side_chats: true } },
+        { id: 'codex', capabilities: { side_chats: 'true' } },
+        { id: 'old', capabilities: { background: true } },
+      ],
+    })
+    const opens = (id: string) =>
+      harnessOpensSideChats(harnessEntry(catalog, id))
+    expect(['iii', 'claude-code', 'codex', 'old'].map(opens)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
+    expect(opens('unlisted')).toBe(false)
+    expect(harnessOpensSideChats(BUILT_IN_HARNESS)).toBe(true)
   })
 
   it('reads the background flag (H26), false when absent, and never for iii or an unlisted harness', () => {

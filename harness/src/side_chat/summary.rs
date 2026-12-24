@@ -113,6 +113,11 @@ pub fn notice(record: &TurnRecord, step: u64, entries: &[LoadedEntry]) -> Option
     if told {
         return None;
     }
+    Some(instructions(&sources, entries))
+}
+
+/// The notice's text: how to answer, and the messages, numbered.
+pub fn instructions(sources: &[String], entries: &[LoadedEntry]) -> String {
     let mut text = String::from(
         "Write each conclusion on a line of its own, and end the line with the number of the \
          message it was said in, in square brackets, like [3]. If nothing was concluded, write \
@@ -129,7 +134,7 @@ pub fn notice(record: &TurnRecord, step: u64, entries: &[LoadedEntry]) -> Option
             text.push_str(&format!("\n[{}] {who}: {}", at + 1, snippet(&said)));
         }
     }
-    Some(text)
+    text
 }
 
 fn snippet(text: &str) -> String {
@@ -143,8 +148,17 @@ fn snippet(text: &str) -> String {
 
 /// The reply of a summary turn, read. `None` for a turn asked without items.
 pub fn outcome(record: &TurnRecord, reply: &LoadedEntry) -> Option<Outcome> {
-    let sources = sources_of(record)?;
-    Some(read(&text_of(reply)?.1, &sources))
+    outcome_of(&sources_of(record)?, reply)
+}
+
+/// The same, with the messages the turn numbered.
+pub fn outcome_of(sources: &[String], reply: &LoadedEntry) -> Option<Outcome> {
+    Some(read(&text_of(reply)?.1, sources))
+}
+
+/// Whether the entry has words of the agent's.
+pub fn is_reply(entry: &LoadedEntry) -> bool {
+    text_of(entry).is_some_and(|(who, _)| who == "you")
 }
 
 fn read(reply: &str, sources: &[String]) -> Outcome {

@@ -15,9 +15,12 @@
 //!   `side_chat_summaries` when its turn completes ([`record_summary_reply`]).
 //! - A side chat may be spoken: [`voice`]. Its summary may name, for each
 //!   conclusion, the message it was said in: [`summary`].
+//! - A conversation another harness runs opens side chats too, when that
+//!   harness can copy its agent's session: [`foreign`] (chat-harnesses H34).
 //! - `harness::delete-session-tree` deletes a conversation's side chats with
 //!   it, and `harness::context-items` lists them ([`side_chats_of`]).
 
+pub mod foreign;
 pub mod summary;
 pub mod voice;
 
@@ -43,7 +46,9 @@ pub const OPEN_ID: &str = "harness::side-chat::open";
 pub const OPEN_DESC: &str = "Internal control-plane: open a side chat of a conversation, forked at one of its entries \
      (default: its last user or assistant message). The side chat runs on the conversation's \
      model, effort and account, and writes nothing into it. Refused for a side chat \
-     (`nested_side_chat`) and for a conversation with no turn yet (`nothing_to_fork`).";
+     (`nested_side_chat`), for a conversation with no turn or no reply yet (`nothing_to_fork`), for \
+     one whose harness does not declare `side_chats` (`side_chat_unsupported`), and from a message \
+     its agent cannot go back to (`side_chat_point_unavailable`).";
 
 pub const CLOSE_ID: &str = "harness::side-chat::close";
 pub const CLOSE_DESC: &str = "Internal control-plane: close a side chat. One in which nothing was sent is deleted \
@@ -61,6 +66,8 @@ pub const SUMMARIZE_DESC: &str = "Internal control-plane: ask a side chat for a 
 
 /// Harness state scope of the full lock, keyed by the side chat's id.
 pub const LOCK_SCOPE: &str = "harness_side_chat";
+/// [`SideChatLock::source`] of a side chat `open` made.
+const SOURCE_OPEN: &str = "open";
 /// A side chat's title until its first message names it.
 pub const TITLE: &str = "Side chat";
 /// A derived title's length, as the clients cut theirs.
@@ -643,8 +650,28 @@ pub async fn open(
         ));
     }
     crate::functions::delete_session_tree::ensure_live(deps, parent_id).await?;
+    let (route, stored) =
+        crate::functions::harnesses::resolve_route(deps, None, Some(parent_id)).await?;
+    if let crate::functions::harnesses::Route::Foreign(target) = route {
+        let metadata = stored.map(|s| s.metadata).unwrap_or_default();
+        return foreign::open(
+            deps,
+            &session,
+            &target,
+            parent_id,
+            &metadata,
+            req.entry_id,
+            req.quote,
+        )
+        .await;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some(record) = crate::state::get_turn(&deps.iii, parent_id, timeout).await? else {
+        // One an agent worker ran by itself (`metadata.agent`), before
+        // sessions recorded their harness: it has turns, none of iii's.
+        if let Some(agent) = parent.meta_str("agent") {
+            return Err(foreign::unsupported(agent, agent));
+        }
         return Err(nothing_to_fork(parent_id));
     };
     // A turn compacting at its end (chat-projects D158) has replied: its
@@ -720,25 +747,13 @@ async fn tag(
     says_it_only_reads: bool,
 ) -> Result<Value, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    // The fork's copy of the entry it was cut at: its last copied message.
-    let from = session
-        .call_raw(
-            "session::messages-tail",
-            json!({ "session_id": side_chat_id, "limit": 1, "include_custom": false,
-                    "include_image_data": false }),
-        )
-        .await?
-        .get("messages")
-        .and_then(Value::as_array)
-        .and_then(|messages| messages.last())
-        .and_then(|item| item["entry_id"].as_str())
-        .map(str::to_string);
+    let from = last_copied_entry(session, side_chat_id).await?;
     let mut lock = SideChatLock::from_options(
         side_chat_id,
         &parent.session_id,
         Some(entry_id.to_string()),
         &parent.options,
-        "open",
+        SOURCE_OPEN,
     );
     lock.account = parent.account.clone();
     let mut seeded = seeded_record(parent, side_chat_id);
@@ -768,13 +783,48 @@ async fn tag(
         crate::context_snapshot::put(&deps.iii, snapshot, timeout).await?;
     }
     save_lock(deps, &lock).await?;
+    let mut patch = tag_patch(&lock, from, entry_id, copied, quote);
+    if says_it_only_reads && seeded.options.keeps_to_folder() {
+        patch.set.insert(HELD_TO_READS.into(), json!(side_chat_id));
+    }
+    session.patch_meta(side_chat_id, &patch).await
+}
+
+/// The fork's copy of the entry it was cut at: its last copied message.
+async fn last_copied_entry(
+    session: &SessionClient,
+    side_chat_id: &str,
+) -> Result<Option<String>, HarnessError> {
+    Ok(session
+        .call_raw(
+            "session::messages-tail",
+            json!({ "session_id": side_chat_id, "limit": 1, "include_custom": false,
+                    "include_image_data": false }),
+        )
+        .await?
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| messages.last())
+        .and_then(|item| item["entry_id"].as_str())
+        .map(str::to_string))
+}
+
+/// What makes a fresh fork a side chat: its link, its lock for display and
+/// its fork point, without what belongs to the conversation alone.
+fn tag_patch(
+    lock: &SideChatLock,
+    from: Option<String>,
+    entry_id: &str,
+    copied: u64,
+    quote: Option<SideChatQuote>,
+) -> MetaPatch {
     let mut patch = MetaPatch {
         description: Some(String::new()),
         ..MetaPatch::default()
     };
     patch
         .set
-        .insert(SIDE_CHAT_OF.into(), json!(parent.session_id));
+        .insert(SIDE_CHAT_OF.into(), json!(lock.parent_session_id));
     if let Some(from) = from {
         patch.set.insert(SIDE_CHAT_FROM.into(), json!(from));
     }
@@ -797,10 +847,7 @@ async fn tag(
         }
         None => patch.unset.push(SIDE_CHAT_QUOTES.into()),
     }
-    if says_it_only_reads && seeded.options.keeps_to_folder() {
-        patch.set.insert(HELD_TO_READS.into(), json!(side_chat_id));
-    }
-    session.patch_meta(side_chat_id, &patch).await
+    patch
 }
 
 /// Best effort: a fork `open` could not tag goes, with what it wrote.
@@ -940,28 +987,10 @@ fn locked(field: &str, sent: Value, lock: Value) -> HarnessError {
 /// names a prompt field or an agent: the side chat keeps the conversation's
 /// system prompt. Naming the lock's own value is accepted.
 pub fn check_lock(lock: &SideChatLock, req: &SendRequest) -> Result<(), HarnessError> {
-    if let Some(model) = req.model.as_deref()
-        && model != lock.model
-    {
-        return Err(locked("model", json!(model), json!(lock.model)));
-    }
-    if let Some(provider) = req.provider.as_deref()
-        && Some(provider) != lock.provider.as_deref()
-    {
-        return Err(locked("provider", json!(provider), json!(lock.provider)));
-    }
+    check_model(lock, req)?;
     let Some(options) = req.options.as_ref() else {
         return Ok(());
     };
-    if let Some(level) = options.thinking_level
-        && Some(level) != lock.thinking_level
-    {
-        return Err(locked(
-            "thinking_level",
-            json!(level),
-            json!(lock.thinking_level),
-        ));
-    }
     if let Some(sent) = options.provider_options.as_ref()
         && crate::accounts::without_account(Some(sent))
             != crate::accounts::without_account(lock.provider_options.as_ref())
@@ -989,11 +1018,6 @@ pub fn check_lock(lock: &SideChatLock, req: &SendRequest) -> Result<(), HarnessE
     {
         return Err(locked("skills", json!(skills), json!(lock.skills)));
     }
-    if let Some(root) = requested_root(options)
-        && root != lock.root()
-    {
-        return Err(locked("fs_scope", json!(root), json!(lock.root())));
-    }
     for (field, named) in [
         ("agent", options.agent.is_some()),
         ("system_prompt", options.system_prompt.is_some()),
@@ -1005,6 +1029,39 @@ pub fn check_lock(lock: &SideChatLock, req: &SendRequest) -> Result<(), HarnessE
         if named {
             return Err(locked(field, json!(true), Value::Null));
         }
+    }
+    Ok(())
+}
+
+/// The part of [`check_lock`] every harness has: the model, its provider,
+/// the effort and the working folder.
+fn check_model(lock: &SideChatLock, req: &SendRequest) -> Result<(), HarnessError> {
+    if let Some(model) = req.model.as_deref()
+        && model != lock.model
+    {
+        return Err(locked("model", json!(model), json!(lock.model)));
+    }
+    if let Some(provider) = req.provider.as_deref()
+        && Some(provider) != lock.provider.as_deref()
+    {
+        return Err(locked("provider", json!(provider), json!(lock.provider)));
+    }
+    let Some(options) = req.options.as_ref() else {
+        return Ok(());
+    };
+    if let Some(level) = options.thinking_level
+        && Some(level) != lock.thinking_level
+    {
+        return Err(locked(
+            "thinking_level",
+            json!(level),
+            json!(lock.thinking_level),
+        ));
+    }
+    if let Some(root) = requested_root(options)
+        && root != lock.root()
+    {
+        return Err(locked("fs_scope", json!(root), json!(lock.root())));
     }
     Ok(())
 }
@@ -1165,6 +1222,8 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
 /// `side_chat_busy` while the side chat's turn compacts at its end (D158).
 pub const SIDE_CHAT_COMPACTING: &str = "Wait for the side chat to finish compacting.";
 
+const SIDE_CHAT_ANSWERING: &str = "Wait for the side chat's reply, then ask for a summary.";
+
 /// Longest `summarize` waits for its reply when asked for `items`.
 const SUMMARY_WAIT: Duration = Duration::from_secs(60);
 const SUMMARY_POLL: Duration = Duration::from_millis(300);
@@ -1175,6 +1234,17 @@ pub async fn summarize(
 ) -> Result<SideChatSummarizeResponse, HarnessError> {
     let session = deps.session().await;
     let (chat, _) = side_chat(&session, &req.session_id).await?;
+    let stored = session.stored(&req.session_id).await?;
+    let foreign = stored
+        .and_then(|s| s.harness)
+        .is_some_and(|h| !h.is_empty() && h != crate::functions::harnesses::III);
+    if foreign && foreign::busy(deps, &req.session_id).await? {
+        return Err(HarnessError::rejected(
+            "side_chat_busy",
+            SIDE_CHAT_ANSWERING,
+            json!({ "session_id": req.session_id }),
+        ));
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Some(record) = crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, timeout)
         .await?
@@ -1185,7 +1255,7 @@ pub async fn summarize(
         let message = if record.compacting.is_some() {
             SIDE_CHAT_COMPACTING
         } else {
-            "Wait for the side chat's reply, then ask for a summary."
+            SIDE_CHAT_ANSWERING
         };
         return Err(HarnessError::rejected(
             "side_chat_busy",
@@ -1215,7 +1285,9 @@ pub async fn summarize(
             message: MessageInput::Text(SUMMARY_PROMPT.to_string()),
             model: None,
             provider: None,
-            idempotency_key: None,
+            // How the end of the turn knows it for a summary's
+            // ([`foreign::record_summary`]): its record keeps the message's id.
+            idempotency_key: foreign.then(|| foreign::summary_key(req.items)),
             session: None,
             options: Some(SendOptions {
                 metadata: Some(metadata),
@@ -1225,7 +1297,9 @@ pub async fn summarize(
         },
     )
     .await?;
-    let reply = if req.items {
+    let reply = if req.items && foreign {
+        foreign::summary_reply(deps, &session, &req.session_id, &sent.turn_id).await?
+    } else if req.items {
         summary_reply(deps, &session, &req.session_id, &sent.turn_id).await?
     } else {
         None
@@ -1330,33 +1404,44 @@ async fn append_summary(session: &SessionClient, record: &TurnRecord) -> Result<
     let Some(reply) = reply_of(&entries, &record.turn_id) else {
         return Ok(());
     };
-    let Some(summary) = session.summary(&record.session_id).await? else {
+    let outcome = summary::outcome(record, reply);
+    keep_summary(session, &record.session_id, &reply.entry_id, outcome).await
+}
+
+/// Append a summary reply to the side chat's `side_chat_summaries`, and what
+/// it concluded, when that was asked for.
+async fn keep_summary(
+    session: &SessionClient,
+    session_id: &str,
+    entry_id: &str,
+    outcome: Option<summary::Outcome>,
+) -> Result<(), HarnessError> {
+    let Some(summary) = session.summary(session_id).await? else {
         return Ok(());
     };
     let mut ids = summaries_of(&summary);
-    if ids.contains(&reply.entry_id) {
+    if ids.iter().any(|id| id == entry_id) {
         return Ok(());
     }
-    ids.push(reply.entry_id.clone());
+    ids.push(entry_id.to_string());
     let skip = ids.len().saturating_sub(SUMMARIES_KEPT);
     let ids: Vec<String> = ids.into_iter().skip(skip).collect();
     let mut patch = MetaPatch::default();
-    if let Some(outcome) = summary::outcome(record, reply) {
+    if let Some(outcome) = outcome {
         let known = summary
             .metadata
             .as_ref()
             .and_then(|m| m.get(summary::SIDE_CHAT_SUMMARY_ITEMS));
         patch.set.insert(
             summary::SIDE_CHAT_SUMMARY_ITEMS.into(),
-            summary::stored(known, &ids, &reply.entry_id, &outcome),
+            summary::stored(known, &ids, entry_id, &outcome),
         );
     }
     patch.set.insert(SIDE_CHAT_SUMMARIES.into(), json!(ids));
-    session
-        .patch_meta(&record.session_id, &patch)
-        .await
-        .map(drop)
+    session.patch_meta(session_id, &patch).await.map(drop)
 }
 
+#[cfg(test)]
+mod foreign_tests;
 #[cfg(test)]
 mod tests;

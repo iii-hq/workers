@@ -64,7 +64,7 @@ vi.mock('./ChatContextPanel', () => ({
     sideChats?: {
       rows: readonly SideChatRow[]
       onOpen: (id: string) => void
-      onNew: () => void
+      onNew?: () => void
       onKeep: (id: string) => void
       onDelete: (id: string) => void
     }
@@ -72,9 +72,11 @@ vi.mock('./ChatContextPanel', () => ({
     <div data-context-panel>
       {sideChats ? (
         <>
-          <button type="button" onClick={sideChats.onNew}>
-            New
-          </button>
+          {sideChats.onNew ? (
+            <button type="button" onClick={sideChats.onNew}>
+              New
+            </button>
+          ) : null}
           {sideChats.rows.map((row) => (
             <div key={row.id} data-row={row.id}>
               <span data-row-meta>
@@ -185,7 +187,11 @@ let container: HTMLElement | null = null
 const changed = vi.fn()
 let engineItems: ContextItems | null = null
 
-function render(request: AsideRequest | null = null, phone = false) {
+function render(
+  request: AsideRequest | null = null,
+  phone = false,
+  newSideChats?: boolean,
+) {
   if (!container) {
     container = document.createElement('div')
     document.body.appendChild(container)
@@ -208,6 +214,7 @@ function render(request: AsideRequest | null = null, phone = false) {
           onJumpToMessage={() => {}}
           contextItems={engineItems}
           engineSideChats
+          newSideChats={newSideChats}
           onSideChatsChanged={changed}
         />
       </TooltipProvider>,
@@ -279,6 +286,12 @@ describe('ChatAside with the engine side chats', () => {
     // No Side chat tab: the pane is the Context, side chats inside it.
     expect(document.querySelector('[role="tab"]')).toBeNull()
     expect(document.querySelector('[data-context-heading]')).not.toBeNull()
+  })
+
+  it('lists them without a way to start another where the harness opens none (H34)', () => {
+    render(null, false, false)
+    expect(document.querySelector('[data-row="logs"]')).not.toBeNull()
+    expect(button('New')).toBeUndefined()
   })
 
   it('opens one in the side-chat view with its locked model and "Ask aside…"', async () => {

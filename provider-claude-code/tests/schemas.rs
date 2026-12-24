@@ -77,6 +77,8 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::harness::cancel",
             "claude-code::harness::answer",
             "claude-code::harness::steer",
+            "claude-code::harness::fork-point",
+            "claude-code::harness::fork",
             "claude-code::harness::models",
             "claude-code::harness::commands",
             "claude-code::on-session-deleted",

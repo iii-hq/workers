@@ -60,6 +60,14 @@
           "null"
         ]
       },
+      "note": {
+        "default": null,
+        "description": "Typed after the message, for Claude Code alone: the Chat's transcript does not show it. A slash command goes without.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "parent_session_id": {
         "default": null,
         "description": "The iii session whose agent started this conversation as its sub-agent (`harness::spawn { harness: \"claude-code\" }`); on every turn of it. Such a conversation never starts in `bypassPermissions`, and a turn is never typed as the answer to its open card: only the person answers its cards (`delegated.rs`).",

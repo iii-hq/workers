@@ -1706,6 +1706,21 @@ as a notice after it. Refusals: `nested_side_chat` (the session is a side
 chat), `nothing_to_fork` (no turn yet), `not_found` (unknown session or
 entry).
 
+**Another harness's conversation** opens side chats when its row in
+`harness::harnesses::list` has `capabilities.side_chats` (Claude Code's does),
+also while its turn runs. The harness asks its worker where the side chat can
+start (`<namespace>::harness::fork-point`: by default the newest reply whose
+calls all returned), forks the transcript there, and has the worker copy the
+agent's own session up to the same place (`<namespace>::harness::fork`). The
+conversation is only read. The lock has its model, effort, folder and account;
+the options that configure an iii agent do not apply. The agent is told once,
+with the first message, that it is in a side chat. Refusals:
+`side_chat_unsupported` (the harness cannot copy its sessions),
+`side_chat_point_unavailable` `{ reason: still_writing | not_in_session |
+not_followed | sub_agent }` and `side_chat_copy_failed`. A send with
+`options.voice` is refused with `unsupported_by_harness` unless the row has
+`capabilities.side_chat_voice`.
+
 **The lock.** `harness::send` on a side chat runs on the lock. A send that
 names a different `model`, `provider`, `thinking_level`, `provider_options`,
 `reasoning`, `functions`, `skills` or `metadata.fs_scope`, or any

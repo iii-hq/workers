@@ -633,7 +633,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         .any(|prefix| function_id.starts_with(prefix))
 }
 
-/// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
+/// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions|fork-point|fork`: what
 /// this harness or the import (`adopt`) calls in the worker that runs a
 /// foreign conversation (`steer` types a message into its running turn), and
 /// what the ADE's import dialog calls in another harness's worker
@@ -645,8 +645,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// the person picks a chat's agent options; an agent must not.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, OPTIONS_SUFFIXES,
-        RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, FORK_POINT_SUFFIX,
+        FORK_SUFFIX, OPTIONS_SUFFIXES, RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
@@ -656,6 +656,8 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
         RELEASE_SUFFIX,
         ADOPT_SUFFIX,
         SESSIONS_SUFFIX,
+        FORK_POINT_SUFFIX,
+        FORK_SUFFIX,
     ]
     .iter()
     .chain(BACKGROUND_SUFFIXES.iter())

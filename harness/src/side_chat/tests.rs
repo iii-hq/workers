@@ -10,17 +10,20 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 use crate::functions::send;
 use crate::types::turn::{ParentLink, SkillContext};
 
-const MAIN: &str = "s_main";
+pub(super) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
 #[derive(Default)]
-struct Data {
-    state: BTreeMap<(String, String), Value>,
-    sessions: BTreeMap<String, Value>,
-    entries: BTreeMap<String, Vec<Value>>,
+pub(super) struct Data {
+    pub(super) state: BTreeMap<(String, String), Value>,
+    pub(super) sessions: BTreeMap<String, Value>,
+    pub(super) entries: BTreeMap<String, Vec<Value>>,
     calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
+    /// What another harness's worker (`foreign_tests.rs`) answers, by
+    /// function: its describe, `fork-point`, `fork`, `turn`.
+    pub(super) foreign: BTreeMap<String, Value>,
 }
 
 impl Data {
@@ -49,7 +52,15 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default().to_string();
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
+        if let Some(answer) = self.foreign.get(function) {
+            return Ok(answer.clone());
+        }
         Ok(match function {
+            "session::get-message" => {
+                let entries = self.entries.get(&sid).into_iter().flatten();
+                let entry = entries.clone().find(|e| e["entry_id"] == p["entry_id"]);
+                json!({ "entry": entry })
+            }
             "state::get" | "harness::state::get" => self.get(&scope, &key),
             "state::set" | "harness::state::set" => {
                 self.state.insert((scope, key), p["value"].clone());
@@ -214,9 +225,9 @@ fn read_as_the_ide(p: &Value) -> Result<Value, (String, String)> {
     Ok(json!({ "content": std::fs::read_to_string(path).unwrap() }))
 }
 
-struct Fake {
-    deps: Deps,
-    data: Arc<Mutex<Data>>,
+pub(super) struct Fake {
+    pub(super) deps: Deps,
+    pub(super) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -228,11 +239,11 @@ impl Drop for Fake {
     }
 }
 
-fn user(text: &str) -> Value {
+pub(super) fn user(text: &str) -> Value {
     serde_json::to_value(AgentMessage::user_text(text)).unwrap()
 }
 
-fn assistant(text: &str) -> Value {
+pub(super) fn assistant(text: &str) -> Value {
     json!({ "role": "assistant", "content": [{ "type": "text", "text": text }],
             "stop_reason": "end", "model": "claude-opus-5-5", "provider": "anthropic",
             "timestamp": 1 })
@@ -394,7 +405,7 @@ impl Fake {
 
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
-    async fn with_conversation() -> Self {
+    pub(super) async fn with_conversation() -> Self {
         let fake = Self::new().await;
         {
             let mut data = fake.data.lock().unwrap();
@@ -437,15 +448,15 @@ impl Fake {
             .unwrap()
     }
 
-    fn session(&self, id: &str) -> Value {
+    pub(super) fn session(&self, id: &str) -> Value {
         self.data.lock().unwrap().sessions[id].clone()
     }
 
-    fn state(&self, scope: &str, key: &str) -> Value {
+    pub(super) fn state(&self, scope: &str, key: &str) -> Value {
         self.data.lock().unwrap().get(scope, key)
     }
 
-    fn calls_to(&self, function: &str) -> Vec<Value> {
+    pub(super) fn calls_to(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -469,14 +480,18 @@ impl Fake {
         .unwrap()
     }
 
-    async fn send(&self, session_id: &str, req: Value) -> Result<send::SendResponse, HarnessError> {
+    pub(super) async fn send(
+        &self,
+        session_id: &str,
+        req: Value,
+    ) -> Result<send::SendResponse, HarnessError> {
         let mut req = req;
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
     }
 }
 
-fn code(error: &HarnessError) -> Option<String> {
+pub(super) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
 }
 

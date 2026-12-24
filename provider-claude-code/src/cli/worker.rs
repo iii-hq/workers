@@ -210,6 +210,7 @@ impl Worker {
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
+            s.unsent_copy = saved.unsent_copy;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -418,6 +419,7 @@ impl Worker {
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),
+                unsent_copy: s.unsent_copy,
             });
         }
         SavedState {
@@ -488,6 +490,10 @@ impl Worker {
                 // never bypass, its own settings, cards only the person
                 // answers (`delegated.rs`, H32).
                 delegation: true,
+                // A copy of the session up to a reply (`fork.rs`, H34).
+                side_chats: true,
+                // Its agent is not told how to answer words said aloud.
+                side_chat_voice: false,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -925,6 +931,38 @@ fn register(worker: &Arc<Worker>) {
                 async move { Ok::<Value, Error>(w.on_steer(payload).await) }
             }),
             surface::STEER_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::FORK_POINT_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    w.wait_resumed().await;
+                    Ok::<Value, Error>(w.on_fork_point(payload).await)
+                }
+            }),
+            surface::FORK_POINT_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::FORK_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    w.wait_resumed().await;
+                    Ok::<Value, Error>(w.on_fork(payload).await)
+                }
+            }),
+            surface::FORK_ID,
         )
         .metadata(internal()),
     );

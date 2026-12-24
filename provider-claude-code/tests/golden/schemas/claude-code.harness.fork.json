@@ -1,0 +1,49 @@
+{
+  "description": "Internal: copies the conversation's Claude Code session up to point for the side chat side_session_id (chat-harnesses H34), on the same account and folder, with no request to the model; the conversation's session is only read. Nothing runs until the side chat's first turn, which continues the copy in a background session of its own. Answers { forked: true }, or { forked: false, message }.",
+  "function_id": "claude-code::harness::fork",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::harness::fork`'s request.",
+    "properties": {
+      "point": {
+        "description": "`claude-code::harness::fork-point`'s.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "side_session_id": {
+        "description": "The side chat's iii session.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "point",
+      "session_id",
+      "side_session_id"
+    ],
+    "title": "ForkRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::harness::fork`'s answer.",
+    "properties": {
+      "forked": {
+        "type": "boolean"
+      },
+      "message": {
+        "description": "Why not.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "forked"
+    ],
+    "title": "ForkAnswer",
+    "type": "object"
+  }
+}

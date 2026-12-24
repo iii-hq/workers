@@ -683,8 +683,8 @@ const FOREIGN_RETRY_MS: u64 = 500;
 /// (chat-harnesses H22; harness-hub W8: `account_family`, not only
 /// `accounts`): resolved as a conversation of its own resolves (D139), from
 /// the session's metadata, every time one of its turns starts: its own
-/// choice, its project's pin, else the family's default account. Sub-agents
-/// and side chats are iii's: a foreign session is a plain conversation.
+/// choice, its project's pin, else the family's default account. A side chat
+/// of a Claude Code conversation runs on its lock's account (H34).
 /// The family's owner, the projects or the session store that cannot answer
 /// are asked once more before the turn fails with
 /// [`ACCOUNTS_UNAVAILABLE_CODE`].
@@ -703,7 +703,17 @@ pub(crate) async fn resolve_foreign(deps: &Deps, session_id: &str, family: &str)
 async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Resolved {
     let session = deps.session().await;
     match session_metadata(&session, session_id).await {
-        Ok(metadata) if family == PROVIDER => resolve_session(deps, &metadata).await,
+        // A side chat runs on its lock's account, as iii's do (H34).
+        Ok(metadata) if family == PROVIDER => {
+            let Some(parent) = crate::side_chat::side_chat_parent(&metadata) else {
+                return resolve_session(deps, &metadata).await;
+            };
+            side_chat_account(deps, &session, session_id, parent, &metadata)
+                .await
+                .unwrap_or_else(|error| {
+                    Resolved::Unavailable(format!("the side chat's lock: {error}"))
+                })
+        }
         Ok(metadata) => resolve_owned(deps, family, &metadata).await,
         Err(error) => Resolved::Unavailable(format!(
             "the conversation's metadata could not be read: {error}"

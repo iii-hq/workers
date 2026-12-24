@@ -55,6 +55,11 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /**
+   * Its chats open side chats (`harness::side-chat::open`, H34). Read it
+   * through `harnessOpensSideChats`: iii's own always do.
+   */
+  side_chats: boolean
 }
 
 export interface HarnessEntry {
@@ -95,6 +100,8 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   switch_to: false,
   // Only a harness that declares it has background work to show (H26).
   background: false,
+  // Only a harness that declares it opens side chats (H34).
+  side_chats: false,
 }
 
 /**
@@ -113,6 +120,15 @@ export const BUILT_IN_HARNESS: HarnessEntry = {
 export const BUILT_IN_CATALOG: HarnessCatalog = {
   default: DEFAULT_HARNESS_ID,
   harnesses: [BUILT_IN_HARNESS],
+}
+
+/**
+ * Whether `harness`'s chats open side chats (H34): iii's, whatever the
+ * catalogue says, and another's whose row says so. An engine from before H34
+ * says nothing and refuses them, so its other harnesses offer none.
+ */
+export function harnessOpensSideChats(harness: HarnessEntry): boolean {
+  return harness.id === DEFAULT_HARNESS_ID || harness.capabilities.side_chats
 }
 
 const STATES = new Set<HarnessState>(['ready', 'sign_in', 'install', 'soon'])
@@ -148,6 +164,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    side_chats: row.side_chats === true,
   }
 }
 
