@@ -63,6 +63,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { useFunctionTitle } from '@/lib/function-titles'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
@@ -447,7 +448,7 @@ interface FunctionCallRowTextProps {
 /**
  * The row's title and its optional second line. The title is what the worker
  * says happened (`rowSummary`), else the agent's short description, else the
- * function id. Under a worker's words the description is the second line,
+ * function's published title, else its id. Under a worker's words the description is the second line,
  * and a call that waits for approval says both. The line opens its own height
  * track, so a failure reason can arrive under a title already on screen.
  */
@@ -468,6 +469,14 @@ function FunctionCallRowText({
   const [linkError, setLinkError] = useState<string | null>(null)
   const settled =
     status === 'done' || status === 'error' || status === 'unanswered'
+  const functionTitle = useFunctionTitle(
+    functionId,
+    !title &&
+      functionId !== OBSERVE_FUNCTION_ID &&
+      !summaryTitle &&
+      !description &&
+      !unresolvedTarget,
+  )
   const worded = !title && functionId !== OBSERVE_FUNCTION_ID && !!summaryTitle
   const intent = worded && description !== summaryTitle ? description : null
   // An observe row's title already says what it watches; the args digest
@@ -486,7 +495,12 @@ function FunctionCallRowText({
     line !== null &&
     (!!summaryLine || !intent)
   // The row cuts a long summary title (often a whole command): hover shows it.
-  const summaryShown = worded ? summaryTitle : undefined
+  // Under a function's own title it shows which function that is.
+  const summaryShown = worded
+    ? summaryTitle
+    : functionTitle
+      ? functionId
+      : undefined
   return (
     <div className="chat-tool-row__text" id={textId}>
       <div className="chat-tool-row__title">
@@ -525,6 +539,8 @@ function FunctionCallRowText({
             description
           ) : status === 'running' && unresolvedTarget ? (
             <span className="text-ink-faint">…</span>
+          ) : functionTitle ? (
+            functionTitle
           ) : (
             <FunctionIdLabel functionId={functionId} />
           )}

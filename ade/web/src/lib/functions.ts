@@ -1,6 +1,8 @@
 export interface FunctionEntry {
   id: string
   description: string
+  /** What a person calls it (`metadata.title`), when its worker says. */
+  title?: string
 }
 
 /** Mock-only catalog for playground / examples `@` autocomplete. */

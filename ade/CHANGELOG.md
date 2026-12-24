@@ -16,6 +16,9 @@
   `router::models::list`, `harness::spawn` and `submit_result` say "Read a.ts", "Fetched
   example.com/docs" or "Declined to edit 2 files", and the file, address or sub-agent opens with a
   click. A batch that failed inside a call that succeeded shows as failed.
+- **A call nobody worded shows the function's title.** Where a row had only the function id, it shows
+  the `metadata.title` the worker published, such as "Skip only the next run"; the id is on hover and
+  in the opened row.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
