@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
 import type { UserMessage } from '@/types/chat'
 import {
+  editableRows,
   editsInPlace,
   heldRows,
   orderAfterRead,
@@ -73,4 +74,19 @@ it.each([
 ])('saves an edit in place: %s', (_name, content, text, expected) => {
   expect(editsInPlace({ content }, { text, attachments: [] })).toBe(expected)
   expect(editsInPlace({ content }, { text, attachments: [{}] })).toBe(false)
+})
+
+it('drafts can be edited, and held rows that are text alone', () => {
+  const stored = [
+    { ...server('a', true), plain: true },
+    { ...server('file', true), plain: false },
+    { ...server('skill', true), plain: true, text: '/skill:plan it' },
+    { ...server('waits'), plain: true },
+    server('mine', true),
+  ]
+  const strip = queuedStripRows([draft('mine')], stored, [], ids(stored))
+  expect(editableRows(strip, [draft('mine')], stored)).toEqual([
+    { id: 'a', text: 'a', attachments: [] },
+    { id: 'mine', text: 'mine', attachments: [] },
+  ])
 })

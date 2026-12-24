@@ -313,6 +313,8 @@ export interface QueuedMessagePreview {
   /** Held since the harness started again: sent on `resumeQueued`, or with
    *  the person's next message, never by itself. */
   held?: boolean
+  /** `text` is all there is to the message, so a new text can replace it. */
+  plain?: boolean
 }
 
 export type QueuedMessageChannel = 'direct' | 'invoked-agent' | 'notification'

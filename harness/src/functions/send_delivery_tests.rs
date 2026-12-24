@@ -39,6 +39,8 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// The entry whose append fails.
+    fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
     /// The conversation each fork was copied from.
@@ -236,6 +238,9 @@ impl Data {
                     return Err("session append unavailable".into());
                 }
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                if self.fail_append_of == Some(id) {
+                    return Err("session append unavailable".into());
+                }
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     entries

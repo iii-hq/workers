@@ -592,13 +592,15 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
+        let text = message_text(&req.message);
         let response = super::ext_turn::send(deps, req, target, stored).await?;
         // One message per turn there: what was held follows the new one.
         if let Some(at) = written_at.filter(|_| writes)
             && response.deduplicated.is_none()
         {
             let session_id = &response.session_id;
-            if let Err(error) = Box::pin(crate::held_queue::follow(deps, session_id, at)).await {
+            let follows = crate::held_queue::follow(deps, session_id, &text, at);
+            if let Err(error) = Box::pin(follows).await {
                 tracing::warn!(session_id, %error, "could not release the held messages");
             }
         }
@@ -1856,8 +1858,10 @@ async fn try_enqueue(
     row.written_at = d.written_at.map(after_stop);
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().map(after_stop) {
-        Some(at) => Box::pin(crate::held_queue::release(deps, session_id, at)).await?,
-        None => Vec::new(),
+        Some(at) if !Box::pin(d.takes_along(deps, session_id)).await.is_empty() => {
+            Box::pin(crate::held_queue::release(deps, session_id, at)).await?
+        }
+        _ => Vec::new(),
     };
     if let Err(error) = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await
     {
@@ -2101,6 +2105,15 @@ impl Delivery<'_> {
         self.written_at.filter(|_| self.voice.is_none())
     }
 
+    /// The held messages that go on with it.
+    async fn takes_along(&self, deps: &Deps, session_id: &str) -> Vec<crate::state::QueuedMessage> {
+        let AgentMessage::User(user) = self.message else {
+            return Vec::new();
+        };
+        let text = ContentBlock::join_text(&user.content);
+        crate::held_queue::going_along(deps, session_id, &text).await
+    }
+
     /// What the turn that takes this send in keeps of it, `None` without a key.
     fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
         let entry_id = self.entry_id.filter(|_| self.keyed)?;
@@ -2196,10 +2209,38 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    let held_first = match d.releases_held() {
-        Some(at) if Box::pin(crate::held_queue::any(deps, session_id)).await => Some(at),
-        _ => None,
+    let (at, held) = match d.releases_held() {
+        Some(at) => (at, Box::pin(d.takes_along(deps, session_id)).await),
+        None => (0, Vec::new()),
     };
+    let held_first = (!held.is_empty()).then_some(at);
+    let delivered = Box::pin(append_and_seed(
+        deps, cfg, session_id, options, &d, held_first,
+    ))
+    .await;
+    if delivered.is_err() && !held.is_empty() {
+        Box::pin(with_delivery_guard(
+            &deps.locks,
+            session_id,
+            d.caller_holds_session_lock,
+            || crate::held_queue::answer_without(deps, session_id, at, &held),
+        ))
+        .await;
+    }
+    delivered
+}
+
+/// The tail of [`deliver`] for a message no running turn takes: append it,
+/// after the held ones it takes along (`held_first`: when it was written), and
+/// seed or merge its turn.
+async fn append_and_seed(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: &str,
+    options: TurnOptions,
+    d: &Delivery<'_>,
+    held_first: Option<i64>,
+) -> Result<(StartOutcome, String), HarnessError> {
     // These checks read the turn under the lock its seed or merge takes, so
     // the message never lands on a turn they did not see.
     let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
@@ -2232,7 +2273,7 @@ pub(crate) async fn deliver(
                 // As in ordinary delivery: topology guards liveness and the
                 // append, not the seed's enqueue retries.
                 drop(topology);
-                let outcome = seed_or_merge(deps, cfg, session_id, options, &d, false).await?;
+                let outcome = seed_or_merge(deps, cfg, session_id, options, d, false).await?;
                 Ok((outcome, appended))
             },
         )
@@ -2253,7 +2294,7 @@ pub(crate) async fn deliver(
     // An in-turn send targeting its own session already holds that
     // non-reentrant lock; every other target acquires it here.
     let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-        seed_or_merge(deps, cfg, session_id, options, &d, false)
+        seed_or_merge(deps, cfg, session_id, options, d, false)
     })
     .await?;
     Ok((outcome, appended))

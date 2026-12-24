@@ -8,7 +8,8 @@
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn
   reads it until `harness::resume_queued { session_id }`, new and internal, or
-  the person's next message. Without the option nothing changes.
+  the person's next message (one that only answers an open card does not).
+  Without the option nothing changes.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

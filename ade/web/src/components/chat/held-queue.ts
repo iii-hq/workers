@@ -5,7 +5,7 @@
 
 import type { QueuedMessagePreview } from '@/lib/backend/types'
 import { parseFileMentions } from '@/lib/file-mentions'
-import type { Message, UserMessage } from '@/types/chat'
+import type { Attachment, Message, UserMessage } from '@/types/chat'
 import type { QueuedStripRow } from './QueuedStrip'
 import { isPersonQueuedRow } from './queued-strip'
 
@@ -27,6 +27,32 @@ export function editsInPlace(
     plain(draft.content) &&
     plain(edit.text)
   )
+}
+
+/**
+ * What the composer can take in from the strip, in its order: this tab's
+ * drafts, and the held rows it knows only from the harness (after a reload, or
+ * from another device) when they are text alone.
+ */
+export function editableRows(
+  strip: readonly QueuedStripRow[],
+  drafts: readonly UserMessage[],
+  server: readonly QueuedMessagePreview[],
+): { id: string; text: string; attachments: Attachment[] }[] {
+  const own = new Map(drafts.map((d) => [d.id, d]))
+  const others = new Map(server.map((r) => [r.id, r]))
+  return strip.flatMap(({ id }) => {
+    const draft = own.get(id)
+    if (draft) {
+      return [{ id, text: draft.content, attachments: draft.attachments ?? [] }]
+    }
+    const row = others.get(id)
+    if (!row?.held || !row.plain) return []
+    const { text } = row
+    return editsInPlace({ content: text }, { text, attachments: [] })
+      ? [{ id, text, attachments: [] }]
+      : []
+  })
 }
 
 /**
