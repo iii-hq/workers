@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import type { ReactElement, RefObject } from 'react'
 import {
   Tooltip,
   TooltipContent,
@@ -133,11 +133,30 @@ export function WorkerMentionPill({
 
   if (!view || !hoverCard) return pill
   return (
+    <MentionHoverCard name={name} id={id}>
+      {pill}
+    </MentionHoverCard>
+  )
+}
+
+/** Hovering `children` (one element) shows the mention's preview card. */
+export function MentionHoverCard({
+  name,
+  id,
+  children,
+}: {
+  name: string
+  id: string
+  children: ReactElement
+}) {
+  return (
     <Tooltip>
-      <TooltipTrigger delay={450} render={pill} />
+      <TooltipTrigger delay={450} render={children} />
       {/* A card, not a label: no pill colour, padding or arrow. */}
       <TooltipContent
         side="top"
+        // React hands a click in the card to what is around `children` too.
+        onClick={(event) => event.stopPropagation()}
         className="w-[22rem] max-w-[calc(100vw-1rem)] bg-transparent p-0 shadow-none *:data-[slot=tooltip-arrow]:hidden"
       >
         <MentionPreviewCard name={name} id={id} />
