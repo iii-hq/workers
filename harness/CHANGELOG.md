@@ -4,6 +4,15 @@
 
 ### Added
 
+- **What a person picks for a model, as one list.** `harness::send` takes
+  `options.model_options`, `[{ id, value }]` from the model's
+  `option_descriptors`: effort, speed, and whatever another harness offers.
+  iii's own loop runs them as `thinking_level` and `provider_options`, which
+  stay for older clients. `<ns>::harness::turn` gets the list as
+  `model_options`, or from a client without it the exact effort as
+  `reasoning_effort`, so one `thinking_level` has no word for (`max`) arrives
+  too; a worker that does not know the fields ignores them. In a side chat the
+  picks must say what its conversation runs at.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -47,6 +56,9 @@
 
 ### Changed
 
+- **The context meter of another harness starts anew with another model.** It
+  kept the last model's size until the first report, and for good on a model
+  whose window nobody knows.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

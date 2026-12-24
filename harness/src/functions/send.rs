@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::model_options::ModelOptionPick;
 use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -112,6 +113,15 @@ pub struct SendOptions {
     /// Provider-native per-call options, namespaced by provider id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>,
+    /// What was picked from the model's `option_descriptors`
+    /// (`router::models::list`, `harness::harnesses::models`), as
+    /// `[{ id, value }]`. It wins over `thinking_level` and the effort and
+    /// speed of `provider_options`; an option left out is at its default, an
+    /// empty list is all of them at theirs. On the send that starts a session
+    /// on an agent profile, the profile's effort counts unless `effort` is
+    /// named. Omitted, the session keeps what it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_options: Option<Vec<ModelOptionPick>>,
     /// Ask the harness to pick the effort from the model's catalog row
     /// instead of naming one: `lowest` is the model's lowest reasoning effort
     /// (never `off`), or the provider default when the model offers no effort
@@ -1013,6 +1023,9 @@ async fn start_with_delivery_lock(
             .as_ref()
             .and_then(|d| d.default_model.clone()),
     )?;
+    if let Some(options) = &mut req.options {
+        super::model_options::apply(options, provider.as_deref())?;
+    }
 
     // Freeze the per-send options before moving the message out of `req`.
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
@@ -1024,12 +1037,16 @@ async fn start_with_delivery_lock(
         crate::prompt::effective_default(&deps.iii).await.identity
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
-    // A new session that names neither reasoning field starts on the
+    // A new session that names no reasoning field and no picks starts on the
     // provider's declared default level (`None` keeps today's "provider
     // decides"). An existing session inherits its prior turn's instead.
     if prev.is_none()
         && options.thinking_level.is_none()
         && !names_native_reasoning(options.provider_options.as_ref())
+        && req
+            .options
+            .as_ref()
+            .is_none_or(|o| o.model_options.is_none())
     {
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
@@ -2339,6 +2356,7 @@ fn build_options(
         provider_options.as_ref(),
         provider.as_deref(),
     );
+    let names_level = names_level || super::model_options::names_effort(req.options.as_ref());
     if let Some(agent) = agent.filter(|_| !names_level) {
         agent.apply_reasoning(
             provider.as_deref(),
@@ -5671,6 +5689,35 @@ mod tests {
             );
             assert_eq!(level, None);
             assert_eq!(options, Some(sent), "a native effort is kept as sent");
+        }
+    }
+
+    #[test]
+    fn a_picked_effort_beats_the_profiles_also_as_default() {
+        for (picks, expected) in [
+            (
+                serde_json::json!([{ "id": "effort", "value": "default" }]),
+                serde_json::json!([null, null]),
+            ),
+            (
+                serde_json::json!([{ "id": "effort", "value": "max" }]),
+                serde_json::json!([null, { "openai-codex": { "reasoning_effort": "max" } }]),
+            ),
+            (
+                serde_json::json!([{ "id": "fastMode", "value": true }]),
+                serde_json::json!([
+                    "high",
+                    { "openai-codex": { "reasoning_effort": "high", "speed": "fast" } }
+                ]),
+            ),
+        ] {
+            let mut options = SendOptions {
+                model_options: Some(serde_json::from_value(picks.clone()).unwrap()),
+                ..Default::default()
+            };
+            crate::functions::model_options::apply(&mut options, Some("openai-codex")).unwrap();
+            let got = profile_send_reasoning("high", options);
+            assert_eq!(serde_json::to_value(got).unwrap(), expected, "{picks}");
         }
     }
 

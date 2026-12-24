@@ -519,7 +519,10 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         request(json!({
             "session_id": "s1", "message": "hello", "model": "m", "provider": "acp-fake",
             "idempotency_key": "k1",
-            "options": { "thinking_level": "high", "metadata": { "fs_scope": { "root": "/work" } } }
+            "options": {
+                "model_options": [{ "id": "effort", "value": "high" }, { "id": "ultracode", "value": true }],
+                "metadata": { "fs_scope": { "root": "/work" } }
+            }
         })),
     )
     .await
@@ -546,7 +549,9 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         vec![json!({
             "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
-            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+            "model": "m", "provider": "acp-fake", "thinking_level": "high",
+            "model_options": [{ "id": "effort", "value": "high" }, { "id": "ultracode", "value": true }],
+            "cwd": "/work"
         })]
     );
     assert_eq!(
@@ -1018,6 +1023,8 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
+        model_options: None,
         cwd: None,
         reason: None,
         result_error: None,
@@ -1152,6 +1159,8 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
+        model_options: None,
         cwd: None,
         reason: None,
         result_error: None,
@@ -1734,6 +1743,23 @@ async fn a_new_turn_shows_the_last_context_until_its_first_report() {
     assert_eq!((context.total, context.usable), (1200, 200000));
 }
 
+// Prevents: the meter of a model whose window nobody knows showing the size of
+// the model before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_on_another_model_starts_without_the_last_ones_context() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let on = |model: &str| request(json!({ "session_id": "s1", "message": "hi", "model": model }));
+    for (model, kept) in [("a", false), ("a", true), ("b", false)] {
+        let turn = handle(&stack.deps, on(model)).await.unwrap().turn_id;
+        let context = stack.record("s1").await.context;
+        assert_eq!(context.is_some(), kept, "{model}");
+        let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed",
+            "context": { "used": 1200, "size": 200000 } });
+        report(&stack.deps, report_req(ended)).await.unwrap();
+    }
+}
+
 // Prevents: a follow-up from a client that sends no options (the CLI, the
 // mobile app) failing with "no folder", or running in a folder the person
 // did not pick.
@@ -1977,6 +2003,8 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
+        model_options: None,
         cwd: None,
         reason: None,
         result_error: None,

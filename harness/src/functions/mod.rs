@@ -18,6 +18,7 @@ pub mod function_resolve;
 pub mod harnesses;
 pub mod link_card;
 pub mod metrics;
+pub mod model_options;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
