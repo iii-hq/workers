@@ -2023,7 +2023,7 @@ pub(super) async fn stop_soon(
     deps: &Deps,
     req: &StopRequest,
 ) -> Result<Option<StopResponse>, HarnessError> {
-    use super::stop::{BUSY_WITHIN, FREE_WITHIN, Tries, within};
+    use super::stop::{Asked, BUSY_WITHIN, FREE_WITHIN, Tries, answer_early, within};
     let Some(record) = get_record(deps, &req.session_id).await? else {
         return Ok(None);
     };
@@ -2045,15 +2045,21 @@ pub(super) async fn stop_soon(
             }
         }
     };
-    within(rest, runs.then_some(patience))
-        .await?
-        .unwrap_or(Ok(Some(StopResponse { stopping: true })))
+    if let Some(answer) = within(rest, runs.then_some(patience)).await? {
+        return answer;
+    }
+    let asked = Asked {
+        session_id: record.session_id,
+        turn_id: record.turn_id,
+        asked_at: deps.cancels.tick(None),
+    };
+    Ok(Some(answer_early(deps, vec![asked]).await))
 }
 
-/// Whether another harness runs a turn of the session now. Unreadable counts as no.
-pub(super) async fn is_running(deps: &Deps, session_id: &str) -> bool {
-    let record = get_record(deps, session_id).await;
-    record.is_ok_and(|record| record.is_some_and(|r| r.status == TurnStatus::Running))
+/// The turn another harness runs in the session now. Unreadable counts as none.
+pub(super) async fn running_turn(deps: &Deps, session_id: &str) -> Option<String> {
+    let record = get_record(deps, session_id).await.ok()??;
+    (record.status == TurnStatus::Running).then_some(record.turn_id)
 }
 
 /// Mark the running turn stopping, ask its worker to cancel, and end it as

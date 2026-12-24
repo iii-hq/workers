@@ -45,8 +45,8 @@
   noticed the stop only when everything had answered. Now a stop does not wait
   for a lock that is taken: it is written down when the lock is free, and a turn
   that prepares stops waiting for its hooks. Sessions without a running turn are
-  still dealt with before the answer, and deleting a session still waits for the
-  confirmation.
+  still dealt with before the answer, a stop that is answered early outlives a
+  restart, and deleting a session still waits for the confirmation.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

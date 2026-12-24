@@ -162,6 +162,8 @@ async fn main() -> Result<()> {
     harness::needs_you::restore_revision_at_boot(&deps)
         .await
         .context("restoring the Needs-you index's revision")?;
+    // Before `harness::turn` is there to go on with a turn the person stopped.
+    let cut_stops = harness::functions::stop::flag_cut_at_boot(&deps).await;
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -215,6 +217,11 @@ async fn main() -> Result<()> {
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );
+
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::functions::stop::finish_cut(&deps, cut_stops).await });
+    }
 
     // Cards of the iii model the person already answered by a message, left
     // open by a harness that did not settle them then (or a settle a restart

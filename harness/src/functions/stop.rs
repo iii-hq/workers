@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -92,7 +93,10 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                 node.turn_id = Some(record.turn_id);
             }
             // Another harness may run it; it hears of the stop below.
-            Ok(None) => node.runs = super::ext_turn::is_running(deps, &node.session_id).await,
+            Ok(None) => {
+                node.turn_id = super::ext_turn::running_turn(deps, &node.session_id).await;
+                node.runs = node.turn_id.is_some();
+            }
             Err(error) => {
                 node.found = false;
                 done.errors.push(error.to_string());
@@ -129,13 +133,108 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     } else {
         FREE_WITHIN
     };
+    let asked: Vec<_> = running.iter().filter_map(Asked::of).collect();
     let rest = {
         let deps = deps.clone();
         async move { settle(&deps, &plan, running, done).await }
     };
-    within(rest, accepted.then_some(patience))
-        .await?
-        .unwrap_or(Ok(StopResponse { stopping: true }))
+    match within(rest, accepted.then_some(patience)).await? {
+        Some(answer) => answer,
+        None => Ok(answer_early(deps, asked).await),
+    }
+}
+
+/// Stops that were answered before they were written on their turn, by session. The
+/// next start finishes what a restart cut ([`flag_cut_at_boot`], [`finish_cut`]) and
+/// clears them. One that is left over is about a turn that has ended.
+pub const SCOPE: &str = "harness_stop";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Asked {
+    pub(super) session_id: String,
+    pub(super) turn_id: String,
+    pub(super) asked_at: i64,
+}
+
+impl Asked {
+    fn of(node: &Node) -> Option<Self> {
+        Some(Self {
+            session_id: node.session_id.clone(),
+            turn_id: node.turn_id.clone()?,
+            asked_at: node.asked_at,
+        })
+    }
+}
+
+/// Answer a stop whose rest goes on by itself. The note comes first: without it a
+/// restart in between would lose a stop the person was told of.
+pub(super) async fn answer_early(deps: &Deps, asked: Vec<Asked>) -> StopResponse {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let notes = asked.iter().map(|stop| async move {
+        let key = &stop.session_id;
+        let noted = crate::state::state_set(&deps.iii, SCOPE, key, json!(stop), timeout).await;
+        if let Err(error) = noted {
+            tracing::warn!(session_id = %key, %error, "could not note a stop; a restart now would lose it");
+        }
+    });
+    futures_util::future::join_all(notes).await;
+    StopResponse { stopping: true }
+}
+
+/// Flag the turns whose stop a restart cut, before `harness::turn` is there to run a
+/// step of them. Answers every note, for [`finish_cut`].
+pub async fn flag_cut_at_boot(deps: &Deps) -> Vec<Asked> {
+    let flagged = crate::needs_you::at_boot("finish the stops a restart cut", || async {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let notes: Vec<serde_json::Value> =
+            crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
+        let notes: Vec<Asked> = notes
+            .into_iter()
+            .filter_map(|note| serde_json::from_value(note).ok())
+            .collect();
+        for stop in &notes {
+            let read =
+                crate::state::get_turn_unhydrated(&deps.iii, &stop.session_id, timeout).await?;
+            let Some(mut record) = read.filter(|r| r.turn_id == stop.turn_id) else {
+                continue;
+            };
+            if record.status.is_terminal() {
+                continue;
+            }
+            record.abort = true;
+            record.stopped_at = record.stopped_at.max(Some(stop.asked_at));
+            crate::state::put_turn(&deps.iii, &record, timeout).await?;
+        }
+        Ok(notes)
+    });
+    flagged.await.unwrap_or_else(|error| {
+        tracing::error!(%error, "stops from before the restart may be lost");
+        Vec::new()
+    })
+}
+
+/// The rest of those stops: a turn that waits for an approval, or that another harness
+/// runs, has no step to see the flag.
+pub async fn finish_cut(deps: &Deps, notes: Vec<Asked>) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    for stop in notes {
+        let req = StopRequest {
+            session_id: stop.session_id.clone(),
+            turn_id: Some(stop.turn_id),
+            quiet_deadlines: false,
+        };
+        let finished = match super::ext_turn::stop(deps, &req).await {
+            Ok(None) => stop_one_at(deps, req, stop.asked_at).await.map(|_| ()),
+            other => other.map(|_| ()),
+        };
+        let cleared = match finished {
+            Ok(()) => crate::state::state_delete(&deps.iii, SCOPE, &stop.session_id, timeout).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = cleared {
+            tracing::warn!(session_id = %stop.session_id, %error, "could not finish a stop from before the restart");
+        }
+    }
 }
 
 /// How long a stop waits for a session whose lock is taken. A step holds it for as
