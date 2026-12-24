@@ -62,6 +62,7 @@ const codex: AgentOptionsView = {
   chosen: false,
   asks: false,
   autoAllow: 'chat',
+  modeFollows: true,
 }
 
 function withValue(
@@ -229,8 +230,28 @@ describe('AgentOptionsMenu', () => {
     expect(note(codex, null)).toBe('This chat shows you each request.')
   })
 
+  it('says whether the permission mode sets the agent its mode', () => {
+    const first = (view: AgentOptionsView, mode: PermissionMode | null) =>
+      agentOptionsNotes(view, false, mode)[0]
+    expect(first(codex, 'manual')).toBe(
+      'The permission mode sets this mode too, until you pick one.',
+    )
+    expect(first({ ...codex, modeFollows: false }, 'manual')).toBe(
+      'What this agent asks about is up to its own mode.',
+    )
+    // An option picked beside it, such as Plan: both count.
+    expect(agentOptionsNotes({ ...codex, asks: true }, false, 'full')).toEqual([
+      'The permission mode sets this mode too, until you pick one.',
+      'This chat shows you each request.',
+    ])
+    // Something else decides, or there is no permission mode.
+    const all = { ...codex, autoAllow: true, modeFollows: false }
+    expect(agentOptionsNotes(all, false, 'full')).toHaveLength(1)
+    expect(agentOptionsNotes(codex, false, null)).toHaveLength(1)
+  })
+
   it('names what decides instead of the permission mode, on the pill too', async () => {
-    const all = { ...codex, autoAllow: true }
+    const all = { ...codex, autoAllow: true, modeFollows: false }
     expect(requestsRule(codex)).toBeNull()
     expect(requestsRule(all)).toBe('Allows all')
     expect(requestsRule({ ...codex, autoAllow: 'edits' })).toBe('Allows edits')
@@ -250,7 +271,7 @@ describe('AgentOptionsMenu', () => {
   })
 
   it('says what the edits level allows', () => {
-    const edits = { ...codex, autoAllow: 'edits' as const }
+    const edits = { ...codex, autoAllow: 'edits' as const, modeFollows: false }
     expect(agentOptionsNotes(edits, false, 'manual')).toEqual([
       "acp-client allows reads and file changes in this chat's folder, and shows you the rest. Pick a mode to be asked for everything.",
     ])
@@ -303,9 +324,12 @@ describe('AgentOptionsMenu', () => {
   })
 
   it('puts the reset before the notes, the line about requests last', async () => {
-    const menu = await open(handle({ ...codex, chosen: true, asks: true }), {
-      running: true,
-    })
+    const menu = await open(
+      handle({ ...codex, chosen: true, asks: true, modeFollows: false }),
+      {
+        running: true,
+      },
+    )
     const reset = row("Use the settings' default")
     const notes = document.getElementById(
       menu?.getAttribute('aria-describedby') ?? '',
@@ -407,9 +431,16 @@ describe('the composer', () => {
       { autoAllow: false },
       { asks: true, chosen: true },
     ]) {
-      const agentOptions = handle({ ...codex, ...other })
+      const agentOptions = handle({
+        ...codex,
+        modeFollows: false,
+        ...other,
+      })
       expect(mode(await composer({ agentOptions }))).toBeNull()
     }
+    // Plan picked beside the mode: the permission mode still sets that.
+    const plan = handle({ ...codex, asks: true, chosen: true })
+    expect(mode(await composer({ agentOptions: plan }))).toBeTruthy()
   })
 
   it('puts the pill after the memory picker, folding to its icon', async () => {

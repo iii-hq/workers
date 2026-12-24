@@ -34,6 +34,8 @@ export interface AgentOptionsView {
    * says (`chat`: every request on Full, else nothing).
    */
   autoAllow: boolean | 'edits' | 'chat'
+  /** The chat's permission mode sets the agent's mode too, while none is picked. */
+  modeFollows: boolean
 }
 
 /** `<harness><suffix>`: `acp-codex::harness::options::get`, … */
@@ -101,6 +103,7 @@ export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
       r.auto_allow_level === 'edits' || r.auto_allow_level === 'chat'
         ? r.auto_allow_level
         : r.auto_allow === true,
+    modeFollows: r.mode_follows === true,
   }
 }
 

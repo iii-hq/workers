@@ -5242,7 +5242,10 @@ export function ChatView({
                     : undefined
                 }
                 onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
+                  // It can set the agent's mode too, which the pill names.
+                  void approvalSettings
+                    .setMode(next)
+                    .then(() => agentOptions?.refresh())
                 }
                 initialText={composerInitialText}
                 onTextChange={handleComposerTextChange}

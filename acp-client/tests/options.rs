@@ -79,7 +79,7 @@ async fn get_shows_the_settings_default() {
     assert_eq!(
         view,
         json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false,
-            "auto_allow": true, "auto_allow_level": true})
+            "auto_allow": true, "auto_allow_level": true, "mode_follows": false})
     );
 
     let s = boot(json!({}), json!({}), fast_run()).await;
@@ -170,7 +170,7 @@ async fn a_picked_mode_asks() {
     assert_eq!(
         view,
         json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true,
-            "auto_allow": false, "auto_allow_level": false})
+            "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(
@@ -255,7 +255,7 @@ async fn reset_goes_back_to_the_settings() {
     assert_eq!(
         view,
         json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false,
-            "auto_allow": false, "auto_allow_level": false})
+            "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(2), &json!({})));
@@ -1538,4 +1538,295 @@ async fn a_settings_mode_outside_modes_that_are_no_chat_option_fails_the_turn() 
         );
         assert!(logged(&s, "session/prompt").is_empty());
     }
+}
+
+const CODEX: [&str; 5] = [
+    "read-only",
+    "workspace-write",
+    "agent",
+    "agent-full-access",
+    LOCKED,
+];
+/// A permission profile of the person's, as Codex's adapter offers it.
+const LOCKED: &str = "permission-profile:locked";
+const GATE: &str = "approval::get-settings";
+
+/// An agent with Codex's modes that starts in `start`, one that keeps the
+/// mode it is given, and answers each prompt.
+fn codex(start: &str) -> Value {
+    let session = json!({"sessionId": "fake-1", "configOptions": [select("mode", start, &CODEX)]});
+    json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+/// `script` in chats that follow their permission mode, `chat` for now.
+async fn following(script: Value, entry: Value, chat: &str) -> Started {
+    let s = boot_with(script, entry, json!({"auto_allow": null}), fast_run(), None).await;
+    on(&s, chat);
+    s
+}
+
+fn on(s: &Started, chat: &str) {
+    let settings = json!({"settings": {"mode": chat}, "source": "stored"});
+    s.host.answer(GATE, settings);
+}
+
+/// Each mode the agent was given, in order.
+fn given(s: &Started) -> Vec<String> {
+    let sets = logged(s, "session/set_config_option");
+    let modes = sets.iter().filter(|set| set["configId"] == "mode");
+    modes
+        .map(|set| set["value"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
+    for (chat, start, wanted) in [
+        ("manual", "agent", Some("workspace-write")),
+        ("manual", "agent-full-access", Some("workspace-write")),
+        ("auto", "agent-full-access", Some("agent")),
+        // In force already, or the start mode to leave alone.
+        ("manual", "workspace-write", None),
+        ("auto", "agent", None),
+        ("full", "agent", None),
+        ("full", "agent-full-access", None),
+        // Started stricter than the chat asks for: it stays so.
+        ("manual", "read-only", None),
+        ("auto", "read-only", None),
+        ("auto", "workspace-write", None),
+        ("manual", LOCKED, None),
+        ("auto", LOCKED, None),
+    ] {
+        let s = following(codex(start), json!({}), chat).await;
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        assert_eq!(given(&s), Vec::from_iter(wanted), "{chat}, {start}");
+        let methods = s.methods();
+        let set = methods
+            .iter()
+            .position(|m| m == "session/set_config_option");
+        let prompt = methods.iter().position(|m| m == "session/prompt");
+        assert!(set < prompt, "{methods:?}");
+        let view = get(&s, "s1").await;
+        assert_eq!(
+            value(&view, "mode"),
+            wanted.unwrap_or(start),
+            "{chat}, {start}"
+        );
+        let own = ["read-only", LOCKED].contains(&start);
+        assert_eq!(view["mode_follows"], !own, "{chat}, {start}");
+        assert_eq!(view["chosen"], false);
+    }
+}
+
+#[tokio::test]
+async fn a_change_of_the_chats_mode_reaches_the_agent_with_the_next_turn() {
+    let s = following(codex("agent-full-access"), json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    on(&s, "auto");
+    run(&s, "s1", "t2").await;
+    // Back to the mode it started in, once.
+    on(&s, "full");
+    run(&s, "s1", "t3").await;
+    run(&s, "s1", "t4").await;
+    on(&s, "manual");
+    run(&s, "s1", "t5").await;
+    let modes = [
+        "workspace-write",
+        "agent",
+        "agent-full-access",
+        "workspace-write",
+    ];
+    assert_eq!(given(&s), modes);
+}
+
+#[tokio::test]
+async fn a_written_out_auto_allow_leaves_the_agents_mode_alone() {
+    for level in [json!(true), json!("edits"), json!(false)] {
+        let top = json!({"auto_allow": level});
+        let s = boot_with(codex("agent-full-access"), json!({}), top, fast_run(), None).await;
+        on(&s, "manual");
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        assert_eq!(given(&s), Vec::<String>::new(), "{level}");
+        assert_eq!(get(&s, "s1").await["mode_follows"], false);
+    }
+}
+
+#[tokio::test]
+async fn a_level_written_out_later_gives_the_agent_its_start_mode_back() {
+    let s = following(codex("agent-full-access"), json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    let all = json!({"agents": {"fake": s.agent.entry()}, "auto_allow": true});
+    s.manager.apply_config(RawConfig::from_value(&all)).await;
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["workspace-write", "agent-full-access"]);
+}
+
+#[tokio::test]
+async fn a_picked_mode_and_the_entrys_win_over_the_chats() {
+    let s = following(codex("agent"), json!({}), "manual").await;
+    set(&s, "s1", "mode", json!("agent-full-access"))
+        .await
+        .unwrap();
+    run(&s, "s1", "t1").await;
+    // Back to the settings: the chat's permission mode sets it again.
+    s.host
+        .invoke(RESET, json!({"session_id": "s1"}))
+        .await
+        .unwrap();
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["agent-full-access", "workspace-write"]);
+
+    let s = following(
+        codex("agent"),
+        json!({"mode": "agent-full-access"}),
+        "manual",
+    )
+    .await;
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), ["agent-full-access"]);
+    assert_eq!(get(&s, "s1").await["mode_follows"], false);
+}
+
+#[tokio::test]
+async fn without_the_gate_or_codexs_modes_the_agent_keeps_its_own() {
+    let s = following(codex("agent"), json!({}), "manual").await;
+    let gone = "remote error (function_not_found): Function approval::get-settings not found in namespace default.";
+    s.host.answer_with(GATE, move |_| Err(gone.into()));
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), Vec::<String>::new());
+    assert_eq!(get(&s, "s1").await["mode_follows"], false);
+
+    // The fake agent's own modes, `default` and `auto`.
+    let script = json!({"prompts": [{"updates": [msg("ok")]}]});
+    let s = following(script, json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), Vec::<String>::new());
+    assert_eq!(get(&s, "s1").await["mode_follows"], false);
+}
+
+#[tokio::test]
+async fn a_gate_that_fails_counts_as_manual() {
+    let s = following(codex("agent"), json!({}), "full").await;
+    s.host.answer_with(GATE, |_| {
+        Err("remote error (invocation_failed): state is away".into())
+    });
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), ["workspace-write"]);
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_take_the_chats_mode_gets_no_prompt() {
+    let mut script = codex("agent");
+    let kept = json!({"configOptions": [select("mode", "agent", &CODEX)]});
+    script["answers"]["session/set_config_option"] = json!({"result": kept});
+    let s = following(script, json!({}), "manual").await;
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the mode \"workspace-write\": it reports \"agent\". Pick a mode in the composer."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+#[tokio::test]
+async fn a_reopened_session_is_set_again_also_with_the_gate_gone() {
+    // The agent exits after each turn, and lists nothing when loaded again.
+    let mut script = codex("agent");
+    script["answers"]["initialize"] =
+        json!({"result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}});
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    let s = following(script, json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    let gone = "remote error (function_not_found): Function approval::get-settings not found in namespace default.";
+    s.host.answer_with(GATE, move |_| Err(gone.into()));
+    run(&s, "s1", "t2").await;
+    assert_eq!(logged(&s, "session/load").len(), 1);
+    assert_eq!(given(&s), ["workspace-write", "workspace-write"]);
+    assert_eq!(value(&get(&s, "s1").await, "mode"), "workspace-write");
+
+    // Back on Full it returns to the mode it started in.
+    let full = json!({"settings": {"mode": "full"}, "source": "stored"});
+    s.host.answer_with(GATE, move |_| Ok(full.clone()));
+    run(&s, "s1", "t3").await;
+    assert_eq!(given(&s).last().unwrap(), "agent");
+    assert_eq!(value(&get(&s, "s1").await, "mode"), "agent");
+}
+
+#[tokio::test]
+async fn a_picked_collaboration_mode_leaves_the_mode_to_the_chat() {
+    let mut script = codex("agent");
+    let options = &mut script["answers"]["session/new"]["result"]["configOptions"];
+    let plan = select("collaboration_mode", "default", &["default", "plan"]);
+    options.as_array_mut().unwrap().push(plan);
+    let s = following(script, json!({}), "manual").await;
+    let plan = json!("plan");
+    let view = set(&s, "s1", "collaboration_mode", plan).await.unwrap();
+    assert_eq!(view["asks"], true);
+    assert_eq!(view["mode_follows"], true);
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), ["workspace-write"]);
+}
+
+#[tokio::test]
+async fn a_new_agent_session_with_the_gate_gone_is_still_set() {
+    let s = following(codex("agent"), json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    let gone = "remote error (function_not_found): Function approval::get-settings not found in namespace default.";
+    s.host.answer_with(GATE, move |_| Err(gone.into()));
+    // Another launch: the conversation starts a new agent session.
+    let mut entry = s.agent.entry();
+    entry["env"]["ANOTHER"] = json!("1");
+    let config = json!({"agents": {"fake": entry}});
+    s.manager.apply_config(RawConfig::from_value(&config)).await;
+    eventually("the changed agent was probed", || async {
+        s.manager.cache("fake").await.is_some()
+    })
+    .await;
+    let before = logged(&s, "session/new").len();
+    run(&s, "s1", "t2").await;
+    assert_eq!(logged(&s, "session/new").len(), before + 1);
+    assert_eq!(given(&s), ["workspace-write", "workspace-write"]);
+}
+
+#[tokio::test]
+async fn a_reset_returns_to_the_mode_this_session_started_in() {
+    let s = following(codex(LOCKED), json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    // Another chat's session starts in another mode, as in another folder.
+    s.agent.rewrite(codex("agent"));
+    run(&s, "s2", "t2").await;
+    assert_eq!(value(&get(&s, "s1").await, "mode"), LOCKED);
+    set(&s, "s1", "mode", json!("read-only")).await.unwrap();
+    run(&s, "s1", "t3").await;
+    s.host
+        .invoke(RESET, json!({"session_id": "s1"}))
+        .await
+        .unwrap();
+    run(&s, "s1", "t4").await;
+    assert_eq!(given(&s), ["workspace-write", "read-only", LOCKED]);
+}
+
+#[tokio::test]
+async fn back_on_full_a_mode_the_agent_took_itself_does_not_return() {
+    let mut script = codex("agent");
+    let own = json!([select("mode", "agent-full-access", &CODEX)]);
+    script["prompts"] = json!([
+        {"updates": [option_update(own), msg("ok")]},
+        {"updates": [msg("ok")]},
+    ]);
+    let s = following(script, json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"]["mode"], "agent-full-access", "{record}");
+    on(&s, "full");
+    for turn in ["t2", "t3"] {
+        run(&s, "s1", turn).await;
+        assert_eq!(given(&s), ["workspace-write", "agent"], "{turn}");
+    }
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({}), "{record}");
 }

@@ -36,6 +36,7 @@ const opencode: AgentOptionsView = {
   chosen: true,
   asks: true,
   autoAllow: 'chat',
+  modeFollows: true,
 }
 
 function handle(view: AgentOptionsView = opencode): AgentOptionsHandle {
