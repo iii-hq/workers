@@ -90,6 +90,10 @@ happened ("A run ended"). In Rust, test them with
 [`crates/function-titles`](../../crates/function-titles/src/lib.rs), as `cron`
 and `state` do in `tests/titles.rs`.
 
+When agents call the worker and it has a console page, word their calls too:
+`rowSummary` says what happened, in the right tense, and links the thing it
+happened to (`ade/skills/injectable-ui.md` › Say what happened).
+
 If registration needs safe startup defaults, add `config.collect.yaml` beside
 `iii.worker.yaml`. The compiler records its SHA-256 in the immutable descriptor;
 release prepare reads those exact bytes from the selected source SHA and passes
