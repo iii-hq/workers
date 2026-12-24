@@ -96,14 +96,17 @@ function parseItem(raw: unknown): LinkedItem | null {
   }
 }
 
-/** The chat's linked items, in the order they were linked. */
+/** The chat's linked items, each once, in the order they were linked. */
 export function linkedItems(
   conversation: Pick<Conversation, 'sessionMetadata'> | null | undefined,
 ): LinkedItem[] {
   const list = conversation?.sessionMetadata?.[LINKED_ITEMS_KEY]
-  return Array.isArray(list)
-    ? list.map(parseItem).filter((item) => item !== null)
-    : []
+  const items = new Map<string, LinkedItem>()
+  for (const entry of Array.isArray(list) ? list : []) {
+    const item = parseItem(entry)
+    if (item && !items.has(item.id)) items.set(item.id, item)
+  }
+  return [...items.values()]
 }
 
 export const isPullRequest = (item: LinkedItem) => item.kind === 'pull_request'

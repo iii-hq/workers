@@ -41,6 +41,13 @@ describe('linkedItems', () => {
     expect(linkedItems(null)).toEqual([])
   })
 
+  it('gives an item once, however often the metadata has it', () => {
+    const again = { ...pr, title: 'Another title' }
+    const items = read(pr, { ...pr, id: 'x' }, again)
+    expect(items.map(({ id }) => id)).toEqual([pr.id, 'x'])
+    expect(items[0].title).toBeUndefined()
+  })
+
   it('reads the stack of a pull request, and none that makes no sense', () => {
     const stack = { id: 'acme/shop:till', size: 3, position: 2 }
     expect(read({ ...pr, stack })[0].stack).toEqual(stack)
