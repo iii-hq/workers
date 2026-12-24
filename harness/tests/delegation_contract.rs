@@ -54,6 +54,8 @@ struct Store {
     /// The fake declares `delegation` (it runs a sub-agent safely), as well
     /// as `permissions`; without it, it is a worker that predates H32.
     delegation: bool,
+    /// Calls that fail: `(function, scope)`, the scope empty when it has none.
+    failing: Option<(&'static str, &'static str)>,
     /// Observers the harness created (`observe`): id to `(target, metadata)`.
     bindings: HashMap<String, (String, Value)>,
     /// The observed calls the harness reported: `(observer id, observed)`.
@@ -115,6 +117,9 @@ impl Store {
         let scope = data["scope"].as_str().unwrap_or_default();
         let key = data["key"].as_str().unwrap_or_default();
         let session_id = data["session_id"].as_str().unwrap_or_default();
+        if self.failing == Some((function, scope)) {
+            return (Err("the worker is starting".into()), None);
+        }
         let answer = match function {
             "engine::functions::list" if data["include_internal"] == true => {
                 Ok(json!({ "functions": REGISTRY.iter()
@@ -241,8 +246,6 @@ impl Drop for Stack {
 
 impl Stack {
     async fn new(delegation: bool) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
         let mut store = Store {
             delegation,
             ..Store::default()
@@ -257,7 +260,13 @@ impl Stack {
             PARENT,
             serde_json::to_value(Self::parent_turn()).unwrap(),
         );
-        let store = Arc::new(Mutex::new(store));
+        Self::over(Arc::new(Mutex::new(store))).await
+    }
+
+    /// A harness process over what is stored already.
+    async fn over(store: Arc<Mutex<Store>>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
         let (ready_tx, ready_rx) = oneshot::channel();
         let (push, mut pushed) = mpsc::unbounded_channel::<Value>();
         let state = store.clone();
@@ -450,6 +459,49 @@ fn spawn_args() -> Value {
         "task": "Fix the flaky test.", "harness": "cc", "model": "haiku",
         "display": { "name": "Fixer" }, "parent_session_id": "forged",
     })
+}
+
+/// A sub-agent at work, and the harness killed under it: what is stored, and
+/// the child's turn.
+async fn killed_with_a_sub_agent_at_work() -> (Arc<Mutex<Store>>, String) {
+    let stack = Stack::new(true).await;
+    let child = stack.spawn(spawn_args()).await.expect("the spawn starts");
+    let iii = stack.deps.iii.clone();
+    eventually("the parent's report observes the child", || {
+        iii.is_observed(harness::child_report::SOURCE_ID)
+    })
+    .await;
+    (stack.store.clone(), child.turn_id)
+}
+
+/// The child's turn ended in the store, as the harness writes it before it
+/// tells anyone.
+fn write_end(store: &Mutex<Store>) {
+    let mut store = store.lock().unwrap();
+    store.write_reply(CHILD);
+    let mut record = store.get("harness_ext_turn", CHILD);
+    assert_eq!(record["status"], "running", "{record}");
+    record["status"] = json!("completed");
+    record["ended_at"] = json!(harness::types::message::AgentMessage::now_ms());
+    store.put("harness_ext_turn", CHILD, record);
+}
+
+/// The parent gets its sub-agent's reply, and gets it once.
+async fn notified_once(stack: &Stack, turn_id: &str) {
+    eventually("the parent is notified", || {
+        !texts(stack, PARENT).is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let notified = texts(stack, PARENT);
+    assert_eq!(notified.len(), 1, "{notified:?}");
+    assert!(
+        notified[0].starts_with(&format!(
+            "[notification] child Fixer finished: session {CHILD} (turn {turn_id}) \
+             status=completed."
+        )) && notified[0].contains(REPLY),
+        "{notified:?}"
+    );
 }
 
 /// The text of what was appended to `session_id`.
@@ -652,4 +704,68 @@ async fn the_parents_stop_reaches_the_worker() {
     // A cancelled child never speaks to its parent.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(texts(&stack, PARENT).is_empty());
+}
+
+// Prevents: a parent that never hears of a sub-agent that ended while the
+// harness was down. Its worker sends the end again until the harness is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_that_ended_while_the_harness_was_down_notifies_the_parent() {
+    let (store, turn_id) = killed_with_a_sub_agent_at_work().await;
+    store.lock().unwrap().write_reply(CHILD);
+
+    let stack = Stack::over(store).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    let iii = stack.deps.iii.clone();
+    eventually("the report observes the child again", || {
+        iii.is_observed(harness::child_report::SOURCE_ID)
+    })
+    .await;
+    let reported = stack
+        .call(
+            REPORT_ID,
+            json!({ "session_id": CHILD, "turn_id": turn_id, "kind": "completed",
+                "status": "completed", "_caller_worker_id": FAKE_CONNECTION }),
+        )
+        .await
+        .expect("the report answers");
+    assert_eq!(reported, json!({ "ok": true }));
+    notified_once(&stack, &turn_id).await;
+}
+
+// Prevents: a parent left waiting when the harness died between writing its
+// sub-agent's end and saying so: no event for that end ever comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_written_right_before_the_harness_died_notifies_the_parent() {
+    let (store, turn_id) = killed_with_a_sub_agent_at_work().await;
+    write_end(&store);
+
+    let stack = Stack::over(store).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    notified_once(&stack, &turn_id).await;
+}
+
+// Prevents: a harness whose startup sweep meets a failed read (the bindings
+// themselves, or an owner's session) and then never observes its sub-agents
+// again, so their parents wait for the report's deadline, hours later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_that_failed_at_start_is_tried_again() {
+    for failing in [
+        ("harness::state::list", "harness_binding"),
+        ("session::get", ""),
+    ] {
+        let (store, turn_id) = killed_with_a_sub_agent_at_work().await;
+        write_end(&store);
+        store.lock().unwrap().failing = Some(failing);
+
+        let stack = Stack::over(store.clone()).await;
+        harness::bindings::gc::run(&stack.deps).await;
+        assert!(
+            !stack.deps.iii.is_observed(harness::child_report::SOURCE_ID),
+            "{failing:?}"
+        );
+        assert!(texts(&stack, PARENT).is_empty(), "{failing:?}");
+
+        store.lock().unwrap().failing = None;
+        notified_once(&stack, &turn_id).await;
+    }
 }

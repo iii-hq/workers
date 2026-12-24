@@ -45,20 +45,82 @@ pub fn should_gc(state: OwnerState) -> bool {
     state == OwnerState::Gone
 }
 
-/// Startup sweep: rewrite records from before 0.26, drop bindings whose owner
-/// is provably gone, loudly retire records that still target
-/// `harness::spawn`, dispose observers whose record disappeared — then
-/// re-create every surviving binding's observer from the durable record and
-/// deliver one-shot state observers whose key was written while no observer
-/// existed for it.
+/// The wait before an unfinished startup sweep runs again; each next wait
+/// doubles, up to [`RUN_AGAIN_MAX`].
+const RUN_AGAIN_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const RUN_AGAIN_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How many [`Sweep::Blocked`] sweeps run on that clock. After them only a
+/// worker change starts the next one (the session-manager coming back is
+/// one): a session whose ancestry never reads must not keep the clock going.
+const BLOCKED_SWEEPS: u32 = 8;
+
+/// How a startup sweep ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweep {
+    Done,
+    /// The bindings could not be read.
+    Unread,
+    /// A failed read or write left some bindings as they were.
+    Blocked,
+}
+
+/// The startup sweep ([`sweep_once`]). One that a failed read left unfinished
+/// runs again in the background until it is done: no other pass observes a
+/// binding this process never observed, so its owner (a parent waiting for
+/// its sub-agent, say) would hear nothing before the binding's deadline.
 pub async fn run(deps: &Deps) {
+    if sweep_once(deps).await == Sweep::Done {
+        return;
+    }
+    let deps = deps.clone();
+    let mut changes = crate::engine_events::subscribe_changes();
+    tokio::spawn(async move {
+        let mut wait = RUN_AGAIN_FIRST;
+        let mut blocked = 0;
+        loop {
+            if blocked < BLOCKED_SWEEPS {
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RUN_AGAIN_MAX);
+            } else if changes.changed().await.is_err() {
+                return;
+            }
+            // Seen by this sweep: only a later change is worth another one.
+            changes.mark_unchanged();
+            let sweep = sweep_once(&deps).await;
+            if sweep == Sweep::Unread {
+                continue;
+            }
+            // The binding pass after the first sweep may have failed as well:
+            // it sets the deadlines of what is observed now.
+            deps.kicks.bindings.notify_one();
+            if sweep == Sweep::Done {
+                tracing::info!("the startup binding sweep finished after a failed read");
+                return;
+            }
+            blocked += 1;
+            if blocked == BLOCKED_SWEEPS {
+                tracing::warn!(
+                    "the startup binding sweep stays unfinished; the next worker change runs it again"
+                );
+            }
+        }
+    });
+}
+
+/// Rewrite records from before 0.26, drop bindings whose owner is provably
+/// gone, loudly retire records that still target `harness::spawn`, dispose
+/// observers whose record disappeared — then re-create every surviving
+/// binding's observer from the durable record and deliver one-shot state
+/// observers whose key was written while no observer existed for it.
+async fn sweep_once(deps: &Deps) -> Sweep {
     let migrated = super::migrate::run(deps).await;
     let store = deps.bindings().await;
     let bindings = match store.list().await {
         Ok(b) => b,
         Err(e) => {
-            tracing::warn!(error = %e, "binding sweep skipped: store unreadable");
-            return;
+            tracing::warn!(error = %e, "binding sweep unfinished: store unreadable; trying again");
+            return Sweep::Unread;
         }
     };
 
@@ -90,7 +152,11 @@ pub async fn run(deps: &Deps) {
         survivors.push(binding);
     }
 
-    let (reattached, caught_up) = replay_observers(deps, survivors).await;
+    let Replay {
+        reattached,
+        caught_up,
+        blocked,
+    } = replay_observers(deps, survivors).await;
     if migrated.rewritten > 0
         || migrated.retired > 0
         || dropped > 0
@@ -99,6 +165,7 @@ pub async fn run(deps: &Deps) {
         || orphans > 0
         || reattached > 0
         || caught_up > 0
+        || blocked > 0
     {
         tracing::info!(
             rewritten = migrated.rewritten,
@@ -109,9 +176,39 @@ pub async fn run(deps: &Deps) {
             orphan_observers = orphans,
             reattached = reattached,
             caught_up = caught_up,
+            blocked = blocked,
             "swept observer bindings at startup"
         );
     }
+    if blocked > 0 || migrated.unfinished {
+        Sweep::Blocked
+    } else {
+        Sweep::Done
+    }
+}
+
+/// What one replay did.
+#[derive(Default)]
+struct Replay {
+    reattached: usize,
+    caught_up: usize,
+    /// Bindings a failed read left without an observer.
+    blocked: usize,
+}
+
+/// What became of one binding's observer.
+enum Recreated {
+    /// Observed again, or there is nothing (left) to observe.
+    Settled { reattached: bool, caught_up: bool },
+    /// A failed read stopped it before it could be observed.
+    Blocked,
+}
+
+impl Recreated {
+    const NOTHING: Self = Self::Settled {
+        reattached: false,
+        caught_up: false,
+    };
 }
 
 /// Re-create the observer of every surviving binding.
@@ -123,19 +220,25 @@ pub async fn run(deps: &Deps) {
 /// re-derived at every boot. Within one process the SDK's own replay covers a
 /// reconnect within the engine's grace period; [`observe_again`] covers a
 /// longer absence.
-async fn replay_observers(deps: &Deps, bindings: Vec<crate::bindings::Binding>) -> (usize, usize) {
-    let mut reattached = 0usize;
-    let mut caught_up = 0usize;
+async fn replay_observers(deps: &Deps, bindings: Vec<crate::bindings::Binding>) -> Replay {
+    let mut replay = Replay::default();
     for binding in bindings {
         // This process already observes it (created after boot).
         if deps.observer_handles.contains(&binding.id) {
             continue;
         }
-        let (reattached_one, caught) = recreate_observer(deps, binding, true).await;
-        reattached += usize::from(reattached_one);
-        caught_up += usize::from(caught);
+        match recreate_observer(deps, binding, true).await {
+            Recreated::Settled {
+                reattached,
+                caught_up,
+            } => {
+                replay.reattached += usize::from(reattached);
+                replay.caught_up += usize::from(caught_up);
+            }
+            Recreated::Blocked => replay.blocked += 1,
+        }
     }
-    (reattached, caught_up)
+    replay
 }
 
 /// The engine disposed `binding_id`'s observer while the harness was away
@@ -168,7 +271,14 @@ pub(crate) async fn observe_again(deps: &Deps, binding_id: &str) {
         let _ = store.delete(binding_id).await;
         return;
     }
-    let (reattached, caught_up) = recreate_observer(deps, binding, false).await;
+    // The dead handle stays, so the next binding sweep tries a blocked one again.
+    let Recreated::Settled {
+        reattached,
+        caught_up,
+    } = recreate_observer(deps, binding, false).await
+    else {
+        return;
+    };
     // An unobserve or a retirement that raced the new observer deleted the record
     // after the read above, and its dispose missed the new observer.
     // shortcut: one whose dispose ran before the new observer and whose delete
@@ -209,38 +319,53 @@ fn is_dead(deps: &Deps, binding_id: &str) -> bool {
 }
 
 /// Re-create one surviving binding's observer from its record; whether its
-/// observer id was reattached, and whether a missed state notification was delivered.
+/// observer id was reattached, and whether a missed state notification was
+/// delivered, or that a failed read stopped it.
 /// At boot an id another observer holds is taken over; after an absence it
 /// is not, since that holder is a newer harness process.
 async fn recreate_observer(
     deps: &Deps,
     mut binding: crate::bindings::Binding,
     at_boot: bool,
-) -> (bool, bool) {
+) -> Recreated {
     let store = deps.bindings().await;
     // Deletion owns cleanup. Do not resurrect its observers during
     // concurrent startup recovery, or deliver a stale catch-up notification.
     let _topology = deps.topology.lock().await;
-    // Another pass observed it again while this one waited.
-    if !at_boot && !is_dead(deps, &binding.id) {
-        return (false, false);
+    // Observed meanwhile: by another pass, or by the turn that added it.
+    let observed = match at_boot {
+        true => deps.observer_handles.contains(&binding.id),
+        false => !is_dead(deps, &binding.id),
+    };
+    if observed {
+        return Recreated::NOTHING;
     }
     match crate::functions::delete_session_tree::guard_owner(deps, &binding.owner.session_id).await
     {
         Ok(None) => {}
-        Ok(Some(_)) => return (false, false),
+        Ok(Some(_)) => return Recreated::NOTHING,
         Err(error) => {
             tracing::warn!(%error, "binding observer re-creation blocked by unreadable deletion guard");
-            return (false, false);
+            return Recreated::Blocked;
+        }
+    }
+    // Removed or fired since it was listed: an observer without a record
+    // would stay until the next orphan pass.
+    match store.get(&binding.id).await {
+        Ok(Some(current)) => binding = current,
+        Ok(None) => return Recreated::NOTHING,
+        Err(error) => {
+            tracing::warn!(binding = %binding.id, %error, "binding observer re-creation blocked by unreadable record");
+            return Recreated::Blocked;
         }
     }
     if binding.is_exhausted(crate::subscriptions::fired::now_ms()) {
         // Expiry (bindings::expiry) owns retirement and its owner notice.
-        return (false, false);
+        return Recreated::NOTHING;
     }
     let Some(handle) = super::observe_binding(deps, &binding) else {
         // A record without a source: nothing to observe.
-        return (false, false);
+        return Recreated::NOTHING;
     };
     if at_boot {
         take_over_held_observer_id(deps, &binding, handle);
@@ -253,7 +378,7 @@ async fn recreate_observer(
         }
         Ok(crate::bindings::AttachOutcome::Gone) => {
             super::dispose_observer(deps, &binding.id).await;
-            return (false, false);
+            return Recreated::NOTHING;
         }
         Err(e) => {
             tracing::warn!(binding = %binding.id, error = %e, "observer id reattach failed");
@@ -263,7 +388,10 @@ async fn recreate_observer(
     }
     super::compose::schedule(deps, &binding);
     drop(_topology);
-    (reattached, catch_up_state_observer(deps, &binding).await)
+    Recreated::Settled {
+        reattached,
+        caught_up: catch_up_state_observer(deps, &binding).await,
+    }
 }
 
 /// A binding's observer id held by an observer the engine does not replace
