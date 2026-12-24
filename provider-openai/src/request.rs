@@ -15,8 +15,8 @@ pub struct BodyArgs {
     pub system_prompt: String,
     pub messages: Vec<AgentMessage>,
     pub tools: Vec<AgentFunction>,
-    /// Pre-resolved effort string (Task 6); None omits the param.
-    pub reasoning_effort: Option<&'static str>,
+    /// The effort to send, by the API's own name; `None` omits the param.
+    pub reasoning_effort: Option<String>,
     pub response_format: Option<ResponseFormat>,
     pub prompt_cache_key: Option<String>,
     /// Ordered sections behind `system_prompt`; used on the Responses path
@@ -158,7 +158,7 @@ fn build_chat_body(args: &BodyArgs) -> Value {
     if !wire_tools.is_empty() {
         body["tools"] = Value::Array(wire_tools);
     }
-    if let Some(effort) = args.reasoning_effort {
+    if let Some(effort) = &args.reasoning_effort {
         body["reasoning_effort"] = json!(effort);
     }
     if let Some(rf) = &args.response_format {
@@ -209,7 +209,7 @@ fn build_responses_body(args: &BodyArgs) -> Value {
     if !wire_tools.is_empty() {
         body["tools"] = Value::Array(wire_tools);
     }
-    if let Some(effort) = args.reasoning_effort {
+    if let Some(effort) = &args.reasoning_effort {
         body["reasoning"] = json!({ "effort": effort });
     }
     if let Some(response_format) = &args.response_format {
@@ -288,6 +288,18 @@ mod tests {
         assert!(body.get("reasoning").is_none(), "{body}");
         let body = build_body(&args(), ApiMode::ChatCompletions);
         assert!(body.get("reasoning_effort").is_none(), "{body}");
+    }
+
+    #[test]
+    fn both_api_modes_send_the_effort_as_named() {
+        for effort in ["none", "low", "xhigh", "max"] {
+            let mut a = args();
+            a.reasoning_effort = Some(effort.into());
+            let body = build_body(&a, ApiMode::Responses);
+            assert_eq!(body["reasoning"]["effort"], effort);
+            let body = build_body(&a, ApiMode::ChatCompletions);
+            assert_eq!(body["reasoning_effort"], effort);
+        }
     }
 
     #[test]
@@ -377,7 +389,7 @@ mod tests {
     #[test]
     fn reasoning_effort_and_tools_serialize_when_present() {
         let mut a = args();
-        a.reasoning_effort = Some("high");
+        a.reasoning_effort = Some("high".into());
         a.tools = vec![AgentFunction {
             name: "agent::call".into(),
             description: "d".into(),
@@ -447,7 +459,7 @@ mod tests {
     #[test]
     fn responses_body_uses_items_tools_and_reasoning_object() {
         let mut a = args();
-        a.reasoning_effort = Some("high");
+        a.reasoning_effort = Some("high".into());
         a.tools = vec![AgentFunction {
             name: "agent::call".into(),
             description: "d".into(),

@@ -5,6 +5,7 @@
 //! metadata for known families, conservative defaults for unknown ones, and
 //! the legacy-generation denylist.
 use crate::PROVIDER_ID;
+use llm_router::catalog::model_manifest::ModelManifest;
 use llm_router::chat::speed::FAST;
 use llm_router::types::model::{Model, Pricing, SpeedTier};
 
@@ -36,55 +37,31 @@ pub fn is_legacy_generation(model_id: &str) -> bool {
         || base.starts_with("o4")
 }
 
-/// Display name, context window, output ceiling, xhigh, pricing. `xhigh` is
-/// `None` where the specification lists no reasoning efforts.
-type FamilyMeta = (&'static str, u64, u64, Option<bool>, Option<Pricing>);
+/// Display name, context window, output ceiling, pricing. Which reasoning
+/// efforts a model takes is in the router's model file, not here.
+type FamilyMeta = (&'static str, u64, u64, Option<Pricing>);
 
 /// Hand-maintained metadata from the official OpenAI model specifications.
 /// Unknown families use conservative limits; pricing is USD per MTok.
 fn family_meta(base: &str) -> Option<FamilyMeta> {
     match base {
         // GPT-6 family: tiered pricing above 272K input, so no flat rates.
-        "gpt-6.3-astra" => Some(("GPT-6.3 Astra", 1_050_000, 128_000, Some(true), None)),
-        "gpt-6.2-astra" => Some(("GPT-6.2 Astra", 1_050_000, 128_000, None, None)),
-        "gpt-6.1-terra" => Some(("GPT-6.1 Terra", 1_050_000, 128_000, Some(true), None)),
-        "gpt-6-astra" => Some(("GPT-6 Astra", 1_050_000, 128_000, Some(true), None)),
-        "gpt-6.2-sol" => Some(("GPT-6.2 Sol", 1_050_000, 128_000, None, None)),
-        "gpt-6.1-sol" => Some(("GPT-6.1 Sol", 1_050_000, 128_000, Some(true), None)),
-        "gpt-6-sol" => Some(("GPT-6 Sol", 1_050_000, 128_000, Some(true), None)),
-        "gpt-6-luna" => Some(("GPT-6 Luna", 1_050_000, 128_000, Some(true), None)),
-        "gpt-5.2" => Some((
-            "GPT-5.2",
-            400_000,
-            128_000,
-            Some(true),
-            Some(price(1.75, 14.0)),
-        )),
-        "gpt-5.1" => Some((
-            "GPT-5.1",
-            400_000,
-            128_000,
-            Some(false),
-            Some(price(1.25, 10.0)),
-        )),
-        "gpt-5-mini" => Some((
-            "GPT-5 Mini",
-            400_000,
-            128_000,
-            Some(false),
-            Some(price(0.25, 2.0)),
-        )),
-        "gpt-5-nano" => Some((
-            "GPT-5 Nano",
-            400_000,
-            128_000,
-            Some(false),
-            Some(price(0.05, 0.40)),
-        )),
+        "gpt-6.3-astra" => Some(("GPT-6.3 Astra", 1_050_000, 128_000, None)),
+        "gpt-6.2-astra" => Some(("GPT-6.2 Astra", 1_050_000, 128_000, None)),
+        "gpt-6.1-terra" => Some(("GPT-6.1 Terra", 1_050_000, 128_000, None)),
+        "gpt-6-astra" => Some(("GPT-6 Astra", 1_050_000, 128_000, None)),
+        "gpt-6.2-sol" => Some(("GPT-6.2 Sol", 1_050_000, 128_000, None)),
+        "gpt-6.1-sol" => Some(("GPT-6.1 Sol", 1_050_000, 128_000, None)),
+        "gpt-6-sol" => Some(("GPT-6 Sol", 1_050_000, 128_000, None)),
+        "gpt-6-luna" => Some(("GPT-6 Luna", 1_050_000, 128_000, None)),
+        "gpt-5.2" => Some(("GPT-5.2", 400_000, 128_000, Some(price(1.75, 14.0)))),
+        "gpt-5.1" => Some(("GPT-5.1", 400_000, 128_000, Some(price(1.25, 10.0)))),
+        "gpt-5-mini" => Some(("GPT-5 Mini", 400_000, 128_000, Some(price(0.25, 2.0)))),
+        "gpt-5-nano" => Some(("GPT-5 Nano", 400_000, 128_000, Some(price(0.05, 0.40)))),
         // GPT-5.6 changes rates above 272K input; flat pricing would misstate cost.
-        "gpt-5.6" | "gpt-5.6-sol" => Some(("GPT-5.6 Sol", 1_050_000, 128_000, Some(true), None)),
-        "gpt-5.6-terra" => Some(("GPT-5.6 Terra", 1_050_000, 128_000, Some(true), None)),
-        "gpt-5.6-luna" => Some(("GPT-5.6 Luna", 1_050_000, 128_000, Some(true), None)),
+        "gpt-5.6" | "gpt-5.6-sol" => Some(("GPT-5.6 Sol", 1_050_000, 128_000, None)),
+        "gpt-5.6-terra" => Some(("GPT-5.6 Terra", 1_050_000, 128_000, None)),
+        "gpt-5.6-luna" => Some(("GPT-5.6 Luna", 1_050_000, 128_000, None)),
         _ => None,
     }
 }
@@ -138,16 +115,16 @@ pub fn supports_fast(id: &str) -> bool {
 
 /// One live id → catalog Model: known-family metadata or documented token
 /// limits, conservative defaults otherwise. Tools and automatic caching are
-/// uniform across the chat families we admit; vision/thinking/xhigh stay
-/// unknown for unrecognized families (reasoning.rs id-patterns decide per
-/// request). Healthcare configurations have no model page of their own, so
-/// they take their base model's metadata, without its flat pricing.
+/// uniform across the chat families we admit; vision and thinking stay
+/// unknown for unrecognized families. The efforts are left open for the
+/// router's model file. Healthcare configurations have no model page of their
+/// own, so they take their base model's metadata, without its flat pricing.
 pub fn enrich(id: &str) -> Model {
     let base = base_id(id);
     let healthcare_base = base.strip_suffix(HEALTHCARE_SUFFIX);
     let model = healthcare_base.unwrap_or(base);
-    match family_meta(model) {
-        Some((display, context_window, max_output_tokens, xhigh, pricing)) => Model {
+    let mut row = match family_meta(model) {
+        Some((display, context_window, max_output_tokens, pricing)) => Model {
             id: id.into(),
             provider: PROVIDER_ID.into(),
             display_name: Some(match healthcare_base {
@@ -158,8 +135,8 @@ pub fn enrich(id: &str) -> Model {
             max_output_tokens,
             input_limit: documented_input_limit(model),
             supports_thinking: Some(true),
-            supports_xhigh: xhigh,
-            supports_thinking_off: Some(crate::reasoning::can_disable(id)),
+            supports_xhigh: None,
+            supports_thinking_off: None,
             reasoning_efforts: None,
             supports_tools: Some(true),
             supports_vision: Some(true),
@@ -195,7 +172,26 @@ pub fn enrich(id: &str) -> Model {
                 speech: None,
             }
         }
+    };
+    let mut known = Model {
+        id: model.into(),
+        ..row.clone()
+    };
+    ModelManifest::bundled().fill(&mut known);
+    if healthcare_base.is_some() {
+        // The file does not name these, so the router cannot fill them.
+        row.reasoning_efforts = known.reasoning_efforts;
+        row.supports_xhigh = known.supports_xhigh;
+        row.supports_thinking_off = known.supports_thinking_off;
+    } else {
+        // For a router whose model file has no OpenAI models yet: it offers Off,
+        // and answers `thinking:xhigh`, only where the row says so. Only a yes
+        // is reported, so that a newer file can add what this copy lacks.
+        // Remove this branch once no such router is in use.
+        row.supports_xhigh = known.supports_xhigh.filter(|yes| *yes);
+        row.supports_thinking_off = known.supports_thinking_off.filter(|yes| *yes);
     }
+    row
 }
 
 /// Maximum input tokens, where a model page documents one below
@@ -366,7 +362,7 @@ mod tests {
             assert_eq!(m.max_output_tokens, 128_000, "{id}");
             assert_eq!(m.supports_thinking, Some(true), "{id}");
             assert_eq!(m.supports_xhigh, Some(true), "{id}");
-            assert_eq!(m.supports_thinking_off, Some(off), "{id}");
+            assert_eq!(m.supports_thinking_off, off.then_some(true), "{id}");
             assert!(m.pricing.is_none(), "{id}: tiered pricing is not flat");
         }
     }
@@ -374,14 +370,14 @@ mod tests {
     #[test]
     fn enrich_applies_gpt_6_2_sol_metadata_from_its_model_page() {
         // developers.openai.com/api/docs/models/gpt-6.2-sol: text and image in,
-        // `none` effort rejected, no effort list, so xhigh is not claimed.
+        // `none` effort rejected; its levels are the ones Codex publishes.
         let m = enrich("gpt-6.2-sol");
         assert_eq!(m.display_name.as_deref(), Some("GPT-6.2 Sol"));
         assert_eq!(m.context_window, 1_050_000);
         assert_eq!(m.max_output_tokens, 128_000);
         assert_eq!(m.supports_thinking, Some(true));
-        assert_eq!(m.supports_thinking_off, Some(false));
-        assert_eq!(m.supports_xhigh, None);
+        assert_eq!(m.supports_thinking_off, None, "a no is the file's to say");
+        assert_eq!(m.supports_xhigh, Some(true));
         assert_eq!(m.supports_vision, Some(true));
         assert!(m.pricing.is_none(), "tiered pricing is not flat");
     }
@@ -461,6 +457,29 @@ mod tests {
         }
         for id in ["gpt-6.1-terra", "gpt-6-astra", "gpt-5.2-pro"] {
             assert_eq!(enrich(id).input_limit, None, "{id}");
+        }
+    }
+
+    /// The router fills the levels when it reads the catalog. Reported here, its
+    /// newer file could never correct them.
+    #[test]
+    fn enrich_leaves_the_efforts_to_the_routers_file() {
+        for id in ["gpt-6.3-astra", "gpt-5.4", "gpt-5.1"] {
+            assert_eq!(enrich(id).reasoning_efforts, None, "{id}");
+        }
+        assert_eq!(enrich("gpt-5.1").supports_xhigh, None);
+        // It does not name the healthcare configurations.
+        let efforts = enrich("gpt-6.3-astra-healthcare").reasoning_efforts;
+        assert_eq!(efforts.unwrap().last().unwrap().effort, "max");
+    }
+
+    #[test]
+    fn a_compatible_servers_model_is_told_nothing_about_thinking() {
+        for id in ["gpt-oss-20b", "gpt-5-distill", "qwen3-coder:30b"] {
+            let m = enrich(id);
+            assert_eq!(m.supports_thinking, None, "{id}");
+            assert_eq!(m.supports_xhigh, None, "{id}");
+            assert_eq!(m.supports_thinking_off, None, "{id}");
         }
     }
 
