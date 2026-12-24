@@ -89,6 +89,28 @@
   "function_id": "harness::hook::on-pre-turn",
   "request_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PromptMessage": {
+        "description": "One message a turn opens with.",
+        "properties": {
+          "entry_id": {
+            "description": "Its transcript entry; `session::get-message` reads its files.",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
     "description": "`harness::hook::on-pre-turn` input.",
     "properties": {
       "agent_id": {
@@ -117,6 +139,14 @@
       "point": {
         "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
+      },
+      "prompt": {
+        "default": [],
+        "description": "The messages the turn opens with, oldest first: every one nothing has answered yet, one an earlier turn was refused included until a compaction summarises it. Empty when a turn continues without a new one. A message a running turn takes in opens none, so this point does not see it before the model does.",
+        "items": {
+          "$ref": "#/definitions/PromptMessage"
+        },
+        "type": "array"
       },
       "session_id": {
         "type": "string"
@@ -142,6 +172,28 @@
   },
   "response_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PromptMessage": {
+        "description": "One message a turn opens with.",
+        "properties": {
+          "entry_id": {
+            "description": "Its transcript entry; `session::get-message` reads its files.",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
     "description": "`harness::hook::on-pre-turn` input.",
     "properties": {
       "agent_id": {
@@ -170,6 +222,14 @@
       "point": {
         "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
+      },
+      "prompt": {
+        "default": [],
+        "description": "The messages the turn opens with, oldest first: every one nothing has answered yet, one an earlier turn was refused included until a compaction summarises it. Empty when a turn continues without a new one. A message a running turn takes in opens none, so this point does not see it before the model does.",
+        "items": {
+          "$ref": "#/definitions/PromptMessage"
+        },
+        "type": "array"
       },
       "session_id": {
         "type": "string"

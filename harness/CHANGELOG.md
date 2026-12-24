@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`on-pre-turn` gets the message.** Its input carries `prompt`, the messages
+  the turn opens with (`entry_id`, `text`, `origin?`), so a hook can decide by
+  what was written. They are read only when an observer judges the session.
+  A refused message stays in the transcript, so the next turn's hook is asked
+  about it again, until a compaction summarises it.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

@@ -294,9 +294,16 @@ impl HookRegistry {
         }
     }
 
-    /// `pre_turn`: veto only. `Err(reason)` ends the turn.
-    pub async fn run_pre_turn(&self, record: &TurnRecord, step: u64) -> Result<(), String> {
-        let input = self.envelope(HookPoint::PreTurn, record, step);
+    /// `pre_turn`: veto only. `Err(reason)` ends the turn. `prompt`: the
+    /// messages it opens with ([`super::opening_prompt`]).
+    pub async fn run_pre_turn(
+        &self,
+        record: &TurnRecord,
+        step: u64,
+        prompt: &[super::PromptMessage],
+    ) -> Result<(), String> {
+        let mut input = self.envelope(HookPoint::PreTurn, record, step);
+        input["prompt"] = json!(prompt);
         match self.call_point(HookPoint::PreTurn, input).await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason

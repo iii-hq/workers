@@ -52,6 +52,62 @@ pub struct HookTurn {
 pub struct PreTurnInput {
     #[serde(flatten)]
     pub turn: HookTurn,
+    /// The messages the turn opens with, oldest first: every one nothing has
+    /// answered yet, one an earlier turn was refused included until a
+    /// compaction summarises it. Empty when a turn continues without a new
+    /// one. A message a running turn takes in opens none, so this point does
+    /// not see it before the model does.
+    #[serde(default)]
+    pub prompt: Vec<PromptMessage>,
+}
+
+/// One message a turn opens with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptMessage {
+    /// Its transcript entry; `session::get-message` reads its files.
+    pub entry_id: String,
+    pub text: String,
+    /// Who wrote it, as its writer says: absent on a person's message,
+    /// `notification: true` on an observer's. A note, not proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
+}
+
+/// The messages turn `turn_id` opens with among `entries` (oldest first): the
+/// user messages after the last reply or call result, as the model will read
+/// them. Nothing is left out by its `origin`, which its writer chose; only what
+/// `turn_id` wrote itself is, also a half reply of its own that a redelivered
+/// first step finds. A reply the model is not shown again (a failed one left
+/// blank, or cut while reasoning; `crate::window::build`) answered nothing.
+pub(crate) fn opening_prompt(
+    entries: &[crate::clients::session::LoadedEntry],
+    turn_id: &str,
+) -> Vec<PromptMessage> {
+    use crate::types::message::AgentMessage;
+    let own = format!("e_{turn_id}_");
+    let mut prompt = Vec::new();
+    for entry in entries {
+        if entry.entry_id.starts_with(&own) {
+            continue;
+        }
+        match &entry.message {
+            Some(AgentMessage::User(user)) => {
+                prompt.push(PromptMessage {
+                    entry_id: entry.entry_id.clone(),
+                    text: crate::types::content::ContentBlock::join_text(&user.content),
+                    origin: entry.origin.clone(),
+                });
+            }
+            Some(AgentMessage::Assistant(reply)) => {
+                if reply.has_content() && !reply.cut_before_reply() {
+                    prompt.clear();
+                }
+            }
+            Some(AgentMessage::FunctionResult(_)) => prompt.clear(),
+            _ => {}
+        }
+    }
+    prompt
 }
 
 /// What generation is about to send.
@@ -432,6 +488,15 @@ impl HookRegistry {
         )
     }
 
+    /// Whether an observer of the pre-turn hook judges this session's turns,
+    /// by its `sessions` globs. Its filters need the input, so they count as
+    /// matching.
+    pub fn judges_turns_of(&self, session_id: &str) -> bool {
+        self.bindings(HookPoint::PreTurn)
+            .iter()
+            .any(|binding| runner::sessions_match(binding, session_id))
+    }
+
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
     /// hook now: the engine runs the approval gate. Read from the observers
     /// the engine last announced, with no round trip.
@@ -779,6 +844,50 @@ mod tests {
         assert!(binding(HookPoint::PreCall, "a", "h", json!({})).fail_closed);
         assert!(!binding(HookPoint::PostCall, "a", "h", json!({})).fail_closed);
         assert!(binding(HookPoint::PostTurn, "a", "h", json!({})).fail_closed);
+    }
+
+    #[test]
+    fn a_turn_opens_with_the_messages_nothing_answered_yet() {
+        let entry = |value: Value| -> crate::clients::session::LoadedEntry {
+            serde_json::from_value(value).unwrap()
+        };
+        let user = |id: &str, text: &str, origin: Value| {
+            entry(json!({ "entry_id": id, "origin": origin, "message": {
+                "role": "user", "timestamp": 1, "content": [{ "type": "text", "text": text }] } }))
+        };
+        let blank = crate::types::message::empty_assistant("p", "m");
+        let mut reply = blank.clone();
+        reply.content = vec![crate::types::content::ContentBlock::text("done")];
+        let blank = crate::types::message::AgentMessage::Assistant(blank);
+        let reply = crate::types::message::AgentMessage::Assistant(reply);
+        let entries = [
+            user("e_1", "answered", Value::Null),
+            entry(json!({ "entry_id": "e_t_0_0_assistant", "message": reply })),
+            user("e_2", "refused before", Value::Null),
+            // A generation that failed before it wrote anything.
+            entry(json!({ "entry_id": "e_t_1_0_assistant", "message": blank })),
+            user(
+                "e_t_1_skills",
+                "skills changed",
+                json!({ "turn_id": "t_1" }),
+            ),
+            entry(
+                json!({ "entry_id": "e_t_1_error", "custom": { "custom_type": "error", "data": {} } }),
+            ),
+            user("e_3", "a timer fired", json!({ "notification": true })),
+            user("e_t_2_skills", "the turn's own", Value::Null),
+            // The half reply of a first step that is delivered again.
+            entry(json!({ "entry_id": "e_t_2_0_assistant", "message": reply })),
+        ];
+        assert_eq!(
+            serde_json::to_value(opening_prompt(&entries, "t_2")).unwrap(),
+            json!([
+                { "entry_id": "e_2", "text": "refused before" },
+                { "entry_id": "e_t_1_skills", "text": "skills changed", "origin": { "turn_id": "t_1" } },
+                { "entry_id": "e_3", "text": "a timer fired", "origin": { "notification": true } },
+            ])
+        );
+        assert!(opening_prompt(&entries[..2], "t_2").is_empty());
     }
 
     #[test]

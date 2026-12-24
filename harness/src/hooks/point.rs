@@ -73,7 +73,7 @@ hook_points! {
         name: "pre_turn",
         answers: &[HookAnswer::Deny],
         fail_closed: true,
-        description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
+        description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } plus `prompt`, the messages the turn opens with [{ entry_id, text, origin? }], and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
         input_format: schema_value::<PreTurnInput>,
     },
     PreGenerate => HookSpec {

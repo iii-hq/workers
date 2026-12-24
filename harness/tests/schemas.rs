@@ -391,7 +391,10 @@ fn hook_inputs_validate_against_their_published_formats() {
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let cases: [(HookPoint, Value); 6] = [
-        (HookPoint::PreTurn, json!({})),
+        (
+            HookPoint::PreTurn,
+            json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true } }] }),
+        ),
         (
             HookPoint::PreGenerate,
             json!({ "generate": {

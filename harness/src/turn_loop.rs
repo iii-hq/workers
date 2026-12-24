@@ -814,7 +814,7 @@ async fn generate_step(
             }
             _ => {}
         }
-        if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
+        if let Err(reason) = Box::pin(pre_turn(deps, &session, &record, payload.step)).await? {
             return finalize_failed(
                 deps,
                 &session,
@@ -5465,6 +5465,26 @@ async fn append_unreturned(
         Vec::new(),
     );
     Ok(())
+}
+
+/// The `pre_turn` hook with the messages the turn opens with, which are read
+/// only when an observer judges this session. The inner `Err` is a refusal.
+async fn pre_turn(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &TurnRecord,
+    step: u64,
+) -> Result<Result<(), String>, HarnessError> {
+    if !deps.hooks.judges_turns_of(&record.session_id) {
+        return Ok(Ok(()));
+    }
+    let view = crate::context_path::StepView {
+        prev_watermark: None,
+        own_entries: &[],
+    };
+    let context = crate::context_path::read(session, &record.session_id, &view).await?;
+    let prompt = crate::hooks::opening_prompt(&context.entries, &record.turn_id);
+    Ok(deps.hooks.run_pre_turn(record, step, &prompt).await)
 }
 
 /// Steering: are there user-role entries after the assemble-time watermark?
