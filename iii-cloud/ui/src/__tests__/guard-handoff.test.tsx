@@ -103,6 +103,22 @@ describe('the hand-off chat', () => {
     expect(chatOf({ handoff_id: 'h', session_id: null })).toBe('d1')
   })
 
+  it('"Do it for me" and a check go by a short name, never by the whole message (D-188)', async () => {
+    const env = base.project!.environment!.name
+    for (const [kind, more] of [
+      ['auto', { mode: 'test' }],
+      ['auto', { mode: 'production' }],
+      ['ready', {}],
+    ] as const) {
+      const { h, chat } = draftHost(() => 'composed')
+      await handOff(h.host, base, kind, undefined, undefined, undefined, more)
+      expect(chat.openDraft).toHaveBeenCalledWith(
+        { text: expect.stringContaining('iii cloud'), title: `Publish commits · ${env}` },
+        { show: true },
+      )
+    }
+  })
+
   it('automatic: a draft whose composer is not mounted yet gets the message once it is (retried, not dropped)', async () => {
     let n = 0
     const { h, calls } = draftHost(() => (++n < 3 ? 'unavailable' : 'composed'))

@@ -1509,6 +1509,12 @@ export function autoMessage(s: Status, mode: AutoMode): string {
     : `Take ${what} to iii cloud the whole way, ready for production.`
 }
 
+/** What the chat of a check or of "Do it for me" is called, short, as the worker names its own ("Fix #8 · production"). */
+export function workName(s: Status): string {
+  const env = s.project?.environment?.name
+  return env ? `Publish commits · ${env}` : 'iii cloud'
+}
+
 /** The mode to recommend: a test while the environment is not production (or not imported yet). */
 export const recommendedMode = (s: Status): AutoMode => (s.project?.environment?.production ? 'production' : 'test')
 

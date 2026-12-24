@@ -20,6 +20,7 @@ import {
   unsent,
   usablePr,
   workerError,
+  workName,
 } from './model'
 import type { AutoMode, ChatContext, Deploy, HandoffKind, HandoffResult, Status } from './types'
 
@@ -172,7 +173,9 @@ export async function handOff(
   // A retry is the person's click: never the automatic one.
   const retry = () => void handOff(host, status, kind, deploy, choice, text, { ...more, auto: false })
   try {
-    const ok = await launchChat(host, status, marked, sentence, !!more.auto, made?.id)
+    // The work goes by this name in the chat, in Activity and in My work, for as long as it lasts.
+    const title = kind === 'auto' || kind === 'ready' ? workName(status) : sentence
+    const ok = await launchChat(host, status, marked, title, !!more.auto, made?.id)
     setLaunch(ok ? { kind: 'started' } : { kind: 'error', retry })
   } catch {
     setLaunch({ kind: 'error', retry })
