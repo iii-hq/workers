@@ -60,6 +60,22 @@ it('leaves a favorite whose provider goes away later too', async () => {
   expect(draft()).toEqual([HERE, 'low'])
 })
 
+it('brings the favorite’s effort along unless the agent profile names one', async () => {
+  const id = () => api.conversations.find((c) => c.draft)?.id ?? ''
+  const profile = { id: 'default', name: 'Default' }
+  await show([FIRST, HERE, AWAY])
+  await act(async () =>
+    api.setAgentProfile(id(), profile, { keepThinkingLevel: true }),
+  )
+  await show([FIRST, HERE])
+  expect(draft()).toEqual([HERE, 'low'])
+  await act(async () =>
+    api.setAgentProfile(id(), { ...profile, reasoningEffort: 'max' }),
+  )
+  await show([FIRST, HERE, AWAY])
+  expect(draft()).toEqual([AWAY, 'max'])
+})
+
 it('falls back to the catalogue when no favorite is offered', async () => {
   await show([FIRST])
   expect(draft()).toEqual([FIRST, 'default'])
