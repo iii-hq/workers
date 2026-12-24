@@ -1410,7 +1410,7 @@ async fn folder_blob(folder: &Path, commit: &str, path: &str, max: usize) -> Res
     };
     let text = &done.stdout[end + 1..];
     // Its first line says how long it is before the file is read: git may have stopped there.
-    let Some(text) = text.get(..size.min(max)).filter(|_| done.ok() || done.cut) else {
+    let Some(text) = text.get(..size.min(max)) else {
         return Err(CloudError::new(
             "GIT_FAILED",
             format!(
@@ -1790,7 +1790,7 @@ mod tests {
             (env("DB_PASSWORD"), json!("4829")),
             (env("DB_PASSWORD"), json!("${DB_PASSWORD:-natal57}")),
             (env("DB_PASSWORD"), json!("${DB_PASSWORD-natal}")),
-            (env("LOGIN_TO"), json!("${DB_PASSWORD:-natal57}")),
+            (env("COURIER"), json!("${DB_PASSWORD:-natal57}")),
             (env("STRIPE"), json!("${STRIPE:-Zx81qmLeRcPa57Vb}")),
             (
                 "containers.db.config_override.password".into(),

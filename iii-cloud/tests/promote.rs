@@ -474,8 +474,23 @@ async fn nothing_is_pushed_to_another_repository_than_the_projects() {
         let fix = refused(unread, "pushes to can't be read").await;
         assert!(fix.contains("get-url --push"), "{fix}");
     }
+    push(OURS);
+    let more = [
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "git@work:b",
+    ];
+    git(c, &more);
+    refused("one of two unread", "pushes to can't be read").await;
     git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
     refused("a rule to a folder", "pushes to can't be read").await;
+    push(OURS);
+    let origin = |url: &str| git(c, &["remote", "set-url", "origin", url]);
+    origin("git@work:ada/hello-iii.git");
+    refused("an origin unread", "`origin` is another place").await;
 }
 
 /// The project's own repository, however its address is written.

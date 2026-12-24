@@ -256,6 +256,11 @@ mod tests {
             ("k [redacted] and more", "k [redac", 0),
             ("k abc and more", "k [redac", 0),
             ("k abc, [redacted] and more", "k [redacted], [reda", 1),
+            (
+                "abc, [redacted] and abc",
+                "[redacted], [redacted] and [reda",
+                1,
+            ),
             ("[] abc", "[] [redacted]", 1),
         ] {
             assert_eq!(hidden(text, told), count, "{text}");

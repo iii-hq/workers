@@ -1252,10 +1252,12 @@ async fn a_level_only_the_line_says_is_found_among_more_errors_than_a_call_reads
         )
     }));
     lines.push(by(2_999.0, "courier", "error", "The van is gone"));
+    lines.extend((30_000..90_000).map(|i| l(f64::from(i) / 30.0 + 0.01, "Label printed")));
     let w = world(3_600.0, PAGE, lines).await;
-    for (from, to, say, count) in [
-        (603.0, 599.0, "the van is late", 3),
-        (2_999.5, 2_998.5, "The van is gone", 1),
+    for (from, to, say, count, most) in [
+        (603.0, 599.0, "the van is late", 3, 6),
+        // It is among those that are marked, further back than one call reads: the others aren't gone through for it.
+        (2_999.5, 2_998.5, "The van is gone", 1, 3),
     ] {
         let said = errors(&w, from, to).await;
         let g = said.groups.iter().find(|g| g.say == say).unwrap();
@@ -1266,7 +1268,7 @@ async fn a_level_only_the_line_says_is_found_among_more_errors_than_a_call_reads
         };
         let (lines, calls, _) = walk(&w, ask).await;
         assert_eq!(lines.len(), count as usize, "{say}");
-        assert!(calls <= 6, "{say}: {calls} calls");
+        assert!(calls <= most, "{say}: {calls} calls");
     }
 }
 
@@ -3223,7 +3225,8 @@ async fn a_crash_that_comes_late_is_told_though_its_time_was_read() {
 /// isn't told as if all of it was.
 #[tokio::test]
 async fn the_last_words_of_a_moment_longer_than_a_page_are_not_all_known() {
-    for many in [false, true] {
+    // In the newest page, and far from any page that is read.
+    for (many, at) in [(false, 3.0), (true, 3.0), (false, 503.0), (true, 503.0)] {
         let labels =
             (0..70_000).map(|i| l(f64::from(i) * 0.1 + 0.05, format!("Label {i} printed")));
         let mut lines: Vec<L> = labels
@@ -3232,14 +3235,14 @@ async fn the_last_words_of_a_moment_longer_than_a_page_are_not_all_known() {
                 ..l
             })
             .collect();
-        lines.push(l(3.0, "thread 'main' panicked at src/main.rs:57:5:"));
+        lines.push(l(at, "thread 'main' panicked at src/main.rs:57:5:"));
         lines.extend(
             (0..if many { 120 } else { 0 })
-                .map(|i| by(3.0, "courier", "debug", &format!("Van {i} left"))),
+                .map(|i| by(at, "courier", "debug", &format!("Van {i} left"))),
         );
-        lines.push(l(3.0, "no driver for the van"));
+        lines.push(l(at, "no driver for the van"));
         let w = world(6_000.0, 100, lines).await;
-        *w.search.exits.lock().unwrap() = Some(vec![(2.5, "courier")]);
+        *w.search.exits.lock().unwrap() = Some(vec![(at - 0.5, "courier")]);
         let said = errors(&w, 5_000.0, 0.0).await;
         assert_eq!(said.groups.len(), 1);
         assert_eq!(said.capped.is_some(), many, "{said:?}");
