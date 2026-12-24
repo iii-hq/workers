@@ -1155,7 +1155,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     };
     project.environment = Some(env.clone());
     project.workspace = Some(workspace);
-    let (not_served, unsent) = crate::status::folder_commits(ctx, &project).await;
+    let (not_served, unsent) = crate::status::folder_commits(ctx, &project, true).await;
     (project.checkout.not_served, project.checkout.unsent) = (not_served, unsent);
     ctx.store.update(|s| {
         // An API-key session has no cloud project to switch back to: not kept.

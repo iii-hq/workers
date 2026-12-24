@@ -9,8 +9,7 @@ use serde_json::Value;
 use crate::check::{local_iii_version, selected};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
-use crate::error::Res;
-use crate::error::WorkerError;
+use crate::error::{CloudError, Res, WorkerError};
 use crate::types::*;
 
 /// A waiting request for a database URL the cloud provides is not needed: it
@@ -667,7 +666,12 @@ pub fn merged_variables(
 /// The folder's commits its environment does not serve yet: of the branch the worktree took (`use {source}`), else
 /// of the checkout's HEAD. Read with the checkout every time: a read that shows a moved HEAD without them says
 /// there is nothing to deploy.
-async fn folder_not_served(ctx: &Ctx, project: &Project, tip: &str) -> Option<Vec<CommitLine>> {
+async fn folder_not_served(
+    ctx: &Ctx,
+    project: &Project,
+    tip: &str,
+    fetch: bool,
+) -> Option<Vec<CommitLine>> {
     let env = project.environment.as_ref()?;
     let served = ctx.store.read(|s| {
         s.deploys
@@ -675,13 +679,15 @@ async fn folder_not_served(ctx: &Ctx, project: &Project, tip: &str) -> Option<Ve
             .find(|d| d.environment_id == env.id && d.outcome == Outcome::Ready)
             .map(|d| d.commit.sha.clone())
     })?;
-    not_served(Path::new(&project.path), &served, tip).await
+    not_served(Path::new(&project.path), &served, tip, fetch).await
 }
 
-/// What the page says of the folder's commits: `not_served` and `unsent` of [`Checkout`].
+/// What the page says of the folder's commits: `not_served` and `unsent` of [`Checkout`]. `fetch`: a served
+/// commit that is not in the folder is asked of `origin`.
 pub async fn folder_commits(
     ctx: &Ctx,
     project: &Project,
+    fetch: bool,
 ) -> (Option<Vec<CommitLine>>, Option<Vec<CommitLine>>) {
     let source = project.workspace.as_ref().and_then(|w| w.source.as_deref());
     let tip = source.unwrap_or("HEAD");
@@ -689,12 +695,17 @@ pub async fn folder_commits(
         let branch = format!("origin/{}", project.environment.as_ref()?.branch);
         crate::check::only_here(Path::new(&project.path), tip, &branch).await
     };
-    tokio::join!(folder_not_served(ctx, project, tip), unsent)
+    tokio::join!(folder_not_served(ctx, project, tip, fetch), unsent)
 }
 
 /// `served..<tip>` in the checkout; `None` when the served commit is not here
 /// and can't be fetched.
-async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<CommitLine>> {
+async fn not_served(
+    checkout: &Path,
+    served: &str,
+    tip: &str,
+    fetch: bool,
+) -> Option<Vec<CommitLine>> {
     let have = || async {
         crate::tool::git(
             checkout,
@@ -704,8 +715,10 @@ async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<Comm
         .is_ok()
     };
     if !have().await {
-        let _ = crate::tool::fetch_commit(checkout, served).await;
-        if !have().await {
+        if fetch {
+            let _ = crate::tool::fetch_commit(checkout, served).await;
+        }
+        if !fetch || !have().await {
             return None;
         }
     }
@@ -715,19 +728,48 @@ async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<Comm
 /// What a refresh reads without iii cloud: the checkout and the pull request (GitHub). A refresh with iii cloud
 /// unreachable still picks up local changes.
 async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
-    // The checkout.
-    if let Some(project) = ctx.store.read(|s| s.project.clone())
-        && let Ok(mut facts) = crate::project::checkout_facts(Path::new(&project.path)).await
-    {
-        facts.branches = crate::project::branches(Path::new(&project.path), &sel.env.branch).await;
-        (facts.not_served, facts.unsent) = folder_commits(ctx, &project).await;
+    let _ = read_checkout(ctx, true).await;
+    refresh_pull(ctx, sel).await;
+}
+
+/// The folder of the project in use, read again and kept.
+async fn read_checkout(ctx: &Ctx, fetch: bool) -> Res<CheckoutNow> {
+    let none = || CloudError::invalid("no project is in use");
+    let project = ctx.store.read(|s| s.project.clone()).ok_or_else(none)?;
+    let dir = Path::new(&project.path);
+    let mut facts = crate::project::checkout_facts(dir).await?;
+    let environment = project.environment.as_ref();
+    let branch = environment.map_or("", |e| &e.branch);
+    let commits = folder_commits(ctx, &project, fetch);
+    (facts.branches, (facts.not_served, facts.unsent)) =
+        tokio::join!(crate::project::branches(dir, branch), commits);
+    if !fetch && facts.not_served.is_none() && facts.head == project.checkout.head {
+        // Only origin can say more, and the same commits were compared with it before.
+        facts.not_served = project.checkout.not_served.clone();
+    }
+    let now = CheckoutNow {
+        path: project.path.clone(),
+        environment_id: environment.map(|e| e.id.clone()),
+        checkout: facts,
+    };
+    // What the person moved on to while git answered is not of this folder.
+    let same = |p: &Project| {
+        p.path == now.path && p.environment.as_ref().map(|e| &e.id) == now.environment_id.as_ref()
+    };
+    let news = |p: &Project| same(p) && p.checkout != now.checkout;
+    if ctx.store.read(|s| s.project.as_ref().is_some_and(news)) {
         ctx.store.update(|s| {
-            if let Some(p) = s.project.as_mut() {
-                p.checkout = facts;
+            if let Some(p) = s.project.as_mut().filter(|p| same(p)) {
+                p.checkout = now.checkout.clone();
             }
         });
     }
-    refresh_pull(ctx, sel).await;
+    Ok(now)
+}
+
+/// `iii-cloud::project::checkout`: the page asks it every few seconds while it is looked at, so git answers alone.
+pub async fn checkout(ctx: &Arc<Ctx>, _: CheckoutRequest) -> Res<CheckoutNow> {
+    read_checkout(ctx, false).await
 }
 
 /// The worker opened a pull request for `env`: the page has it now, and not when the window is next
@@ -933,7 +975,7 @@ async fn refresh(ctx: &Arc<Ctx>) {
     crate::watch::resume(ctx);
     // Again, with the deployments just read.
     if let Some(project) = ctx.store.read(|s| s.project.clone()) {
-        let (not_served, unsent) = folder_commits(ctx, &project).await;
+        let (not_served, unsent) = folder_commits(ctx, &project, true).await;
         ctx.store.update(|s| {
             if let Some(p) = s.project.as_mut().filter(|p| p.path == project.path) {
                 (p.checkout.not_served, p.checkout.unsent) = (not_served, unsent);

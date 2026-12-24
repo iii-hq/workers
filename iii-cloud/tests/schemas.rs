@@ -36,6 +36,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::clone",
             "iii-cloud::project::resolve",
             "iii-cloud::project::status",
+            "iii-cloud::project::checkout",
             "iii-cloud::project::use",
             "iii-cloud::project::forget",
             "iii-cloud::project::create",

@@ -53,6 +53,8 @@ rules:
   - '!iii-cloud::clone'
   # Lists the folders of the home folder, for the person to pick one.
   - '!iii-cloud::folders'
+  # The page's own look at the folder in use, every few seconds: an agent has it in iii-cloud::status.
+  - '!iii-cloud::project::checkout'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.

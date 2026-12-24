@@ -91,6 +91,19 @@ pub struct StatusRequest {
     pub refresh: Option<bool>,
 }
 
+/// `iii-cloud::project::checkout` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckoutRequest {}
+
+/// The folder of the project in use, as its git has it now.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CheckoutNow {
+    pub path: String,
+    pub environment_id: Option<String>,
+    pub checkout: Checkout,
+}
+
 /// `iii-cloud::folders` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

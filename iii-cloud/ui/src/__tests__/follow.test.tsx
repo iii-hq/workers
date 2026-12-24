@@ -95,10 +95,50 @@ describe('the status', () => {
     const seen = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     expect(await minute()).toBe(0)
     seen.mockRestore()
-    // What an environment shows comes by its own events.
+    // So is an environment's page: "as of 10:50" does not stay there at 11:04.
     await show(true, { at: 'env', env: '' }, 2)
     await flush()
-    expect(await minute()).toBe(0)
+    expect(await minute()).toBe(1)
+  })
+
+  it('on screen, a commit made in the folder shows in seconds, with no read of iii cloud (D-203)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const b: Board = boards['manage-overview']
+    const project = b.status.project!
+    type Folder = { path: string; environment_id: string | null; checkout: typeof project.checkout }
+    const none: Folder['checkout'] = { ...project.checkout, not_served: [], unsent: [] }
+    const mine = { sha: 'c0ffee1'.padEnd(40, '0'), message: 'Teach the menu a new dish' }
+    let now: Folder = { path: project.path, environment_id: project.environment!.id, checkout: none }
+    const h = fakeHost(
+      { ...b.status, project: { ...project, checkout: none } },
+      { ...cloudAnswers(b.cloud ?? {}), 'iii-cloud::project::checkout': () => now },
+    )
+    const page = (visible: boolean) => (
+      <CloudPage host={h.host} panelSide="right" tabId="t" visible={visible} {...ctx({ at: 'env', env: '' })} />
+    )
+    const count = (id: string) => h.calls.filter((c) => c.id === id).length
+    const seconds = async (n: number) => {
+      await act(async () => void vi.advanceTimersByTime(n * 1000))
+      await flush()
+    }
+    await act(async () => root.render(page(true)))
+    await flush()
+    await seconds(5)
+    expect(count('iii-cloud::project::checkout')).toBe(1)
+    expect(text()).not.toContain(mine.message)
+    const whole = count('iii-cloud::status')
+    now = { ...now, checkout: { ...none, not_served: [mine], unsent: [mine] } }
+    await seconds(5)
+    expect(text()).toContain(mine.message)
+    expect(count('iii-cloud::status')).toBe(whole)
+    // Of another folder it says nothing here, and out of sight nothing is asked.
+    now = { path: '/elsewhere', environment_id: null, checkout: none }
+    await seconds(5)
+    expect(text()).toContain(mine.message)
+    await act(async () => root.render(page(false)))
+    const asked = count('iii-cloud::project::checkout')
+    await seconds(30)
+    expect(count('iii-cloud::project::checkout')).toBe(asked)
   })
 })
 

@@ -1131,6 +1131,30 @@ async fn refresh_lists_the_checkouts_commits_the_environment_does_not_serve() {
         lines(read.project.unwrap().checkout.not_served),
         Some(vec![(b, "local b".into()), (a, "local a".into())])
     );
+    // The page looks at the folder alone (D-203): a commit made since is there, and every later read has it.
+    let c = old_commit(&r.checkout, "c.txt", "local c");
+    let asked = server.received_requests().await.unwrap().len();
+    let look = || iii_cloud::status::checkout(&h.ctx, CheckoutRequest {});
+    let now = look().await.unwrap();
+    assert_eq!(now.path, r.checkout.to_string_lossy());
+    assert_eq!(now.environment_id.as_deref(), Some(ENV));
+    assert_eq!(now.checkout.head, c);
+    assert_eq!(lines(now.checkout.not_served.clone()).unwrap()[0].0, c);
+    assert_eq!(now.checkout.unsent.as_ref().unwrap()[0].sha, c);
+    let kept = h.ctx.store.read(|s| s.project.clone().unwrap().checkout);
+    assert_eq!(kept, now.checkout);
+    // No network: iii cloud is not asked, and a commit only origin has is left for the whole read.
+    assert_eq!(server.received_requests().await.unwrap().len(), asked);
+    let main = move_main(&r, "d.txt", "theirs");
+    serve(&main);
+    assert_eq!(look().await.unwrap().checkout.not_served.unwrap().len(), 3);
+    let has_it = std::process::Command::new("git")
+        .args(["cat-file", "-e", &main])
+        .current_dir(&r.checkout)
+        .output()
+        .unwrap();
+    assert!(!has_it.status.success(), "it was fetched");
+    assert_eq!(refresh().await.unwrap().len(), 3);
     // A served commit origin does not have: unknown, not "everything".
     serve("0123456789abcdef0123456789abcdef01234567");
     assert_eq!(refresh().await, None);
