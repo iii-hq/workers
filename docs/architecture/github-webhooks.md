@@ -102,7 +102,18 @@ The github worker persists each observer of `github::pr::on-event` as a
 subscriber with its args. Each notification for it is one durable outbox job,
 delivered as a call of `github::pr::on-event` that the function's deliver hook
 hands to that observer's target; the target's result acks the job, and an error
-retries it. A watch stays alive while an observer listens to it.
+retries it. A watch stays alive while an observer that names it is there. One
+that names no watch, such as an automation, counts only for a watch that never
+had one that does (`listeners.rs`).
+
+An observer that delivers once is gone until its agent observes again. While a
+watch has no such observer, its events are held with it (`held.rs`): those that
+arrive, and those the leaving observer had not been told. What it was told goes
+along, so the next observer gets the rest once, as one digest.
+
+Conflicts, a needed rebase and "all checks passed" have no delivery of their
+own. They are read from the stored state after each change (`standing.rs`),
+whichever way the change came in, and told once per commit.
 
 The provider manages one hook per installation/repository, shared by all
 interested watches. It must not adopt or remove hooks belonging to other tools. The one exception
@@ -217,6 +228,12 @@ Retention runs on the first mutation and then at most once per minute:
 - Completed delivery IDs: up to seven days and the newest 100,000 entries;
   pending inbox jobs pin their delivery IDs until processing completes.
 - Entity fingerprints: up to seven days and the newest 4,096 per watch.
+- Events, and what observers were told: up to seven days and the newest 10,000 of
+  each. An event stays longer while a waiting job names it, or while a watch holds
+  it (at most 1,000 per watch, as long as the watch is kept) and it is not about a
+  check. Each event has the whole state with it, about 30 KB with 100 checks, and a
+  push brings one for every step of each check. When a held one goes, the state of
+  the checks is still in the watch's snapshot.
 - Cleaned-up terminal snapshots: up to seven days and the newest 1,000 eligible
   watches, with at least five minutes before capacity eviction. Pending outbox
   jobs, cleanup or tunnel leases prevent eviction.

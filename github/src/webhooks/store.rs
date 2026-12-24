@@ -6,6 +6,8 @@ use rand::RngCore;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod persistence_tests;
 pub mod rows;
 #[cfg(test)]

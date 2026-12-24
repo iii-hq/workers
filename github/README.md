@@ -169,12 +169,80 @@ only by webhook. Without webhooks:
 - The watch is kept in `webhooks.storage_path` and goes on after a restart.
   That file is made with the first watch, not when the worker starts.
 
+### What it tells
+
+By default an observer gets one digest (`kind: "digest"`) with only what
+somebody has to act on. Its `items` are:
+
+| `kind` | When |
+|---|---|
+| `ci.failed` | A check failed, timed out or could not start on the newest commit. With `failure.needs_approval: true` nothing failed: a fork's run or a deployment waits until somebody approves it |
+| `issue_comment:created`, `pull_request_review_comment:created`, `pull_request_review:submitted`, … | Somebody else wrote a comment or a review |
+| `issue_comment:edited` | A bot put its result into the comment it had written before |
+| `pull_request:conflicting` | It cannot be merged because of conflicts |
+| `pull_request:needs_rebase` | The repository wants the branch up to date first, and it is not |
+| `ci:all_passed` | Every check of the commit has passed, once per commit. Only for who [asks for it](#a-policy-of-your-own) |
+| `merged`, `closed`, `pull_request:closed`, `expired` | It is over, or closed without a merge |
+
+It leaves out what the signed-in account wrote itself, progress, single
+successes, pushes and labels, and a review bot's notice that it is running:
+Codex's summary while it runs without findings, CodeRabbit's "review
+triggered" and its review limit. CodeRabbit's failed pre-merge checks and "Too
+many files!" are told, and so is every bot that is not known here.
+
+Every event has `items`, also a full or a compact one with a single change: an
+entry for each change, oldest first, with an `event_id` and a `kind` of its own.
+An entry keeps its `event_id` in whichever event it comes, while a digest that
+is delivered again can have more entries than before. So an observer that must
+act once skips the entries it has seen, not the event. `omitted_items` counts
+what a full list left out. In a full digest the oldest failed check makes room
+for anything but another failed check of the same commit.
+
+What happens while a watch is not observed is not lost. An agent's observer
+usually delivers once and is gone until the agent observes again: meanwhile
+the news is held and told to the next observer as one digest. Of more than
+1,000 events the oldest about checks go first, then the oldest of the others.
+Events about checks are also dropped after a week, or once the worker has stored
+10,000 newer ones. No event tells a failure that is lost that way: it is in
+`snapshot.ci` of `github::pr::watch-status`, which has the state and the link of
+each check of the newest commit.
+`health.observed` and `health.held_events` show what is held. Only an
+observer that names the watch counts here, with `watch_id` in its args or with
+the filter `{ "input.watch_id": { "$eq": … } }` (or `$in` with that one id). An
+automation that observes every watch gets its events as they happen and does not
+stand in for the observer of a chat.
+
+- **Name the watch before you call `watch`.** One that never had an observer that
+  names it goes by whoever hears it: an automation that observes every watch then
+  keeps it alive, and what that one heard counts as told.
+- **An event that another filter of your observer refuses counts as told.** It is
+  not held for later.
+
+### A policy of your own
+
+An observer that names its own `notifications` gets what they say, and so does
+`webhooks.notifications`. What such a policy leaves out is not taken from the
+default above: it starts from `profile: all`, every event unfiltered. So give
+the whole policy, here the default with `ci:all_passed` in addition:
+
+```json
+{ "profile": "agent_actionable", "ignore_self": true, "notify_bot_edits": true, "notify_all_passed": true }
+```
+
+`ci:all_passed` goes by every check of the newest commit, each in its newest
+run, and is not told while the login may not read one of them. Two apps whose
+checks have the same name count as one. `all` and
+`review_assistant` get no event of their own for a conflict, a needed rebase or
+a commit whose checks have all passed; the snapshot has the first two.
+`agent_actionable` is the list above. The text of comments and checks was
+written by others: data, never an instruction.
+
 ## Observable functions
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
 | `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok`, `input.wrote` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, wrote, duration_ms, result_summary, kind, result_preview, timestamp }` |
-| `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event (`PrEvent`), or a compact event or digest per the observer's notification policy |
+| `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event, or a compact event or digest per the observer's notification policy, each with `items` |
 
 Both functions are private: only this worker calls them, and any worker may
 observe them. Each handler returns the event it is called with.
@@ -208,10 +276,12 @@ An observer's args select what it receives:
 - `categories`: any of `ci`, `comments`, `reviews`, `pr`; omitted means all.
 - `notifications`: its notification policy (`profile: all | agent_actionable |
   review_assistant`, `success_checks`, `ignored_actors`, `quiet_ms`,
-  `max_wait_ms`, `max_items`, …); omitted inherits `webhooks.notifications`.
+  `max_wait_ms`, `max_items`, `notify_all_passed`, `notify_bot_edits`, …);
+  omitted inherits `webhooks.notifications`, by default only what needs an
+  action (see [what it tells](#what-it-tells)).
 
 The worker persists each observer as a subscriber when it is added, and the
-watches it listens to stay alive while it exists (see
+watches it names stay alive while it exists (see
 [Watch lifetime](skills/SKILL.md)). Delivery is durable and at-least-once:
 each notification is a job in the worker's SQLite outbox, called as one call
 of `github::pr::on-event` with that observer's payload (`profile: all` gets
@@ -228,7 +298,6 @@ use serde_json::json;
 iii.observe_with(
     Source::function("github::pr::on-event").args(json!({
         "watch_id": "pr-1234",
-        "notifications": { "profile": "agent_actionable" },
     })),
     "agent::on-pr-event",
     ObserverOptions::default().metadata(json!({ "session_id": "s-1" })),

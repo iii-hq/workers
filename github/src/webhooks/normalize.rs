@@ -27,6 +27,8 @@ pub fn snapshot(pr: &Value, previous: &Snapshot) -> Result<Snapshot> {
     let mut next = previous.clone();
     if next.head_sha.as_deref() != Some(head) {
         next.ci.clear();
+        next.conflicting = None;
+        next.needs_rebase = None;
     }
     next.head_sha = Some(head.into());
     next.state = Some(state.into());
@@ -35,6 +37,16 @@ pub fn snapshot(pr: &Value, previous: &Snapshot) -> Result<Snapshot> {
         .get("updated_at")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // GitHub works both out after it was asked: until then the last answer holds.
+    let merge = pr.get("mergeable_state").and_then(Value::as_str);
+    if merge == Some("dirty") {
+        next.conflicting = Some(true);
+    } else if let Some(mergeable) = pr.get("mergeable").and_then(Value::as_bool) {
+        next.conflicting = Some(!mergeable);
+    }
+    if let Some(merge) = merge.filter(|merge| *merge != "unknown") {
+        next.needs_rebase = Some(merge == "behind");
+    }
     Ok(next)
 }
 
@@ -337,5 +349,21 @@ pub fn persist_event_with_policy(
             now,
         );
     }
+    // The state is what `watch` answers; it is nobody's news later.
+    if event.kind != "snapshot" {
+        super::held::keep(data, &event.watch_id, &event.event_id);
+    }
     event.event_id
+}
+/// Stores what the pull request as a whole came to.
+pub(crate) fn persist_standing(
+    data: &mut Data,
+    events: Vec<PrEvent>,
+    policy: &super::notifications::NotificationPolicy,
+) {
+    for event in events {
+        // A conflict that comes back is another one, in the same state.
+        let source = format!("standing:{}", chrono::Utc::now().timestamp());
+        persist_event_with_policy(data, event, &source, policy);
+    }
 }

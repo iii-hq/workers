@@ -93,6 +93,7 @@ fn config_cell(gh_path: &std::path::Path, db_path: &std::path::Path) -> ConfigCe
         webhooks: WebhookConfig {
             enabled: true,
             storage_path: db_path.to_string_lossy().into_owned(),
+            notifications: github::webhooks::notifications::NotificationPolicy::default(),
             ..Default::default()
         },
         ..Default::default()

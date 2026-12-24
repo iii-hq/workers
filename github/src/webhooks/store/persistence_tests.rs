@@ -10,7 +10,7 @@ fn inbox(delivery: &str) -> Job {
         body: json!({"data": "x".repeat(1024)}),
     })
 }
-fn watch(id: &str) -> Watch {
+pub(super) fn watch(id: &str) -> Watch {
     Watch {
         spec: WatchSpec {
             watch_id: id.into(),
@@ -30,6 +30,9 @@ fn watch(id: &str) -> Watch {
         seen: Default::default(),
         orphaned_at: None,
         progress: Default::default(),
+        standing: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 fn hook() -> RepoHook {
@@ -55,7 +58,7 @@ fn legacy(path: &Path, text: &str) {
     conn.execute("INSERT INTO state VALUES(1,?1)", [text])
         .unwrap();
 }
-fn prune_at(store: &Store, now: i64) {
+pub(super) fn prune_at(store: &Store, now: i64) {
     let mut db = store.database.lock().unwrap();
     let mut data = db.data.clone();
     let tx = db.connection.transaction().unwrap();

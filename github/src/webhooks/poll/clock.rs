@@ -62,6 +62,10 @@ impl Clock {
             looked.whole = now;
         }
     }
+    /// Looks at a watch again as soon as possible: somebody observes it again.
+    pub(in crate::webhooks) fn forget(&mut self, id: &str) {
+        self.looked.remove(id);
+    }
     /// Which of the observed watches to look at now, and whether as a whole.
     /// One that is due takes those along that would be soon: they share the
     /// request. One looked at a moment ago waits, or every observer that comes
@@ -115,6 +119,9 @@ mod tests {
             seen: Default::default(),
             orphaned_at: None,
             progress: Default::default(),
+            standing: Default::default(),
+            held: Vec::new(),
+            named: false,
         };
         if let Some(status) = check {
             let ci = json!({ "sha": "head-1", "status": status, "conclusion": null, "attempt": 1, "updated_at": "" });

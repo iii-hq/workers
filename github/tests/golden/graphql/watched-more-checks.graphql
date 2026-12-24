@@ -7,7 +7,10 @@ fragment Contexts on StatusCheckRollupContextConnection {
   pageInfo { hasNextPage endCursor }
   nodes {
     __typename
-    ... on CheckRun { databaseId name status conclusion startedAt completedAt url }
+    ... on CheckRun {
+      databaseId name status conclusion startedAt completedAt url detailsUrl
+      pendingDeploymentRequest { waitTimer currentUserCanApprove }
+    }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
 }

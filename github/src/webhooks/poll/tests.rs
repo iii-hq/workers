@@ -369,6 +369,102 @@ async fn a_call_that_cannot_read_changes_nothing() {
 }
 
 #[tokio::test]
+async fn asked_again_without_an_observer_it_says_how_it_is_now() {
+    let fake = Fake::started().await;
+    let gone = ["observer-of-w1".to_string()];
+    fake.s.drop_subscribers(&gone).await.unwrap();
+    fake.pr(|pr| {
+        pr["headRefOid"] = json!("head-2");
+        pr["updatedAt"] = json!("2026-01-01T01:00:00Z");
+        pr["comments"]["nodes"] = json!([comment(1, "2026-01-01T01:00:00Z", "hello?")]);
+    });
+    let watch = fake.watch("w1", 1).await.unwrap();
+    assert_eq!(watch.snapshot.head_sha.as_deref(), Some("head-2"));
+    assert_eq!(
+        (watch.health.observed, watch.health.held_events),
+        (false, 2)
+    );
+    assert_eq!(fake.kinds(), [""; 0]);
+    // What it brought is not lost.
+    fake.observe("w1");
+    fake.s.maintain().await.unwrap();
+    let news = ["issue_comment:created", "pull_request:synchronize"];
+    assert_eq!(fake.kinds(), news);
+}
+
+/// The observer of `w1` gets digests, and asks when all checks have passed.
+async fn asked_for_all_passed() -> Fake {
+    let fake = Fake::started().await;
+    let asks = notifications::NotificationPolicy {
+        ignore_self: false,
+        notify_all_passed: true,
+        ..notifications::NotificationPolicy::actionable()
+    };
+    fake.change(|d| {
+        let sub = d.subscribers.get_mut("observer-of-w1").unwrap();
+        sub.filter.notifications = Some(asks);
+    });
+    fake
+}
+/// The kinds in the digests that wait to be delivered.
+fn waiting(fake: &Fake) -> Vec<String> {
+    let jobs = fake.s.store().unwrap().read().unwrap().jobs;
+    let digests = jobs.values().filter_map(|job| match job {
+        Job::ReviewNotify { payload, .. } => Some(payload.items.clone()),
+        _ => None,
+    });
+    digests.flatten().map(|item| item.kind).collect()
+}
+
+#[tokio::test]
+async fn nobody_says_all_passed_of_checks_that_cannot_be_read() {
+    let fake = asked_for_all_passed().await;
+    let passed = check(7, "tests", Some("SUCCESS"));
+    fake.pr(|pr| set_checks(pr, json!([null, passed])));
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(waiting(&fake), [""; 0]);
+    // Nor when GitHub keeps all checks back, and only their run is there.
+    fake.edit(|state| state["kept"]["owner/repo#1"] = json!("not accessible"));
+    fake.pr(|pr| {
+        let run = json!({ "databaseId": 5, "runAttempt": 1, "url": "https://github.com/owner/repo/actions/runs/5",
+            "workflow": { "name": "CI" } });
+        let commit = &mut pr["commits"]["nodes"][0]["commit"];
+        commit["statusCheckRollup"] = Value::Null;
+        commit["checkSuites"] = json!({ "nodes": [{ "status": "COMPLETED", "conclusion": "SUCCESS",
+            "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:01:00Z", "workflowRun": run }] });
+    });
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(waiting(&fake), [""; 0]);
+    fake.edit(|state| state["kept"] = json!({}));
+    fake.pr(|pr| set_checks(pr, json!([check(8, "lint", Some("SUCCESS")), passed])));
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(waiting(&fake), [standing::ALL_PASSED]);
+}
+
+#[tokio::test]
+async fn two_jobs_of_one_name_are_told_apart() {
+    let fake = asked_for_all_passed().await;
+    let job = |id: u64, conclusion: &str, done: &str| {
+        let mut job = check(id, "test", Some(conclusion));
+        job["detailsUrl"] = json!(format!(
+            "https://github.com/owner/repo/actions/runs/{id}0/job/{id}"
+        ));
+        job["completedAt"] = json!(done);
+        job
+    };
+    // The one that failed is the older of the two.
+    let failed = job(7, "FAILURE", "2026-01-01T00:05:00Z");
+    let passed = job(8, "SUCCESS", "2026-01-01T00:06:00Z");
+    fake.pr(|pr| set_checks(pr, json!([failed, passed])));
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(waiting(&fake), ["ci.failed"]);
+    let again = job(9, "SUCCESS", "2026-01-01T00:07:00Z");
+    fake.pr(|pr| set_checks(pr, json!([again, passed])));
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(waiting(&fake), ["ci.failed", standing::ALL_PASSED]);
+}
+
+#[tokio::test]
 async fn progress_nobody_is_told_of_is_not_kept() {
     let fake = Fake::started().await;
     let actionable = notifications::NotificationPolicy {

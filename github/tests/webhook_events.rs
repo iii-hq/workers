@@ -22,6 +22,9 @@ fn watch() -> Watch {
         seen: BTreeSet::new(),
         orphaned_at: None,
         progress: Default::default(),
+        standing: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 

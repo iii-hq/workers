@@ -103,6 +103,9 @@ impl Service {
                     seen: Default::default(),
                     orphaned_at: None,
                     progress: Default::default(),
+                    standing: Default::default(),
+                    held: Vec::new(),
+                    named: false,
                 },
             );
             Ok(None)
@@ -586,6 +589,7 @@ impl Service {
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
             let changed = w.snapshot != snapshot || w.status == WatchState::Preparing;
+            let first = w.snapshot.head_sha.is_none();
             w.snapshot = snapshot;
             w.status = if d.tunnel_status == "ready"
                 && d.repos.get(&w.spec.repo).is_some_and(|h| {
@@ -597,8 +601,12 @@ impl Service {
             };
             w.error = None;
             let event = normalize::state_event(w);
+            let standing = standing::news(w, true);
             if changed || event.final_event {
                 normalize::persist_event_with_policy(d, event, source, &policy);
+            }
+            if !first {
+                normalize::persist_standing(d, standing, &policy);
             }
             Ok(())
         })
@@ -775,18 +783,15 @@ impl Service {
     pub(super) async fn drop_subscribers(&self, ids: &[String]) -> Result<Vec<String>> {
         let _guard = self.operations.lock().await;
         let grace = self.cell.read().await.webhooks.orphan_grace_minutes;
+        let policy = self.policy(&self.store()?.read()?).await;
         let stopped = self.store()?.change(|d| {
             let removed: Vec<_> = ids
                 .iter()
-                .filter_map(|id| d.subscribers.get(id).map(|s| s.filter.clone()))
+                .filter_map(|id| d.subscribers.get(id).cloned())
                 .collect();
-            for id in ids {
-                d.subscribers.remove(id);
-            }
-            // Explicit cancellation means no further callback to these subscribers.
-            d.jobs.retain(|_, j| {
-                !matches!(j, Job::Notify { target, .. } | Job::ReviewNotify { target, .. } if ids.contains(&target.id))
-            });
+            // Explicit cancellation means no further callback to these
+            // subscribers; what they were not told waits for the next one.
+            held::leave(d, ids, &policy);
             // A one-shot observer is disposed right after it fires, and its
             // agent observes again at the end of its turn; only a grace period tells that
             // apart from an owner that is gone for good.
@@ -888,6 +893,14 @@ impl Service {
         })?;
         if !orphaned.is_empty() {
             tracing::info!(watches = ?orphaned, "stopped watches that stayed without listeners past the grace period");
+        }
+        let data = self.store()?.read()?;
+        if !held::heard_again(&data).is_empty() {
+            let policy = self.policy(&data).await;
+            self.store()?.change(|d| {
+                held::tell(d, &policy, Utc::now().timestamp_millis());
+                Ok(())
+            })?;
         }
         let publication = self.publish_pending().await;
         let cleanup = self.cleanup().await;

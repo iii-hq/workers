@@ -23,9 +23,13 @@ use read::Look;
 /// A pull request: its repository and number.
 type Thing = (String, u64);
 
+/// What a look brought: events with the source of each, and what the pull
+/// request as a whole came to.
+type News = (Vec<(PrEvent, String)>, Vec<PrEvent>);
+
 /// What `look` brings to `w`, through the same normalization as a webhook
 /// delivery: each event with the source its id is made from.
-fn take_in(w: &mut Watch, look: &Look) -> Result<Vec<(PrEvent, String)>> {
+fn take_in(w: &mut Watch, look: &Look) -> Result<News> {
     let first = w.progress.remarks_through.is_none();
     let mut events = Vec::new();
     let mut news = look.deliveries(w);
@@ -59,10 +63,11 @@ fn take_in(w: &mut Watch, look: &Look) -> Result<Vec<(PrEvent, String)>> {
     let too_many = unseen.then(|| read::TOO_MANY_CHECKS.to_owned());
     w.error = too_many.or_else(|| look.kept_back.clone());
     look.remember(w);
+    let standing = standing::news(w, !look.unread_checks);
     if first {
         // What was there before the watch is its state, not its news.
         w.status = WatchState::Active;
-        return Ok(vec![(normalize::state_event(w), "initial".into())]);
+        return Ok((vec![(normalize::state_event(w), "initial".into())], vec![]));
     }
     if w.live() {
         w.status = WatchState::Active;
@@ -70,9 +75,10 @@ fn take_in(w: &mut Watch, look: &Look) -> Result<Vec<(PrEvent, String)>> {
         let state = normalize::state_event(w);
         if state.final_event {
             events.push((state, "over".into()));
+            return Ok((events, vec![]));
         }
     }
-    Ok(events)
+    Ok((events, standing))
 }
 
 impl Service {
@@ -103,7 +109,7 @@ impl Service {
                 continue;
             }
             // One with args that do not parse was refused when it came.
-            if let Ok(filter) = obs.args::<EventFilter>() {
+            if let Ok(filter) = wiring::filter_of(&obs) {
                 let id = obs.id().to_owned();
                 came.push(Subscriber { id, filter });
             }
@@ -156,7 +162,7 @@ impl Service {
         let observed: Vec<&Watch> = data
             .watches
             .iter()
-            .filter(|(id, w)| w.live() && listeners::observed(&data, id, w))
+            .filter(|(id, w)| w.live() && listeners::heard(&data, id, w))
             .map(|(_, w)| w)
             .collect();
         let now = Instant::now();
@@ -206,7 +212,7 @@ impl Service {
             clock.answered(looks.rate);
             let looks: Vec<_> = things.into_iter().zip(looks.found).collect();
             let _guard = self.operations.lock().await;
-            for id in self.absorb(&looks).await? {
+            for id in self.absorb(&looks, None).await? {
                 clock.saw(&id, now, whole);
             }
             // It keeps the error in health, and maintenance publishes again.
@@ -263,7 +269,7 @@ impl Service {
                 return Err(e);
             }
         };
-        self.absorb(&[(thing, Ok(look))]).await?;
+        self.absorb(&[(thing, Ok(look))], Some(id)).await?;
         // The look that is running took its list before this watch was there.
         if let Ok(mut clock) = self.clock.try_lock() {
             clock.saw(id, Instant::now(), true);
@@ -274,23 +280,27 @@ impl Service {
 
     /// Brings `looks` into the watches they are for and commits what they
     /// notify together with how far each got. The ids of those watches.
+    /// `asked`: a watch whose caller waits for the state now.
     async fn absorb(
         &self,
         looks: &[(Thing, std::result::Result<Look, Problem>)],
+        asked: Option<&str>,
     ) -> Result<Vec<String>> {
         let policy = self.policy(&self.store()?.read()?).await;
         self.store()?.change(|d| {
+            // Before the news of this look, so that both are one digest.
+            held::tell(d, &policy, Utc::now().timestamp_millis());
             let mut seen = Vec::new();
             for (thing, look) in looks {
-                for id in watches_of(d, thing) {
+                for id in watches_of(d, thing, asked) {
                     let Some(w) = d.watches.get_mut(&id) else {
                         continue;
                     };
-                    let events = match look {
+                    let (events, standing) = match look {
                         Ok(look) => take_in(w, look)?,
                         Err(problem) => {
                             w.error = Some(Failure::from(problem.clone()).to_string());
-                            Vec::new()
+                            Default::default()
                         }
                     };
                     for (event, source) in events {
@@ -301,6 +311,7 @@ impl Service {
                             d.event_history.remove(&id);
                         }
                     }
+                    normalize::persist_standing(d, standing, &policy);
                     seen.push(id);
                 }
             }
@@ -312,7 +323,7 @@ impl Service {
     /// of those watches.
     fn unread(&self, things: &[Thing], e: &Failure) -> Result<Vec<String>> {
         self.store()?.change(|d| {
-            let ids: Vec<_> = things.iter().flat_map(|t| watches_of(d, t)).collect();
+            let ids: Vec<_> = things.iter().flat_map(|t| watches_of(d, t, None)).collect();
             for id in &ids {
                 if let Some(w) = d.watches.get_mut(id) {
                     w.error = Some(e.to_string());
@@ -324,12 +335,16 @@ impl Service {
 }
 
 /// The live watches of one pull request that a look is for: not one that nobody
-/// observes, whose news would reach nobody, unless it is its first look.
-fn watches_of(d: &Data, (repo, number): &Thing) -> Vec<String> {
+/// observes, whose news would reach nobody, unless it is its first look or
+/// somebody `asked` for it.
+fn watches_of(d: &Data, (repo, number): &Thing, asked: Option<&str>) -> Vec<String> {
     d.watches
         .iter()
         .filter(|(_, w)| w.live() && w.spec.repo == *repo && w.spec.number == *number)
-        .filter(|(id, w)| w.progress.remarks_through.is_none() || listeners::observed(d, id, w))
+        .filter(|(id, w)| {
+            let first = w.progress.remarks_through.is_none();
+            first || asked == Some(id.as_str()) || listeners::heard(d, id, w)
+        })
         .map(|(id, _)| id.clone())
         .collect()
 }

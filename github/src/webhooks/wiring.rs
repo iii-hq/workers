@@ -105,6 +105,31 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for EngineRequest<T> {
     }
 }
 
+/// The args of an observer of `github::pr::on-event`. One that filters on
+/// `input.watch_id` names its watch like one that does so in its args.
+pub(super) fn filter_of(obs: &Observer) -> std::result::Result<EventFilter, ObserveRejection> {
+    let mut filter: EventFilter = obs.args()?;
+    if filter.watch_id.is_none() {
+        filter.watch_id = filtered_watch(obs.filters());
+    }
+    Ok(filter)
+}
+
+/// The one watch that filters choose. iii announces them in their normal form, a
+/// list of conditions under `$and`.
+fn filtered_watch(filters: &Value) -> Option<String> {
+    let conditions = filters["$and"].as_array()?;
+    let watch = |c: &Value| {
+        let id = &c["input.watch_id"];
+        let only = match id["$in"].as_array().map(Vec::as_slice) {
+            Some([only]) => only,
+            _ => &id["$eq"],
+        };
+        only.as_str().map(str::to_owned)
+    };
+    conditions.iter().find_map(watch)
+}
+
 impl Service {
     /// `onObserverAdded` of `github::pr::on-event`: validate the observer's
     /// args and persist it as a subscriber under its id. The engine holds its
@@ -113,7 +138,7 @@ impl Service {
         self: Arc<Self>,
         obs: Observer,
     ) -> std::result::Result<(), ObserveRejection> {
-        let filter: EventFilter = obs.args()?;
+        let filter = filter_of(&obs)?;
         if let Some(repo) = &filter.repo {
             validate_repo(repo).map_err(|e| ObserveRejection::new(INVALID_ARGS, e.to_string()))?;
         }
@@ -123,6 +148,12 @@ impl Service {
                 .map_err(|e| ObserveRejection::new(INVALID_ARGS, e.to_string()))?;
         }
         let id = obs.id().to_owned();
+        // What happened while nobody observed it is told now, not at the next turn.
+        if let Some(watch) = &filter.watch_id
+            && let Ok(mut clock) = self.clock.try_lock()
+        {
+            clock.forget(watch);
+        }
         storage_task(async move {
             // Without a store nothing is watched yet: `open_for_polling` takes
             // the observers that are there by then.
@@ -697,6 +728,19 @@ mod metadata_tests {
                 .args(json!({ "expression": "*/10 * * * * *" }))
                 .capture([Capture::Output])
         );
+    }
+
+    #[test]
+    fn a_filter_on_the_watch_names_it() {
+        let watch = json!({ "input.watch_id": { "$eq": "w1" } });
+        let last = json!({ "input.final_event": { "$eq": true } });
+        let named = |conditions: Value| filtered_watch(&json!({ "$and": conditions }));
+        assert_eq!(named(json!([last, watch])).as_deref(), Some("w1"));
+        let one_of = |ids: Value| named(json!([{ "input.watch_id": { "$in": ids } }]));
+        assert_eq!(one_of(json!(["w1"])).as_deref(), Some("w1"));
+        assert_eq!(one_of(json!(["w1", "w2"])), None);
+        assert_eq!(named(json!([last])), None);
+        assert_eq!(filtered_watch(&json!({})), None);
     }
 
     #[test]

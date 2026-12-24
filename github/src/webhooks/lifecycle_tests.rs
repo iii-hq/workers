@@ -25,7 +25,7 @@ impl MockBus {
             ..Default::default()
         }
     }
-    fn reply(&self, function: &'static str, reply: Result<Value>) {
+    pub(super) fn reply(&self, function: &'static str, reply: Result<Value>) {
         self.replies.lock().unwrap().push_back((function, reply));
     }
     pub(super) fn invoke(

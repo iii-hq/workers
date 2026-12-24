@@ -23,7 +23,7 @@ pub(super) const TOO_MANY_CHECKS: &str =
 
 /// A run that waits for approval has no checks yet: only its suite shows it.
 const WATCHED: &str = "fragment Watched on PullRequest {
-  number title url state isDraft merged updatedAt headRefOid
+  number title url state isDraft merged updatedAt headRefOid mergeable mergeStateStatus
   author { ...By }
   commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { ...Contexts } }
@@ -36,7 +36,10 @@ fragment Contexts on StatusCheckRollupContextConnection {
   pageInfo { hasNextPage endCursor }
   nodes {
     __typename
-    ... on CheckRun { databaseId name status conclusion startedAt completedAt url }
+    ... on CheckRun {
+      databaseId name status conclusion startedAt completedAt url detailsUrl
+      pendingDeploymentRequest { waitTimer currentUserCanApprove }
+    }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
 }
@@ -100,6 +103,8 @@ pub(crate) struct Look {
     checks: Option<Vec<(String, &'static str, Value)>>,
     /// There are more of them than a look reads.
     pub too_many_checks: bool,
+    /// Some of them were kept back from the login: GitHub has null in their place.
+    pub unread_checks: bool,
     /// What the login may not read of it, as `health` says it.
     pub kept_back: Option<String>,
     /// `None`: not asked for.
@@ -229,6 +234,11 @@ impl Look {
         let commit = &node["commits"]["nodes"][0]["commit"];
         let contexts = &commit["statusCheckRollup"]["contexts"];
         let too_many_checks = later.is_none();
+        // All of them can be kept back too: no checks at all, and why.
+        let no_rollup = commit["statusCheckRollup"].is_null() && !kept.is_empty();
+        let unread_checks = no_rollup
+            || nodes(contexts).any(Value::is_null)
+            || later.iter().flatten().any(Value::is_null);
         // Right after a push the newest commit can still be the one before.
         let checks = later.filter(|_| commit["oid"] == *head).map(|later| {
             nodes(contexts)
@@ -245,12 +255,19 @@ impl Look {
                 "state": state,
                 "merged": node["merged"],
                 "updated_at": node["updatedAt"],
+                "mergeable": match node["mergeable"].as_str() {
+                    Some("MERGEABLE") => Some(true),
+                    Some("CONFLICTING") => Some(false),
+                    _ => None,
+                },
+                "mergeable_state": lower(&node["mergeStateStatus"]),
                 "head": { "sha": head },
                 "user": user(&node["author"]),
             }),
             draft: node["isDraft"] == true,
             checks,
             too_many_checks,
+            unread_checks,
             kept_back: said(kept),
             remarks: node.get("comments").map(|_| remarks(node)),
         }
@@ -353,15 +370,25 @@ fn check(context: &Value, head: &Value) -> Option<(String, &'static str, Value)>
         return Some((format!("status:{name}"), "status", body));
     }
     let id = id(&context["databaseId"])?;
-    let status = lower(&context["status"])?;
+    let mut status = lower(&context["status"])?;
+    // One that waits for a timer goes on by itself.
+    let held = &context["pendingDeploymentRequest"];
+    if status == "waiting" && held["currentUserCanApprove"] != true && held["waitTimer"] != 0 {
+        status = "pending".into();
+    }
     let action = if status == "completed" {
         "completed"
     } else {
         "created"
     };
+    // A webhook has the address of the job, which names its run. Here `url`
+    // leaves the run out, and two jobs of one name would be one.
+    let details = &context["detailsUrl"];
+    let of_a_job = details.as_str().is_some_and(|url| url.contains("/job/"));
+    let url = if of_a_job { details } else { &context["url"] };
     let body = json!({ "action": action, "check_run": {
         "id": id, "name": context["name"], "head_sha": head, "status": status,
-        "conclusion": lower(&context["conclusion"]), "html_url": context["url"],
+        "conclusion": lower(&context["conclusion"]), "html_url": url,
         "started_at": context["startedAt"], "completed_at": context["completedAt"],
     } });
     Some((format!("check_run:{id}"), "check_run", body))

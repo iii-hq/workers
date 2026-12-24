@@ -108,6 +108,9 @@ fn watch(id: &str) -> Watch {
         seen: BTreeSet::new(),
         orphaned_at: None,
         progress: Default::default(),
+        standing: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 fn inbox(event: &str, body: Value) -> Inbox {
@@ -333,6 +336,10 @@ pub(super) async fn service(dir: &std::path::Path) -> Service {
     let cfg = crate::config::Config {
         gh_executable: executable.display().to_string(),
         token: path.display().to_string(),
+        webhooks: WebhookConfig {
+            notifications: notifications::NotificationPolicy::default(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     Service {
