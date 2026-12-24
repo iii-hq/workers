@@ -46,6 +46,7 @@ fn config_defaults_apply() {
 #[test]
 fn new_mail_event_round_trips_the_wire_shape() {
     let wire = serde_json::json!({
+        "event_id": "support/INBOX/7/12345",
         "account": "support",
         "folder": "INBOX",
         "uid": 12345,
@@ -60,5 +61,6 @@ fn new_mail_event_round_trips_the_wire_shape() {
     assert_eq!(event.account, "support");
     assert_eq!(event.uid, 12345);
     assert_eq!(event.uid_validity, Some(7));
+    assert_eq!(event.event_id, "support/INBOX/7/12345");
     assert_eq!(serde_json::to_value(&event).unwrap(), wire);
 }

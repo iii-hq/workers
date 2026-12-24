@@ -246,6 +246,7 @@ The event (`NewMailEvent`), for each inbound message:
 
 ```json
 {
+  "event_id":   "support/INBOX/7/12345",
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
@@ -269,9 +270,9 @@ function, the worker builds no event.
 By default, mail that arrived while a listener was away (after a dropped
 connection, a worker restart or an account change) is not announced. To
 catch up on it, set `limits.max_catch_up_messages` to the most messages one
-catch-up may announce (100, say), and have the observer ignore a message it
-already knows by `(account, folder, uid_validity, uid)`, since the same one
-can then come twice.
+catch-up may announce (100, say). The same message can then come twice, with
+the same `event_id`: have the observer skip one it has handled, and keep those
+where they survive its own restart.
 
 Each listener keeps the last UID it announced per account, folder, IMAP
 host, port and login, with the folder's `UIDVALIDITY`, in the `state`
@@ -281,9 +282,10 @@ connects again with catch-up on, it announces the mail that arrived in
 between before it goes back to `IDLE`, oldest first.
 
 - **A message can come twice** with catch-up on, since the mark is saved
-  after each call. The key above is unique while the account reads the same
+  after each call. Its `event_id` is made of `account`, `folder`,
+  `uid_validity` and `uid`, and unique while the account reads the same
   server and login; after it is pointed at another one, a new message can
-  share an old one's key.
+  share an old one's id.
 - **Capped:** one catch-up announces at most `limits.max_catch_up_messages`
   (default `0`: off), the newest; the skipped ones are logged (with their
   UID range unless catch-up is off) and `email::list` still reads them. Live

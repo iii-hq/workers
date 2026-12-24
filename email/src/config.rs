@@ -73,8 +73,8 @@ pub struct Limits {
     /// that arrived while the listener was reconnecting or the worker was
     /// down. The newest are announced, older ones passed over; live mail is
     /// never capped. `0`, the default, turns catch-up off. Above `0` a
-    /// message can come twice: an observer should ignore one it already
-    /// knows by account, folder, uid_validity and uid.
+    /// message can come twice, with the same `event_id`: an observer should
+    /// skip one it has handled.
     #[serde(default = "default_max_catch_up_messages")]
     pub max_catch_up_messages: usize,
 }

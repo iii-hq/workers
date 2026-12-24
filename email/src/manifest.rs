@@ -18,7 +18,7 @@ pub fn build_manifest() -> Value {
                 "id": "email::on-new-mail",
                 "stability": "beta",
                 "private": true,
-                "description": "Called for each new message in a configured (account, folder), oldest first. With limits.max_catch_up_messages above 0 (default 0) also for mail that arrived while its listener was away, and then a message may repeat: dedupe on account, folder, uid_validity, uid (unique while the account reads the same server and login). Observers filter on input.account and input.folder."
+                "description": "Called for each new message in a configured (account, folder), oldest first. With limits.max_catch_up_messages above 0 (default 0) also for mail that arrived while its listener was away, and then a message may repeat with the same event_id (unique while the account reads the same server and login). Observers filter on input.account and input.folder."
             }
         ],
         "default_config": {

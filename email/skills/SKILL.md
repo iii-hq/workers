@@ -143,6 +143,7 @@ Event payload per inbound message:
 
 ```json
 {
+  "event_id":   "support/INBOX/7/12345",
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
@@ -162,12 +163,11 @@ if `limits.max_catch_up_messages` is above `0`, its default.
 
 ### Delivery semantics
 
-The function's own description says what is announced and the key to dedupe
-on. For a target that means:
+The function's own description says what is announced. For a target that means:
 
 - With `limits.max_catch_up_messages` above `0` the same message can come
-  twice: check the key before doing anything that must not happen twice, such
-  as sending a reply.
+  twice, with the same `event_id`: skip one you have handled before doing
+  anything that must not happen twice, such as sending a reply.
 - An event is NOT redelivered when the target panics, times out or returns
   an error (the engine logs it). If you cannot lose it, write it to a
   durable store before doing meaningful work.

@@ -14,13 +14,17 @@ pub const ON_NEW_MAIL_FN: &str = "email::on-new-mail";
 
 pub const ON_NEW_MAIL_DESCRIPTION: &str = "Called for each new message in a configured (account, folder), oldest \
      first. With limits.max_catch_up_messages above 0 (default 0) also for mail that arrived \
-     while its listener was away, and then a message may repeat: dedupe on account, folder, \
-     uid_validity, uid (unique while the account reads the same server and login). \
+     while its listener was away, and then a message may repeat with the same event_id \
+     (unique while the account reads the same server and login). \
      Observe with filters on input.account and input.folder. Only the email worker calls it. An account whose IMAP server lacks IDLE fails at startup (E610).";
 
 /// One new message in a watched `(account, folder)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NewMailEvent {
+    /// Names this message: the same when it is announced again. Made of
+    /// `account`, `folder`, `uid_validity` and `uid`, so it is unique while
+    /// the account reads the same server and login.
+    pub event_id: String,
     /// Configured account name.
     pub account: String,
     /// IMAP folder the message landed in.
@@ -45,6 +49,7 @@ pub struct NewMailEvent {
 impl From<Event> for NewMailEvent {
     fn from(event: Event) -> Self {
         Self {
+            event_id: event_id(&event.account, &event.folder, event.uid_validity, event.uid),
             account: event.account,
             folder: event.folder,
             uid: event.uid,
@@ -56,6 +61,19 @@ impl From<Event> for NewMailEvent {
             ts: event.ts.map(|t| t.to_rfc3339()),
         }
     }
+}
+
+/// `<account>/<folder>/<uid_validity>/<uid>`, with a `/` in the first two
+/// escaped, so no two messages share one; `-` for a server that reports no
+/// `UIDVALIDITY`.
+fn event_id(account: &str, folder: &str, uid_validity: Option<u32>, uid: u32) -> String {
+    let escaped = |part: &str| part.replace('%', "%25").replace('/', "%2F");
+    let uid_validity = uid_validity.map_or_else(|| "-".to_string(), |v| v.to_string());
+    format!(
+        "{}/{}/{uid_validity}/{uid}",
+        escaped(account),
+        escaped(folder)
+    )
 }
 
 /// Registers `email::on-new-mail`: private (only this worker calls it), and
@@ -92,6 +110,7 @@ mod tests {
         assert_eq!(
             wire,
             serde_json::json!({
+                "event_id": "support/INBOX/7/12345",
                 "account": "support",
                 "folder": "INBOX",
                 "uid": 12345,
@@ -102,6 +121,29 @@ mod tests {
                 "snippet": "hello",
                 "ts": "2026-05-28T10:14:00+00:00",
             })
+        );
+    }
+
+    #[test]
+    fn an_event_id_names_one_message() {
+        let id = event_id("support", "INBOX", Some(7), 42);
+        assert_eq!(id, event_id("support", "INBOX", Some(7), 42), "stable");
+        for other in [
+            event_id("sales", "INBOX", Some(7), 42),
+            event_id("support", "Archive", Some(7), 42),
+            event_id("support", "INBOX", Some(8), 42),
+            event_id("support", "INBOX", Some(7), 43),
+            event_id("support", "INBOX", None, 42),
+        ] {
+            assert_ne!(id, other);
+        }
+        assert_ne!(
+            event_id("a/b", "c", Some(7), 1),
+            event_id("a", "b/c", Some(7), 1)
+        );
+        assert_ne!(
+            event_id("a%2Fb", "c", Some(7), 1),
+            event_id("a/b", "c", Some(7), 1)
         );
     }
 }
