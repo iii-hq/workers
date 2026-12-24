@@ -136,14 +136,19 @@ export function checkBar(x: {
   running: boolean
   /** The problems the agent has to fix. */
   problems: number
-  /** How many problems lock Deploy (`blockingCount`): the number the stopped and given-up notices say. */
+  /** How many problems lock Deploy (`blockingCount`), whoever they are for. */
   locks: number
+  /** How many of what it was asked are still there: the number the stopped and given-up notices say. */
+  left: number
+  /** The ones that lock Deploy and are an agent's to fix, that it was not asked. */
+  others: string[]
   /** The page knows the person pressed Stop (`hub.stopped`); a stop by anything else is "Your agent stopped". */
   byYou: boolean
   folder?: string
   nudge: { line: string; chat: boolean } | null
   canAsk: boolean
-  ask: () => void
+  /** With ids, only those: they go to its chat at once. */
+  ask: (only?: string[]) => void
   /** For the window: the working state's chat button says it as the window does. */
   float?: boolean
 }): AgentBarView | null {
@@ -191,7 +196,10 @@ export function checkBar(x: {
       chat: float ? 'Talk to it in the chat' : 'Open chat',
     })
   }
-  const locks = x.locks
+  const { locks, left, others } = x
+  const rest = others.length
+    ? `${others.length === 1 ? 'Another problem still locks' : `${others.length} other problems still lock`} Deploy.`
+    : `${plural(locks, 'problem')} left ${locks === 1 ? 'is' : 'are'} yours to fix.`
   // A chat that never started is said by the page's own notice ("The chat didn't start"): not twice.
   if (a.state === 'stopped' && !x.ready && !x.running && locks && !chatDidntStart(s))
     return {
@@ -199,14 +207,27 @@ export function checkBar(x: {
       mark: 'dashed',
       title: x.byYou ? 'You stopped your agent' : 'Your agent stopped',
       // The worker's own reason, when it gives one, alone.
-      sub: a.note || `${plural(locks, 'problem')} ${locks === 1 ? 'is' : 'are'} still its to fix.`,
+      sub: a.note || (left ? `${plural(left, 'problem')} ${left === 1 ? 'is' : 'are'} still its to fix.` : rest),
       acts: null,
+    }
+  // It fixed what the person asked, and what they did not ask is still there: not a failure of the agent's.
+  if (a.state === 'done' && !x.ready && !x.running && locks && !left)
+    return {
+      phase: 'done',
+      mark: 'ok',
+      title: 'Your agent fixed what you asked',
+      sub: rest,
+      acts: others.length ? (
+        <Button variant="secondary" disabled={!x.canAsk} onClick={() => x.ask(others)}>
+          {sendLabel(s, 'ready', `Ask your agent to fix ${others.length === 1 ? 'it' : 'them'}`)}
+        </Button>
+      ) : null,
     }
   if (a.state === 'done' && !x.ready && !x.running && locks)
     return {
       phase: 'gaveup',
       mark: 'warn',
-      title: `Your agent couldn't fix ${plural(locks, 'problem')}`,
+      title: `Your agent couldn't fix ${plural(left, 'problem')}`,
       sub: 'It stopped before everything was fixed. Read what it tried in its chat, ask it to finish, or check again.',
       acts: (
         <span className="iii-cloud-agent-acts">
@@ -215,7 +236,7 @@ export function checkBar(x: {
               Read what it tried
             </Button>
           ) : null}
-          <Button variant="secondary" disabled={!x.canAsk} onClick={x.ask}>
+          <Button variant="secondary" disabled={!x.canAsk} onClick={() => x.ask()}>
             {sendLabel(s, 'ready', 'Ask your agent to finish')}
           </Button>
         </span>

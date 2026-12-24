@@ -1077,6 +1077,8 @@ function Active({
           running,
           problems: left.length,
           locks: 0,
+          left: 0,
+          others: [],
           byYou: false,
           folder,
           nudge: agentNudge(host, s, {

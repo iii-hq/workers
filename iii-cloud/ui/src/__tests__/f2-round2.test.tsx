@@ -58,6 +58,8 @@ describe('a stale agent says so (UX-09)', () => {
       running: false,
       problems: 1,
       locks: 1,
+      left: 1,
+      others: [],
       byYou: false,
       nudge: null,
       canAsk: true,

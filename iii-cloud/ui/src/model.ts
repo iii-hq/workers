@@ -554,12 +554,15 @@ export function activeSameKind(s: Status, kind: HandoffKind): boolean {
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') === kind
 }
 
+/** The items the agent was asked to fix (`Problem.id`s, `local_run`): [] is all of them. */
+export const askedFor = (s: Status): string[] => s.agent?.problem_ids ?? s.handoff_brief?.problem_ids ?? []
+
 /** The items the active ready hand-off covers: null when none is active, [] when it covers all. */
 export function agentScope(s: Status): string[] | null {
   const a = s.agent
   if (!a || !['starting', 'working', 'waiting_for_you', 'waiting', 'stalled', 'done'].includes(a.state)) return null
   if ((a.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'ready') return null
-  return a.problem_ids ?? s.handoff_brief?.problem_ids ?? []
+  return askedFor(s)
 }
 
 /** An active ready hand-off covers this item (`Problem.id` or `local_run`). */

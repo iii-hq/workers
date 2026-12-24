@@ -795,6 +795,45 @@ describe('when the check cannot finish', () => {
     expect(btn('Ask your agent to finish')).toBeTruthy()
   })
 
+  it('an agent that fixed the one problem it was asked says so, and that another is left, with its button (D-183)', async () => {
+    const stopped = B('state-stopped')
+    const open = stopped.check!.problems.find((p) => p.severity === 'block' && p.owner === 'agent')!
+    const second = { ...open, id: 'second', title: 'The second one', file: 'worker/second.py' }
+    const ended = (state: 'done' | 'stopped', asked: string[], problems = [open]) => ({
+      ...stopped,
+      check: { ...stopped.check!, problems },
+      agent: { ...stopped.agent!, state, note: null, problem_ids: asked },
+    })
+    const said = () => region('Your agent')?.textContent
+
+    const h = await stage(ended('done', ['the one it fixed']))
+    expect(said()).toContain('Your agent fixed what you asked')
+    expect(said()).toContain('Another problem still locks Deploy.')
+    expect(said()).not.toContain("couldn't")
+    await click([...region('Your agent')!.querySelectorAll('button')].find((b) => /to fix it$/.test(b.textContent!)))
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff').at(-1)?.payload).toMatchObject({
+      kind: 'ready',
+      problem_ids: [open.id],
+      pressed: true,
+    })
+
+    await stage(ended('done', ['the one it fixed'], [open, second]))
+    expect(said()).toContain('2 other problems still lock Deploy.')
+    expect(said()).toContain('Ask your agent to fix them')
+
+    // One of the two it was asked is still there: only that one is what it could not fix.
+    await stage(ended('done', ['the one it fixed', open.id], [open, second]))
+    expect(said()).toContain("Your agent couldn't fix 1 problem")
+    await stage(ended('stopped', ['the one it fixed', open.id], [open, second]))
+    expect(said()).toContain('1 problem is still its to fix.')
+    await stage(ended('stopped', ['the one it fixed']))
+    expect(said()).toContain('Another problem still locks Deploy.')
+
+    // The local run it was asked to fix did not pass.
+    await stage(ended('done', ['local_run']))
+    expect(said()).toContain("Your agent couldn't fix 1 problem")
+  })
+
   it('signed out: sign in again, nothing else is lost', async () => {
     const h = await stage(B('state-signedout'))
     // In the line of the plan, which could not be read.

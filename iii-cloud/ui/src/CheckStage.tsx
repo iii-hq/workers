@@ -69,6 +69,7 @@ import {
   agentSpeak,
   agentWorking,
   appFile,
+  askedFor,
   CHECK_AGAIN,
   cloudPending,
   cloudPendingNote,
@@ -1426,7 +1427,11 @@ export function CheckStage(props: CheckStageProps) {
   const checkAgain = () => void call('check', 'iii-cloud::check', retryPayload(host, s))
   // A reused local run did not run now: the person may ask for a real one.
   const runItAgain = () => void call('check', 'iii-cloud::check', { ...retryPayload(host, s), run: true, force: true })
-  const ask = () => void handOff(host, s, 'ready', undefined, undefined, undefined, { pressed: true })
+  const ask = (only?: string[]) =>
+    void handOff(host, s, 'ready', undefined, undefined, undefined, {
+      pressed: true,
+      ...(only ? { problems: only, call: true } : {}),
+    })
   const canAsk = !!host.chat?.compose && !launching
 
   // Only a merged pull request asks which deployment is serving (its "merged and live").
@@ -2043,6 +2048,14 @@ export function CheckStage(props: CheckStageProps) {
     (!l.item?.problem || l.item.problem.source === 'cloud_plan' || !(c && deployableCheck(c)))
   // The one number the title, the sidebar, the agent's notice and the list's Locks Deploy all say (`blockingCount`).
   const locksN = blockingCount(s, envId)
+  // What the agent was asked and is still there. A row with no id of its own goes with any hand-off, and the run it was
+  // asked to fix is fixed when it passes.
+  const given = askedFor(s)
+  const lockers = lines.filter(lineLocks)
+  const wasAsked = (l: Line) => !given.length || l.id == null || given.includes(l.id)
+  const runLeft = given.includes('local_run') && run?.status !== 'passed'
+  const askedLeft = lockers.filter(wasAsked).length + (runLeft ? 1 : 0)
+  const others = lockers.flatMap((l) => (l.id && !wasAsked(l) ? [l.id] : []))
   const sha = c ? sha7(c.commit) : ''
   // This very commit serves the environment: nothing here waits for the person. Deploying it again stays possible.
   const up = !running && !itsFix && checkStand(s, envId, serving) === 'live' ? serving : null
@@ -2330,6 +2343,8 @@ export function CheckStage(props: CheckStageProps) {
     running,
     problems: lines.length,
     locks: locksN,
+    left: askedLeft,
+    others,
     byYou: hubOf(host).stopped(envId),
     folder,
     nudge,
