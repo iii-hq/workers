@@ -2461,7 +2461,9 @@ error or a timeout queues it as before. A turn being stopped, a message
 queued before this one, a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
-when the session's next turn ends. The contract is in
+when the session's next turn ends. Every stop of such a turn holds what waits then,
+also `harness::stop` and a parent's: the person's next message takes it along, and so
+does `harness::resume_queued`. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),

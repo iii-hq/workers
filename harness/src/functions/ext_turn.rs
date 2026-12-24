@@ -623,10 +623,8 @@ pub async fn send(
     // in iii's own loop (`send::try_enqueue`).
     let expected_held = |session_id: &str| {
         let id = keyed_entry.as_deref().filter(|_| options.hold_on_restart);
-        id.is_some_and(|id| {
-            deps.expected_held.has(session_id, id)
-                || (was_running && deps.expected_held.came_before(session_id, written_at))
-        })
+        id.is_some_and(|id| deps.expected_held.has(session_id, id))
+            || (was_running && deps.expected_held.came_before(session_id, written_at))
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
     let behind = match &last {
@@ -2108,33 +2106,48 @@ async fn store_context(deps: &Deps, rec: &ExtTurnRecord) {
     }
 }
 
-/// `harness::stop` for a foreign session; `None` when the session has no
-/// foreign turn record.
-pub async fn stop(deps: &Deps, req: &StopRequest) -> Result<Option<StopResponse>, HarnessError> {
-    stop_with_deadline(deps, req, STOP_DEADLINE_MS).await
+/// `harness::stop` for a foreign session, asked for at `asked_at`; `None` when the
+/// session has no foreign turn record.
+pub async fn stop(
+    deps: &Deps,
+    req: &StopRequest,
+    asked_at: i64,
+) -> Result<Option<StopResponse>, HarnessError> {
+    stop_within(deps, req, asked_at, STOP_DEADLINE_MS).await
 }
 
 /// Mark the running turn stopping, ask its worker to cancel, and end it as
-/// cancelled `deadline_ms` from now unless a report ends it first.
-pub(crate) async fn stop_with_deadline(
+/// cancelled `deadline_ms` from now unless a report ends it first. What waits then
+/// stays where it is, held ([`crate::held_queue::hold_all`]).
+pub(crate) async fn stop_within(
     deps: &Deps,
     req: &StopRequest,
+    asked_at: i64,
     deadline_ms: i64,
 ) -> Result<Option<StopResponse>, HarnessError> {
     let session_id = req.session_id.as_str();
+    let stops = |r: &ExtTurnRecord| {
+        r.status == TurnStatus::Running && req.turn_id.as_deref().is_none_or(|id| id == r.turn_id)
+    };
     // Read before locking: an iii session's stop must not wait on its turn's lock.
-    if get_record(deps, session_id).await?.is_none() {
+    let Some(live) = get_record(deps, session_id).await? else {
         return Ok(None);
+    };
+    // Before the wait for the lock: a send that has it, or gets it first, looks here.
+    if stops(&live) {
+        deps.expected_held.note(session_id, &[], asked_at);
+        deps.cancels.note_stop(session_id, asked_at);
     }
     let _guard = deps.locks.guard(session_id).await;
     let answer = |stopping| Ok(Some(StopResponse { stopping }));
-    let Some(record) = get_record(deps, session_id)
-        .await?
-        .filter(|r| r.status == TurnStatus::Running)
-        .filter(|r| req.turn_id.as_deref().is_none_or(|id| id == r.turn_id))
-    else {
+    let Some(record) = get_record(deps, session_id).await?.filter(stops) else {
         return answer(false);
     };
+    // Before the turn hears of it. The person wants it to stop, whatever becomes of
+    // the queue.
+    if let Err(error) = crate::held_queue::hold_all(deps, session_id).await {
+        tracing::warn!(session_id, %error, "could not hold the queue of a stopped foreign turn");
+    }
     let timer = stop_timer_id(session_id);
     if record.stopping {
         // A deadline lost with a restarted process is scheduled again; a pending

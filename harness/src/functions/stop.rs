@@ -45,7 +45,7 @@ pub(crate) async fn handle_at(
 ) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
-    match super::ext_turn::stop(deps, &req).await {
+    match super::ext_turn::stop(deps, &req, asked_at).await {
         Ok(Some(answer)) => return Ok(answer),
         Ok(None) => {}
         Err(error) => {
@@ -118,7 +118,7 @@ pub(crate) async fn handle_at(
                 turn_id: None,
                 quiet_deadlines: req.quiet_deadlines,
             };
-            match super::ext_turn::stop(deps, &foreign).await {
+            match super::ext_turn::stop(deps, &foreign, noted_at).await {
                 Ok(Some(answer)) => {
                     stopping |= answer.stopping;
                     continue;

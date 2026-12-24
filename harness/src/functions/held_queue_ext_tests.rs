@@ -190,3 +190,52 @@ async fn a_stop_from_elsewhere_holds_what_waits_for_the_harness() {
     end(&stack).await;
     assert_eq!(given(&stack), ["e_idem_k0"]);
 }
+
+// Prevents: a stop that is not the console's, as `/stop` in a terminal or a bot,
+// starting the next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_stop_holds_whatever_waits() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    // Its client knows nothing of held messages.
+    let first = request(json!({ "session_id": "s1", "message": "first", "idempotency_key": "k1" }));
+    let first = crate::functions::send::handle_call(&stack.deps, first).await;
+    assert_eq!(first.unwrap().queued, Some(true));
+
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+
+    assert!(stopped.unwrap().stopping);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 1);
+    // The person goes on, and nothing is lost.
+    write(&stack, "second", "k2").await;
+    end(&stack).await;
+    assert_eq!(given(&stack)[1..], ["e_idem_k2", "e_idem_k1"]);
+}
+
+// Prevents: the same for a message that still waits for the harness then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_stop_holds_what_is_on_its_way() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    let guard = stack.deps.locks.guard("s1").await;
+    let after = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    let stop = async {
+        after(100).await;
+        crate::functions::stop::handle(&stack.deps, stop_req(None)).await
+    };
+    let free = async {
+        after(300).await;
+        drop(guard);
+    };
+
+    let (_, stopped, ()) = tokio::join!(write(&stack, "first", "k1"), stop, free);
+
+    assert!(stopped.unwrap().stopping);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 1);
+}

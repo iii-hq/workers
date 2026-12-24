@@ -8,7 +8,8 @@
 //! still wait after it.
 //!
 //! A person's Stop holds them the same way
-//! ([`crate::functions::stop_and_hold`]).
+//! ([`crate::functions::stop_and_hold`]). In a session another harness runs, every
+//! stop does, whoever asked for it ([`hold_all`]).
 //!
 //! Two things release them: [`resume`] (`harness::resume_queued`, a client's
 //! Resume button), and the person's next message. An agent's message, a
@@ -63,11 +64,27 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
 
 /// Hold what waits in `session_id` ([`crate::functions::stop_and_hold`]).
 pub(crate) async fn hold_session(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    hold_those(deps, session_id, |row| row.hold_on_restart).await
+}
+
+/// Hold all that waits in `session_id`, whoever sent it: a turn another harness runs
+/// is stopped, and its end would start the next message. Left in the transcript
+/// unanswered, as in an iii chat, its agent would never read it. The person's next
+/// message takes it along.
+pub(crate) async fn hold_all(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    hold_those(deps, session_id, |_| true).await
+}
+
+async fn hold_those(
+    deps: &Deps,
+    session_id: &str,
+    which: fn(&QueuedMessage) -> bool,
+) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // Again for one that was edited or moved in between.
     for _ in 0..3 {
         let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-        rows.retain(|row| row.hold_on_restart && !row.held);
+        rows.retain(|row| which(row) && !row.held);
         if rows.is_empty() {
             return Ok(());
         }
@@ -75,7 +92,7 @@ pub(crate) async fn hold_session(deps: &Deps, session_id: &str) -> Result<(), Ha
         announce(deps, &held).await;
     }
     let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-    rows.retain(|row| row.hold_on_restart && !row.held);
+    rows.retain(|row| which(row) && !row.held);
     if rows.is_empty() {
         return Ok(());
     }

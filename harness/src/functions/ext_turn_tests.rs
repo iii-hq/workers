@@ -1505,6 +1505,15 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
     }
 }
 
+/// A stop asked for now that ends the turn after `deadline_ms`.
+pub(super) async fn stop_with_deadline(
+    deps: &Deps,
+    req: &StopRequest,
+    deadline_ms: i64,
+) -> Result<Option<StopResponse>, HarnessError> {
+    stop_within(deps, req, deps.cancels.tick(None), deadline_ms).await
+}
+
 fn stopped_notices(stack: &Stack, turn: &str) -> usize {
     let id = format!("e_{turn}_stopped");
     stack
