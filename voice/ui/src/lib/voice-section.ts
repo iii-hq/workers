@@ -8,6 +8,8 @@
 import type { SpeakResponse } from './types'
 import type { Preset, SpeechSettings } from './speech-settings'
 
+export class VoiceRestarted extends Error {}
+
 /**
  * Orders overlapping `voice::settings::get` reads. Within one refresh cycle,
  * versions can only advance. Manual Refresh starts a new cycle in case
@@ -38,7 +40,7 @@ export class SettingsReads {
   succeeded(read: number, version: number, instance?: string): { accept: boolean; clearError: boolean } {
     if (read < this.first) return { accept: false, clearError: false }
     if (this.accepted !== null && this.instance !== instance) {
-      throw new Error('Voice restarted. Press Refresh to review the restored settings.')
+      throw new VoiceRestarted('Voice restarted. Press Refresh to review the restored settings.')
     }
     this.instance = instance
     const accept = this.accepted === null || version >= this.accepted

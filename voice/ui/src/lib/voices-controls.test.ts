@@ -120,7 +120,10 @@ it('offers manual refresh if subscribing to changes fails', async () => {
 function section(preset: Preset = { chain: [{ model: 'demo::model' }] }) {
   const settings = { worker_instance: 'boot', version: 3, speed: 1, presets: { a: preset }, languages: {}, modes: [], cleanup: {} }
   const call = vi.fn().mockResolvedValueOnce(settings)
-  const host = { iii: { call } } as unknown as Host
+  const connect = vi.fn((_change: (state: string) => void) => vi.fn())
+  const host = { iii: {
+    call, on: () => vi.fn(), observe: () => vi.fn(), addConnectionStateListener: connect,
+  } } as unknown as Host
   const view = () => {
     hooks.cursor = 0
     return elements(VoicesSection({ host, onNotice: vi.fn(), refreshSignal: 0 }))
@@ -128,8 +131,41 @@ function section(preset: Preset = { chain: [{ model: 'demo::model' }] }) {
   view()
   // Only run the mount read. Router and event hooks have separate tests.
   hooks.effects[0]()
-  return { view, call, settings }
+  return { view, call, settings, connect }
 }
+
+it('keeps a draft but blocks Save after a reconnect finds a new instance at the same version', async () => {
+  const { view, call, settings, connect } = section()
+  hooks.effects[2]()
+  await Promise.resolve()
+  const open = () => view().find(({ props }) => props['aria-label'] === 'Edit a')!.props.onClick()
+  const editor = () => view().find((item) => item.type === PresetEditor)!.props
+  const form = () => elements(PresetEditor(editor()))
+  const name = () => form().find(({ props }) => props['aria-label'] === 'Preset name')!.props
+  const save = () => form().find(({ props }) => props.children === 'Save preset')!.props
+  open()
+  name().onChange({ target: { value: 'My draft' } })
+  expect(save().disabled).toBe(false)
+
+  const restored = { ...settings, worker_instance: 'new' }
+  call.mockResolvedValueOnce(restored)
+  connect.mock.calls[0][0]('connected')
+  await Promise.resolve()
+  expect(save().disabled).toBe(true)
+  expect(name().value).toBe('My draft')
+  expect(editor().notice).toContain('Refresh')
+  editor().onCancel()
+  open()
+  expect(save().disabled).toBe(true)
+
+  call.mockResolvedValueOnce(restored)
+  hooks.effects[0]()
+  await Promise.resolve()
+  expect(save().disabled).toBe(true)
+  editor().onCancel()
+  open()
+  expect(save().disabled).toBe(false)
+})
 
 it('treats a failed catalog lookup as unknown when carrying provider settings forward', async () => {
   const { view } = section()

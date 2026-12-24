@@ -46,6 +46,7 @@ import {
   previewRoute,
   SettingsReads,
   type SpeedDraft,
+  VoiceRestarted,
   speedOnEdit,
   speedOnRead,
   speedOnSaved,
@@ -74,6 +75,7 @@ export function VoicesSection({
   refreshSignal: number
 }) {
   const [settings, setSettings] = useState<SpeechSettings | null>(null)
+  const [restartDetected, setRestartDetected] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [voices, setVoices] = useState<VoiceList>({ voices: [] })
   const [editing, setEditing] = useState<Editing>(null)
@@ -102,12 +104,14 @@ export function VoicesSection({
       // The speed field follows the same accepted read as the record.
       const { accept, clearError } = reads.current.succeeded(read, next.version, next.worker_instance)
       if (accept) {
+        if (manual) setRestartDetected(false)
         setSettings(next)
         setSpeedDraft((draft) => speedOnRead(draft, next.speed))
       }
       if (clearError) setLoadError(null)
       return minimum > 0 ? reads.current.covers(minimum, instance) : accept
     } catch (err) {
+      if (err instanceof VoiceRestarted) setRestartDetected(true)
       if (reads.current.failed(read)) setLoadError(errorMessage(err))
       return false
     }
@@ -133,7 +137,7 @@ export function VoicesSection({
   const editingPreset = editing && editing.id !== null ? (settings?.presets[editing.id] ?? null) : undefined
   const editingStale =
     editing !== null && settings !== null && (
-      settings.worker_instance !== editing.instance || settings.version < editing.version ||
+      restartDetected || settings.worker_instance !== editing.instance || settings.version < editing.version ||
       (editingPreset !== undefined && JSON.stringify(editingPreset) !== JSON.stringify(editing.preset))
     )
   useEffect(() => {
@@ -237,7 +241,8 @@ export function VoicesSection({
           voices={voices}
           busy={busy}
           notice={
-            editingStale && !busy ? 'This preset changed elsewhere since it was opened; Cancel and edit it again.' : null
+            restartDetected ? 'Voice restarted. Press Refresh, then cancel and reopen the editor.'
+              : editingStale && !busy ? 'This preset changed elsewhere since it was opened; Cancel and edit it again.' : null
           }
           onCancel={() => setEditing(null)}
           onSave={(id, preset) =>

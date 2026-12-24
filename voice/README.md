@@ -774,6 +774,9 @@ speech:
   becomes visible and when it comes back online while visible. If the
   subscription fails to start or you suspect a missed event, press Refresh.
   Refresh also accepts a lower version after a restore and restart.
+  If Voice restarts while you edit a preset, the draft stays visible
+  and Save is disabled. Copy any edits you want to keep, press Refresh,
+  then cancel and reopen the editor to review the restored preset.
 - **Changes are live and announced.** `voice::settings::set` replaces the
   record and `voice::presets::set` / `remove` edit one preset; a write that
   changes something raises `version`, takes effect on the next call with no
