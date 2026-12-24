@@ -115,6 +115,13 @@
       }
     },
     "properties": {
+      "not_a_decider": {
+        "description": "Why the caller may not change these settings, or decide a held call (see `deciders`). Absent when it may, and for a call without a caller name.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "settings": {
         "$ref": "#/definitions/ApprovalSettings"
       },

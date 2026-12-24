@@ -71,14 +71,24 @@ function coerceSettings(raw: unknown): ApprovalSettings {
   }
 }
 
+/** The settings, and why this console may not change them; null when it may, or when the gate doesn't say (an older one). */
+export interface ApprovalSettingsRead {
+  settings: ApprovalSettings
+  lockedReason: string | null
+}
+
 export async function getApprovalSettings(
   sessionId: string,
-): Promise<ApprovalSettings> {
+): Promise<ApprovalSettingsRead> {
   const client = await getIiiClient()
   const raw = await client.call('approval::get-settings', {
     session_id: sessionId,
   })
-  return coerceSettings(raw)
+  const reason = (raw as { not_a_decider?: unknown } | null)?.not_a_decider
+  return {
+    settings: coerceSettings(raw),
+    lockedReason: typeof reason === 'string' && reason ? reason : null,
+  }
 }
 
 export async function setApprovalMode(

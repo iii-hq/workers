@@ -806,6 +806,7 @@ type GetSettingsRequest = { session_id: string };
 type GetSettingsResponse = {
   settings: ApprovalSettings;
   source: "stored" | "defaults";   // whether a per-session record exists
+  not_a_decider?: string;          // why this caller may not change them; absent when it may, or has no name yet
 };
 ```
 

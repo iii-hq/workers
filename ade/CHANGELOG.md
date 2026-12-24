@@ -20,6 +20,10 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **A permission mode this console may not change says so.** When approval-gate refuses a change,
+  a notice above the composer gives its reason and the picker shows the mode that holds; it went
+  back without a word. When the gate's `deciders` don't name the console, the mode is shown with a
+  lock and the reason, and no choice is offered. An older gate doesn't say so beforehand.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

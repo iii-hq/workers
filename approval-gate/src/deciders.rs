@@ -91,8 +91,15 @@ pub fn admits(deciders: &[String], caller: Option<&str>) -> Result<(), String> {
     if listed {
         Ok(())
     } else {
+        // A page's own name is new each time it loads, so naming it admits it once.
+        let add = match name.split_once(':') {
+            Some(("browser", _)) => {
+                "add `browser:` to `deciders`, which admits every page the console hosts"
+            }
+            _ => "add the caller to `deciders`",
+        };
         Err(format!(
-            "`{name}` is not in the gate's `deciders`; decide with `iii call` or add the caller to `deciders`"
+            "`{name}` is not in the gate's `deciders`; decide with `iii call`, or {add}"
         ))
     }
 }
@@ -113,6 +120,16 @@ mod tests {
 
     fn list(entries: &[&str]) -> Vec<String> {
         entries.iter().map(|e| (*e).to_string()).collect()
+    }
+
+    /// A page's name changes with every load, so its reason names the prefix.
+    #[test]
+    fn the_reason_names_an_entry_that_lasts() {
+        let cli = list(&["iii-cli:call"]);
+        let page = admits(&cli, Some("browser:93d38f18")).unwrap_err();
+        assert!(page.contains("add `browser:` to `deciders`"), "{page}");
+        let worker = admits(&cli, Some("telegram-bot")).unwrap_err();
+        assert!(worker.contains("add the caller to `deciders`"), "{worker}");
     }
 
     #[test]

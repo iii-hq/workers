@@ -359,6 +359,11 @@ caller the configuration's `deciders` names, and answer anyone else
   `browser:` lets the console decide, and with it every page the console
   hosts, any worker's page among them. The gate logs a warning at start and on
   every reload while one is set.
+- **`approval::get-settings` tells a caller beforehand**: its answer carries
+  `not_a_decider`, the reason, when the caller may not decide. The console
+  then shows the permission mode without offering a change; it asks when a
+  chat opens and after a refused change, so reopen the chat once the list
+  names it.
 - **A call without a caller name is refused**; call again. A client that
   calls before the engine knows its connection's name can arrive without one.
 
