@@ -93,7 +93,8 @@ pub fn register(iii: &IIIClient) -> FunctionRef {
             .description(ON_CHANGED_DESCRIPTION)
             .metadata(titled("A value was added, changed or deleted"))
             .request_format(event_format())
-            .response_format(event_format())
+            // The reply is what the handler makes of the request, and so is its format.
+            .response_format(crate::decide::on_changed(event_format()))
             .private(),
     )
 }

@@ -361,9 +361,9 @@ Each one is on the chain of many others, which can not be `proven` before it is.
 
 | Function | Grade | Chain | Set by | Proof | Next grade needs |
 |---|---|---|---|---|---|
-| `cron::state::compare-and-set` | unknown | unknown |  |  | unregistered-id: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379) |
-| `cron::state::get` | unknown | unknown |  |  | unregistered-id: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379) |
-| `cron::state::list` | unknown | unknown |  |  | unregistered-id: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379) |
+| `cron::state::compare-and-set` | unknown | unknown |  |  | unregistered-id: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1485, src/functions.rs:1514, src/functions.rs:1545) |
+| `cron::state::get` | unknown | unknown |  |  | unregistered-id: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1485, src/functions.rs:1514, src/functions.rs:1545) |
+| `cron::state::list` | unknown | unknown |  |  | unregistered-id: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1485, src/functions.rs:1514, src/functions.rs:1545) |
 | `state::barrier` | declared | declared |  | yes, and its chain | unrun-line: nothing in interface.json says why: a line that no case ran, or a case that failed |
 | `state::claim-namespace` | declared | unknown | `engine::workers::list` | can have one | unseen-effect: call engine::workers::list; unseen-effect: delete state:Entry; unseen-effect: read state:Entry |
 | `state::compare-and-set` | declared | declared |  | yes, and its chain | unseen-effect: call state::on-changed |

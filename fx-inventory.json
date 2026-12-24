@@ -1951,7 +1951,7 @@
     {
      "blocks": "declared",
      "kind": "unregistered-id",
-     "what": "the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379)",
+     "what": "the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1485, src/functions.rs:1514, src/functions.rs:1545)",
      "closes": "make the id readable where the Function is registered",
      "who": "worker"
     },
@@ -1987,7 +1987,7 @@
     {
      "blocks": "declared",
      "kind": "unregistered-id",
-     "what": "the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379)",
+     "what": "the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1485, src/functions.rs:1514, src/functions.rs:1545)",
      "closes": "make the id readable where the Function is registered",
      "who": "worker"
     },
@@ -2023,7 +2023,7 @@
     {
      "blocks": "declared",
      "kind": "unregistered-id",
-     "what": "the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379)",
+     "what": "the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1485, src/functions.rs:1514, src/functions.rs:1545)",
      "closes": "make the id readable where the Function is registered",
      "who": "worker"
     },
