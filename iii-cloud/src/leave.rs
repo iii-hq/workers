@@ -408,39 +408,42 @@ fn why_unreadable(call: &HandoffAllowsRequest) -> Option<String> {
     ))
 }
 
-/// A fix with nothing new to send, asked for by its own chat, or one that another chat asks to send, as one
-/// beside it: the person is not asked about that.
+/// A fix with nothing new to send, asked for by its own chat, one that another chat asks to send, as one
+/// beside it, or a call that would be refused with nothing sent: the person is not asked about that.
 /// `covered`: they are not asked about the call anyway, and it may go again as it is.
 async fn why_nothing_goes(
     ctx: &Arc<Ctx>,
     call: &HandoffAllowsRequest,
     covered: bool,
 ) -> Option<String> {
-    if call.function_id != HANDOFF_PUSH_ID || call.parent.is_some() {
+    if call.function_id != HANDOFF_PUSH_ID {
         return None;
     }
     let request = parse_request::<HandoffPushRequest>(call.arguments.clone()).ok()?;
     let chat = std::slice::from_ref(&call.session_id);
+    let nothing = |why: String| match why.contains("Nothing was committed or sent") {
+        true => Some(format!("{why} Nobody was asked.")),
+        false => Some(format!("Nothing was sent, and nobody was asked. {why}")),
+    };
     let h = match own(ctx, &request.handoff_id, chat) {
-        Err(e) if e.code == "WRONG_CHAT" => {
-            return Some(format!("{} Nobody was asked.", e.message));
-        }
-        own => own.ok()?,
+        Err(e) => return nothing(e.message),
+        Ok(h) => crate::project::catches_up(ctx, h).await,
     };
     let copy = match its_copy(ctx, &h).await {
-        Err(e) if e.code == "WRONG_WORKTREE" => {
-            return Some(format!(
-                "Nothing was sent, and nobody was asked. {}",
-                e.message
-            ));
-        }
-        copy => copy.ok()?,
+        Err(e) => return crate::push::is_refusal(&e).then(|| nothing(e.message))?,
+        Ok(copy) => copy,
     };
     let why = match crate::push::nothing_new(ctx, &h, &copy, &request.files).await {
         None if !covered => crate::push::all_there(ctx, &h, &copy).await,
         why => why,
-    }?;
-    Some(format!("Nothing was sent, and nobody was asked. {why}"))
+    };
+    match why {
+        None if !covered => {
+            let refusal = crate::push::refusal(ctx, &h, &copy, &request).await?;
+            nothing(refusal.message)
+        }
+        why => nothing(why?),
+    }
 }
 
 /// The fix whose press covers the call.

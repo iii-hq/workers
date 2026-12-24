@@ -2932,7 +2932,16 @@ impl World {
     }
 
     /// The call is refused with this, and neither the worktree's commit nor GitHub changed.
+    /// The person is not asked about it before (D-214).
     async fn refuses(&self, request: HandoffPushRequest, code: &str, says: &[&str]) {
+        let asked = serde_json::to_value(&request).unwrap();
+        let before = self.said_of_sending("chat-1", &asked).await.unreadable;
+        let error = self.refuses_late(request, code, says).await;
+        let before = before.unwrap_or_else(|| panic!("the person would be asked: {error}"));
+        assert!(before.contains(&error), "{before}\n{error}");
+    }
+
+    async fn refuses_late(&self, request: HandoffPushRequest, code: &str, says: &[&str]) -> String {
         let (commit, there) = (self.commit(), self.on_github());
         let error = self.push(request).await.expect_err("it is refused");
         assert_eq!(error.code, code, "{error}");
@@ -2941,6 +2950,7 @@ impl World {
         }
         assert_eq!((self.commit(), self.on_github()), (commit, there));
         assert!(!self.asked_gh().contains("pr create"));
+        error.message
     }
 
     fn branches(&self) -> String {
@@ -3574,8 +3584,9 @@ async fn a_secret_in_a_line_the_fix_adds_does_not_go() {
         &format!("#!/bin/sh\necho 'by {other}' >> \"$1\"\n"),
     );
     let request = w.request().await;
-    w.refuses_secret(other, request, &["of `message` (the value of SIGNER)."])
-        .await;
+    let says = ["of `message` (the value of SIGNER)."];
+    let error = w.refuses_late(request, "PUSH_REFUSED", &says).await;
+    assert!(!error.contains(other));
     std::fs::remove_file(&hook).unwrap();
     // The vault's own, which has no name here.
     let vault = "Zq7Kx2Lm9Rb4Tn6Wd8VhZq7Kx2Lm9Rb4";
@@ -7195,7 +7206,7 @@ impl World {
         let h = self.handoff();
         let push = HandoffPushRequest {
             handoff_id: h.id,
-            repository: "acme/shop".into(),
+            repository: "ada/hello-iii".into(),
             branch: h.branch,
             files: vec!["release.sh".into()],
             message: "Point the release at the new script".into(),
@@ -7260,6 +7271,7 @@ async fn a_sending_says_to_the_person_what_it_does() {
     ]);
     let says = async |arguments: &Value| {
         let said = w.said_of_sending("chat-1", arguments).await;
+        assert_eq!(said.unreadable, None);
         said.sends.expect("it is a sending")
     };
     let sends = says(&arguments).await;
@@ -7297,7 +7309,7 @@ async fn a_sending_says_to_the_person_what_it_does() {
     );
     assert_eq!(
         (sends.repository, sends.branch),
-        ("acme/shop".into(), w.handoff().branch)
+        ("ada/hello-iii".into(), w.handoff().branch)
     );
 
     // With nothing told of its changes, the commit's first line says what they are.
@@ -7310,6 +7322,7 @@ async fn a_sending_says_to_the_person_what_it_does() {
     );
 
     // No pull request, and one that is open already.
+    arguments["message"] = json!("Point the release at the new script");
     arguments["pull_request"] = json!(false);
     let sends = says(&arguments).await;
     assert_eq!(sends.title, "Send Fix #41 to GitHub");
@@ -7332,11 +7345,17 @@ async fn a_sending_says_to_the_person_what_it_does() {
         "Send Fix #41 to GitHub and update pull request #12"
     );
 
-    // Of a fix that is not known, it is what the call says.
+    // Of a fix that is not there nobody is asked. Of work that is no fix, it is what the call says.
     let mut unknown = arguments.clone();
     unknown["handoff_id"] = json!("gone");
-    let said = w.said_of_sending("chat-of-another", &unknown).await;
-    let sends = said.sends.unwrap();
+    let said = w.said_of_sending("chat-1", &unknown).await;
+    assert!(said.sends.is_none() && said.unreadable.unwrap().contains("no such hand-off"));
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        (h.kind, h.deployment_id) = (HandoffKind::Ready, None);
+        h.fix.as_mut().unwrap().pull = None;
+    });
+    let sends = says(&arguments).await;
     assert_eq!(
         sends.title,
         "Send the agent's changes to GitHub and open their pull request"
@@ -7531,7 +7550,10 @@ async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on(button: AskedFrom)
         !w.allows(from("chat-2", None, w.call(EDIT, file.clone())))
             .await
     );
-    // A sub-agent changes the same copy, and does not send it.
+    // A sub-agent changes the same copy, and does not send it: nobody is asked for that.
+    let sends = from("child", Some("chat-1"), w.sending().await);
+    let said = iii_cloud::leave::allows(&w.h.ctx, sends).await.unwrap();
+    assert!(said.sends.is_none() && said.unreadable.unwrap().contains("Nobody was asked."));
     assert!(
         w.allows(from("child", Some("chat-1"), w.call(EDIT, file.clone())))
             .await
@@ -8392,7 +8414,7 @@ async fn a_sending_that_cannot_be_read_is_told_so(button: AskedFrom) {
     }
     let none = with("pull_request", json!(false));
     let none = w.said_of_sending("chat-1", &none).await;
-    assert!(!none.allowed && none.unreadable.is_none());
+    assert_eq!((none.allowed, none.unreadable), (false, None));
     // Only the sending is read here.
     let edit = iii_cloud::leave::allows(&w.h.ctx, w.call(EDIT, nested)).await;
     assert_eq!(edit.unwrap().unreadable, None);

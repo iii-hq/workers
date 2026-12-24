@@ -423,7 +423,9 @@ The approval gate asks this worker about such a call only when nothing else deci
 policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
 from what the call says of itself. No answer, or one it is not sure of, means the call asks. A sending whose arguments
 `iii-cloud::handoff::push` can't read asks nobody, `always_ask` or not: it would do nothing, so it goes back to the agent
-with what is wrong and how to write it. So does a sending of a fix with nothing new to send: it has nothing the
+with what is wrong and how to write it. So does a sending that would be refused before anything is sent (a file that is
+not named, a secret, the wrong chat, a branch an environment deploys): the refusals of the list below are looked at before
+you are asked, and again when the call runs. So does a sending of a fix with nothing new to send: it has nothing the
 environment or the ready fix it began over does not have, or all of it is on GitHub, checked, with its pull request.
 These always ask:
 

@@ -57,9 +57,11 @@ const CHANGES_ANYWHERE: &str = "shell::fs::write";
 
 /// How long a call that goes on anyway waits for whose it is.
 const NOTE_BUDGET: Duration = Duration::from_millis(500);
-/// How long the gate waits: the worker reads its own records, the copy and,
-/// for a send, the chat.
+/// How long the gate waits: the worker reads its own records and the copy.
 const ANSWER_BUDGET: Duration = Duration::from_secs(2);
+/// The same for a send, when it reads the chat too, and looks at GitHub for what
+/// would refuse the send after the person's OK.
+const SEND_BUDGET: Duration = Duration::from_secs(3);
 
 /// Why `call` asks no person; `None`: it asks. `undecided`: no rule, floor or
 /// policy says that a person decides it, so a fix may cover it.
@@ -85,7 +87,11 @@ pub async fn ask(
         "function_id": call.function_id,
         "arguments": call.arguments,
     });
-    let answer = answer(deps, question, ANSWER_BUDGET, started).await?;
+    let budget = match call.function_id == SENDS {
+        true => SEND_BUDGET,
+        false => ANSWER_BUDGET,
+    };
+    let answer = answer(deps, question, budget, started).await?;
     if let Some(why) = answer["unreadable"].as_str()
         && call.function_id == SENDS
     {
