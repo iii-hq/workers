@@ -31,6 +31,7 @@ mod turn_snapshot;
 mod turns;
 mod ui;
 mod ui_state;
+mod worktree;
 mod worktree_follow;
 
 use configuration::AppState;
@@ -478,6 +479,7 @@ async fn main() -> Result<()> {
     pty::register(&iii, pty_manager.clone());
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
+    register_worktree(&iii, &state);
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
     // + sandbox toggle from AppState; the typed schema is attached separately.
@@ -708,6 +710,32 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             .metadata(serde_json::json!({ "internal": true })),
         );
     }
+}
+
+/// Register `shell::worktree::*`. Console-only for now: an agent makes its own
+/// worktree with `git worktree add`, which its session follows.
+fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
+    let st = state.clone();
+    iii.register_function(
+        worktree::CREATE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::CreateRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::CREATE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::create(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: make a git worktree of the repository `path` is in, as a \
+             `<repo>.<branch>` folder beside its main checkout. A new `branch` (or a generated \
+             `chat-<id>`) starts from `base`, by default the default branch, fetched first so \
+             that it starts from the remote's newest commit; `from_remote: false` skips the \
+             fetch. An existing branch is checked out, or its worktree returned with `created: \
+             false`. Returns { path, folder, branch, created, base?, commit?, note? }; `folder` is \
+             the asked-for subfolder inside it. S223: no worktree can be made of this folder.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
 }
 
 /// Detached task that prunes finished `JobRecord`s on a fixed cadence using the
