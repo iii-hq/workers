@@ -1112,6 +1112,31 @@ async fn a_stop_is_only_for_the_turn_it_stopped() {
     }
 }
 
+// Prevents: a message let through after a Stop read in the turn that was
+// stopped, where the first call it asks for is refused. Escape ends that
+// turn, and Claude Code reads what waits in one of its own (measured).
+#[tokio::test]
+async fn what_is_delivered_after_a_stop_is_not_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    reads_prompt(root, "p1");
+    hold(root, 1, "one");
+    // Let go of at once, and read once the call that runs ends.
+    let lines = std::fs::read_to_string(root.join("lines/1")).unwrap();
+    let released = lines.lines().next().unwrap();
+    std::fs::write(root.join("lines/1"), format!("{released}\n")).unwrap();
+    let question = card(&w, 1).await;
+    std::fs::write(root.join("busy"), "").unwrap();
+    w.on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+        .await;
+    choose(&w, &question, "Deliver");
+    ticks(&w, "stopped", |_| typed(root).len() == 2).await;
+    assert_eq!(typed(root), ["deliver 1", "escape"]);
+    assert_eq!(w.with("c1", |s| s.stop_owed.is_some()), Some(false));
+    w.stop();
+}
+
 // Prevents: "Declined" said of a message still up, another that reads the
 // same waiting behind it, because Claude Code drew something.
 #[tokio::test]

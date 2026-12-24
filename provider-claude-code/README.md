@@ -726,9 +726,10 @@ in every conversation, Decline.
   withdraws the card.
 - **Claude goes on** while the card waits, and so does its turn. A Stop
   meanwhile leaves the message: Escape would decline it. Claude is stopped at
-  its next tool call instead, by the PreToolUse gate. The Stop is for the turn
-  of Claude Code's own that ran then: the next prompt it reads, the delivered
-  message included, is not stopped. A message the person sends waits until the
+  its next tool call instead, by the PreToolUse gate, or as soon as the
+  message is answered. The Stop is for the turn of Claude Code's own that ran
+  then: the next prompt it reads, the delivered message included, is not
+  stopped. A message the person sends waits until the
   card is answered, and the card opens again below it. It answers the card
   only when all it says is `Message: ` and a choice, as `Message: Decline`:
   a bare "Decline" is a message for Claude.

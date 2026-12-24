@@ -1014,8 +1014,11 @@ impl Worker {
 
     /// A Stop that came while a held message's dialog was up pressed nothing
     /// (Escape would have declined it): pressed once the dialog went, while
-    /// Claude still works in the turn that was stopped. The draft of a
-    /// message stopped under the dialog goes too.
+    /// Claude still works in the turn that was stopped. A message just let
+    /// through waits in Claude Code's queue then: that turn would read it,
+    /// and stop at the first call it asks for; once it ends, the message
+    /// starts one of its own (2.1.357). The draft of a message stopped under
+    /// the dialog goes too.
     async fn stop_owed(self: &Arc<Self>, id: &str, pane: &Pane, screen: &str, any: bool) {
         if any {
             return;
@@ -1030,11 +1033,9 @@ impl Worker {
         self.catch_up(id).await;
         let quiet = pane::quiet_for_restart(screen) == Some(true);
         let due = self.with(id, |s| {
-            // What was just let through is read next, in a turn of its own.
-            let coming = s.held.is_some() || !s.let_through.is_empty();
             let owed = s.stop_owed.as_mut()?;
             // On two looks: the line of that prompt may be on its way.
-            owed.looks += u32::from(!coming);
+            owed.looks += 1;
             let due = owed.looks >= 2;
             if quiet || due {
                 s.stop_owed = None;
