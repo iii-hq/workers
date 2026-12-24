@@ -24,7 +24,7 @@ use crate::choices::{
     Voices, Wish,
 };
 use crate::cleanup::Tidier;
-use crate::compose::Project;
+use crate::compose::{Added, Project};
 use crate::config::{MAX_UNLOAD_MINUTES, WorkerConfig};
 use crate::events::{ChoiceEvent, ChoiceState, Emitter, EventKind, now_ms};
 use crate::host_voices::{self, HostVoice};
@@ -253,8 +253,7 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
     let known = listed.iter().flatten();
     let mut facts = Facts {
         listed: known.map(|it| (it.id.clone(), it.configured)).collect(),
-        away: HashSet::new(),
-        told: false,
+        added: Added::default(),
         installed: models::catalog()
             .iter()
             .filter(|spec| spec.is_installed(&dir))
@@ -284,13 +283,21 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
     let project = &state.desk.project;
     project.saw(speech.clone().map(|(_, name)| name));
     let connections = speech.map(|(connection, _)| connection.clone()).collect();
-    let emitter = state.emitter.clone();
-    let late = async move { say_options(&emitter).await };
-    (facts.away, facts.told) = project.has(iii, facts.missing(cfg), late).await;
+    let mut missing = facts.missing(cfg);
+    if !missing.is_empty() {
+        facts.added = project.look(iii).await;
+    }
+    // No option waits for what a provider brings along.
+    missing.retain(|worker| worker == "llm-router" || worker.starts_with("provider-"));
     *locked(&state.desk.speech) = Speech {
         connections,
-        awaited: !facts.away.is_empty(),
+        awaited: missing.iter().any(|worker| facts.added.has(worker)),
     };
+    let emitter = state.emitter.clone();
+    project.follow(iii, &missing, &facts.added, move || {
+        let emitter = emitter.clone();
+        tokio::spawn(async move { say_options(&emitter).await });
+    });
     facts
 }
 

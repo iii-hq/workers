@@ -203,7 +203,13 @@ async fn the_yes_to_live_words_goes_away_when_a_form_turns_them_off() {
 /// The worker of a service restarts. The router knew it before and says nothing.
 #[tokio::test]
 async fn who_draws_the_choices_hears_that_a_speech_worker_left_and_came_back() {
-    a_speech_worker_restarts(Some("stack")).await;
+    a_speech_worker_restarts(Some("ready")).await;
+}
+
+/// Somebody adds it again, here or on another screen.
+#[tokio::test]
+async fn who_draws_the_choices_hears_of_a_speech_worker_that_failed_and_came_back() {
+    a_speech_worker_restarts(Some("failed")).await;
 }
 
 /// Nobody can tell then whether it is to be added: the list is not read again
@@ -213,14 +219,17 @@ async fn a_restart_passes_in_silence_without_compose() {
     a_speech_worker_restarts(None).await;
 }
 
-async fn a_speech_worker_restarts(stack: Option<&str>) {
+/// `state`: how Compose says it is when it is not there.
+async fn a_speech_worker_restarts(state: Option<&str>) {
     let reads = json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
+    let stack = state.map(|_| "stack");
     let worker = Worker::start_by(stack, json!({ "tts": reads })).await;
     let bus = &worker.bus;
     let known = json!({ "id": "elevenlabs", "display_name": "ElevenLabs", "configured": true });
     bus.answer("router::provider::list", json!({ "providers": [known] }));
-    let status = json!({ "containers": [{ "container": "provider-elevenlabs" }, { "container": "llm-router" }] });
-    bus.answer("compose::status", status);
+    let rows = ["provider-elevenlabs", "llm-router"];
+    let rows = rows.map(|name| json!({ "container": name, "state": state }));
+    bus.answer("compose::status", json!({ "containers": rows }));
     let runs = |connection: &str| {
         let speak = json!({ "function_id": "provider::elevenlabs::speak" });
         bus.answer("engine::functions::list", json!({ "functions": [speak] }));
@@ -260,19 +269,20 @@ async fn a_speech_worker_restarts(stack: Option<&str>) {
     bus.answer("engine::functions::list", json!({ "functions": [] }));
     bus.answer("engine::workers::list", json!({ "workers": [] }));
     worker.hears(LEFT, "c-eleven").await;
-    if stack.is_none() {
+    let Some(state) = state else {
         runs("c-eleven-2");
         worker.hears(CAME, "c-eleven-2").await;
         quiet().await;
         assert_eq!(worker.told_of_options(), before);
         return;
-    }
+    };
     soon("the word of who left", || {
         worker.told_of_options() == before + 1
     })
     .await;
     let away = needs().await;
-    assert_eq!(away[0]["installed"], true, "{away}");
+    assert_eq!(away[0]["installed"] == true, state == "ready", "{away}");
+    assert_eq!(away[0]["stopped"] == true, state == "failed", "{away}");
 
     runs("c-eleven-2");
     worker.hears(CAME, "c-eleven-2").await;

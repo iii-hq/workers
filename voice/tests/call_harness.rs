@@ -184,6 +184,9 @@ impl Seen {
                 };
                 let mut answer = json!({ "type": "invocationresult",
                     "invocation_id": frame["invocation_id"], "function_id": function_id });
+                if result == Err(json!(BUSY)) {
+                    return None;
+                }
                 match result {
                     Ok(result) => answer["result"] = result,
                     Err(error) if error["code"] == GONE => answer["error"] = error,
@@ -893,8 +896,11 @@ async fn nobody_hears_the_rest_once_listening_is_turned_off() {
     }
 }
 
-/// llm-router with ElevenLabs, as `speaks` and `configured` have it, and what
-/// Compose declares. `None`: nobody answers.
+/// Says nothing for as long as the test lasts.
+const BUSY: &str = "in the middle of a change";
+
+/// llm-router with ElevenLabs, as `speaks` and `configured` have it, and the
+/// state of each worker in Compose. `None`: nobody answers.
 fn services(configured: Option<bool>, speaks: bool, declared: Option<&[&str]>) -> Others {
     let gone = || Err(json!({ "code": GONE, "message": "no worker has it" }));
     let provider = |configured| json!({ "id": "elevenlabs", "display_name": "ElevenLabs", "configured": configured });
@@ -902,8 +908,11 @@ fn services(configured: Option<bool>, speaks: bool, declared: Option<&[&str]>) -
         true => json!([{ "function_id": "provider::elevenlabs::speak" }]),
         false => json!([]),
     };
-    let rows =
-        |names: &[&str]| -> Value { names.iter().map(|it| json!({ "container": it })).collect() };
+    let row = |row: &&str| {
+        let (name, state) = row.split_once(' ').unwrap();
+        json!({ "container": name, "state": state })
+    };
+    let rows = |rows: &[&str]| -> Value { rows.iter().map(row).collect() };
     HashMap::from([
         ("router::models::list".into(), Ok(json!({ "models": [] }))),
         (
@@ -924,8 +933,8 @@ fn services(configured: Option<bool>, speaks: bool, declared: Option<&[&str]>) -
 type Others = HashMap<String, Result<Value, Value>>;
 
 /// A call that nobody would read aloud does not begin. An app of before goes by
-/// `voice_unavailable`; the others learn what the person can do. A worker is one
-/// to add only when it never was.
+/// `voice_unavailable`; the others learn what the person can do. A worker that
+/// comes back by itself is not one to add.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_that_nobody_would_read_says_what_can_be_done() {
     let eleven = || json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
@@ -938,8 +947,11 @@ async fn a_call_that_nobody_would_read_says_what_can_be_done() {
         }
         others
     };
-    let mine: &[&str] = &["voice", "llm-router", "provider-elevenlabs"];
-    let other: &[&str] = &["voice"];
+    let other: &[&str] = &["voice ready"];
+    let of = |state: &str| ["llm-router", "provider-elevenlabs"].map(|it| format!("{it} {state}"));
+    let [ready, restarting, failed, stopped] = ["ready", "restarting", "failed", "stopped"].map(of);
+    let [ready, restarting, failed, stopped] =
+        [&ready, &restarting, &failed, &stopped].map(|rows| [&*rows[0], &*rows[1]]);
     let models = "llm-router lists no text-to-speech models";
     let router = "llm-router is not running";
     let off = json!({ "backend": "off" });
@@ -968,9 +980,22 @@ async fn a_call_that_nobody_would_read_says_what_can_be_done() {
         ),
         (
             eleven(),
-            services(Some(false), true, Some(mine)),
+            services(Some(false), true, None),
             models,
             json!(["key_missing", "elevenlabs", ["key", "choose"]]),
+        ),
+        // Compose has said nothing yet.
+        (
+            eleven(),
+            services(None, false, None),
+            models,
+            json!(["worker_away", "elevenlabs", ["again", "install", "choose"]]),
+        ),
+        (
+            eleven(),
+            no_router(None),
+            router,
+            json!(["worker_away", null, ["again", "install", "choose"]]),
         ),
         (
             eleven(),
@@ -980,15 +1005,34 @@ async fn a_call_that_nobody_would_read_says_what_can_be_done() {
         ),
         (
             eleven(),
-            services(None, false, Some(mine)),
+            services(None, false, Some(&ready)),
             models,
             json!(["worker_away", "elevenlabs", ["again", "choose"]]),
         ),
         (
             eleven(),
+            services(None, false, Some(&restarting)),
+            models,
+            json!(["worker_away", "elevenlabs", ["again", "choose"]]),
+        ),
+        (
+            eleven(),
+            services(None, false, Some(&failed)),
+            models,
+            json!(["worker_away", "elevenlabs", ["install", "choose"]]),
+        ),
+        (
+            eleven(),
+            services(None, false, Some(&stopped)),
+            models,
+            json!(["worker_away", "elevenlabs", ["install", "choose"]]),
+        ),
+        // It does not answer any more: what it said last.
+        (
+            eleven(),
             services(None, false, None),
             models,
-            json!(["worker_away", "elevenlabs", ["again", "install", "choose"]]),
+            json!(["worker_away", "elevenlabs", ["install", "choose"]]),
         ),
         (
             eleven(),
@@ -998,15 +1042,15 @@ async fn a_call_that_nobody_would_read_says_what_can_be_done() {
         ),
         (
             eleven(),
-            no_router(Some(mine)),
+            no_router(Some(&ready)),
             router,
             json!(["worker_away", null, ["again", "choose"]]),
         ),
         (
             eleven(),
-            no_router(None),
+            no_router(Some(&failed)),
             router,
-            json!(["worker_away", null, ["again", "install", "choose"]]),
+            json!(["worker_away", null, ["install", "choose"]]),
         ),
     ] {
         {
@@ -1039,6 +1083,47 @@ async fn a_call_that_nobody_would_read_says_what_can_be_done() {
     }
 }
 
+/// It answers when its change is over, which may be a download later. Until then
+/// a worker is as Compose said last, or on its way with the whole project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_waits_for_a_compose_in_the_middle_of_a_change() {
+    let tts = json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
+    let (away, stopped) = (
+        json!(["worker_away", ["again", "choose"]]),
+        json!(["worker_away", ["install", "choose"]]),
+    );
+    for (before, expected) in [(None, away), (Some("provider-elevenlabs failed"), stopped)] {
+        let (harness, _worker, _dir) = voice(None, tts.clone()).await;
+        let refused = async || {
+            let asked = std::time::Instant::now();
+            let speak = harness.ask("voice::speak", json!({ "text": "Two runs passed." }));
+            let start = harness.ask("voice::call::start", start(&Value::Null));
+            let told = [speak.await, start.await].map(|answer| {
+                let message = answer["error"]["message"].as_str().unwrap();
+                let object = &message[message.find('{').expect(message)..];
+                let refused: Value = serde_json::from_str(object).unwrap();
+                let problem = refused.get("problem").unwrap_or(&refused);
+                json!([problem["code"], problem["ways_out"]])
+            });
+            (told, asked.elapsed())
+        };
+        let mut others = services(None, false, before.as_ref().map(std::slice::from_ref));
+        let unserved = "router/no_provider_for_model: No registered provider serves the model";
+        others.insert("router::speak".into(), Err(json!(unserved)));
+        harness.seen.lock().unwrap().others = others.clone();
+        if before.is_some() {
+            assert_eq!(refused().await.0, [expected.clone(), expected.clone()]);
+        }
+        others.insert("compose::status".into(), Err(json!(BUSY)));
+        let file = json!({ "namespace": "stack", "start_order": ["voice", "provider-elevenlabs"] });
+        others.insert("compose::validate".into(), Ok(file));
+        harness.seen.lock().unwrap().others = others;
+        let (told, took) = refused().await;
+        assert_eq!(told, [expected.clone(), expected]);
+        assert!(took < Duration::from_millis(2_000), "{took:?}");
+    }
+}
+
 /// The reader fails in the middle: the call goes on, and its event has beside
 /// the sentence what a dictation has when who listens fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1046,13 +1131,13 @@ async fn a_reply_that_is_not_read_says_what_can_be_done() {
     let tts = json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
     let (harness, _worker, _dir) = voice(None, tts).await;
     let there = || {
-        let mut others = services(Some(true), true, Some(&["voice", "provider-elevenlabs"]));
+        let mut others = services(Some(true), true, Some(&["provider-elevenlabs ready"]));
         let models = json!({ "models": [{ "id": "eleven_v3", "provider": "elevenlabs",
             "speech": { "modality": "tts" } }] });
         others.insert("router::models::list".into(), Ok(models));
         others
     };
-    let gone = |declared| services(None, false, declared);
+    let gone = |state| services(None, false, Some(&[state]));
     harness.seen.lock().unwrap().others = there();
     let call = harness
         .call("voice::call::start", start(&Value::Null))
@@ -1079,22 +1164,22 @@ async fn a_reply_that_is_not_read_says_what_can_be_done() {
             json!(["credits_over", ["account", "choose"]]),
         ),
         (
-            gone(Some(&["voice"])),
+            gone("voice ready"),
             unserved,
             "ElevenLabs is not on this engine. Add its worker, or choose another.",
             json!(["worker_missing", ["install", "choose"]]),
         ),
         (
-            gone(Some(&["voice", "provider-elevenlabs"])),
+            gone("provider-elevenlabs starting"),
             stopped,
             "ElevenLabs is not answering on this engine now. Try again in a moment, or choose another.",
             json!(["worker_away", ["again", "choose"]]),
         ),
         (
-            gone(None),
-            unserved,
-            "ElevenLabs is not answering on this engine now. Try again in a moment. If it was never added, add it.",
-            json!(["worker_away", ["again", "install", "choose"]]),
+            gone("provider-elevenlabs failed"),
+            stopped,
+            "ElevenLabs stopped on this engine. Add it again to start it, or choose another.",
+            json!(["worker_away", ["install", "choose"]]),
         ),
     ]
     .into_iter()

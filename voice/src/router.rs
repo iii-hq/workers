@@ -8,7 +8,6 @@
 //! What a service answers when it fails becomes a [`Problem`]: its code picks
 //! the sentence, and its own words stay out of it.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +23,7 @@ use tokio::sync::mpsc;
 
 use crate::audio;
 use crate::audio::TARGET_SAMPLE_RATE;
-use crate::compose;
+use crate::compose::{Added, Project, Standing};
 use crate::config::WorkerConfig;
 use crate::engine::{Segment, Transcript};
 use crate::live;
@@ -282,7 +281,7 @@ fn text_of(error: &Error) -> String {
 fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Problem {
     if is_not_found(error) {
         tracing::warn!(function_id, "llm-router is not there, or too old");
-        return Problem::not_here(side, None, Some(false));
+        return Problem::not_here(side, None, Some(Standing::NeverAdded));
     }
     let text = text_of(error);
     let code = code_in(&text).unwrap_or("no code");
@@ -317,24 +316,24 @@ pub async fn nobody(
     side: Side,
     (model, only): (&str, &Option<String>),
 ) -> Problem {
-    let (listed, serves, declared) = tokio::join!(
+    let project = Project::default();
+    let (listed, serves, added) = tokio::join!(
         invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS),
         speech_functions(iii),
-        compose::declared(iii),
+        project.look(iii),
     );
     let listed = match listed {
         Ok(reply) => {
             serde_json::from_value(reply).map_or_else(|_| vec![], |it: WireProviders| it.providers)
         }
         Err(e) if is_not_found(&e) => {
-            let added = declared.map(|names| names.contains("llm-router"));
-            return Problem::not_here(side, None, added);
+            return Problem::not_here(side, None, added.standing("llm-router"));
         }
         Err(e) => return problem_of(side, model, PROVIDERS, &e),
     };
     let named = model.split_once("::").and_then(|(id, _)| non_empty(id));
     let named = named.or(only.as_deref());
-    why_nobody(side, named, &listed, &serves, declared.as_ref())
+    why_nobody(side, named, &listed, &serves, &added)
 }
 
 /// The service the settings name, or the only one there is, has no key, or its
@@ -344,7 +343,7 @@ fn why_nobody(
     named: Option<&str>,
     listed: &[RouterProvider],
     serves: &[(String, String)],
-    declared: Option<&HashSet<String>>,
+    added: &Added,
 ) -> Problem {
     let does = match side {
         Side::Listening => "transcribe",
@@ -368,13 +367,13 @@ fn why_nobody(
         Some(it) if here && it.configured => Problem::service(side, service, Fault::Failed),
         Some(_) if here => Problem::service(side, service, Fault::KeyMissing),
         // It runs, and the router has not heard of it yet.
-        None if here => Problem::not_here(side, Some(service), Some(true)),
+        None if here => Problem::not_here(side, Some(service), Some(Standing::Coming)),
         _ => {
-            let added = declared.map(|names| names.contains(&format!("provider-{id}")));
+            let standing = added.standing(&format!("provider-{id}"));
             // One that the router remembers was here: somebody runs it without
             // Compose or under another name, or took it out.
-            let added = added.filter(|added| *added || known.is_none());
-            Problem::not_here(side, Some(service), added)
+            let standing = standing.filter(|at| *at != Standing::NeverAdded || known.is_none());
+            Problem::not_here(side, Some(service), standing)
         }
     }
 }
@@ -902,59 +901,57 @@ mod tests {
             speaks[0].clone(),
             ("sarvam".to_string(), "speak".to_string()),
         ];
-        let project = HashSet::from(["provider-elevenlabs".to_string()]);
-        let other = HashSet::from(["voice".to_string()]);
+        let of = |standing| Added::of(&[("provider-elevenlabs", standing)], true);
+        let (coming, stopped) = (of(Standing::Coming), of(Standing::Stopped));
+        let other = Added::of(&[("voice", Standing::Coming)], true);
+        let unknown = Added::default();
         let named = Some("elevenlabs");
         type Case<'a> = (
             Option<&'a str>,
             &'a [RouterProvider],
             &'a [(String, String)],
-            Option<&'a HashSet<String>>,
+            &'a Added,
             &'a str,
             &'a [WayOut],
         );
-        let cases: [Case; 11] = [
+        let cases: [Case; 13] = [
             // Never added.
             (
                 named,
                 &[],
                 &[],
-                Some(&other),
+                &other,
                 "worker_missing",
                 &[Install, Choose],
             ),
-            // Stopped, or not back from a restart yet.
-            (
-                named,
-                &[],
-                &[],
-                Some(&project),
-                "worker_away",
-                &[Again, Choose],
-            ),
+            // Not back from a restart yet.
+            (named, &[], &[], &coming, "worker_away", &[Again, Choose]),
             (
                 named,
                 &[eleven(true)],
                 &[],
-                Some(&project),
+                &coming,
                 "worker_away",
                 &[Again, Choose],
             ),
-            // It runs, and the router has not heard of it yet.
+            // Failed, or somebody stopped it.
+            (named, &[], &[], &stopped, "worker_away", &[Install, Choose]),
             (
                 named,
+                &[eleven(true)],
                 &[],
-                &speaks,
-                Some(&other),
+                &stopped,
                 "worker_away",
-                &[Again, Choose],
+                &[Install, Choose],
             ),
+            // It runs, and the router has not heard of it yet.
+            (named, &[], &speaks, &other, "worker_away", &[Again, Choose]),
             // Without Compose, or with a router that knows it from before.
             (
                 named,
                 &[],
                 &[],
-                None,
+                &unknown,
                 "worker_away",
                 &[Again, Install, Choose],
             ),
@@ -962,7 +959,7 @@ mod tests {
                 named,
                 &[eleven(true)],
                 &[],
-                Some(&other),
+                &other,
                 "worker_away",
                 &[Again, Install, Choose],
             ),
@@ -970,7 +967,7 @@ mod tests {
                 named,
                 &[eleven(false)],
                 &speaks,
-                None,
+                &unknown,
                 "key_missing",
                 &[Key, Choose],
             ),
@@ -978,7 +975,7 @@ mod tests {
                 named,
                 &[eleven(true)],
                 &speaks,
-                None,
+                &unknown,
                 "service_failed",
                 &[Again, Choose],
             ),
@@ -987,21 +984,33 @@ mod tests {
                 None,
                 &[eleven(false)],
                 &speaks,
-                None,
+                &unknown,
                 "key_missing",
                 &[Key, Choose],
             ),
-            (None, &[eleven(false)], &two, None, "reading_off", &[Choose]),
-            (None, &[], &[], Some(&other), "reading_off", &[Choose]),
+            (
+                None,
+                &[eleven(false)],
+                &two,
+                &unknown,
+                "reading_off",
+                &[Choose],
+            ),
+            (None, &[], &[], &other, "reading_off", &[Choose]),
         ];
-        for (at, (named, listed, serves, declared, code, ways_out)) in cases.iter().enumerate() {
-            let problem = why_nobody(Side::Reading, *named, listed, serves, *declared);
+        for (at, (named, listed, serves, added, code, ways_out)) in cases.iter().enumerate() {
+            let problem = why_nobody(Side::Reading, *named, listed, serves, added);
             assert_eq!(problem.code, *code, "{at}: {problem}");
             assert_eq!(problem.ways_out, *ways_out, "{at}: {problem}");
             assert_eq!(problem.side, Some(Side::Reading));
             let service = problem.service.map(|it| it.name);
             let nobody = *code == "reading_off";
             assert_eq!(service, (!nobody).then(|| "ElevenLabs".into()), "{at}");
+            assert_eq!(
+                problem.message.contains("stopped"),
+                std::ptr::eq(*added, &stopped),
+                "{at}"
+            );
         }
     }
 

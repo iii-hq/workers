@@ -8,6 +8,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::compose::Standing;
+
 /// The two things a person chooses.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -261,34 +263,40 @@ impl Problem {
     }
 
     /// The worker of `service`, or without one llm-router, is not on the engine
-    /// now. `added`: it is in the engine's project, so it was stopped or is
-    /// coming back, and there is nothing to install. `None`: nobody can tell.
-    pub fn not_here(side: Side, service: Option<Service>, added: Option<bool>) -> Self {
+    /// now. `None`: nobody can tell what became of it.
+    pub fn not_here(side: Side, service: Option<Service>, standing: Option<Standing>) -> Self {
         use WayOut::{Again, Choose, Install};
-        let problem = match (&service, added) {
-            (Some(service), Some(false)) => {
+        let problem = match (&service, standing) {
+            (Some(service), Some(Standing::NeverAdded)) => {
                 return Self::service(side, service.clone(), Fault::WorkerMissing);
             }
-            (None, Some(false)) => Self::new(
+            (None, Some(Standing::NeverAdded)) => Self::new(
                 "worker_missing",
                 "Voice reaches services through the llm-router worker, which is not on this engine.",
                 &[Install, Choose],
             ),
-            (who, added) => {
+            (who, standing) => {
                 let name = who.as_ref().map_or("llm-router", |it| &it.name);
-                let message = format!("{name} is not answering on this engine now.");
-                match added {
-                    Some(_) => Self::new(
-                        "worker_away",
-                        format!("{message} Try again in a moment, or choose another."),
+                let away = format!("{name} is not answering on this engine now.");
+                let (message, ways_out): (_, &[WayOut]) = match standing {
+                    // Compose leaves it so: only somebody brings it back.
+                    Some(Standing::Stopped) => (
+                        format!(
+                            "{name} stopped on this engine. Add it again to start it, or choose \
+                             another."
+                        ),
+                        &[Install, Choose],
+                    ),
+                    Some(_) => (
+                        format!("{away} Try again in a moment, or choose another."),
                         &[Again, Choose],
                     ),
-                    None => Self::new(
-                        "worker_away",
-                        format!("{message} Try again in a moment. If it was never added, add it."),
+                    None => (
+                        format!("{away} Try again in a moment. If it was never added, add it."),
                         &[Again, Install, Choose],
                     ),
-                }
+                };
+                Self::new("worker_away", message, ways_out)
             }
         };
         Self {
