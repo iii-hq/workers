@@ -2925,7 +2925,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
                     h.person_check_told = Some(check_id.clone());
-                    h.person_check_sent = (sent == Continue::Sent).then(|| check_id.clone());
+                    if sent == Continue::Sent {
+                        h.person_check_sent = Some(check_id.clone());
+                    }
                 }
             });
         }
@@ -2972,7 +2974,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 ctx.store.update(|s| {
                     if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
                         h.person_check_told = Some(check_id.clone());
-                        h.person_check_sent = (sent == Continue::Sent).then(|| check_id.clone());
+                        if sent == Continue::Sent {
+                            h.person_check_sent = Some(check_id.clone());
+                        }
                     }
                 });
             }

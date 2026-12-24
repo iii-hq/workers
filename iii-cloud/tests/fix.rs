@@ -5873,6 +5873,13 @@ async fn what_is_checked_after_a_deploy_is_fixed_and_put_up_as_the_first_was() {
 
         // The agent fixes it, and sends it with no OK of the person's.
         let ready = w.agent_fixes(&by, round, true).await;
+        // It waits for the person as work of its own: what follows it has put the one before away.
+        let told = w.fixes().await;
+        let waits: Vec<_> = told
+            .iter()
+            .map(|f| (&*f.handoff_id, f.state, &f.commit))
+            .collect();
+        assert_eq!(waits, [(&*h.id, FixState::Ready, &ready.commit)], "{round}");
         // The person puts it up.
         w.puts_it_up(&by, &ready).await;
         let live = w.files_at("iii-cloud/staging");
@@ -5920,6 +5927,18 @@ async fn the_button_always_reaches_the_agent_and_its_chat_goes_on_after_a_deploy
     // is, goes to it again, once for any clicks: before its turn begins, and with it at work.
     for items in [json!(["local_run"]), json!([])] {
         w.gives_up().await;
+        // A press that widens the fix and goes to the agent while the worker looks at its chat: that look, with
+        // nothing to send, leaves what the press noted.
+        let theirs = w.handoff().person_check;
+        w.h.ctx.store.update(|s| {
+            let h = &mut s.handoffs[0];
+            (h.person_check_sent, h.person_check_told) = (theirs.clone(), None);
+        });
+        w.until_it("told", |h| h.person_check_told.is_some()).await;
+        assert_eq!(
+            (w.handoff().person_check_sent, theirs.is_some()),
+            (theirs, true)
+        );
         let messages = w.sent().len();
         for click in 0..3 {
             if click == 2 {
@@ -5930,7 +5949,7 @@ async fn the_button_always_reaches_the_agent_and_its_chat_goes_on_after_a_deploy
                 (&again["id"], &again["delivered"]),
                 (&made["id"], &json!(true))
             );
-            assert_eq!(w.sent().len(), messages + 1, "{items}");
+            assert_eq!(w.sent().len(), messages + 1, "{items}, click {click}");
         }
     }
     let ready = w.agent_fixes(&by, "two again", true).await;
@@ -5966,6 +5985,9 @@ async fn the_button_always_reaches_the_agent_and_its_chat_goes_on_after_a_deploy
     w.until_at_work().await;
     let ready = w.agent_fixes(&by, "four", false).await;
     assert_eq!((&ready.handoff_id, w.handoff().branch), (&live.id, on));
+    let told = &w.fixes().await[0];
+    assert_eq!((&told.handoff_id, told.state), (&live.id, FixState::Ready));
+    assert_eq!(told.commit, ready.commit);
     w.puts_it_up(&by, &ready).await;
     let files = w.files_at("iii-cloud/staging");
     assert!(
