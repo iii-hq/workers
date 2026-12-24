@@ -32,6 +32,7 @@ use crate::accounts_facade::conversations::{Given, Removal};
 use crate::clients::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::resume::Picked;
 use crate::projects::Project;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::{ParentLink, TurnOptions, TurnRecord, TurnStatus};
@@ -979,7 +980,6 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     if let Some(metadata) = session.metadata_of(session_id).await? {
         crate::functions::send::ensure_writable(&metadata, session_id)?;
     }
-    // The turn's first step takes the same lock: the nudge lands before it reads.
     let _guard = deps.locks.guard(session_id).await;
     let failed = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     retry_gate(failed.as_ref(), session_id)?;
@@ -987,21 +987,81 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     // The session's current options, as a send naming nothing would take
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).
-    let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
-    let lineage = crate::functions::send::TurnLineage::continuing(&failed);
-    // A sub-agent's parent heard the failure: it hears the retried end too.
-    let readded = match req.report_to_parent {
-        Some(false) => None,
-        _ => crate::child_report::observe_again_for_retry(deps, &failed).await,
+    let options =
+        crate::functions::send::next_turn_options(deps, &cfg, &failed, &Picked::default()).await?;
+    let nudge = failed.result.is_some().then(|| {
+        let reason = failed.result_error.as_deref().unwrap_or("the turn failed");
+        crate::turn_loop::resume_nudge(reason)
+    });
+    let report = req.report_to_parent != Some(false);
+    let turn_id = run_on(deps, &failed, options, None, report, nudge).await?;
+    Ok(RetryResponse { turn_id })
+}
+
+/// `harness::resume` of a turn iii's own loop ran, asked for at `asked_at`: as
+/// [`retry`], also after a stop, a step limit or an error of any kind. `None`: the
+/// session has moved on since `turn_id` was read, or was stopped again.
+pub(crate) async fn go_on(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    picked: &Picked,
+    asked_at: i64,
+) -> Result<Option<String>, HarnessError> {
+    crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
+    let cfg = deps.cfg().await;
+    let _guard = deps.locks.guard(session_id).await;
+    let last = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let is_over =
+        |turn: &TurnRecord| turn.status.is_terminal() && !turn.continues && !turn.owes_completion;
+    let Some(last) = last.filter(|turn| turn.turn_id == turn_id && is_over(turn)) else {
+        return Ok(None);
+    };
+    let asked_at = deps.cancels.later_than(asked_at, last.stopped_at);
+    if deps
+        .cancels
+        .stopped_since(session_id, Some(asked_at))
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let options = crate::functions::send::next_turn_options(deps, &cfg, &last, picked).await?;
+    // Before its first reply, the person's message is the last thing it reads.
+    let nudge = (last.turn_count > 0 || last.result.is_some())
+        .then(|| crate::functions::resume::GO_ON.to_string());
+    let turn_id = run_on(deps, &last, options, Some(asked_at), true, nudge).await?;
+    Ok(Some(turn_id))
+}
+
+/// Starts the turn that goes on from `last`, with `nudge` for the agent to read.
+/// `asked_at`: when a person asked for it, as [`TurnRecord::written_at`]. The caller
+/// holds the session lock: the turn's first step waits for it, and so for the nudge.
+async fn run_on(
+    deps: &Deps,
+    last: &TurnRecord,
+    options: TurnOptions,
+    asked_at: Option<i64>,
+    report_to_parent: bool,
+    nudge: Option<String>,
+) -> Result<String, HarnessError> {
+    let session_id = last.session_id.as_str();
+    let cfg = deps.cfg().await;
+    let lineage = crate::functions::send::TurnLineage::continuing(last);
+    // A sub-agent's parent heard the turn end: it hears this one's end too.
+    let readded = if report_to_parent {
+        crate::child_report::observe_again_for_retry(deps, last).await
+    } else {
+        None
     };
     let started = match crate::functions::send::seed_new(
         deps,
         &cfg,
         session_id,
         options,
-        Some(&failed),
+        Some(last),
         crate::functions::send::Opening {
-            preview: failed.message_preview.clone(),
+            preview: last.message_preview.clone(),
+            written_at: asked_at,
             ..Default::default()
         },
         &lineage,
@@ -1016,15 +1076,12 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
             return Err(error);
         }
     };
-    if failed.result.is_some() {
-        let reason = failed.result_error.as_deref().unwrap_or("the turn failed");
+    if let Some(nudge) = nudge {
         // Entry 0: the turn's own transient resumes number theirs from 1.
-        crate::turn_loop::append_resume_nudge(&session, session_id, &started.turn_id, 0, reason)
-            .await?;
+        let session = deps.session().await;
+        crate::turn_loop::append_nudge(&session, session_id, &started.turn_id, 0, nudge).await?;
     }
-    Ok(RetryResponse {
-        turn_id: started.turn_id,
-    })
+    Ok(started.turn_id)
 }
 
 // ── the usage ledger (D133) ──

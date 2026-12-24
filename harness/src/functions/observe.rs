@@ -615,6 +615,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
+        // The person's Resume: it goes on in any chat, also one they stopped.
+        || function_id == crate::functions::resume::RESUME_ID
+        || function_id == crate::functions::resume::GET_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
@@ -3229,6 +3232,8 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::resume",
+        "harness::resume::get",
         crate::functions::RESUME_QUEUED_ID,
         crate::functions::STOP_AND_HOLD_ID,
         "harness::ask::answer",

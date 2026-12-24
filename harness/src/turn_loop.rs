@@ -2410,12 +2410,12 @@ async fn finish_step(
                 .await;
             // With no output, the transcript already ends at the input to retry.
             if has_partial {
-                append_resume_nudge(
+                append_nudge(
                     &session,
                     &record.session_id,
                     &record.turn_id,
                     entry,
-                    &reason,
+                    resume_nudge(&reason),
                 )
                 .await?;
             }
@@ -4698,23 +4698,27 @@ fn llm_failure_info<'a>(
 /// The message that resumes a generation cut after streaming part of its
 /// answer: the transient resume's, and `harness::retry`'s when the failed
 /// turn left partial output.
-pub(crate) async fn append_resume_nudge(
-    session: &SessionClient,
-    session_id: &str,
-    turn_id: &str,
-    attempt: u32,
-    reason: &str,
-) -> Result<(), HarnessError> {
-    let nudge = AgentMessage::user_text(format!(
+pub(crate) fn resume_nudge(reason: &str) -> String {
+    format!(
         "The provider/router ended transiently after streaming the previous partial \
          response: {reason}. Resume from the transcript and return the complete deliverable, \
          incorporating the previous partial even if it was already nearly complete. Do not \
          repeat function calls that already have successful results."
-    ));
+    )
+}
+
+/// Something the harness tells the agent of `turn_id` and no client shows.
+pub(crate) async fn append_nudge(
+    session: &SessionClient,
+    session_id: &str,
+    turn_id: &str,
+    attempt: u32,
+    text: String,
+) -> Result<(), HarnessError> {
     session
         .append(
             session_id,
-            &nudge,
+            &AgentMessage::user_text(text),
             Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
             None,
             Some(&origin(turn_id)),

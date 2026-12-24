@@ -627,3 +627,64 @@ async fn a_stop_during_a_release_leaves_them_held() {
         assert!(!written.contains(&"e_idem_k1".to_string()), "{written:?}");
     }
 }
+
+async fn go_on(stack: &Stack, turn_id: Option<&str>) -> crate::functions::resume::ResumeResponse {
+    let req = json!({ "session_id": "s", "turn_id": turn_id, "model": "picked" });
+    let req = serde_json::from_value(req).unwrap();
+    crate::functions::resume::resume(&stack.deps, req)
+        .await
+        .unwrap()
+}
+
+// Prevents: a Resume after a Stop that is refused, starts a turn per click, sends the
+// person's message again, or leaves behind what waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_chat_goes_on_once_and_takes_what_waited_along() {
+    let stack = waiting().await;
+    assert!(stop_and_hold(&stack, &[]).await);
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+    let mut stopped = turn(&stack).await;
+    stopped.turn_count = 1;
+    crate::state::put_turn(&stack.deps.iii, &stopped, 1000)
+        .await
+        .unwrap();
+    let before = transcript(&stack).len();
+
+    let (one, two) = tokio::join!(
+        go_on(&stack, Some(&stopped.turn_id)),
+        go_on(&stack, Some(&stopped.turn_id))
+    );
+
+    let (went_on, other) = if one.already { (two, one) } else { (one, two) };
+    assert!(other.already && !went_on.already);
+    let now = turn(&stack).await;
+    assert_eq!(went_on.turn_id.as_deref(), Some(&*now.turn_id));
+    assert_eq!(now.status, TurnStatus::Running);
+    assert_eq!(now.options.model, "picked");
+    // Only what the agent reads: no client shows this entry.
+    let nudge = format!("e_{}_transient_resume_0", now.turn_id);
+    assert_eq!(transcript(&stack)[before..], [nudge]);
+    assert_eq!(went_on.released, 2);
+    assert!(held(&stack).await.is_empty());
+    assert_eq!(stack.drain("s").await, 2);
+}
+
+// Prevents: a stop that was there before the click ending the turn it starts, and one
+// that came after it being ignored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_after_the_click_wins() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Cancelled).await;
+    let picked = Default::default();
+    let asked_at = stack.deps.cancels.tick(None);
+    let stopped_at = stack.deps.cancels.tick(None);
+    stack.deps.cancels.note_stop("s", stopped_at);
+
+    let late = crate::accounts::go_on(&stack.deps, "s", "t-s", &picked, asked_at).await;
+    assert_eq!(late.unwrap(), None);
+
+    // A new click, after that stop. Nothing was said yet, so nothing is added.
+    let went_on = go_on(&stack, Some("t-s")).await;
+    assert!(went_on.turn_id.is_some());
+    assert!(transcript(&stack).is_empty());
+}

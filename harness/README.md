@@ -1835,9 +1835,30 @@ window?, resets_at_ms?, account }`. The lean status leaves `details` out.
 | Function | Request | Response |
 |---|---|---|
 | `harness::retry` | `{ session_id, report_to_parent? }` | `{ turn_id }` |
+| `harness::resume::get` | `{ session_id }` | `{ how?, why_not?, turn_id?, held, until_ms? }` |
+| `harness::resume` | `{ session_id, turn_id?, model?, provider?, thinking_level? }` | `{ turn_id?, released, already? }` |
 | `harness::metrics::account-split` | `{}` | `[{ account, week_percent, resets_at_ms?, outside_measured, segments }]` |
 
-Both are internal, and agents are denied them.
+All are internal, and agents are denied them.
+
+**`harness::resume`** is the person's Resume: a chat whose last turn failed, was
+stopped or reached its step limit goes on in a new turn, in every harness, and
+then its held messages are released. `harness::resume::get` says beforehand
+whether it can, so that no client works it out from the transcript: `how` is
+`continue`, `resend` (its agent never got the last message and gets it now) or
+`release` (only held messages wait); otherwise `why_not` is `nothing`,
+`running`, `needs_you` (a card waits for its answer, which goes on), `limit`
+(until `until_ms`), `read_only` or `not_connected`. Read it again when a turn
+starts or ends, a card comes or goes, or the queue changes. No message is added
+to what the person sees. iii's own agent goes on from the transcript, told that
+its last turn was cut short, so it checks before it repeats a command; a harness
+that declares `retry` gets that, as below, also after a stop; any other harness's
+agent is told the same by its turn's message. `turn_id` names the turn the click
+is about: with another one since, a running one, or a stop after the click,
+nothing happens and the answer has `already`, so two tabs start one turn.
+`model`, `provider` and `thinking_level` are what the person picked since. A
+limit that has not ended is tried all the same: the model or the account may have
+changed.
 
 **`harness::retry`** runs a session's failed last turn again, as a new turn
 with the same user message (no second one is appended), on the session's

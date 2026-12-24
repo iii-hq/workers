@@ -356,3 +356,85 @@ async fn a_stop_leaves_what_the_agents_own_worker_queued() {
     assert_eq!(in_chat["entry_id"], "e_wake");
     assert!(in_chat["origin"].is_null(), "{in_chat}");
 }
+
+async fn go_on(stack: &Stack) -> crate::functions::resume::ResumeResponse {
+    let turn_id = stack.record("s1").await.turn_id;
+    let req = json!({ "session_id": "s1", "turn_id": turn_id });
+    let req = serde_json::from_value(req).unwrap();
+    crate::functions::resume::resume(&stack.deps, req)
+        .await
+        .unwrap()
+}
+
+async fn ended(stack: &Stack, more: Value) {
+    let turn_id = stack.record("s1").await.turn_id;
+    let mut done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    let more = more.as_object().unwrap().clone();
+    done.as_object_mut().unwrap().extend(more);
+    let done = serde_json::from_value(done).unwrap();
+    assert!(report(&stack.deps, done).await.unwrap().ok);
+}
+
+// Prevents: Codex and every other agent whose harness knows no `retry` that cannot go on
+// after a stop, and the sentence it gets shown as the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_harness_knows_no_retry_is_told_to_go_on() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    hold_at_boot(&stack.deps).await.unwrap();
+    ended(&stack, json!({ "status": "cancelled" })).await;
+    let appended = stack.appended("s1").len();
+
+    let went_on = go_on(&stack).await;
+
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(json!(went_on.turn_id), turns[1]["turn_id"]);
+    let told = &turns[1]["message"]["content"][0]["text"];
+    assert_eq!(told, crate::functions::resume::GO_ON);
+    assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
+    // What waited comes after it.
+    assert_eq!((went_on.released, held(&stack).await), (1, 0));
+    assert!(go_on(&stack).await.already);
+    end(&stack).await;
+    assert_eq!(given(&stack).last().unwrap(), "e_idem_k1");
+}
+
+// Prevents: "go on" said to an agent that never got the message it is about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_agent_never_got_is_handed_over() {
+    for status in ["failed", "cancelled"] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        write(&stack, "running", "k0").await;
+        ended(&stack, json!({ "status": status, "undelivered": true })).await;
+
+        go_on(&stack).await;
+
+        assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k0"], "{status}");
+        assert_eq!(stack.appended("s1").len(), 1, "{status}");
+    }
+}
+
+// Prevents: a harness that goes on by itself being told by a message, and a Resume on a
+// turn that ended well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_knows_retry_gets_it_also_after_a_stop() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    write(&stack, "running", "k0").await;
+    ended(&stack, json!({ "status": "cancelled" })).await;
+
+    go_on(&stack).await;
+
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns[1]["retry"], true);
+    assert!(turns[1].get("message").is_none(), "{}", turns[1]);
+    ended(&stack, json!({})).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let req = serde_json::from_value(json!({ "session_id": "s1", "turn_id": turn_id })).unwrap();
+    let refused = crate::functions::resume::resume(&stack.deps, req).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("nothing_to_resume"));
+}

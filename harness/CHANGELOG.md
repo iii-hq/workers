@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A stopped or failed chat can go on, in every harness.** `harness::resume
+  { session_id, turn_id? }`, internal, starts a turn that goes on where the last
+  one stopped, after a Stop, any error or the step limit, and then releases the
+  held messages. The person's last message is handed over again only when the
+  agent never got it. `harness::resume::get` says beforehand whether it can and
+  how. `harness::retry` stays, for a failed turn only.
 - **What a person queued no longer sends itself after a restart.** A message
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn

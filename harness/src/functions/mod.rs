@@ -23,6 +23,7 @@ pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
 pub mod projects;
+pub mod resume;
 pub mod send;
 pub mod session_tree;
 pub mod spawn;
@@ -545,6 +546,21 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         RESUME_QUEUED_DESC,
         |d, r| async move { crate::held_queue::resume(&d, r).await },
     );
+    // A stopped chat goes on: the person's Resume, and what it would do.
+    register_internal(
+        iii,
+        deps,
+        resume::GET_ID,
+        resume::GET_DESC,
+        |d, r| async move { resume::get(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        resume::RESUME_ID,
+        resume::RESUME_DESC,
+        |d, r| async move { resume::resume(&d, r).await },
+    );
     register_internal(
         iii,
         deps,
@@ -1010,6 +1026,8 @@ mod tests {
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
             "harness::retry",
+            "harness::resume",
+            "harness::resume::get",
             "harness::metrics::account-split",
             "harness::metrics::usage",
             "harness::harnesses::list",

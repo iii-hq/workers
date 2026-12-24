@@ -1794,7 +1794,8 @@ async fn settle(
     if end.context.is_some() {
         done.context = end.context;
     }
-    if !end.undelivered || end.status != TurnStatus::Failed {
+    // Kept after a stop too: `harness::resume` hands it over then.
+    if !end.undelivered || end.status == TurnStatus::Completed {
         done.undelivered_entry_id = None;
     }
     if !swap_record(deps, Some(&live), Some(&done)).await? {
@@ -1941,7 +1942,7 @@ async fn wait_behind(
     let Some(message) = undelivered_message(deps, session_id, &record).await? else {
         return Ok(None);
     };
-    relaunch_locked(deps, target, session_id, &record, Some(&message)).await?;
+    relaunch_locked(deps, target, session_id, record.opts(), Some(&message)).await?;
     *last = get_record(deps, session_id).await?;
     Ok(last
         .as_ref()
@@ -1996,11 +1997,11 @@ async fn relaunch_locked(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
-    failed: &ExtTurnRecord,
+    opts: TurnOpts,
     message: Option<&(AgentMessage, String)>,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
-    let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
+    let (turn_id, refused) = launch(deps, target, session_id, message, opts).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -2567,7 +2568,50 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.
     let undelivered = undelivered_message(deps, session_id, &failed).await?;
-    let turn_id = relaunch_locked(deps, &target, session_id, &failed, undelivered.as_ref()).await?;
+    let opts = failed.opts();
+    let turn_id = relaunch_locked(deps, &target, session_id, opts, undelivered.as_ref()).await?;
+    Ok(Some(turn_id))
+}
+
+/// `harness::resume` of a turn another harness ran: as [`retry`], also after a stop,
+/// and in a harness that does not declare `retry`, whose agent is told to go on as by a
+/// message. That one is not in the transcript: no person wrote it. `None`: the session
+/// has moved on since `turn_id` was read, or was stopped after `asked_at`.
+pub(crate) async fn go_on(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    turn_id: &str,
+    picked: &super::resume::Picked,
+    asked_at: i64,
+) -> Result<Option<String>, HarnessError> {
+    super::delete_session_tree::ensure_live(deps, session_id).await?;
+    let _guard = deps.locks.guard(session_id).await;
+    let was_cut =
+        |r: &ExtTurnRecord| matches!(r.status, TurnStatus::Failed | TurnStatus::Cancelled);
+    let last = get_record(deps, session_id).await?;
+    let Some(last) = last.filter(|r| r.turn_id == turn_id && was_cut(r)) else {
+        return Ok(None);
+    };
+    if deps
+        .cancels
+        .stopped_since(session_id, Some(asked_at))
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let mut opts = last.opts();
+    if picked.model.is_some() {
+        opts.model = picked.model.clone();
+        opts.provider = picked.provider.clone();
+    }
+    opts.thinking_level = picked.thinking_level.or(opts.thinking_level);
+    let mut message = undelivered_message(deps, session_id, &last).await?;
+    if message.is_none() && !target.retry {
+        let go_on = AgentMessage::user_text(super::resume::GO_ON);
+        message = Some((go_on, format!("e_{turn_id}_resume")));
+    }
+    let turn_id = relaunch_locked(deps, target, session_id, opts, message.as_ref()).await?;
     Ok(Some(turn_id))
 }
 

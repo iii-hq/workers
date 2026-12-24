@@ -455,11 +455,20 @@ pub async fn resume(
     // Before anything is awaited, as a send's: a stop that comes later is
     // about the turn this starts.
     let asked_at = deps.cancels.tick(None);
-    let session_id = req.session_id.as_str();
+    let resumed = resume_at(deps, &req.session_id, asked_at).await?;
+    Ok(ResumeQueuedResponse { resumed })
+}
+
+/// [`resume`], asked for at `asked_at`.
+pub(crate) async fn resume_at(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: i64,
+) -> Result<usize, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows = list_queued(&deps.iii, session_id, timeout).await?;
     if !rows.iter().any(|row| row.held) {
-        return Ok(ResumeQueuedResponse { resumed: 0 });
+        return Ok(0);
     }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(record) = ext_turn::get_record(deps, session_id).await? {
@@ -467,11 +476,9 @@ pub async fn resume(
         let record = ext_turn::get_record(deps, session_id)
             .await?
             .unwrap_or(record);
-        let resumed = resume_foreign(deps, record, asked_at).await?;
-        return Ok(ResumeQueuedResponse { resumed });
+        return resume_foreign(deps, record, asked_at).await;
     }
-    let resumed = resume_iii(deps, session_id, asked_at).await?;
-    Ok(ResumeQueuedResponse { resumed })
+    resume_iii(deps, session_id, asked_at).await
 }
 
 async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usize, HarnessError> {

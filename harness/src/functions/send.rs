@@ -2546,19 +2546,21 @@ fn build_options(
 /// identity, skills, policy, budget, language and composer args, with the
 /// configured per-turn limits and none of the last send's own metadata
 /// (`seed_new` keeps its working folder). `harness::retry` runs a failed turn again on
-/// them (chat-projects §4.2.4), with the failed turn's output contract, the
+/// them (chat-projects §4.2.4), and `harness::resume` a stopped one, on what the person
+/// has `picked` since; with the failed turn's output contract, the
 /// part of the exchange it re-runs. The Claude Code account is left for the
 /// turn's first step to resolve.
 pub(crate) async fn next_turn_options(
     deps: &Deps,
     cfg: &WorkerConfig,
     prev: &TurnRecord,
+    picked: &super::resume::Picked,
 ) -> Result<TurnOptions, HarnessError> {
     let req = SendRequest {
         session_id: Some(prev.session_id.clone()),
         message: MessageInput::Text(String::new()),
-        model: None,
-        provider: None,
+        model: picked.model.clone(),
+        provider: picked.provider.clone(),
         idempotency_key: None,
         session: None,
         options: None,
@@ -2571,6 +2573,9 @@ pub(crate) async fn next_turn_options(
     options.functions = functions;
     inherit_prior_system_prompt(&mut options, &prev.options);
     inherit_prior_reasoning(&mut options, &prev.options);
+    if picked.thinking_level.is_some() {
+        options.thinking_level = picked.thinking_level;
+    }
     prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
     options.response_language = prev.options.response_language.clone();
     options.composer_args = prev.options.composer_args.clone();
@@ -3996,7 +4001,7 @@ mod tests {
         prev.options.composer_args = Some("approve=on".into());
         let options = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            next_turn_options(&deps, &WorkerConfig::default(), &prev),
+            next_turn_options(&deps, &WorkerConfig::default(), &prev, &Default::default()),
         )
         .await
         .expect("no engine call")
