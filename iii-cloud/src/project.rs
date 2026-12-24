@@ -62,6 +62,8 @@ pub fn parse_remote(url: &str) -> Option<String> {
     let host = host.to_ascii_lowercase();
     let github = host == "github.com"
         || host == "www.github.com"
+        // GitHub's own, on the port that a network lets through.
+        || ssh && host == "ssh.github.com"
         || (ssh && (host.starts_with("github.com-") || host.starts_with("github-")));
     if !github {
         return None;

@@ -83,6 +83,7 @@ async fn setup() -> Setup {
             },
         ];
     });
+    pushes_to_github(&repo);
     let fakegh = repo.root.path().join("fakegh");
     std::fs::create_dir_all(&fakegh).unwrap();
     Setup {
@@ -92,6 +93,24 @@ async fn setup() -> Setup {
         _server: server,
     }
 }
+
+/// The folder pushes to GitHub's own address, by an `ssh` that finds the test's origin there.
+fn pushes_to_github(repo: &Repo) {
+    let ssh = repo.root.path().join("ssh");
+    // `git-receive-pack 'ada/hello-iii.git'` comes last.
+    let text = format!(
+        "#!/bin/sh\nfor last; do :; done\nexec ${{last%% *}} '{}'\n",
+        repo.origin.display()
+    );
+    std::fs::write(&ssh, text).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let c = &repo.checkout;
+    git(c, &["config", "core.sshCommand", &ssh.to_string_lossy()]);
+    git(c, &["config", "remote.origin.pushurl", OURS]);
+}
+
+const OURS: &str = "git@github.com:ada/hello-iii.git";
 
 fn request(from: &str, to: &str) -> PromoteRequest {
     PromoteRequest {
@@ -413,50 +432,71 @@ async fn nothing_is_pushed_to_another_repository_than_the_projects() {
             &["for-each-ref", "refs/heads/iii-cloud/promote-*"],
         )
     };
-    let refused = async |what: &str| {
+    let refused = async |what: &str, why: &str| {
         let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
         assert_eq!(e.code, "REPOSITORY_MISMATCH", "{what}: {e}");
-        assert!(e.message.contains("ada/somewhere-else"), "{what}: {e}");
+        assert!(e.message.contains(why), "{what}: {e}");
         assert_eq!((pushed().as_str(), argv(&s).as_str()), ("", ""), "{what}");
+        e.fix.unwrap()
     };
+    let push = |url: &str| git(c, &["remote", "set-url", "--push", "origin", url]);
     git(c, &["remote", "set-url", "origin", other]);
-    refused("origin").await;
+    let fix = refused("origin", "`origin` is ada/somewhere-else").await;
+    // The other one may be the same, renamed on GitHub: pointing `origin` back would be wrong.
+    assert!(fix.contains("pick the project's folder again"), "{fix}");
     git(c, &["remote", "set-url", "origin", ours]);
-    git(c, &["remote", "set-url", "--push", "origin", other]);
-    refused("where it is pushed to").await;
-    git(c, &["remote", "set-url", "--push", "origin", ours]);
+    push(other);
+    refused("where it is pushed to", "pushes to ada/somewhere-else").await;
+    push(OURS);
     git(
         c,
         &["remote", "set-url", "--add", "--push", "origin", other],
     );
-    refused("one of two").await;
+    refused("one of two", "pushes to ada/somewhere-else").await;
     git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
     // A rule of the person's git that sends what is pushed to another one.
     let rule = "url.git@github.com:ada/somewhere-else.pushInsteadOf";
     git(c, &["config", rule, "https://github.com/ada/hello-iii"]);
-    refused("a rule").await;
+    refused("a rule", "pushes to ada/somewhere-else").await;
     git(c, &["config", "--unset-all", rule]);
-    // The same one, as GitHub reads its name.
-    git(
-        c,
-        &[
-            "config",
-            "--add",
-            &format!("url.{}.insteadOf", s.repo.origin.display()),
-            "git@github.com:Ada/Hello-iii.git",
-        ],
-    );
-    git(
-        c,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:Ada/Hello-iii.git",
-        ],
-    );
-    let out = promote(&s.h.ctx, up_to(&one)).await.unwrap();
-    assert_eq!((out.number, out.created), (43, true));
+    // One that takes what is fetched from another one: a commit of that one isn't of the project.
+    push(OURS);
+    let from = "url.git@github.com:ada/somewhere-else.insteadOf";
+    git(c, &["config", from, "https://github.com/ada/hello-iii.git"]);
+    let mirror = format!("url.{}.insteadOf", s.repo.origin.display());
+    git(c, &["config", "--unset-all", &mirror]);
+    refused("a rule for the fetch", "`origin` is ada/somewhere-else").await;
+    git(c, &["config", "--unset-all", from]);
+    git(c, &["config", &mirror, ours]);
+    // An address that names no repository of GitHub's: it may be any.
+    for unread in ["git@work:ada/hello-iii.git", "/srv/hello-iii.git"] {
+        push(unread);
+        let fix = refused(unread, "pushes to can't be read").await;
+        assert!(fix.contains("get-url --push"), "{fix}");
+    }
+    git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
+    refused("a rule to a folder", "pushes to can't be read").await;
+}
+
+/// The project's own repository, however its address is written.
+#[tokio::test]
+async fn an_address_of_the_projects_repository_is_known_in_each_way_it_is_written() {
+    for own in [
+        "git@github.com:Ada/Hello-iii.git",
+        "ssh://git@ssh.github.com:443/ada/hello-iii.git",
+        "gh:ada/hello-iii.git",
+    ] {
+        let s = setup().await;
+        opens(&s);
+        let c = &s.repo.checkout;
+        git(c, &["config", "url.git@github.com:.insteadOf", "gh:"]);
+        git(c, &["remote", "set-url", "--push", "origin", own]);
+        git(c, &["remote", "set-url", "origin", own]);
+        let one = sha(&s, "Add one");
+        let out = promote(&s.h.ctx, up_to(&one)).await.unwrap();
+        assert_eq!((out.number, out.created), (43, true), "{own}");
+        assert_eq!(at_origin(&s, &out.head), one, "{own}");
+    }
 }
 
 #[tokio::test]

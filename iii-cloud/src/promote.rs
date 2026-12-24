@@ -407,27 +407,50 @@ async fn only_of(dir: &Path, repo: &str) -> Res<()> {
         // `config` ends with 1 when there is none.
         Ok::<_, CloudError>(done.text())
     };
-    let (own, push, last) = tokio::try_join!(
+    // As they are written, and as the person's own rules for addresses have them.
+    let (own, push, from, to) = tokio::try_join!(
         urls(&["config", "--get-all", "remote.origin.url"]),
         urls(&["config", "--get-all", "remote.origin.pushurl"]),
-        // With the person's own rules for addresses, which may lead to a mirror that has no name of GitHub's.
+        urls(&["remote", "get-url", "--all", "origin"]),
         urls(&["remote", "get-url", "--push", "--all", "origin"]),
     )?;
-    let named = own.lines().chain(push.lines());
-    let named = named.map(|url| parse_remote(url).unwrap_or_else(|| "another place".into()));
-    let ends = last.lines().filter_map(parse_remote);
-    let other = named.chain(ends).find(|r| !r.eq_ignore_ascii_case(repo));
-    let other = match other {
-        None if !own.trim().is_empty() => return Ok(()),
-        other => other.unwrap_or_else(|| "no remote".into()),
+    let ours = |name: &String| name.eq_ignore_ascii_case(repo);
+    let other = |urls: &str| urls.lines().filter_map(parse_remote).find(|r| !ours(r));
+    let known = |url: &str| parse_remote(url).is_some_and(|name| ours(&name));
+    let origin = other(&own).or_else(|| other(&from));
+    let origin = origin.or_else(|| own.trim().is_empty().then(|| "no remote".into()));
+    // What is fetched may come from a mirror, which has no name of GitHub's.
+    let read = own.lines().chain(from.lines()).any(known);
+    let origin = origin.or_else(|| (!read).then(|| "another place".into()));
+    let (what, fix) = if let Some(other) = origin {
+        (
+            format!("its folder's `origin` is {other}"),
+            format!(
+                "If {repo} has another name on GitHub now, pick the project's folder again. Else point `origin` there at {repo}, or use a folder of that repository."
+            ),
+        )
+    } else if let Some(other) = other(&push).or_else(|| other(&to)) {
+        (
+            format!("its folder pushes to {other}"),
+            format!(
+                "`git remote get-url --push --all origin` in that folder says where it pushes to: point it at {repo}."
+            ),
+        )
+    } else if to.trim().is_empty() || !to.lines().all(known) {
+        (
+            "where its folder pushes to can't be read".into(),
+            format!(
+                "`git remote get-url --push --all origin` in that folder says where: write it as GitHub does, `git@github.com:{repo}.git`, then try again."
+            ),
+        )
+    } else {
+        return Ok(());
     };
     Err(CloudError::new(
         "REPOSITORY_MISMATCH",
-        format!("The project is {repo}, and its folder's `origin` is {other}: nothing was pushed."),
+        format!("The project is {repo}, and {what}: nothing was pushed."),
     )
-    .with_fix(Some(format!(
-        "Point `origin` in the project's folder at {repo}, or use a folder of that repository."
-    ))))
+    .with_fix(Some(fix)))
 }
 
 /// `pull` ends at `sha`, as GitHub has it: its branch is a name that anybody who may push can move.
@@ -473,6 +496,7 @@ async fn publish(dir: &Path, sha: &str, branch: &str) -> Res<()> {
         // Only where there is still none: a plain push would move one made meanwhile.
         let absent = format!("--force-with-lease={full}:");
         let refspec = format!("{sha}:{full}");
+        // A repository's own `pre-push` is a program of whoever writes to it: not run with the person's way into GitHub.
         let push = [
             "push",
             "--quiet",
