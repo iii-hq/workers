@@ -4,6 +4,10 @@
 
 ### Added
 
+- **A hook before a compaction.** `harness::hook::on-pre-compact` runs before
+  `/compact`, `harness::compact` and autocompact at the end of a turn. It may
+  stop the compaction (outcome `refused`, with the hook's reason) or say what
+  the summary keeps. A compaction inside a turn does not ask it.
 - **Two hooks for the agent's tasks.** `harness::hook::on-pre-task-create` and
   `on-pre-task-complete` run before `harness::todo` saves a list that adds or
   completes tasks, and may refuse it: run the tests before a task closes, say

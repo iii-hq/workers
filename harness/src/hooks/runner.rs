@@ -42,6 +42,8 @@ struct HookMutations {
     content: Option<Vec<ContentBlock>>,
     details: Option<Value>,
     is_error: Option<bool>,
+    /// pre_compact: what the summary keeps.
+    instructions: Option<String>,
     /// post_call: `fs_scope.root`, the session's new working directory.
     fs_scope_root: Option<String>,
     annotations: Map<String, Value>,
@@ -93,6 +95,9 @@ pub struct HookChainOutcome {
     /// on-post-call: the working directory a scoped target moved the session to.
     #[serde(skip)]
     pub(crate) fs_scope_root: Option<String>,
+    /// on-pre-compact: what the summary keeps, when a hook said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
     /// on-post-turn deny: the corrective prompt, from the validator's
     /// `retry_prompt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +325,34 @@ impl HookRegistry {
         input["tasks"] = json!(tasks);
         input["items"] = json!(items);
         self.gate(point, input).await
+    }
+
+    /// `pre_compact`: `Ok` with the instructions a hook set (`None`: as they
+    /// were), `Err` with the reason it refused. `record`: the conversation's
+    /// latest turn, if it had one.
+    pub(crate) async fn run_pre_compact(
+        &self,
+        session_id: &str,
+        record: Option<&TurnRecord>,
+        compact: &super::CompactInput,
+    ) -> Result<Option<String>, String> {
+        let point = HookPoint::PreCompact;
+        let mut input = match record {
+            Some(record) => self.envelope(point, record, record.step),
+            None => json!({
+                "point": point.input_name(),
+                "session_id": session_id,
+                "own_namespace": crate::clients::engine::own_namespace(),
+            }),
+        };
+        input["compact"] = json!(compact);
+        match self.call_point(point, input).await {
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok(outcome.instructions),
+            None => Ok(None),
+        }
     }
 
     /// Run a point that can only be denied; `Err` is the reason.
@@ -938,6 +971,7 @@ pub(crate) async fn run_chain(
         }
         HookPoint::PostCall => chain_post_call(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
+        HookPoint::PreCompact => chain_pre_compact(invoker, &bindings, input).await,
     }
 }
 
@@ -953,6 +987,30 @@ async fn chain_gate(
         }
     }
     HookChainOutcome::default()
+}
+
+async fn chain_pre_compact(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    mut input: Value,
+) -> HookChainOutcome {
+    let mut instructions = None;
+    for binding in bindings {
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(m) => {
+                if let Some(kept) = m.instructions {
+                    input["compact"]["instructions"] = Value::String(kept.clone());
+                    instructions = Some(kept);
+                }
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // nothing waits for a compaction
+        }
+    }
+    HookChainOutcome {
+        instructions,
+        ..HookChainOutcome::default()
+    }
 }
 
 async fn chain_pre_generate(
@@ -1322,6 +1380,10 @@ fn parse_mutations(value: &Value) -> HookMutations {
         if let Some(arr) = m.get("append_messages").and_then(Value::as_array) {
             muts.append_messages = arr.clone();
         }
+        muts.instructions = m
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         muts.arguments = m.get("arguments").cloned();
         if let Some(c) = m.get("content") {
             muts.content = serde_json::from_value(c.clone()).ok();

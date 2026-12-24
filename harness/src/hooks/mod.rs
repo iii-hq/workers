@@ -22,7 +22,8 @@ use serde_json::Value;
 mod point;
 pub use point::{
     HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
-    ON_PRE_GENERATE_FN, ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN, ON_PRE_TURN_FN,
+    ON_PRE_COMPACT_FN, ON_PRE_GENERATE_FN, ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN,
+    ON_PRE_TURN_FN,
 };
 
 /// The fields every hook input carries.
@@ -270,6 +271,53 @@ pub struct PostTurnInput {
     pub turn: HookTurn,
     /// The turn's result, validated by its output contract.
     pub result: Value,
+}
+
+/// The compaction about to run.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompactInput {
+    pub compaction_id: String,
+    /// `command` (`/compact`, `harness::compact`) or `auto`.
+    pub trigger: crate::compaction::Trigger,
+    /// The model that writes the summary.
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// What the summary was asked to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// The threshold an automatic compaction crossed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_tokens: Option<u64>,
+    /// The whole context's tokens now, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_before: Option<u64>,
+}
+
+/// `harness::hook::on-pre-compact` input. A compaction belongs to a
+/// conversation, not to a turn: the turn's fields are its latest turn's, and
+/// absent when it never had one (a fork).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreCompactInput {
+    /// The hook point, as `harness::hooks::list` names it.
+    pub point: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// The turn's `options.metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The id of the agent profile the session runs as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub compact: CompactInput,
 }
 
 /// The args of an observer of a `harness::hook::on-<point>` function.

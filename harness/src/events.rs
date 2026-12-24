@@ -206,8 +206,8 @@ pub struct CompactionEvent {
     /// `auto` and `inline`: the rule that set the threshold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<crate::autocompact::Rule>,
-    /// `completed` only: `ok`, `busy`, `empty`, `failed` or `cancelled` (a
-    /// Stop abandoned an automatic compaction).
+    /// `completed` only: `ok`, `busy`, `empty`, `failed`, `cancelled` (a
+    /// Stop abandoned an automatic compaction) or `refused` (a hook did).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// `completed` only: the user-facing message.

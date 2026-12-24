@@ -391,7 +391,7 @@ fn hook_inputs_validate_against_their_published_formats() {
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
-    let cases: [(HookPoint, Value); 8] = [
+    let cases: [(HookPoint, Value); 9] = [
         (
             HookPoint::PreTurn,
             json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
@@ -438,6 +438,10 @@ fn hook_inputs_validate_against_their_published_formats() {
             json!({ "tasks": [task], "items": [task] }),
         ),
         (HookPoint::PostTurn, json!({ "result": { "rows": 4 } })),
+        (
+            HookPoint::PreCompact,
+            json!({ "compact": { "compaction_id": "cmp_1", "trigger": "auto", "model": "m" } }),
+        ),
     ];
     for (point, extra) in cases {
         let mut input = json!({

@@ -865,7 +865,7 @@ reaches the model and no turn runs: the send returns at once with
 `compaction: { compaction_id, entry_id }` and the harness compacts in the
 background. `harness::compact { session_id, model?, provider?, instructions? }`
 runs the same compaction and returns its outcome (`ok` / `busy` / `empty` /
-`failed`, the user-facing `message`, the token counts and the `entry_ids` it
+`failed` / `refused` by a hook, the user-facing `message`, the token counts and the `entry_ids` it
 wrote) for a caller that has to wait, such as the console's model switch.
 Both run the summary on the conversation's Claude Code account, resolved at
 the call as a turn's would be (a side chat uses its lock's); see
@@ -974,8 +974,8 @@ model's limit." A usage limit names the account and no clock time
 ("Auto-compact failed: Personal reached its usage limit. The conversation goes
 on and compacts again after its next turn."); the completed event and the
 notice carry context-manager's `failure { kind, message, error_details? }`
-for a client to format the reset. After a failure, or a compaction that
-gained less than 10 %, the next attempt waits until the context grew by
+for a client to format the reset. After a failure, a hook's refusal, or a
+compaction that gained less than 10 %, the next attempt waits until the context grew by
 another 10 % of `effective_tokens` (`harness_autocompact/<session_id>`); a
 usage limit starts no back-off.
 
@@ -2724,7 +2724,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
-| `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
+| `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled/refused, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
@@ -2840,6 +2840,7 @@ target is never called.
 | `harness::hook::on-pre-task-create` | Before the agent's execution list (`harness::todo`) takes new tasks. A deny saves nothing of that call and tells the agent why. | `tasks` (the ones the call adds), `items` (the whole list it wants to save), each `{ label, status, group?, detail? }` | `decision`, `reason?` |
 | `harness::hook::on-pre-task-complete` | Before the agent marks tasks of that list completed, so the work can be checked first. A check that takes longer than 5 seconds, such as a test run, must set `timeout_ms`, or it is refused as timed out. All hooks of this point together get 10 minutes, whatever `timeout_ms` says, and running into that is a refusal even with `on_error: fail_open`: keep the check shorter. Stop does not wait for the check, and nothing is saved then. A deny saves nothing of that call, tells the agent why and keeps the turn going, also when the reply beside the call says all is done, unless the same step submits the turn's structured result or asks the person. A task has no id: the same label is the same task, so a renamed one counts as new. | `tasks` (the ones the call completes), `items` | `decision`, `reason?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
+| `harness::hook::on-pre-compact` | Before `/compact`, `harness::compact` or autocompact at the end of a turn summarises the conversation. A deny leaves the conversation as it is; autocompact then waits as after a failed one. `mutations.instructions` replaces what the summary was asked to keep (context-manager reads the first 2,000 characters). A compaction inside a turn, at autocompact's higher budget there or at the model's limit, doesn't ask this hook, so it can still follow a refusal. | `compact { compaction_id, trigger, model, provider?, instructions?, threshold_tokens?, context_before? }`; the turn's fields are the conversation's latest turn's, absent when it had none | `decision`, `reason?`, `instructions?` |
 
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select

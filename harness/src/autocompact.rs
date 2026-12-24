@@ -22,8 +22,8 @@
 //!   `compaction_budget` of `setting + max(10 %, 20k)` ([`cap_tokens`]), so a
 //!   turn that grows fast still compacts before the model's limit.
 //! - **Back-off** (D166), per session in `harness_autocompact/<session_id>`:
-//!   after a failure, or a compaction that gained less than 10 %, the next
-//!   try waits until the context grew by another 10 % of `effective`. A usage
+//!   after a failure, a hook's refusal, or a compaction that gained less than
+//!   10 %, the next try waits until the context grew by another 10 % of `effective`. A usage
 //!   limit starts none: the next turn tries again.
 //! - **The log** (`harness::autocompact::log`): the last automatic
 //!   compactions, one CAS-updated ring of [`LOG_CAPACITY`] in
@@ -606,7 +606,7 @@ pub struct SnapshotAutocompactV1 {
 pub struct Backoff {
     /// The context size of the attempt.
     pub at_tokens: u64,
-    /// `failed`, `small_gain` or `empty`.
+    /// `failed`, `small_gain`, `empty` or `refused`.
     pub reason: String,
     pub at_ms: i64,
 }
@@ -677,6 +677,8 @@ pub fn backoff_after(
         Status::Failed if usage_limit => None,
         Status::Failed => backoff("failed"),
         Status::Empty => backoff("empty"),
+        // Else every later turn would ask the hook again.
+        Status::Refused => backoff("refused"),
         Status::Busy | Status::Cancelled => None,
     }
 }

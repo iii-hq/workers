@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreGenerateInput, PreTaskInput,
-    PreTurnInput,
+    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreCompactInput,
+    PreGenerateInput, PreTaskInput, PreTurnInput,
 };
 use crate::surface::schema_value;
 
@@ -24,6 +24,7 @@ pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
 pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
 pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
 pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
+pub const ON_PRE_COMPACT_FN: &str = "harness::hook::on-pre-compact";
 
 /// What an observer of a hook point may answer besides `continue`. A point
 /// with none is watched only.
@@ -137,6 +138,14 @@ hook_points! {
         fail_closed: true,
         description: "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result` (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }.",
         input_format: schema_value::<PostTurnInput>,
+    },
+    PreCompact => HookSpec {
+        function_id: ON_PRE_COMPACT_FN,
+        name: "pre_compact",
+        answers: &[HookAnswer::Deny, HookAnswer::Mutate],
+        fail_closed: true,
+        description: "Synchronous hook: before a conversation is compacted by /compact, harness::compact or autocompact at the end of a turn; a compaction inside a turn, at autocompact's higher budget there or at the model's limit, does not ask it. May deny, or say what the summary keeps with mutations.instructions, which replaces the instructions. Each matching observer's target is called with { point, session_id, turn_id?, step?, depth?, metadata?, own_namespace, agent_id? }, the turn being the conversation's latest, plus `compact` { compaction_id, trigger, model, provider?, instructions?, threshold_tokens?, context_before? }, the instructions as the previous target left them; the harness gets back the merged outcome { decision, reason?, instructions? }.",
+        input_format: schema_value::<PreCompactInput>,
     },
 }
 

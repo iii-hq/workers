@@ -58,6 +58,8 @@ struct Store {
     /// and its compare-and-swap.
     log_interference: Option<Value>,
     unexpected: Vec<String>,
+    /// What the `on-pre-compact` observer answers.
+    hook_reply: Value,
 }
 
 impl Store {
@@ -220,6 +222,7 @@ impl Store {
             "router::abort" => Ok(json!({ "aborted": true })),
             "engine::observers::dispose" => Ok(json!({ "disposed": true })),
             "approval::get-settings" => Ok(json!({ "source": "defaults" })),
+            "test::compact-hook" => Ok(self.hook_reply.clone()),
             _ => {
                 self.unexpected.push(function.to_string());
                 Err(format!("unexpected mock RPC {function}"))
@@ -759,6 +762,52 @@ async fn the_end_of_a_turn_compacts_past_its_threshold() {
             "context_before": 162_000, "context_after": AFTER, "rule": acme_rule(),
         }])
     );
+}
+
+/// A hook refuses the end-of-turn compaction: nothing is summarised, the turn
+/// completes, and the next turns leave it alone as after a failure. One that
+/// says what to keep replaces the instructions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_compaction_or_says_what_it_keeps() {
+    let hook = harness::hooks::ON_PRE_COMPACT_FN;
+    let run = |reply: Value| async move {
+        let mut world = ended_world(150_000, 12_000, 916_000);
+        world.hook_reply = reply;
+        let stack = Stack::new(world, projects(), global(None)).await;
+        let observer = host::observer_added("o", hook, "test::compact-hook", json!({}), json!({}));
+        stack.push.send(observer).unwrap();
+        let iii = stack.deps.iii.clone();
+        wait_until("the hook is observed", || iii.is_observed(hook)).await;
+        stack.run(S, 3).await;
+        let done = stack.completions(1).await;
+        stack.turn_completed().await;
+        (done[0].clone(), stack.copy())
+    };
+
+    let deny = json!({ "decision": "deny", "reason": "The release is running." });
+    let (done, store) = run(deny).await;
+    let message = "A hook stopped auto-compact: The release is running. The conversation goes on and may still compact during a later turn.";
+    assert_eq!(done["status"], "refused");
+    assert_eq!(done["message"], message);
+    assert!(store.sent("context::compact").is_empty());
+    assert!(store.custom(S, "compaction", None).is_none(), "no record");
+    let notice = store.custom(S, "notice", Some("compaction_refused"));
+    assert_eq!(notice.expect("a notice")["data"]["message"], message);
+    assert_eq!(turn_record(&store, S)["status"], "completed");
+    let backoff = store.get(autocompact::BACKOFF_SCOPE, S);
+    assert_eq!(backoff["reason"], "refused");
+    let asked = &store.sent("test::compact-hook")[0];
+    assert_eq!(asked["point"], "pre_compact");
+    assert_eq!(asked["session_id"], S);
+    assert_eq!(asked["compact"]["trigger"], "auto");
+    assert_eq!(asked["compact"]["instructions"], INSTRUCTIONS);
+    assert_eq!(asked["compact"]["context_before"], 162_000);
+
+    let keep = json!({ "mutations": { "instructions": "Keep the ticket ids." } });
+    let (done, store) = run(keep).await;
+    assert_eq!(done["status"], "ok");
+    let compact = &store.sent("context::compact")[0];
+    assert_eq!(compact["options"]["instructions"], "Keep the ticket ids.");
 }
 
 /// No compaction at the end of a turn: below the threshold, a setting above

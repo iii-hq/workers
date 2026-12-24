@@ -1104,7 +1104,7 @@ async function realPreviewModelSwitch(
 interface HarnessCompactOutcome {
   session_id: string
   compaction_id: string
-  status: 'ok' | 'busy' | 'empty' | 'failed'
+  status: 'ok' | 'busy' | 'empty' | 'failed' | 'refused'
   /** The outcome as every client shows it. */
   message: string
   tokens_before?: number
@@ -1162,6 +1162,8 @@ async function realCompactSession(
       case 'empty':
         return { status: 'empty' }
       case 'failed':
+      // A hook stopped it; the message carries its reason.
+      case 'refused':
         return { status: 'error', message: outcome.message }
       default:
         return {

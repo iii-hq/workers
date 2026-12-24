@@ -414,7 +414,8 @@ observer may answer):
 `harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, `harness::hook::on-pre-task-create`,
-`harness::hook::on-pre-task-complete`, and `harness::hook::on-post-turn`. A sibling
+`harness::hook::on-pre-task-complete`, `harness::hook::on-post-turn`, and
+`harness::hook::on-pre-compact`. A sibling
 observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
 on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
