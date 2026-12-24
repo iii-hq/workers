@@ -232,7 +232,8 @@ trusted worker uses, to credentials you trust to be that worker:
 
 ```js
 // my-project::auth-function
-if (headers.authorization === `Bearer ${process.env.MCP_TOKEN}`)
+const token = process.env.MCP_TOKEN
+if (token && headers.authorization === `Bearer ${token}`)
   // allowed_functions matches exact ids; a pattern goes in namespaces.
   return { namespaces: { default: ["*"] }, worker_names: ["mcp-server"] }
 ```
