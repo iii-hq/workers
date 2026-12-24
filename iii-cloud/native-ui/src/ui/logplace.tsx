@@ -1,6 +1,6 @@
 /** What the pages of a log share: the environment, the time they tell, what a person asked for, and the sentences. */
 
-import { type Accessor, createEffect, createMemo, createSignal, type Hue, onCleanup } from '@iii-dev/native-ui'
+import { type Accessor, createEffect, createMemo, createSignal, type Hue, onCleanup, untrack } from '@iii-dev/native-ui'
 import type { Problem } from '../actions'
 import type { Deployment, Env, Group } from '../model/api'
 import {
@@ -23,7 +23,7 @@ import { between, isLive, type Quiet, saidAsk, type Told, useQuiet, type Window 
 import { sameList } from '../model/same'
 import { wentLive } from '../model/versions'
 import { isMissing, LEVEL } from '../model/words'
-import { again, deploymentsAsk, groupsAsk, type Kept, now, useRead, type World } from '../store'
+import { again, deploymentsAsk, groupsAsk, type Kept, now, shut, useRead, type World } from '../store'
 import { room } from './parts'
 
 export type View = 'said' | 'lines' | 'lanes' | 'both'
@@ -70,6 +70,8 @@ export interface LogPlace {
   sentenceOf: (line: LogLine) => Sentence | undefined
   /** A person stands where something went wrong: the sentences say how often it did. */
   stand: (on: boolean) => void
+  /** Reads the sentences again now, as the person's own question. */
+  afresh: () => void
 }
 
 /** Never the red of an error, and the yellow of a warning last. */
@@ -112,7 +114,8 @@ export function useLogPlace(
   const wanted = createMemo(
     () =>
       folds() &&
-      (wish() === 'said' ||
+      (shut().has(env().id) ||
+        wish() === 'said' ||
         wish() === 'both' ||
         stands() ||
         picked() !== null ||
@@ -141,13 +144,18 @@ export function useLogPlace(
   createEffect(() => {
     if (isMissing(all().error)) setFolds(false)
   })
-  // What was opened for this one hides it in what the other pages read by themselves: they read it again.
-  let told = false
-  createEffect(() => {
-    if (told || !all().value) return
-    told = true
-    const id = env().id
-    again((key) => key.startsWith(`said ${id} alone `) || key.startsWith(`log ${id} `))
+  /** The person asks for all of it anew. */
+  const afresh = () => {
+    asked.clear()
+    againLog(env())
+  }
+  // Who has the log open wants the pipe opened that a page's own reading left shut. Then the others read again, and hide it.
+  createEffect((was: boolean | undefined) => {
+    const [id, is] = [env().id, shut().has(env().id)]
+    // As the page opens it is asked for anyway, but where it was read a moment ago.
+    if (is) untrack(() => (was !== undefined || all().value) && afresh())
+    else if (was) untrack(() => again((key) => key.startsWith(`said ${id} alone `) || key.startsWith(`log ${id} `)))
+    return is
   })
   const two = createMemo(() => wentLive(deployments().value ?? []).length > 1)
   /** An older worker tells no sentences. A book needs two pages and two versions, and columns a desk. */
@@ -214,6 +222,7 @@ export function useLogPlace(
     line,
     setLine,
     stand: setStands,
+    afresh,
     sentenceOf: (l) => said().value?.sentences.find((s) => s.who === l.who && s.level === l.level && says(s, l.text)),
   }
 }
@@ -226,8 +235,7 @@ export const keepTold = (id: string, view: View, window: Window): void => {
   if (isLive(window)) lastTold.set(id, { view, window })
 }
 
-/** Reads it again now. */
-export const againLog = (env: Pick<Env, 'id'>): void => again((key) => key.startsWith(`said ${env.id}`))
+const againLog = (env: Pick<Env, 'id'>): void => again((key) => key.startsWith(`said ${env.id}`))
 
 /**
  * What an agent gets of it: only the worker's own words and numbers. What a

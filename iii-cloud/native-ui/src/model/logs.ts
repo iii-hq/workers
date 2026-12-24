@@ -342,7 +342,7 @@ export function partText(log: SaidLog): string | null {
 }
 
 /** Where a page reads the log by itself no pipe is opened for it. Who opens the log asks for that, and has it hidden. */
-const isShut = (why: string): boolean => / wasn.t opened/.test(why)
+export const isShut = (why: string | null | undefined): boolean => / wasn.t opened/.test(why ?? '')
 export const shutText = (why: string | null | undefined): string | null =>
   why ? (isShut(why) ? `${why} Open the log to hide it.` : why) : null
 /** The same in one line, where a press opens the log. */

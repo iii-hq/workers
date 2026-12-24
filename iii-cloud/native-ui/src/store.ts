@@ -75,7 +75,7 @@ import {
   stateOf,
   sum,
 } from './model/day'
-import { readSaidLog, type SaidLog } from './model/logs'
+import { isShut, readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
 import { backOf, type Head, headline, isOver, type Known, type Need } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
@@ -526,6 +526,13 @@ export const ask = (fn: string, payload: JsonObject, seconds = 30): Promise<unkn
   iii.call(fn, payload, { timeoutMs: seconds * SECOND })
 /** With what a page reads by itself: the worker opens no env file for it that 1Password would ask the person about. */
 export const ALONE = { unasked: true } as const
+/** The environments in whose log a page's own reading left a pipe shut: new with each such reading. */
+const [shut, setShut] = createSignal<ReadonlySet<string>>(new Set())
+
+export { shut }
+export function tellShut(id: string, is: boolean): void {
+  if (is || untrack(shut).has(id)) setShut((all) => new Set([...all].filter((x) => x !== id).concat(is ? id : [])))
+}
 /** What a function of the worker answers. */
 const workerAsk = <T>(
   key: string,
@@ -691,7 +698,10 @@ export const logAsk = (e: Place, from: number, to: number, folds: boolean): Ask<
       const page = readSaidLog(
         await iii.call(FN.said, { environment_id: e.id, ...span, ...ALONE }, { timeoutMs: 20_000 }),
       )
-      if (page) return { kind: 'said', page }
+      if (page) {
+        tellShut(e.id, isShut(page.unhidden))
+        return { kind: 'said', page }
+      }
     }
     return {
       kind: 'lines',

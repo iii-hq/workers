@@ -72,7 +72,7 @@ import { now, toast } from '../store'
 import { AtMoment, Over } from './clock'
 import { HandButton } from './hand'
 import { Narrowed } from './loghead'
-import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
+import { isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
 import { atOrOn, Dated, Heading, hourOf, low, room, StateMark, TONE, Unhidden } from './parts'
 import { Release } from './release'
@@ -212,7 +212,7 @@ export function SaidList(props: {
       refreshing={pulled()}
       onRefresh={() => {
         setPulled(true)
-        againLog(p().env())
+        p().afresh()
       }}
       header={props.header}
       footer={props.footer}
@@ -476,7 +476,7 @@ export function SaidState(props: { place: LogPlace; children: JSX.Element }) {
             testTag="error"
             icon="scroll-text"
             title="Couldn’t read the log"
-            onAgain={() => againLog(p().env())}
+            onAgain={() => p().afresh()}
           />
         </Show>
       }

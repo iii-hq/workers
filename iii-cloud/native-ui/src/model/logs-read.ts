@@ -1,9 +1,9 @@
 /** The questions about a log, and what a person keeps of it: the sentences they don't want to hear. */
 
 import { type Accessor, createEffect, createMemo, createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
-import { ALONE, type Ask } from '../store'
+import { ALONE, type Ask, tellShut } from '../store'
 import { type Env, iso, list, obj } from './api'
-import { readSaidLines, readSaidLog, readSome, type SaidLines, type SaidLog, type Sentence } from './logs'
+import { isShut, readSaidLines, readSaidLog, readSome, type SaidLines, type SaidLog, type Sentence } from './logs'
 import { breath } from './turn'
 import { HOUR, MINUTE, Refusal } from './words'
 
@@ -73,7 +73,8 @@ export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Tol
       if (by.worker) payload.worker = by.worker
       if (by.problems) payload.level = 'warn'
       if (by.version) payload.deployment_id = by.version
-      if (!by.asked || by.asked.has(key)) Object.assign(payload, ALONE)
+      const alone = !by.asked || by.asked.has(key)
+      if (alone) Object.assign(payload, ALONE)
       by.asked?.add(key)
       const raw = await asking(LOG.said, payload)
       const groups = list(obj(raw)?.groups)
@@ -83,7 +84,9 @@ export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Tol
         if (i) await breath()
         sentences.push(...readSome(groups.slice(i, i + AT_ONCE), seen))
       }
-      return { ...sure(readSaidLog(raw, sentences)), from, to }
+      const log = sure(readSaidLog(raw, sentences))
+      tellShut(e.id, alone && isShut(log.unhidden))
+      return { ...log, from, to }
     },
   }
 }

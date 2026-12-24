@@ -4,8 +4,8 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, PHONE, read, tagged, type Worker, worker } from './fake'
 import { BEGAN, hand, mended, withHands } from './hands'
-import { answerLines, answerSaid, LOGS } from './logs'
-import { iso, type Json, world } from './world'
+import { answerLines, answerSaid, LOGS, show } from './logs'
+import { iso, type Json, MINUTE, world } from './world'
 
 let host: TestHost
 afterEach(() => host?.dispose())
@@ -15,9 +15,11 @@ const WHY = "`.env` wasn't opened, so a value kept there may be shown here."
 const SAYS = `.env wasn't opened, so a value kept there may be shown here. Open the log to hide it.`
 const [SHOWN, HIDDEN] = ['the bank refused copper-lantern', 'the bank refused [redacted]']
 
+/** The worker forgets it as it starts again. */
+let opened = false
 /** A project whose `.env` is a pipe of 1Password's: opened once somebody asks, and hidden for all from then on. */
 function piped(w: Worker, why: string = WHY): Worker {
-  let opened = false
+  opened = false
   w.without.delete(SAID)
   Object.assign(w.more, LOGS, {
     [SAID]: (p: Json) => {
@@ -46,7 +48,7 @@ function piped(w: Worker, why: string = WHY): Worker {
   return w
 }
 const row = () => hand()
-const text = () => read(host).join(' ')
+const text = () => `${read(host).join(' ')} ${host.findAll('said').length ? JSON.stringify(host.items('said')) : ''}`
 const pressed = () => called(host, SAID).filter((p) => p.unasked !== true).length
 
 describe('a pipe that nobody asked to open', () => {
@@ -66,6 +68,87 @@ describe('a pipe that nobody asked to open', () => {
       expect([tagged(host, 'unhidden'), text().includes(SHOWN), pressed()]).toEqual([[], false, 1])
       if (env !== DESK) host.dispose()
     }
+  })
+  it('is opened with the log also where that log was read a moment ago, or opens on its lines', async () => {
+    for (const lined of [false, true]) {
+      host = await app(piped(worker(world())), { env: PHONE })
+      // The same stretch that the environment's page opens it at.
+      const [from, to] = [Date.parse('2026-12-18T17:00:00Z'), Date.parse('2026-12-18T17:15:00Z')]
+      const log = await host.mount('logs', lined ? { id: 'cour-prod' } : { id: 'cour-prod', from, to })
+      await host.tick(1500)
+      if (lined) await show(host, 'Every line')
+      await host.tick(500)
+      expect(pressed()).toBe(1)
+      await host.unmount(log)
+      opened = false
+      await host.mount('env', { id: 'cour-prod' })
+      await host.tick(1500)
+      expect(read(host, 'unhidden')).toEqual([SAYS])
+      // By the tab or from Home it opens as it was told last.
+      const top = lined ? await host.mount('logs', { id: 'cour-prod' }) : null
+      if (!lined) await host.press('open-log')
+      await host.tick(1500)
+      expect([lined, host.findAll('lines').length, pressed()]).toEqual([lined, lined ? 1 : 0, 2])
+      expect(text()).not.toContain(SHOWN)
+      if (top) await host.unmount(top)
+      else await host.back()
+      await host.tick(1500)
+      expect(read(host, 'log')).toContain(HIDDEN)
+      expect(tagged(host, 'unhidden')).toEqual([])
+      // Once, however long it stays open.
+      await host.tick(10 * MINUTE)
+      expect(pressed()).toBe(2)
+      if (!lined) host.dispose()
+    }
+  })
+  it('is opened again for a log that stays open while the worker starts again, once, and by a pull at once', async () => {
+    host = await app(piped(worker(world())), { env: PHONE })
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(1500)
+    expect([text().includes(HIDDEN), pressed()]).toEqual([true, 1])
+    for (let i = 2; i < 5; i++) {
+      opened = false
+      let shown = 0
+      for (let s = 0; s < 200; s++) {
+        await host.tick(1000)
+        if (text().includes(SHOWN)) shown++
+      }
+      // For as long as one reading takes.
+      expect([shown <= 2, text().includes(HIDDEN), pressed()]).toEqual([true, true, i])
+    }
+    opened = false
+    await host.emit('said', 'refresh')
+    for (let s = 0; s < 20; s++) {
+      await host.tick(100)
+      expect(text()).not.toContain(SHOWN)
+    }
+    expect(pressed()).toBe(5)
+  })
+  it('is asked for once by an answer, also where the worker says each time that it stayed shut', async () => {
+    const w = piped(worker(world()))
+    const said = w.more[SAID]
+    w.more[SAID] = (p, h) => ({ ...(said(p, h) as Json), unhidden: WHY })
+    host = await app(w, { env: PHONE })
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(2 * MINUTE)
+    expect([pressed(), called(host, SAID).length]).toEqual([1, 1])
+    await host.tick(8 * MINUTE)
+    expect(pressed()).toBeLessThanOrEqual(5)
+  })
+  it('stays shut where nobody opens the log, whatever stands under the page', async () => {
+    host = await app(piped(worker(world())), { env: PHONE })
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(1500)
+    const over = await host.mount('env', { id: 'cour-prod' })
+    for (let i = 0; i < 5; i++) {
+      opened = false
+      await host.tick(4 * MINUTE)
+      expect([read(host, 'unhidden'), pressed()]).toEqual([[SAYS], 1])
+    }
+    // Back at the log, it is the person's again.
+    await host.unmount(over)
+    await host.tick(1500)
+    expect([text().includes(SHOWN), pressed()]).toEqual([false, 2])
   })
   it('is told of on an agent’s page, which reads once more after the log was opened', async () => {
     host = await app(piped(withHands(worker(mended()), () => [row()])), { env: DESK })
