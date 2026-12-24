@@ -631,6 +631,14 @@ impl HookRegistry {
             .any(|binding| runner::sessions_match(binding, session_id))
     }
 
+    /// Whether an observer that judges this session ([`Self::judges`]) denies
+    /// when it cannot be asked.
+    pub(crate) fn fails_closed(&self, point: HookPoint, session_id: &str) -> bool {
+        self.bindings(point)
+            .iter()
+            .any(|binding| binding.fail_closed && runner::sessions_match(binding, session_id))
+    }
+
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
     /// hook now: the engine runs the approval gate. Read from the observers
     /// the engine last announced, with no round trip.

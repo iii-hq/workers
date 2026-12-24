@@ -2180,6 +2180,26 @@ mod tests {
         }
     }
 
+    /// `functions` globs select the batches with at least one matching call.
+    #[tokio::test]
+    async fn a_batch_asks_only_the_hooks_that_match_one_of_its_calls() {
+        let invoker = Scripted::new(&[]);
+        let on = |target: &str, functions: Option<&str>| HookBinding {
+            functions: functions.map(|glob| vec![glob.to_string()]),
+            ..binding(target, 0)
+        };
+        let observers = ordered(vec![
+            on("any", None),
+            on("lint", Some("coder::*")),
+            on("mail", Some("email::*")),
+        ]);
+        let call = |id: &str| json!({ "namespace": "default", "function_id": id });
+        let input = json!({ "point": "post_call_batch", "session_id": "s_1",
+            "calls": [call("shell::exec"), call("coder::write"), call("coder::write")] });
+        run_chain(HookPoint::PostCallBatch, &invoker, observers, input).await;
+        assert_eq!(ids_of(&invoker.calls()), vec!["any", "lint"]);
+    }
+
     #[tokio::test]
     async fn delivery_chain_keeps_identical_observers() {
         let invoker = Scripted::new(&[("audit", Ok(json!({ "decision": "continue" })))]);

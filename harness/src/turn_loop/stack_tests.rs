@@ -1577,6 +1577,62 @@ async fn a_queued_message_outlives_a_batch_hook_that_ends_the_turn() {
     assert_ne!(turn["turn_id"], "t1", "the message gets its turn: {turn}");
 }
 
+/// The ordinary case: a reply with several calls asks the hook once, when the
+/// last one is done, with all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_batch_hook_runs_once_for_all_calls_of_a_reply() {
+    let hook = "harness::hook::on-post-call-batch";
+    let reply = hold_reply_calling(&["call_a", "call_b"]);
+    let logged = json!([reply, logged_result("call_a"), logged_result("call_b")]);
+    let (result, calls, turn) = generate_observed(
+        reply["message"].clone(),
+        json!({ hook: {"decision": "continue"}, "after_two_calls": logged }),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    let at = |wanted: &str| -> Vec<usize> {
+        let found = calls.iter().enumerate();
+        let found = found.filter(|(_, (function, _))| function == wanted);
+        found.map(|(index, _)| index).collect()
+    };
+    let (ran, asked) = (at("test::hold"), at(hook));
+    assert_eq!((ran.len(), asked.len()), (2, 1), "{calls:?}");
+    assert!(
+        ran[1] < asked[0] && asked[0] < at("harness::turn")[0],
+        "{calls:?}"
+    );
+    let batch = &calls[asked[0]].1["calls"];
+    assert_eq!(batch.as_array().unwrap().len(), 2, "{batch}");
+}
+
+/// The step's calls cannot be read for the hook: an observer that must judge
+/// them (`on_error: fail_closed`) ends the turn, any other one is skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_that_cannot_be_read_follows_on_error() {
+    let hook = "harness::hook::on-post-call-batch";
+    for (on_error, status) in [("fail_closed", "failed"), ("fail_open", "running")] {
+        let (ended, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            None,
+            json!({ hook: {"decision": "continue", "args": {"on_error": on_error}} }),
+            |deps| async move {
+                let stored = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000).await;
+                let mut record = stored.unwrap().unwrap();
+                let session = deps.session().await;
+                go_on_after_calls(&deps, &session, &mut record).await
+            },
+        )
+        .await;
+        ended.unwrap();
+        assert_eq!(turn["status"], status, "{on_error}: {turn}");
+        assert!(
+            !calls.iter().any(|(function, _)| function == hook),
+            "{calls:?}"
+        );
+    }
+}
+
 /// The step cannot be queued after a person approved the last call: the call
 /// counts as resolved all the same, and the turn is stored as running with it
 /// done, so the step is delivered later. Parked on a call that ran, nothing
@@ -4775,7 +4831,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                             .iter()
                             .map(|t| json!({"id": format!("o_{id}#{}", t.as_str().unwrap()), "target": t}))
                             .collect(),
-                        None => vec![json!({"id": format!("o_{id}"), "target": target})],
+                        None => vec![json!({"id": format!("o_{id}"), "target": target,
+                            "args": hooks[id].get("args").cloned().unwrap_or(json!({}))})],
                     };
                     let registered = json!({"type": "functionregistered", "id": id, "revision": 1,
                         "observers": observers});
@@ -4926,6 +4983,12 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                         "role": "user", "timestamp": 1,
                         "content": [{"type": "text", "text": "hold"}]}})];
                     messages.extend(stored.as_array().unwrap().iter().cloned());
+                    // `after_two_calls`: what the log holds once both ran.
+                    let ran = observed.lock().unwrap();
+                    if ran.iter().filter(|(f, _)| f == "test::hold").count() == 2 {
+                        let logged = hooks["after_two_calls"].as_array();
+                        messages.extend(logged.into_iter().flatten().cloned());
+                    }
                     json!({ "messages": messages })
                 }
                 "session::get-message" => json!({"entry": {

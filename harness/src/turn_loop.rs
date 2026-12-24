@@ -4143,8 +4143,12 @@ async fn after_call_batch(
     let context = crate::context_path::read(session, &record.session_id, &view).await?;
     let Some((_, reply, results)) = crate::window::logged_results(&context.entries, &own_reply)
     else {
-        tracing::warn!(session_id = %record.session_id, %own_reply, "post_call_batch hook skipped: the step's reply is not on the path");
-        return Ok(None);
+        tracing::warn!(session_id = %record.session_id, %own_reply, "post_call_batch hook not asked: the step's reply is not on the path");
+        if !deps.hooks.fails_closed(point, &record.session_id) {
+            return Ok(None);
+        }
+        let reason = "the calls of this step could not be read";
+        return batch_denied(deps, session, record, reason).await.map(Some);
     };
     let expose = record
         .options
@@ -4187,24 +4191,7 @@ async fn after_call_batch(
     let (messages, annotations) = match answered {
         Some(Ok(told)) => told,
         Some(Err(reason)) => {
-            return finalize_failed(
-                deps,
-                session,
-                record,
-                &format!("post_call_batch hook denied: {reason}"),
-                FailureInfo {
-                    code: "harness.post_call_batch_denied",
-                    phase: "post_call_batch",
-                    retryable: false,
-                    kind: None,
-                    detail: None,
-                    provider: None,
-                    model: None,
-                    limit: None,
-                },
-            )
-            .await
-            .map(Some);
+            return batch_denied(deps, session, record, &reason).await.map(Some);
         }
         None => {
             record.abort = true;
@@ -4226,6 +4213,32 @@ async fn after_call_batch(
             .await?;
     }
     Ok(None)
+}
+
+/// End the turn the `post_call_batch` hook denied.
+async fn batch_denied(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    reason: &str,
+) -> Result<TurnStepResult, HarnessError> {
+    finalize_failed(
+        deps,
+        session,
+        record,
+        &format!("post_call_batch hook denied: {reason}"),
+        FailureInfo {
+            code: "harness.post_call_batch_denied",
+            phase: "post_call_batch",
+            retryable: false,
+            kind: None,
+            detail: None,
+            provider: None,
+            model: None,
+            limit: None,
+        },
+    )
+    .await
 }
 
 /// Persist the advanced step and re-enqueue the next `harness::turn`.
