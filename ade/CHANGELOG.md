@@ -16,7 +16,7 @@
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **A reply shows the reply.** The agent and model head a reply only where either changes, no longer
-  the first one, and by name ("Codex", "GPT-6.0 Astra") instead of by id. Under a reply are copy and the time, on hover or keyboard focus and always on a
+  a first one the composer already speaks for, and by name ("Codex", "GPT-6.0 Astra") instead of by id. Under a reply are copy and the time, on hover or keyboard focus and always on a
   touch screen. How long the turn worked moved to its first batch of calls ("Worked for 39s").
   Gone: the side chat button (select text, or New under Sidechats in the context pane), "Download
   as Markdown", the ⋯ menu, the changed-file chips (the calls and the context pane's Changes name

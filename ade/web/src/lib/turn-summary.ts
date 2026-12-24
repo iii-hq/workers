@@ -175,13 +175,14 @@ export function replyModelId(message: {
 
 /**
  * The assistant replies that open with the agent / model header: those whose
- * agent or model differs from the reply before them. The first reply has
- * none (the composer already says who answers), and a reply that names no
- * model is no change of model.
+ * agent or model differs from the reply before them, and the first one when
+ * nothing else on screen says who wrote it (`nameFirst`). A reply that names
+ * no model is no change of model.
  */
 export function assistantHeaderIds(
   messages: readonly Message[],
   agentName?: string,
+  nameFirst = false,
 ): Set<string> {
   const ids = new Set<string>()
   let last = null as { agent: string; model?: string } | null
@@ -190,7 +191,7 @@ export function assistantHeaderIds(
     const agent = message.agent || agentName || ''
     const same = agent === last?.agent
     const model = replyModelId(message) ?? (same ? last?.model : undefined)
-    if (last && (!same || (last.model && model !== last.model))) {
+    if (last ? !same || (last.model && model !== last.model) : nameFirst) {
       ids.add(message.id)
     }
     last = { agent, model }

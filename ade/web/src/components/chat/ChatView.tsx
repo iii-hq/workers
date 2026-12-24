@@ -4897,6 +4897,19 @@ export function ChatView({
                                 : undefined
                           }
                           agentName={conversation.agentProfile?.name}
+                          composer={
+                            readOnly
+                              ? undefined
+                              : {
+                                  // The chat's own, also before the engine
+                                  // lists its harnesses and in a side chat.
+                                  agent: conversation.harness ?? harnessId,
+                                  model:
+                                    effectiveModel ??
+                                    side?.locked?.model ??
+                                    null,
+                                }
+                          }
                           sessionId={conversation.id}
                           spawnContext={{
                             title: conversation.title,

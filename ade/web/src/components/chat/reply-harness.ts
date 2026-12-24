@@ -1,6 +1,11 @@
 import { createContext } from 'react'
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
-import { type HarnessCatalog, harnessEntry } from '@/lib/harnesses'
+import {
+  BUILT_IN_CATALOG,
+  DEFAULT_HARNESS_ID,
+  type HarnessCatalog,
+  harnessEntry,
+} from '@/lib/harnesses'
 import { replyModelId } from '@/lib/turn-summary'
 import { CATALOG_MODEL_KEY_SEP, type ModelOption } from '@/types/chat'
 import {
@@ -59,6 +64,39 @@ export function replyModelLabel(
         // `claude-opus-5-6` is version 5.6; `llama-3-8b` is no 3.8.
         .replace(/(?<!\d)(\d{1,2})-(\d{1,2})(?![\da-z])/i, '$1.$2'),
   )
+}
+
+/** Who answers next, as the composer shows it. */
+export interface ComposerSays {
+  agent: string
+  /** Null while it names no model. */
+  model: string | null
+}
+
+/**
+ * Whether the composer already says who wrote `reply`: the same agent, and a
+ * model that reads the same. Names are compared, not ids: a chat continued
+ * from Codex runs on `acp-codex`, and an agent may report `claude-haiku-4-5-20251001` or `claude-opus-5-6[1m]` for the model
+ * picked without the date or the window.
+ */
+export function composerNames(
+  composer: ComposerSays,
+  reply: { agent?: string; model?: string; provider?: string },
+  harness: ReplyHarness | null,
+): boolean {
+  const agent = (id: string) =>
+    replyAgentLabel(harness?.catalog ?? BUILT_IN_CATALOG, id)
+  if (agent(reply.agent || DEFAULT_HARNESS_ID) !== agent(composer.agent)) {
+    return false
+  }
+  const read = (message: Parameters<typeof replyModelLabel>[1]) =>
+    replyModelLabel(harness?.modelOptions ?? [], {
+      ...message,
+      model: message.model?.replace(/\[[^\]]*\]$/, ''),
+    })
+  const picked = composer.model ? read({ model: composer.model }) : null
+  const wrote = read(reply)
+  return picked === null || wrote === null || picked === wrote
 }
 
 /** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →

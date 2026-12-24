@@ -268,6 +268,7 @@ export function LandingDemo({ active = true, loop = false }: LandingDemoProps) {
           <div ref={listWrapRef} className="flex min-h-0 flex-1 flex-col">
             <MessageList
               messages={player.messages}
+              composer={{ agent: 'iii', model: MODEL_ID }}
               spawnContext={
                 player.activeChild
                   ? {

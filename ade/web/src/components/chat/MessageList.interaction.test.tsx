@@ -351,3 +351,148 @@ describe('how long the last turn worked', () => {
     act(() => root.unmount())
   })
 })
+
+describe('who wrote the first reply', () => {
+  const ask = (n: number): Message => ({
+    id: `e_idem_${n}`,
+    role: 'user',
+    content: 'go',
+    createdAt: n,
+  })
+  const reply = (n: number, model: string, agent?: string): Message => ({
+    id: `e_t_${n}_0_assistant:0`,
+    role: 'assistant',
+    content: 'Done.',
+    createdAt: n,
+    model,
+    agent,
+  })
+  const iii = (model: string | null) => ({ agent: 'iii', model })
+  const mount = () => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    return {
+      show: (
+        messages: Message[],
+        composer?: { agent: string; model: string | null },
+        sessionId = 's1',
+      ) => {
+        act(() =>
+          root.render(
+            <MessageList
+              messages={messages}
+              composer={composer}
+              sessionId={sessionId}
+            />,
+          ),
+        )
+        // The agent and the model each reply is headed by, null for none.
+        return [
+          ...host.querySelectorAll('[data-message-role="assistant"]'),
+        ].map((article) => {
+          const names = article.querySelectorAll(
+            '.chat-agent-name, .chat-agent-model .truncate',
+          )
+          return names.length > 0
+            ? [...names].map((name) => name.textContent).join(' · ')
+            : null
+        })
+      },
+      done: () => act(() => root.unmount()),
+    }
+  }
+  const chat = [ask(1), reply(1, 'gpt-6-astra')]
+
+  it('is not said where the composer names the same agent and model', () => {
+    const { show, done } = mount()
+    expect(show(chat, iii('openai::gpt-6-astra'))).toEqual([null])
+    // Nor for the same model by a longer id, nor before a model is known.
+    expect(
+      show(
+        [ask(2), reply(2, 'claude-haiku-4-5-20251001')],
+        iii('x::claude-haiku-4-5'),
+        's2',
+      ),
+    ).toEqual([null])
+    expect(
+      show(
+        [ask(3), reply(3, 'claude-opus-5-6[1m]')],
+        iii('x::claude-opus-5-6'),
+        's3',
+      ),
+    ).toEqual([null])
+    expect(show(chat, iii(null), 's4')).toEqual([null])
+    done()
+  })
+
+  it('is said in a chat without a composer', () => {
+    const { show, done } = mount()
+    expect(show(chat)).toEqual(['Agent · GPT-6 Astra'])
+    done()
+  })
+
+  it('is said once the chat goes on with another model, not while one is picked', () => {
+    const { show, done } = mount()
+    expect(show(chat, iii('openai::gpt-6-astra'))).toEqual([null])
+    expect(show(chat, iii('openai::gpt-6-luna'))).toEqual([null])
+    expect(show([...chat, ask(2)], iii('openai::gpt-6-luna'))).toEqual([
+      'Agent · GPT-6 Astra',
+    ])
+    expect(
+      show(
+        [...chat, ask(2), reply(2, 'gpt-6-luna')],
+        iii('openai::gpt-6-luna'),
+      ),
+    ).toEqual(['Agent · GPT-6 Astra', 'Agent · GPT-6 Luna'])
+    done()
+  })
+
+  it('is said when a chat opens on another model than its first reply', () => {
+    const { show, done } = mount()
+    expect(show(chat, iii('openai::gpt-6-luna'))).toEqual([
+      'Agent · GPT-6 Astra',
+    ])
+    done()
+  })
+
+  it('counts no pick when older messages load, and follows a reply on another model', () => {
+    const { show, done } = mount()
+    const page = [reply(1, 'gpt-6-astra'), reply(2, 'gpt-6-astra')]
+    expect(show(page, iii('openai::gpt-6-astra'))).toEqual([null, null])
+    expect(show([ask(1), ...page], iii('openai::gpt-6-luna'))).toEqual([
+      null,
+      null,
+    ])
+    // Another client's send: the chat's model is read off its latest reply.
+    const others = [...chat, ask(2)]
+    expect(show(others, iii('openai::gpt-6-astra'), 's2')).toEqual([null])
+    expect(
+      show(
+        [...others, reply(2, 'gpt-6-luna')],
+        iii('openai::gpt-6-luna'),
+        's2',
+      )[0],
+    ).toBe('Agent · GPT-6 Astra')
+    done()
+  })
+
+  it('is not said in a chat continued from the same agent', () => {
+    const { show, done } = mount()
+    expect(
+      show([ask(1), reply(1, 'gpt-6-astra', 'codex')], {
+        agent: 'acp-codex',
+        model: 'acp-codex::gpt-6-astra',
+      }),
+    ).toEqual([null])
+    done()
+  })
+
+  it('is said when the chat runs on another agent', () => {
+    const { show, done } = mount()
+    const codex = [ask(1), reply(1, 'gpt-6-astra', 'acp-codex')]
+    const on = (agent: string) => ({ agent, model: 'x::gpt-6-astra' })
+    expect(show(codex, on('acp-codex'))).toEqual([null])
+    expect(show(codex, on('claude-code'))).toEqual(['Codex · GPT-6 Astra'])
+    done()
+  })
+})

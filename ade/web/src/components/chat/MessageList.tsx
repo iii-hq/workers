@@ -11,6 +11,7 @@ import {
   type TouchEvent,
   type UIEvent,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -97,6 +98,11 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import {
+  type ComposerSays,
+  composerNames,
+  ReplyHarnessContext,
+} from './reply-harness'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -243,6 +249,11 @@ interface MessageListProps {
    */
   history?: Conversation['history']
   onLoadOlder?: () => void
+  /**
+   * The composer under the list. Absent where there is none (a read-only
+   * chat): then the first reply names who wrote it.
+   */
+  composer?: ComposerSays
   /**
    * Fetch whole entries for placeholder calls a paged read left behind, so a
    * group can show them when expanded, a single card can show them when
@@ -546,6 +557,11 @@ export function resolveRegistrations(
   return out
 }
 
+/** A message or a reply; not a slash command's row, which no turn follows. */
+function isTurnText(m: MessageType): boolean {
+  return m.role === 'assistant' || (m.role === 'user' && !m.command)
+}
+
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
@@ -578,6 +594,7 @@ export function MessageList({
   onQuestionsOffscreen,
   history,
   onLoadOlder,
+  composer,
   onLoadActivityEntries,
   onShowObservers,
 }: MessageListProps) {
@@ -627,10 +644,32 @@ export function MessageList({
     () => functionCallsByAssistant(rawMessages),
     [rawMessages],
   )
-  // A reply names its agent and model only where they change.
+  // A reply names its agent and model only where they change, the first one
+  // where the composer doesn't say them. A picked model counts once the chat
+  // goes on with it: trying models in the picker moves nothing here.
+  let newest = messages.length - 1
+  while (newest >= 0 && !isTurnText(messages[newest])) newest--
+  const sentKey = `${sessionId}|${messages[newest]?.id}`
+  const pickedModel = composer?.model ?? null
+  const [sent, setSent] = useState({ key: sentKey, model: pickedModel })
+  if (sent.key !== sentKey || (sent.model === null && pickedModel !== null)) {
+    setSent({ key: sentKey, model: pickedModel })
+  }
+  const replyHarness = useContext(ReplyHarnessContext)
+  const firstReply = messages.find((m) => m.role === 'assistant')
+  const nameFirst =
+    firstReply !== undefined &&
+    !(
+      composer &&
+      composerNames(
+        { agent: composer.agent, model: sent.model },
+        firstReply,
+        replyHarness,
+      )
+    )
   const headerIds = useMemo(
-    () => assistantHeaderIds(messages, agentName),
-    [messages, agentName],
+    () => assistantHeaderIds(messages, agentName, nameFirst),
+    [messages, agentName, nameFirst],
   )
   const idle = turnVisualPhase === 'idle'
   const endedTurnsRef = useRef(new Set<string>())
