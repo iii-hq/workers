@@ -19,6 +19,7 @@ import {
 import {
   type Acted,
   actSays,
+  backSince,
   factsOf,
   type Hand,
   headlineOf,
@@ -191,7 +192,7 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
         fallback={
           <Dated
             words={stageOf(h()) === 'not_seen' ? 'At work' : ''}
-            at={h().since}
+            at={/back$/.test(stageOf(h())) ? backSince(h()) : h().since}
             style="relative"
             line={room() !== 'desk'}
           />

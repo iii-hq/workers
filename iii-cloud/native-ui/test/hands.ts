@@ -126,17 +126,23 @@ export const verify = (state: string, more: Json = {}): Json => ({
   doubts: [],
   ...more,
 })
-/** What was seen for so many minutes since the change went live: the worker's own numbers (`what_a_person_reads.txt`). */
+/**
+ * What was seen for so many minutes since the change went live: the worker's own numbers (`what_a_person_reads.txt`).
+ * Five requests a minute, counted from about 10 minutes after the change to one reading before the look.
+ */
 export const seen = (minutes: number, more: Json = {}, live = LIVE): Json => {
   const [from, first] = [live + 66_000, minutes < 30]
-  const to = iso(from + minutes * 60_000)
+  const end = from + minutes * 60_000
   return {
     from: iso(from),
-    to,
-    requests: {
-      ...{ counted: first ? 14 : 24 + 5 * minutes, failed: 0, from: iso(from), to },
-      before: { counted: 360, failed: 0 },
-    },
+    to: iso(end),
+    requests:
+      minutes > 10
+        ? {
+            ...{ counted: 5 * (minutes - 10), failed: 0, from: iso(live + 10 * 60_000), to: iso(end - 6 * 60_000) },
+            before: { counted: 270, failed: 0 },
+          }
+        : null,
     // The first look reads all of it; a later one searches it.
     log: { whole: first },
     ...more,
@@ -150,13 +156,14 @@ export const queue = (from: number, to: number, more: Json = {}): Json => ({
 /** Each thing there is to weigh, as the worker says it and in its order: of courier's own workers. */
 export const DOUBTS: Record<string, string> = {
   replaced: 'Not seen in 6 minutes, until POOL_SIZE was changed again.',
-  took_longer: 'It took 4 minutes to show the first time.',
+  took_longer: 'It took up to 4 minutes to show.',
   rare: 'Before, it could go 3 minutes without showing.',
-  still_failing: '1 of 15 requests failed. Before the version that had the problem, 0 of 360 did.',
-  around: '2 of 61 requests failed in the 10 minutes around the change.',
-  new_error: 'api has a new error, said 2 times: “no letter for the parcel”.',
+  still_failing:
+    '1 of 91 requests failed, about 12 minutes after the change. Before the version that had the problem, 0 of 270 did.',
+  around: '1 of 64 requests failed in the 15 minutes around the change.',
+  new_error: 'api had a new error in the first 9 minutes after the change, said 2 times: “no letter for the parcel”.',
   restarted: 'tracker restarted 2 minutes after the change.',
-  late_log: 'The newest line of the log was 4 minutes old.',
+  late_log: 'tracker wrote nothing from 30 seconds after the change on.',
 }
 export const doubts = (...kinds: string[]): Json[] => kinds.map((kind) => ({ kind, text: DOUBTS[kind] ?? kind }))
 export const asking = (more: Json = {}): Json =>

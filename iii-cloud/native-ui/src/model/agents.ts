@@ -39,8 +39,8 @@ export interface Seen {
   /** All of the time that was looked at: what is said of the problem is said of it, and of no more. */
   from: number
   to: number
-  /** `before`: the hour before the version that had the problem. */
-  requests: { counted: number; failed: number; before: { counted: number; failed: number } | null } | null
+  /** `to`: iii cloud counts late, and a count can be hours older than the look. `before`: the hour before the version that had the problem. */
+  requests: { to: number; counted: number; failed: number; before: { counted: number; failed: number } | null } | null
   /** Of its own time, for iii cloud keeps an hour of a queue: messages that went through, and tries that failed. */
   queue: { name: string; from: number; to: number; out: number; failed: number; waiting: number } | null
   /** Whether every line of the log was read, or only the problem's words were looked for; null: neither is said. */
@@ -165,7 +165,7 @@ const readSeen = (s: Json | null): Seen | null => {
   return {
     from,
     to,
-    requests: requests && { ...requests, before: counts(obj(r?.before)) },
+    requests: requests && { ...requests, to: time(r?.to) ?? to, before: counts(obj(r?.before)) },
     queue:
       name && first !== null && last !== null && out !== null && failed !== null && waiting !== null
         ? { name, from: first, to: last, out, failed, waiting }
@@ -572,14 +572,15 @@ export function factsOf(v: Verify | null, now: number): string {
   /** Its queue was counted from the beginning too: only then nobody used it, where none came by either way. */
   const all = !!q && q.from - from < 2 * MINUTE
   const nobody = all && !q.out && !q.failed && !q.waiting
+  const when = r && v.seen.to - r.to > 20 * MINUTE ? ` in the first ${lasting(r.to - v.since)}` : ' since'
   return [
     !r
       ? `The requests ${yet ? 'aren’t counted yet' : 'weren’t counted'}.`
       : r.counted
-        ? `${many(r.counted, 'request')} since, ${grouped(r.failed)} failed.`
-        : nobody
-          ? 'Nobody used it since.'
-          : 'No request since.',
+        ? // What came back may be these: then it is said already, with the same two numbers.
+          v.note !== `${r.failed} of ${r.counted} requests failed.` &&
+          `${many(r.counted, 'request')}${when}, ${grouped(r.failed)} failed.`
+        : `${nobody ? 'Nobody used it' : 'No request'}${when}.`,
     // What still fails is told beside it with the same two numbers; and of none before there is nothing to say.
     r?.counted &&
       r.before?.counted &&

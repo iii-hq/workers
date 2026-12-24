@@ -71,7 +71,7 @@ import {
   ANSWER,
   Ask,
   atFoot,
-  hourOf,
+  Hour,
   Loose,
   Measured,
   OwnWords,
@@ -338,7 +338,7 @@ function Head(props: Shared) {
         <Text role="small" tone="muted" maxLines={1}>
           {`${h().mine ? 'An agent' : h().by ? `${h().by}’s agent` : 'Another person’s agent'}${asks() ? ' asks' : h().mine ? ', for you' : ''}, since`}
         </Text>
-        <Timestamp at={since()} style={hourOf(since())} role="small" tone="muted" />
+        <Hour at={since()} />
       </How>
       <Row gap={16} align="start">
         <Show
@@ -449,18 +449,10 @@ function Trial(props: Shared & { given: Given | null }) {
               {(w) => (
                 <Column gap={4} padding={[6, 0, 0, 0]} testTag="watched">
                   <Row gap={4} align="center">
-                    <Small>
-                      {w().state === 'verifying'
-                        ? 'Watched until'
-                        : w().state !== 'came_back'
-                          ? 'It was watched until'
-                          : w().backAt
-                            ? 'It came back at'
-                            : 'It was watched from'}
-                    </Small>
+                    <Small>{w().state === 'verifying' ? 'Watched until' : 'It was watched until'}</Small>
                     <Timestamp
                       testTag="watched-at"
-                      at={w().state === 'came_back' && !w().backAt ? w().since : watchedTo(w(), now())}
+                      at={watchedTo(w(), now())}
                       style="time"
                       role="codeSmall"
                       tone="muted"

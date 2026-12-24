@@ -105,7 +105,10 @@ describe('what it is at', () => {
     const back = verify('came_back', { came_back_at: iso(at(0, 15, 11)) })
     const answered = { question_id: 'q', at: iso(at(0, 15, 2)), answers: [{ picked: ['2 GiB'] }] }
     await agent(watching({ own: false, started_by: 'Leo', verify: back, answered }))
-    expect(read(host, 'watched')).toEqual(['It came back at'])
+    // Since then another version may serve: it is told as what was, at its time, also where no graph is drawn.
+    expect(read(host, 'back-at')).toEqual(['It was there again at'])
+    expect(host.find('back-at').slots).toMatchObject({ children: [{}, { props: { at: at(0, 15, 11) } }] })
+    expect(read(host, 'watched')).toEqual(['It was watched until'])
     expect(host.prop('watched-at', 'at')).toBe(at(0, 15, 11))
     expect(read(host, 'head')[1]).toBe('Leo’s agent, since')
     expect(read(host, 'answered')).toEqual(['Leo answered “2 GiB”'])
@@ -183,7 +186,7 @@ describe('what it is at', () => {
     expect(read(host, 'sentence')).toEqual(['Not seen again in 1 h 58 min'])
     expect(read(host, 'seen-from')).toEqual(['From', 'to'])
     expect(read(host, 'facts')).toEqual([
-      '614 requests since, 0 failed. Before the problem, 0 of 360 failed. The log was searched for its words.',
+      '540 requests since, 0 failed. Before the problem, 0 of 270 failed. The log was searched for its words.',
     ])
     const weighed = () => host.findAll({ testTag: 'doubt' }).map((n) => n.props?.text)
     expect(weighed()).toEqual(kinds.slice(0, 3).map((k) => DOUBTS[k]))
@@ -225,7 +228,7 @@ describe('what it is at', () => {
     ])
   })
   it('tells what couldn’t be looked for from what can’t be told by what was read', async () => {
-    const note = 'Requests still fail, and iii cloud doesn’t say whether it is for the same reason.'
+    const note = "Requests failed after the change, and iii cloud doesn't say whether it was for the same reason."
     const requests = { ...(two().requests as Json), counted: 624, failed: 3 }
     await was(over('not_known', { note: 'It is stopped now.' }))
     expect([read(host, 'sentence'), read(host, 'proof')]).toEqual([['Couldn’t look for it'], ['It is stopped now.']])
@@ -278,7 +281,7 @@ describe('what it is at', () => {
         }),
         cameBack(),
         over('not_known', { note: 'Its log could not be read.' }),
-        over('not_known', { note: 'Requests still fail, and iii cloud does not say which.', seen: two() }),
+        over('not_known', { note: 'Requests failed after the change.', seen: two() }),
         over('not_seen', { seen: two() }, { state: 'stopped', result: 'stopped' }),
       ]
       for (const row of every) {
@@ -1122,6 +1125,17 @@ describe('every hand-off', () => {
     }
     await list(() => [watching()], { env: DESK })
     expect(read(host, `line:${ID}`)).toContain('Not seen so far')
+  })
+  it('says in its row when the problem was there again, not when its agent was done', async () => {
+    const ended = at(0, 15, 6)
+    const times = () =>
+      host.findAll({ type: 'Timestamp' } as never, { within: host.find(`line:${ID}`).id }).map((n) => n.props?.at)
+    for (const env of [PHONE, DESK]) {
+      await list(() => [cameBack({ last_activity_at: iso(ended) })], { env })
+      expect(read(host, `line:${ID}`)).toContain('Came back')
+      expect([times().includes(at(0, 15, 8)), times().includes(ended)]).toEqual([true, false])
+      if (env === PHONE) host.dispose()
+    }
   })
   it('shows another person’s with nothing to act on it', async () => {
     await list(() => [asking({ own: false })])

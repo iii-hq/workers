@@ -158,7 +158,10 @@ const whereOf = (world: World, h: Hand): string | undefined => {
   return env && called(env)
 }
 /** The hour, and the day of what isn't today's. */
-export const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
+const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
+export const Hour = (props: { at: number | null }) => (
+  <Timestamp at={props.at} style={hourOf(props.at)} role="small" tone="muted" />
+)
 
 /** One that may act on production is never silent about it, nor one that could: which screen let it, and when. */
 export function Loose(props: { of: Free | null | undefined; onPress?: () => void; line?: boolean }) {
@@ -862,11 +865,15 @@ export function Saw(props: { of: Verify }) {
         {(s) => (
           <Row gap={4} align="center" wrap testTag="seen-from">
             <Small>From</Small>
-            <Timestamp at={s().from} style={hourOf(s().from)} role="small" tone="muted" />
+            <Hour at={s().from} />
             <Small>to</Small>
-            <Timestamp at={s().to} style={hourOf(s().to)} role="small" tone="muted" />
+            <Hour at={s().to} />
           </Row>
         )}
+      </Show>
+      {/* Since then another version may serve, or it stopped by itself: never that it is there. */}
+      <Show when={v().backAt}>
+        {(at) => <Dated words="It was there again at" at={at()} style={hourOf(at())} testTag="back-at" />}
       </Show>
       <Text tone="secondary" visible={!!factsOf(v(), now())} testTag="facts">
         {factsOf(v(), now())}
@@ -886,7 +893,7 @@ export function Saw(props: { of: Verify }) {
           {(at) => (
             <Row gap={4} align="center" testTag="next-look">
               <Small>{at() > now() ? 'Looked at again at' : 'It was to be looked at again at'}</Small>
-              <Timestamp at={at()} style={hourOf(at())} role="small" tone="muted" />
+              <Hour at={at()} />
             </Row>
           )}
         </Show>

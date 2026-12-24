@@ -89,7 +89,9 @@ describe('an answer that comes after the person left', () => {
     await host.unmount(inst)
     go()
     await host.tick(200)
-    expect(said()).toEqual(['courier production: It goes as far as before: Only a person lets it.'])
+    expect(said()).toEqual([
+      'courier production: It goes as far as before: The iii-cloud worker can’t tell that it was you, so try it in an updated iii app.',
+    ])
   })
   it('says that a computer isn’t made', async () => {
     const w = giveComputers(worker(world()), farm())

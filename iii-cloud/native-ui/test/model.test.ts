@@ -592,6 +592,17 @@ describe('words', () => {
   it('says a refusal without its code', () => {
     expect(why({ code: 'FORBIDDEN', message: 'nope' })).toBe('Your role in the team doesn’t allow it')
     expect(why({ code: 'X', message: 'The branch is gone.' })).toBe('The branch is gone')
+    // Whoever reads it is the person, on a screen: the worker's own words send them there, by the name of a function.
+    for (const [fn, by] of [
+      ['promote', '`iii-app:7c1e`'],
+      ['secret::provide', 'an observer of `state`'],
+      ['values::save', '`iii-app:7c1e`'],
+    ]) {
+      const message = `Only the person calls iii-cloud::${fn}, and this came through ${by}, which does not say who asked. Do it on the screen.`
+      expect(why({ code: 'PERSON_ONLY', message })).toBe(
+        'The iii-cloud worker can’t tell that it was you, so try it in an updated iii app',
+      )
+    }
     expect(why({ code: 'X', message: 'boom', status: 503 })).toBe('iii cloud has a problem of its own')
   })
 })

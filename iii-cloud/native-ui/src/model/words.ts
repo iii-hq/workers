@@ -169,6 +169,7 @@ const CODES: Record<string, string> = {
   NOT_CONNECTED: 'You are signed out of iii cloud',
   SIGNED_OUT: 'You are signed out of iii cloud',
   UNAUTHENTICATED: 'You are signed out of iii cloud',
+  PERSON_ONLY: 'The iii-cloud worker can’t tell that it was you, so try it in an updated iii app',
   FORBIDDEN: 'Your role in the team doesn’t allow it',
   RATE_LIMITED: 'iii cloud asks to wait a little',
   CONFIRM_AGAIN: 'That took too long, or something changed meanwhile. You can ask for it again',

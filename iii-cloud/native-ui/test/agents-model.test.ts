@@ -167,10 +167,14 @@ describe('what it is at', () => {
 describe('what was seen since', () => {
   const facts = (more: Json, state = 'not_seen', v: Json = {}, minutes = 118, now = LIVE + 121 * MINUTE) =>
     factsOf(of({ verify: verify(state, { seen: seen(minutes, more), ...v }) }).verify, now)
-  const requests = (more: Json) => ({ requests: { ...(seen(1).requests as Json), ...more } })
+  const requests = (more: Json) => ({ requests: { ...(seen(118).requests as Json), ...more } })
   it('is its numbers, each only where it was read', () => {
-    expect(facts({}, 'not_seen', {}, 6)).toBe(
-      '14 requests since, 0 failed. Before the problem, 0 of 360 failed. Every line of the log was read.',
+    expect(facts({})).toBe(
+      '540 requests since, 0 failed. Before the problem, 0 of 270 failed. The log was searched for its words.',
+    )
+    // iii cloud counts late: in the first minutes there is no number yet.
+    expect(facts({}, 'not_seen', { next_look_at: iso(at(0, 17)) }, 8)).toBe(
+      'The requests aren’t counted yet. Every line of the log was read.',
     )
     expect(facts({ ...requests({ counted: 812, failed: 3, before: null }) })).toBe(
       '812 requests since, 3 failed. The log was searched for its words.',
@@ -183,9 +187,28 @@ describe('what was seen since', () => {
       '812 requests since, 3 failed. Before the problem, 1 in 900 failed.',
     )
   })
-  it('says nothing of a time before in which nobody came', () => {
-    const before = { counted: 0, failed: 0 }
-    expect(facts({ ...requests({ counted: 614, before }), log: null })).toBe('614 requests since, 0 failed.')
+  it('says nothing of a time before in which nobody came, or of which nothing is known', () => {
+    for (const before of [{ counted: 0, failed: 0 }, null, undefined])
+      expect(facts({ ...requests({ counted: 614, before }), log: null })).toBe('614 requests since, 0 failed.')
+  })
+  it('gives the requests a time of their own where they were counted long before the look', () => {
+    // The second look came late: the problem is looked for all the same, and the counts stay as they were.
+    const late = (more: Json = {}) => ({
+      ...requests({ counted: 120, to: iso(LIVE + 28 * MINUTE), before: null, ...more }),
+      log: null,
+    })
+    expect(facts(late())).toBe('120 requests in the first 28 minutes, 0 failed.')
+    expect(facts(late({ counted: 0 }))).toBe('No request in the first 28 minutes.')
+    expect(facts(late({ to: iso(LIVE + 109 * MINUTE) }))).toBe('120 requests since, 0 failed.')
+    expect(facts(late({ to: null }))).toBe('120 requests since, 0 failed.')
+  })
+  it('doesn’t say again what came back, where that is that requests failed', () => {
+    const back = (note: string) =>
+      facts({ ...requests({ counted: 63, failed: 3 }), log: null }, 'came_back', { note }, 118)
+    expect(back('3 of 63 requests failed.')).toBe('Before the problem, 0 of 270 failed.')
+    expect(back('The log said the same once.')).toBe(
+      '63 requests since, 3 failed. Before the problem, 0 of 270 failed.',
+    )
   })
   it('says what a queue did of the time it was counted in, and of no more', () => {
     const [from, end] = [LIVE + 66_000, LIVE + 119 * MINUTE + 6000]
@@ -214,7 +237,7 @@ describe('what was seen since', () => {
     ])
   })
   it('leaves what still fails to be told once', () => {
-    expect(facts({ log: null }, 'not_seen', { doubts: doubts('still_failing') })).toBe('614 requests since, 0 failed.')
+    expect(facts({ log: null }, 'not_seen', { doubts: doubts('still_failing') })).toBe('540 requests since, 0 failed.')
   })
   it('says that nobody used it, and that nothing was counted, for what they are', () => {
     const none = requests({ counted: 0, failed: 0 })
@@ -236,7 +259,7 @@ describe('what was seen since', () => {
     expect(factsOf(of({ verify: verify('not_known') }).verify, NOW)).toBe('')
     expect(factsOf(null, NOW)).toBe('')
     expect(of({ verify: verify('not_seen', { seen: { from: null, to: iso(NOW) } }) }).verify?.seen).toBeNull()
-    const said = '614 requests since, 0 failed. Before the problem, 0 of 360 failed.'
+    const said = '540 requests since, 0 failed. Before the problem, 0 of 270 failed.'
     for (const part of ['from', 'to', 'out', 'failed', 'waiting'])
       expect(facts({ queue: queue(LIVE, NOW, { [part]: null }), log: {} })).toBe(said)
   })
@@ -262,7 +285,7 @@ describe('what was seen since', () => {
       seen: from && {
         ...{ from: iso(when(from)), to: iso(when(to)), log: whole ? { whole: true } : null },
         requests: counted && {
-          ...{ counted: Number(counted), failed: Number(failed) },
+          ...{ counted: Number(counted), failed: Number(failed), to: iso(when(to) - 6 * MINUTE) },
           before: before && { counted: Number(before), failed: Number(had) },
         },
         queue: name && queue(when(from), when(to), { name, out: Number(out), failed: Number(tries) }),
@@ -272,7 +295,7 @@ describe('what was seen since', () => {
     return [{ row: `${which}: ${row.trim()}`, state, v, at: when(to ?? '1') }]
   })
   const READS: Record<string, RegExp> = {
-    NotSeen: /^Not seen again in \d+ (minutes|hours)$/,
+    NotSeen: /^Not seen again in (\d+ (minutes|hours)|\d+ h \d+ min)$/,
     CameBack: /^It came back$/,
     NotKnown: /^(Couldn’t look for it|It can’t be told( yet)?)$/,
   }
@@ -281,19 +304,33 @@ describe('what was seen since', () => {
     expect(sentenceOf(h, numbered)).toMatch(READS[state])
     const said = [sentenceOf(h, numbered), proofOf(h, now), factsOf(h.verify, now)].join(' ')
     expect(said).not.toMatch(/\b(held|holds|fixed|solved|gone)\b|othing failed|\b0 of 0\b|undefined|NaN/i)
-    // Why it isn't known, or what came back, is said; and what was read of the time that was seen.
-    expect([!!proofOf(h, now), !!factsOf(h.verify, now)]).toEqual([state !== 'NotSeen', !!h.verify?.seen])
+    // Why it isn't known, or what came back, is said; and what was read of the time that was seen, each thing once.
+    const once = /requests failed/.test(String(v.note)) && !(h.verify?.seen?.requests?.before || h.verify?.seen?.whole)
+    expect([!!proofOf(h, now), !!factsOf(h.verify, now)]).toEqual([state !== 'NotSeen', !!h.verify?.seen && !once])
+    expect(said).not.toMatch(/there again|Before the problem, \./)
   })
   it('says the ordinary ones like this', () => {
     const says = (name: string, nth = 0) => {
       const { v, at: now } = looks.filter((l) => l.row.startsWith(`${name}:`))[nth]
-      return factsOf(of({ verify: v }).verify, now)
+      return [proofOf(of({ state: 'done', verify: v }), now), factsOf(of({ verify: v }).verify, now)].join('|')
     }
-    expect([says('restarts'), says('restarts', 1), says('a queue', 1), says('a quiet app')]).toEqual([
-      '14 requests since, 0 failed. Before the problem, 0 of 360 failed. Every line of the log was read.',
-      '314 requests since, 0 failed. Before the problem, 0 of 360 failed.',
-      '314 requests since, 0 failed. Before the problem, 0 of 360 failed. orders::label: 58 messages, none failed again.',
-      'No request since. Every line of the log was read.',
+    expect([says('restarts'), says('restarts', 1), says('a queue', 1), says('a quiet app', 1)]).toEqual([
+      '|The requests aren’t counted yet. Every line of the log was read.',
+      '|540 requests since, 0 failed. Before the problem, 0 of 270 failed.',
+      '|540 requests since, 0 failed. Before the problem, 0 of 270 failed. orders::label: 60 messages, none failed again.',
+      '|No request since.',
+    ])
+    const alone = 'requests alone, '
+    expect([
+      says(`${alone}nobody came before that version, and nearly all of them still fail`),
+      says(`${alone}and as many fail again`),
+      says('it comes back in 40 minutes', 1),
+      says('the same, and half of them still fail'),
+    ]).toEqual([
+      '60 of 60 requests failed.|',
+      '3 of 63 requests failed.|Before the problem, 0 of 270 failed.',
+      'The log said the same once.|181 requests since, 1 failed. Before the problem, 0 of 270 failed.',
+      "Requests failed after the change, and iii cloud doesn't say whether it was for the same reason.|90 requests since, 45 failed. Every line of the log was read.",
     ])
     // The pictures say what the worker says; only whose it is differs.
     const all = told.join('\n')
