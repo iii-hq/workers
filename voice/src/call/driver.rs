@@ -22,13 +22,13 @@ use tokio::time::Instant;
 use super::machine::{Effect, Machine, Message, Sound, idempotency_key};
 use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
 use crate::agreed::{self, Agreed};
-use crate::config::WorkerConfig;
+use crate::config::{SttBackend, WorkerConfig};
 use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
 use crate::functions::speak;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
-use crate::problem::Side;
-use crate::session::{self, Output, Session, Sessions, now_ms};
+use crate::problem::{Problem, Side};
+use crate::session::{self, Output, Session, Sessions, TakenBack, now_ms};
 use crate::speech_text::TextFormat;
 
 /// The observers of a call call it. Only their activations count.
@@ -234,6 +234,10 @@ pub struct Call {
     pub session_id: String,
     /// The dictation session that hears the person, until the call ends.
     ear: Mutex<Option<Ear>>,
+    /// Of all the sessions that hear them in it.
+    taken_back: TakenBack,
+    /// Listening was turned off in the middle of it.
+    off: AtomicBool,
     line: Line,
     notes: mpsc::UnboundedSender<Note>,
     observers: Vec<ObserverHandle>,
@@ -295,6 +299,9 @@ impl Call {
             return Err(ended);
         }
         let samples = session::decode(pcm16_base64).map_err(Refused::Other)?;
+        if self.turned_off(&state.sessions).await {
+            return Err(Refused::Other(Problem::off(Side::Listening).into()));
+        }
         let turn = self.line.turn(seq).await.map_err(Refused::Other)?;
         let mut hears = self.ear.lock().await;
         let Some(ear) = hears.as_mut() else {
@@ -359,6 +366,35 @@ impl Call {
         })
     }
 
+    /// What the person says and nobody wrote yet goes to nobody, and is not in
+    /// the account of the call. For one that ends, or that has ended.
+    pub fn take_back(&self) {
+        self.taken_back.say();
+    }
+
+    /// Nobody is to listen any more, by the settings: they were turned off, or
+    /// the service was taken out. Then what is held goes to nobody either. It
+    /// stays so for this call when another is chosen: what it said is dropped,
+    /// and it must not seem to hear.
+    async fn turned_off(&self, sessions: &Sessions) -> bool {
+        if sessions.config().await.stt.backend == SttBackend::Off {
+            self.off.store(true, Ordering::SeqCst);
+            self.take_back();
+        }
+        self.off.load(Ordering::SeqCst)
+    }
+
+    /// Whether `agreed` has no yes to who hears the person now.
+    async fn heard_without(&self, iii: &IIIClient, agreed: &Agreed) -> bool {
+        let had = match &*self.ear.lock().await {
+            Some(ear) => ear.session.lock().await.had.clone(),
+            None => return false,
+        };
+        agreed::held(iii, had, Side::Listening, agreed)
+            .await
+            .is_err()
+    }
+
     /// End the call and wait until nothing of it runs.
     async fn finish(&self, reason: EndReason) {
         let _ = self.notes.send(Note::End(reason));
@@ -377,6 +413,7 @@ impl Call {
     async fn hear_out(&self, sessions: &Sessions) {
         // The last chunks may still be on their way in.
         self.line.quiet().await;
+        self.turned_off(sessions).await;
         if let Some(ear) = self.ear.lock().await.take() {
             // With nothing said, a model may write words of the silence.
             let discard = !ear.session.lock().await.owes_words();
@@ -459,6 +496,11 @@ impl Calls {
         let _starting = self.starting.lock().await;
         for call in self.open_calls() {
             if call.session_id == start.session_id {
+                // The last word of the person on who hears them: what they were
+                // saying in the other one goes by it too.
+                if call.heard_without(&state.iii, &start.agreed).await {
+                    call.take_back();
+                }
                 // To the last: its end must not stop a turn of the new one.
                 call.finish(EndReason::Replaced).await;
             }
@@ -475,6 +517,8 @@ impl Calls {
             ear: Mutex::new(Some(Ear {
                 session: session.clone(),
             })),
+            taken_back: session.lock().await.taken_back.clone(),
+            off: AtomicBool::new(false),
             line: Line::default(),
             notes: notes.clone(),
             observers: observe(&state.iii, &start.session_id),
@@ -2322,6 +2366,10 @@ mod tests {
     }
 
     fn kept(id: &str, ear: Option<Arc<Mutex<Session>>>) -> Kept {
+        let taken_back = match &ear {
+            Some(ear) => ear.try_lock().unwrap().taken_back.clone(),
+            None => TakenBack::default(),
+        };
         let (notes, _inbox) = mpsc::unbounded_channel();
         let (over_tx, over) = watch::channel(None);
         let (done_tx, done) = watch::channel(false);
@@ -2330,6 +2378,8 @@ mod tests {
             token: format!("token of {id}"),
             session_id: format!("side chat of {id}"),
             ear: Mutex::new(ear.map(|session| Ear { session })),
+            taken_back,
+            off: AtomicBool::new(false),
             line: Line::default(),
             notes,
             observers: Vec::new(),

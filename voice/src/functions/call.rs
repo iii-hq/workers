@@ -42,7 +42,9 @@ pub const CUT_DESC: &str = "Cut the agent short in a call: the speech and the ru
 pub const STOP_ID: &str = "voice::call::stop";
 pub const STOP_DESC: &str = "End a call and return what was said and done in it. The turn that runs \
                              is stopped first; one that waits for an approval is left waiting, so the \
-                             approval stays answerable in the side chat. Asked again within ten \
+                             approval stays answerable in the side chat. What the person was \
+                             saying is still written, for turns, and not sent; discard=true drops \
+                             it instead, and its sound goes to nobody. Asked again within ten \
                              minutes, it answers the same.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -393,6 +395,13 @@ pub struct StopRequest {
     /// The one `voice::call::start` answered.
     #[serde(default)]
     pub call_token: String,
+    /// Drop what the person says and nobody has written yet: from here on none
+    /// of its sound goes to who listens, and it is not in `turns`. For a person
+    /// who takes back their yes to who listens. A sentence that ended before may
+    /// be on its way already: it can't be called back, and its text is dropped.
+    /// `false` has the last words written, by who listened, and not sent.
+    #[serde(default)]
+    pub discard: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -407,9 +416,10 @@ pub struct StopResponse {
     pub turns: Vec<CallTurn>,
     /// `turns` has every message that was sent, so words that are not there did
     /// not reach the agent. It is `true` also when the last words were said and
-    /// never written: they are not in `turns`, and were not sent. Whether a
-    /// message arrived is in its turn. `false`: a message may be missing. The
-    /// call broke, or it has not told its end within 12 seconds; then ask again.
+    /// never written, or dropped with `discard`: they are not in `turns`, and
+    /// were not sent. Whether a message arrived is in its turn. `false`: a
+    /// message may be missing. The call broke, or it has not told its end within
+    /// 12 seconds; then ask again.
     pub complete: bool,
 }
 
@@ -418,6 +428,9 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         .calls
         .get(&req.call_id, &req.call_token)
         .map_err(refused)?;
+    if req.discard {
+        call.take_back();
+    }
     let summary = call.end(EndReason::Stopped).await;
     Ok(StopResponse {
         call_id: call.id.clone(),

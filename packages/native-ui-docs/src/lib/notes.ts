@@ -4,11 +4,13 @@ import { catalog } from './catalog'
 export const NOTES: Record<string, string> = {
   Column: `
 - A Column that stretches (\`align: 'stretch'\`, the default) fills its blocks across (text, rows, fields, lists); controls with a size of their own (a button, a pill, an icon) keep it unless they say \`alignSelf="stretch"\` or \`width={-1}\`.
+- So in a Row a Column with no \`width\` and no \`weight\` takes all the width there is on a phone, and what comes after it has none left. Give it one, or another \`align\`.
 - \`weight\` shares the height a Column has: give the scrolling part of a page \`weight={1}\`.
 `,
   Row: `
 - A child with \`weight\` takes the width the others leave; several weights share it in proportion.
 - \`wrap\` flows the children onto more lines, \`gap\` apart both ways.
+- With \`align="stretch"\` give it a height: a \`height\`, a \`weight\` in its Column. With none it takes all the height there is on a phone, and what comes after it has none left; on a desktop and in the preview here it is as tall as its tallest child. In a vertical Scroll there is no height to take, and on a phone each child keeps its own.
 `,
   Scroll: `
 - For content of a modest, known size. A long or growing collection belongs in a [List](/list), which is virtualized.
@@ -308,9 +310,39 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - It is told the app's light or dark (\`prefers-color-scheme\`) and is white until it draws. It is 400 dp high with neither \`height\` nor \`weight\`.
 - **Don't count on typing in it**: on Android a page can still have a name looked up, which could carry a word out, so there it takes no text from the person. Buttons and filters by taps work everywhere; what the person writes goes in a [TextField](/text-field).
 - For text an agent wrote, [Markdown](/markdown) looks like the rest of the app and scrolls with it: keep this for pages with a script.
+- **\`page\`** (catalogue 7) lays it out at a size of its own, \`{ w, h?, radius? }\` in dp, whatever the box's, and draws it as large as fits, never larger than its size: \`innerWidth\` and the media queries read \`w\`. With no \`h\` it is as tall as the box lets it. A new value doesn't load the page again.
+- **\`resize\`** (catalogue 7) gives it a handle at each side, between \`min\` and \`max\`, that stops by itself near a stop's \`w\`. \`onFrame(w, h, scale)\` says the size as it is, also while a handle moves; \`onEnd(w, h)\` once, where it was let go. What the person set stays until \`page\`'s signal is set again, also to the value it had: make the object anew.
+- \`cover\` (catalogue 7) is a picture of the page, drawn until its first frame. \`fold\` draws the soft shadow of a foldable's middle.
 `,
   Meter: `
 - With \`onSelect\` (catalogue 5) a tap on a segment, or on its legend entry, sends its index, also for the one already selected: the script decides whether that takes the filter off. \`selected\` keeps its colour and dims the others.
 - \`tones\` (catalogue 6) puts a segment in a tone over its hue, its dot in the legend too.
+`,
+  Canvas: `
+- **The app has the camera.** The script never hears of a frame: \`onRegion(x, y, w, h, zoom)\` says where the surface came to rest, whoever moved it. Places are in units, dp at zoom 1; \`x\` grows to the right in every language.
+- **A tap selects nothing by itself**: \`onPress(board, x, y)\` has the board (null for none) and where on it, in fractions; set \`selected\`. \`onSelect(id)\` is a title, an arrow key or a label; \`onOpen(pin)\` a pin, a \`done\` one smaller and as easy to tap; \`onPlay(board)\` the arrow in the title of a \`playable\` board, for you to set \`playing\` (without it the arrow is part of the title). A double tap goes to the board, or to all, and still says its first tap.
+- **\`view\`** goes to all of it, to some boards, to a part of the world, or a step larger (\`{ by: 1.35 }\`), **each time its signal is set**, to the same place too: make the object anew. One made in the JSX goes out when it changes. It holds until the person moves the surface: all stays all as boards come, and the room made for \`bar\` stays when the selection goes. A new Canvas with none shows all.
+- **\`files\`** is one picture at several widths, each with \`w\`, its own width in px: the app fetches the narrowest that is wide enough, once the surface rests. Three or four, each twice as wide as the last, with a \`key\` each.
+- Boards are told apart by \`id\`: one that is there with another place slides to it. For another drawing draw a new Canvas (\`<Show keyed>\`), with its \`view\` signal inside, or its boards walk from one to the other.
+- \`bar\` is a row of buttons the app keeps by the selected board, and out of the way while the surface moves. \`inset\` is the room taken by what you draw over the surface: what is placed goes in what is left.
+- \`playing\` puts a board's live page in its place, sealed as an [HtmlView](/html-view#notes)'s, while the surface rests. A tap beside it is \`onPress\` and Escape \`onDismiss\`; the script stops it with null, and then the page is gone. A board that starts to play out of view, or with its page under half its size, is gone to: no \`view\` is needed.
+- \`mode="point"\` while the person says where: a crosshair, and every tap at once. \`mode="still"\` for a few boards inside a page that scrolls: it takes taps and no drag.
+- Up to ${catalog.limits.maxCanvasBoards.toLocaleString('en-US')} boards, ${catalog.limits.maxCanvasLabels} labels and ${catalog.limits.maxCanvasPins} pins. It is 400 dp high with neither \`height\` nor \`weight\`. In a widget and in a List template: its label.
+`,
+  Compare: `
+- \`before\` and \`after\` are files of the worker, as [Image](/image#notes)'s \`file\`. The frame takes the after's shape; \`aspect\` is the room before it is there: without it the page jumps.
+- No event says where the line is: \`at\` puts it somewhere, and where the person left it stays until \`at\` is another value. A drag up or down belongs to what holds it.
+- \`fold\` on a foldable held as a book: the before on one page, the after on the other, whatever \`mode\` says.
+- \`region\` ([x, y, w, h] in fractions of a picture) shows a part of both, in a frame of its shape: begin at what changed, with a button that sets it to null for all of it. It moves there; the line stays where the person put it.
+- With a \`height\`, \`fit="cover"\` fills it from the picture's top: a phone's screen in a low frame. In a widget it is the after alone.
+`,
+  Blocks: `
+- \`label\` is required: a screen reader hears it and none of the blocks. Say the count in words beside it too.
+- More than fit, or than ${catalog.limits.maxBlocks}: the last ones give way to +N. It takes no touch: put it in a Card or a row.
+- It draws well in a [widget](/widget) and in a List template.
+`,
+  Pin: `
+- \`state\`: \`draft\` (a ring), \`waiting\` (dashed), \`doing\` (an arc that goes round), \`done\` (full, with a check in place of the number). \`hue\` takes the ink's place.
+- It takes no touch: the row does. On a [Canvas](/canvas) the same numbers are \`pins\`, and \`onOpen\` says which was tapped.
 `,
 }

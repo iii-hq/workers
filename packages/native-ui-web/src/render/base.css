@@ -267,6 +267,17 @@
 
 .nui-root .nui-box > * {
   grid-area: 1 / 1;
+  /* Each one over the ones before it, whatever is positioned inside them (a Canvas's boards). */
+  z-index: 0;
+}
+
+/* What only lays out takes no pointer from what lies under it, as in the app; what is drawn in it does. */
+.nui-root .nui-box :where(.nui-column, .nui-row, .nui-box, .nui-spacer) {
+  pointer-events: none;
+}
+
+:where(.nui-box :is(.nui-column, .nui-row, .nui-box) > :not(.nui-column, .nui-row, .nui-box, .nui-spacer)) {
+  pointer-events: auto;
 }
 
 .nui-root .nui-scroll {
@@ -305,6 +316,50 @@
 
 .nui-root .nui-scroll-h > * {
   flex-shrink: 0;
+}
+
+/* A Scroll with snap (catalogue 6), and a computer's buttons at its sides. */
+.nui-root .nui-snap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.nui-root .nui-snap > .nui-scroll-h {
+  flex: 1 1 0;
+}
+
+.nui-root .nui-scroll-h.nui-snaps > *,
+.nui-root .nui-snaps > .nui-scroll-content > * {
+  scroll-snap-align: var(--nui-snap);
+}
+
+.nui-root .nui-snap-more {
+  position: absolute;
+  top: calc(50% - 16px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-popover);
+  box-shadow: var(--nui-shadow-floating);
+}
+
+.nui-root .nui-snap-more[data-way="back"] {
+  left: 8px;
+}
+
+.nui-root .nui-snap-more[data-way="on"] {
+  right: 8px;
+}
+
+@media (hover: hover) {
+  .nui-root .nui-snap:hover > .nui-snap-more {
+    display: flex;
+  }
 }
 
 .nui-root .nui-refresh-row {
@@ -491,6 +546,10 @@
   overflow: hidden;
 }
 
+.nui-root .nui-image[data-waits] {
+  background: color-mix(in srgb, var(--nui-text) 6%, transparent);
+}
+
 .nui-root .nui-status-panel {
   display: flex;
   align-items: center;
@@ -593,6 +652,24 @@
 
 .nui-root .nui-button:not(:disabled):active {
   transform: scale(0.97);
+}
+
+/* The finger that holds it may leave it (media.hold: out, back), and is no scroll and no selection. */
+.nui-root [data-holds] {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Held: it stays pressed, 8 % larger. */
+.nui-root .nui-button[data-held]:not(:disabled),
+.nui-root .nui-icon-button[data-held]:not(:disabled) {
+  transform: scale(1.08);
+  filter: brightness(1.08);
+}
+
+.nui-root .nui-button-keys {
+  opacity: 0.6;
 }
 
 .nui-root .nui-button:disabled {
@@ -1307,7 +1384,8 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 12px 14px;
+  /* With the edge: 14 above and below, 16 at the sides. With the header they are what is left for the body (host.ts › bodyBox). */
+  padding: 13px 15px;
   border-radius: var(--nui-radius-lg);
   border: 1px solid var(--nui-hairline);
   background: var(--nui-card);
@@ -1355,6 +1433,7 @@
 .nui-root .nui-widget-head {
   display: flex;
   align-items: center;
+  height: 20px;
   gap: 8px;
   min-width: 0;
   flex-shrink: 0;
@@ -1362,10 +1441,24 @@
 
 .nui-root .nui-widget-titles {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  gap: 7px;
   flex: 1 1 0;
   min-width: 0;
   color: var(--nui-text);
+}
+
+/* On the title's line, and cut before the title is. */
+.nui-root .nui-widget-titles > :first-child {
+  flex: 0 1 auto;
+}
+
+.nui-root .nui-widget-titles > :nth-child(2) {
+  flex: 1 1000 0;
+}
+
+.nui-root .nui-widget-titles > :nth-child(2)::before {
+  content: "· ";
 }
 
 .nui-root .nui-widget-badge {

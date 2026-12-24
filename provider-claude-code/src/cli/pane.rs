@@ -30,6 +30,8 @@ pub struct Pane {
     last_output: Arc<AtomicU64>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     _master: Mutex<Box<dyn MasterPty + Send>>,
+    /// A draft under a held message's dialog, to erase once that is gone.
+    left: Mutex<Option<String>>,
 }
 
 impl Pane {
@@ -106,6 +108,7 @@ impl Pane {
             last_output,
             killer: Mutex::new(killer),
             _master: Mutex::new(pair.master),
+            left: Mutex::new(None),
         }))
     }
 
@@ -143,12 +146,23 @@ impl Pane {
     /// pressed.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         let text = typed_text(text);
+        if !self.held_message_gone(&stopped).await? {
+            return Ok(false);
+        }
+        self.erase_left()?;
         let mut bytes = b"\x1b[200~".to_vec();
         bytes.extend_from_slice(text.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~");
         self.write(&bytes)?;
         let settle = 200 + (text.len() as u64 / 20).min(1500);
         tokio::time::sleep(Duration::from_millis(settle)).await;
+        if !self.held_message_gone(&stopped).await? {
+            // The keys that erase it would go to the dialog over it.
+            if let Ok(mut left) = self.left.lock() {
+                *left = Some(text);
+            }
+            return Ok(false);
+        }
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
             // prompt would be typed after it.
@@ -159,8 +173,45 @@ impl Pane {
         Ok(true)
     }
 
-    pub fn escape(&self) -> Result<()> {
-        self.write(b"\x1b")
+    /// Waits while Claude Code asks about a held message (`held.rs`): it
+    /// draws that over the prompt at any time, and an Enter there declines
+    /// the message. The draft stays under it. False once `stopped`, with the
+    /// dialog still up.
+    async fn held_message_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
+        while crate::cli::held::shows(&self.screen()) {
+            if !self.alive() {
+                anyhow::bail!("the terminal closed");
+            }
+            if stopped() {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(true)
+    }
+
+    /// Erases the draft a stopped [`Self::paste_and_enter`] left under a
+    /// held message's dialog, now that the prompt takes keys again.
+    pub fn erase_left(&self) -> Result<()> {
+        let Ok(mut left) = self.left.lock() else {
+            return Ok(());
+        };
+        // Written with the lock held: what is pasted next comes after it.
+        match left.take() {
+            Some(text) => self.write(&erase_draft(&text)),
+            None => Ok(()),
+        }
+    }
+
+    /// Presses Escape, unless Claude Code asks about a held message, which
+    /// Escape would decline: only the person's answer does. True when it
+    /// was pressed.
+    pub fn escape(&self) -> Result<bool> {
+        if crate::cli::held::shows(&self.screen()) {
+            return Ok(false);
+        }
+        self.write(b"\x1b")?;
+        Ok(true)
     }
 
     /// Leaves the session running and closes this client.
@@ -285,6 +336,71 @@ pub fn seen(text: &str) -> String {
         before = after;
     }
     shown
+}
+
+/// `text`, which another wrote, with a mark in the place of each run of
+/// characters that draw nothing or turn the text around, and how many they
+/// are: whoever reads it is told of what they cannot see (held-messages
+/// §1.1). What a person's own writing needs stays, and no more than that
+/// ([`needed`], a flag's letters): any other can carry a text of its own.
+pub fn marked(text: &str) -> (String, usize) {
+    let mut shown = String::with_capacity(text.len());
+    let mut hidden = 0;
+    let mut unseen: Vec<char> = Vec::new();
+    let mut before = None;
+    let lines = text
+        .replace("\r\n", "\n")
+        .replace(['\u{2028}', '\u{2029}'], "\n");
+    for after in lines.chars().map(Some).chain([None]) {
+        if let Some(c) = after.filter(|c| *c == '\r' || !draws(*c)) {
+            unseen.push(c);
+            continue;
+        }
+        let whole = match unseen[..] {
+            [one] => needed(one, before, after),
+            // An emoji's selector, then its joiner.
+            [selector @ ('\u{fe0e}' | '\u{fe0f}'), '\u{200d}'] => {
+                needed(selector, before, after) && needed('\u{200d}', before, after)
+            }
+            _ => before == Some('\u{1f3f4}') && FLAG.is_match(&unseen.iter().collect::<String>()),
+        };
+        // Of a run with more in it, only the selector of what is before it.
+        let kept = match unseen.first() {
+            _ if whole => unseen.len(),
+            Some(first) if needed(*first, before, None) => 1,
+            _ => 0,
+        };
+        shown.extend(&unseen[..kept]);
+        match unseen.len() - kept {
+            0 => {}
+            1 => shown.push_str("⟦1 hidden character⟧"),
+            many => shown.push_str(&format!("⟦{many} hidden characters⟧")),
+        }
+        hidden += unseen.len() - kept;
+        unseen.clear();
+        shown.extend(after.map(|c| if c == '\t' { ' ' } else { c }));
+        before = after;
+    }
+    (shown, hidden)
+}
+
+/// Whether what a person writes needs `c`, which draws nothing, between
+/// `before` and `after`: a joiner between two emoji, or two letters of a
+/// script that joins them; the selector of an emoji, or of a keycap.
+fn needed(c: char, before: Option<char>, after: Option<char>) -> bool {
+    let is = |side: Option<char>, class: &regex::Regex| {
+        side.is_some_and(|c| class.is_match(c.encode_utf8(&mut [0; 4])))
+    };
+    let between = |class| is(before, class) && is(after, class);
+    match c {
+        '\u{200d}' => between(&EMOJI) || between(&JOINED),
+        '\u{200c}' => between(&JOINED),
+        '\u{fe0e}' | '\u{fe0f}' => {
+            is(before, &EMOJI)
+                || matches!(before, Some('0'..='9' | '#' | '*')) && after == Some('\u{20e3}')
+        }
+        _ => false,
+    }
 }
 
 /// Whether `c` shows: neither a control character, but for the ends of lines
@@ -417,7 +533,7 @@ pub fn shows_dialog(screen: &str) -> bool {
     static DIALOG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)Do you want|Enter to (confirm|select)|❯ \d+\.").unwrap()
     });
-    DIALOG.is_match(screen) || screen_of(screen).is_some()
+    DIALOG.is_match(screen) || screen_of(screen).is_some() || crate::cli::held::shows(screen)
 }
 
 /// The footer Claude Code ends a select dialog with: "enter to confirm ·
@@ -433,6 +549,11 @@ static DIALOG_RULE: std::sync::LazyLock<regex::Regex> =
 /// file's lines) is drawn indented, so a line of `─` there is no frame.
 static DIALOG_FRAME: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"^─{20,}").unwrap());
+
+/// Whether `row` is a dialog's footer.
+pub(crate) fn ends_dialog(row: &str) -> bool {
+    DIALOG_FOOTER.is_match(row)
+}
 
 /// The dialog drawn at the bottom of the terminal, as text, when one waits
 /// for a choice: Claude Code ends its select dialogs with a footer such as
@@ -656,6 +777,9 @@ impl AccountQuestion {
 
 /// [`AccountQuestion`] at the bottom of the terminal, if one shows.
 pub fn account_question(screen: &str) -> Option<AccountQuestion> {
+    if crate::cli::held::shows(screen) {
+        return None;
+    }
     static BELONGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)this\s+session\s+belongs\s+to\s+another\s+account").unwrap()
     });
@@ -1104,6 +1228,10 @@ pub fn screen_of(capture: &str) -> Option<String> {
     });
     static RULE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
+    // Another session's words are no screen of Claude Code's.
+    if crate::cli::held::shows(capture) {
+        return None;
+    }
     let lines: Vec<&str> = capture.split('\n').map(|l| l.trim_end()).collect();
     let mut end = lines.len() as isize - 1;
     while end >= 0 && lines[end as usize].trim().is_empty() {
@@ -1164,6 +1292,70 @@ pub fn screen_of(capture: &str) -> Option<String> {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    // Prevents: a text carried where nobody looks (a selector after a kanji,
+    // a joiner between two Latin letters, a flag of no country) shown as
+    // nothing; or an emoji, a flag or a Persian word called suspicious.
+    #[test]
+    fn only_what_writing_needs_goes_unmarked() {
+        let whole = [
+            "👩\u{200d}🚀 👩🏽\u{200d}🚀 ❤\u{fe0f}\u{200d}🔥 ☂\u{fe0e} 1\u{fe0f}\u{20e3} #\u{fe0f}\u{20e3}",
+            "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} 🏴\u{200d}☠\u{fe0f}",
+            "می\u{200c}خواهم क्\u{200d}ष ශ්\u{200d}රී",
+            "a\u{a0}b\u{3000}c\u{2800}d «e» ñ e\u{301}",
+        ];
+        for text in whole {
+            assert_eq!(marked(text), (text.to_string(), 0));
+        }
+        for (text, shown, count) in [
+            ("a\u{200d}b", "a⟦1 hidden character⟧b", 1),
+            ("a\u{200c}b", "a⟦1 hidden character⟧b", 1),
+            ("👩\u{200d} x", "👩⟦1 hidden character⟧ x", 1),
+            ("می\u{200c} خ", "می⟦1 hidden character⟧ خ", 1),
+            ("می\u{200c}ok", "می⟦1 hidden character⟧ok", 1),
+            ("❤\u{fe0f}\u{fe0f}", "❤\u{fe0f}⟦1 hidden character⟧", 1),
+            (
+                "❤\u{fe0f}\u{e0061}\u{e0062} x",
+                "❤\u{fe0f}⟦2 hidden characters⟧ x",
+                2,
+            ),
+            ("👩\u{200d}\u{200d}🚀", "👩⟦2 hidden characters⟧🚀", 2),
+            ("1\u{fe0f}", "1⟦1 hidden character⟧", 1),
+            // No flag of the three, one with more after it, and one with no
+            // end.
+            (
+                "🏴\u{e0075}\u{e0073}\u{e007f}",
+                "🏴⟦3 hidden characters⟧",
+                3,
+            ),
+            (
+                "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}\u{e0061}",
+                "🏴⟦7 hidden characters⟧",
+                7,
+            ),
+            (
+                "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}",
+                "🏴⟦5 hidden characters⟧",
+                5,
+            ),
+            ("葛\u{e0100}城", "葛⟦1 hidden character⟧城", 1),
+            ("ไทย\u{200b}ไทย", "ไทย⟦1 hidden character⟧ไทย", 1),
+            (
+                "אב\u{200f}! \u{202e}cba\u{202c}",
+                "אב⟦1 hidden character⟧! ⟦1 hidden character⟧cba⟦1 hidden character⟧",
+                3,
+            ),
+            (
+                "\u{feff}a\r\nb\rc\u{85}d\u{2028}e\tf",
+                "⟦1 hidden character⟧a\nb⟦1 hidden character⟧c⟦1 hidden character⟧d\ne f",
+                3,
+            ),
+            ("\u{0}\u{7}\u{1b}", "⟦3 hidden characters⟧", 3),
+        ] {
+            assert_eq!(marked(text), (shown.to_string(), count), "{text:?}");
+        }
+        assert_eq!(marked(""), (String::new(), 0));
+    }
 
     // Prevents: an answer for an overwrite of `draft  final.txt` given to
     // one of `draft final.txt` (spaces folded), while another selected

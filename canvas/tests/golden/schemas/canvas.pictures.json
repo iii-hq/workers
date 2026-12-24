@@ -1,0 +1,75 @@
+{
+  "description": "Whether pictures of the screens can be made now, and with `install` the download of the browser that makes them. It answers at once: ask again to know how far it is. canvas::on-change tells every canvas when it ends (`pictures`). For the iii app: a person decides what is installed.",
+  "function_id": "canvas::pictures",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "install": {
+        "default": null,
+        "description": "Download the browser that draws them, about 200 MB, if it is what is missing. A person decides it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "title": "PicturesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "State": {
+        "oneOf": [
+          {
+            "enum": [
+              "ready",
+              "installing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "There is no Chromium, and it can be installed.",
+            "enum": [
+              "missing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Pictures can't be made here, and an install wouldn't help: `why`.",
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "progress": {
+        "description": "How far the install is, from 0 to 1. Missing: nobody can say.",
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "state": {
+        "$ref": "#/definitions/State"
+      },
+      "why": {
+        "description": "In words for a person: why not, or why the last install didn't end.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "state"
+    ],
+    "title": "Ready",
+    "type": "object"
+  }
+}

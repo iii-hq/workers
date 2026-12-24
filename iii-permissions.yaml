@@ -555,11 +555,6 @@ rules:
   # the other on-config-change denies.
   - '!document::on-config-change'
 
-  # canvas: internal target. The hot-reload hook follows the same pattern as
-  # the other on-config-change denies; ui-file serves the whiteboard's fonts to
-  # the ADE.
-  - '!canvas::on-config-change'
-  - '!canvas::ui-file'
   # a2ui: Console action ingress and lifecycle hooks are trusted plumbing.
   # Agents compose/apply surfaces through the public functions below; only the
   # Console may inject a user gesture into an existing Harness session.
@@ -740,6 +735,57 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
+  # canvas: agents draw and answer; a person deletes, sends the notes and
+  # chooses who draws.
+  # A person decides these: what is deleted for good, the engine's settings,
+  # and which agent has a canvas.
+  - '!canvas::delete'
+  - '!canvas::settings'
+  - '!canvas::hand'
+  # What a person wrote and hasn't sent is theirs to change and to send.
+  - '!canvas::notes::edit'
+  - '!canvas::notes::remove'
+  - '!canvas::notes::send'
+  # The iii app's plumbing, and the reload of the settings.
+  - '!canvas::native-ui'
+  - '!canvas::file'
+  - '!canvas::pictures'
+  - '!canvas::on-config-change'
+  # canvas::on-notes and canvas::on-change have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide. A call,
+  # which would make an event up, asks.
+  # canvas::export: no rule, on purpose. It writes files on the engine's
+  # machine, where the call says: each call waits for a person's yes.
+  # canvas::notes::add: no rule, on purpose. A note is a person's word, and an
+  # agent acts on it: each call waits for a person's yes.
+  # In the mode `full` nothing waits but what the gate's `always_ask` lists: to
+  # hold both there too, add them to it.
+  # Drawing is what a canvas is for: a round keeps what was there before.
+  - canvas::create
+  - canvas::list
+  - canvas::get
+  - canvas::update
+  - canvas::find
+  - canvas::plan
+  - canvas::board::write
+  - canvas::board::edit
+  - canvas::board::read
+  - canvas::board::place
+  - canvas::board::remove
+  - canvas::look
+  - canvas::check
+  - canvas::rounds::start
+  - canvas::rounds::finish
+  - canvas::rounds::list
+  - canvas::rounds::get
+  - canvas::rounds::bring-back
+  - canvas::notes::list
+  - canvas::notes::read
+  - canvas::notes::answer
+  - canvas::notes::wait
+  - canvas::agreed::read
+  - canvas::agreed::write
+  - canvas::agents
   # ui-runtime: the iii app's plumbing. It opens, feeds, renews and closes the
   # VMs that draw workers' native UIs on a device; on-vm-event and fence are
   # the worker's own (private: only it calls them). None is for agents.
@@ -893,23 +939,6 @@ rules:
   - document::detect
   - document::to-markdown
   - document::extract-assets
-
-  # canvas: every function touches only the worker's own store (state scope
-  # "canvas"), sources are size-capped by its configuration, and nothing here
-  # spends, executes, or leaves the machine. Storing and revising a diagram is
-  # the point of the surface, so the write half stays agent-callable too —
-  # gating it would mean an approval prompt to draw a picture.
-  - canvas::create
-  - canvas::get
-  - canvas::list
-  - canvas::update
-  - canvas::delete
-  - canvas::syntax
-  - canvas::validate
-  - canvas::element::add
-  - canvas::element::update
-  - canvas::element::delete
-  - canvas::element::list
 
   # a2ui: generated content is declarative data rendered through the fixed
   # Console catalog, never executable code. Size/component caps and the bounded

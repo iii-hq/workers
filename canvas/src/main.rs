@@ -1,81 +1,73 @@
-//! The canvas worker: diagrams as editable source, drawn live in the console.
-//!
-//! Boot order, and why:
-//!
-//! 1. tracing, then the CLI
-//! 2. `--manifest` prints and returns without connecting, because the registry
-//!    publish pipeline calls it and must not need an engine
-//! 3. connect
-//! 4. register and fetch the configuration — a required boot dependency, so a
-//!    failure here aborts rather than running on guessed limits
-//! 5. build the store, then register the functions, then the console UI they
-//!    drive
-//! 6. observe `configuration::on-updated` LAST, so its handler closes over
-//!    fully built state
-//! 7. wait for a signal, then shut the SDK down cleanly
+//! `canvas` binary entry: connects to the engine, declares the settings and
+//! reads them, registers the functions and the screens, then sleeps until
+//! SIGINT or SIGTERM.
 
 use std::sync::Arc;
 
+use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
-use tokio::sync::RwLock;
-use tracing_subscriber::EnvFilter;
+use tracing::Level;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
-use canvas::config::WorkerConfig;
-use canvas::configuration::ConfigCell;
-use canvas::store::Store;
-use canvas::{configuration, functions, manifest, ui};
+use iii_canvas::{boot, configuration, manifest};
 
 #[derive(Parser, Debug)]
-#[command(name = "canvas", about = manifest::DESCRIPTION)]
+#[command(name = "canvas", about = "Screens that agents draw, for the iii app.")]
 struct Cli {
-    /// Optional one-time seed for the configuration entry on first
-    /// registration. Never overwrites a stored value.
-    #[arg(long)]
-    config: Option<String>,
-
-    /// Engine websocket URL.
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
-
-    /// Print the registry manifest and exit.
     #[arg(long)]
     manifest: bool,
 }
 
-/// Wait for either interrupt or terminate.
-///
-/// A managed worker is stopped with SIGTERM, and a process that only listens
-/// for ctrl-c dies without running `shutdown_async`, so the engine sees a
-/// dropped connection instead of a clean disconnect.
-#[cfg(unix)]
-async fn wait_for_shutdown() -> anyhow::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result?,
-        _ = terminate.recv() => {}
+fn worker_metadata() -> WorkerMetadata {
+    WorkerMetadata {
+        runtime: "rust".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        name: "canvas".to_string(),
+        os: std::env::consts::OS.to_string(),
+        pid: Some(std::process::id()),
+        telemetry: None,
+        ..WorkerMetadata::default()
     }
-    Ok(())
 }
 
-#[cfg(not(unix))]
-async fn wait_for_shutdown() -> anyhow::Result<()> {
-    tokio::signal::ctrl_c().await?;
-    Ok(())
+/// Turns off the payloads iii-sdk records on every handler's span
+/// (`iii.invocation.input` and `iii.invocation.output`): a canvas can hold
+/// somebody's product before it is public, and the engine's trace store would
+/// keep every page of it. Always, whatever the environment says.
+///
+/// # Safety
+/// The entire process must be single-threaded.
+unsafe fn disable_trace_payloads() {
+    // SAFETY: the caller guarantees the process is single-threaded.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Logs what `RUST_LOG` asks for, `info` without it, but for the WebSocket
+/// library's `trace`: whole messages, with the pages in them. A line that
+/// can't be written, on a full disk, is let go: saying so on the same disk
+/// would end the task that wrote it.
+fn init_logs() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let no_messages =
+        filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
     tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+        .with_env_filter(filter)
+        .log_internal_errors(false)
+        .finish()
+        .with(no_messages)
         .init();
+}
 
+fn main() -> Result<()> {
+    // SAFETY: the first thing the process does, before any thread.
+    unsafe { disable_trace_payloads() };
     let cli = Cli::parse();
-
     if cli.manifest {
         println!(
             "{}",
@@ -83,61 +75,66 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    init_logs();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(cli))
+}
 
-    let iii = register_worker(
+async fn run(cli: Cli) -> Result<()> {
+    let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {
-            metadata: Some(WorkerMetadata {
-                runtime: "rust".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                name: "canvas".to_string(),
-                os: std::env::consts::OS.to_string(),
-                pid: Some(std::process::id()),
-                telemetry: None,
-                ..WorkerMetadata::default()
-            }),
+            metadata: Some(worker_metadata()),
             ..InitOptions::default()
         },
-    );
-    let iii = Arc::new(iii);
-
-    // A malformed seed warns and falls through: the stored value or the
-    // built-in default still applies, and refusing to boot over a seed file
-    // would be worse than ignoring it.
-    let seed = cli
-        .config
-        .as_deref()
-        .and_then(|path| match WorkerConfig::from_file(path) {
-            Ok(cfg) => Some(cfg),
-            Err(e) => {
-                tracing::warn!(error = %e, path, "failed to parse config seed; ignoring it");
-                None
-            }
-        });
-
-    configuration::register_config(&iii, seed.as_ref())
+    ));
+    configuration::declare(&iii)
         .await
-        .map_err(|e| anyhow::anyhow!("configuration::register failed: {e}"))?;
-    let cfg = configuration::fetch_config(&iii)
+        .map_err(only_one)
+        .context("declaring the canvas settings")?;
+    let settings = configuration::fetch(&iii)
         .await
-        .map_err(|e| anyhow::anyhow!("configuration::get failed: {e}"))?;
-    tracing::info!(
-        max_source_bytes = cfg.max_source_bytes,
-        max_list = cfg.max_list,
-        "configuration loaded"
-    );
-    let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
+        .map_err(only_one)
+        .context("reading the canvas settings")?;
+    let boot = boot::start(&iii, settings)?;
+    // What was saved between the read and the observer isn't missed.
+    configuration::follow(&iii, &boot.worker).run().await;
+    tracing::info!(folder = %boot.worker.store.folder().display(), "canvas ready");
 
-    let store = Arc::new(Store::new(iii.clone()));
-
-    functions::register_all(&iii, &cell, &store);
-    ui::register(&iii);
-
-    configuration::register_config_observer(&iii, cell.clone());
-
-    tracing::info!(url = %cli.url, "canvas worker ready");
-
-    wait_for_shutdown().await?;
+    wait_for_shutdown_signal().await?;
+    tracing::info!("canvas shutting down");
     iii.shutdown_async().await;
     Ok(())
+}
+
+/// The engine takes one worker of a name, and says so to the second in a code.
+fn only_one(error: String) -> anyhow::Error {
+    let taken = error.contains("WORKER_NAMESPACE_CONFLICT");
+    let error = anyhow::Error::msg(error);
+    match taken {
+        true => error.context(
+            "this engine has a canvas worker already, and takes only one. Leave that one, or stop it before this one \
+             starts",
+        ),
+        false => error,
+    }
+}
+
+/// Ctrl+C or SIGTERM: compose stops containers with the second.
+async fn wait_for_shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = sigterm.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await
+    }
 }
