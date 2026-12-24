@@ -19,6 +19,7 @@
 
 import { moveItem } from '@/lib/reorder'
 import {
+  anchorColumn,
   CHAT_SCREEN,
   isChatScreen,
   isValidScreen,
@@ -47,7 +48,7 @@ function storedPaneTabs(tab: WorkspaceTab): PaneTabsByPane {
   return raw as PaneTabsByPane
 }
 
-function isPaneTab(value: unknown): value is PaneTab {
+export function isPaneTab(value: unknown): value is PaneTab {
   if (!value || typeof value !== 'object') return false
   const tab = value as PaneTab
   return (
@@ -77,14 +78,22 @@ export function paneTabsOf(tab: WorkspaceTab, paneId: string): PaneTab[] {
   const fallback = [{ id: paneId, screen: active }]
   const stored = storedPaneTabs(tab)[paneId]
   if (!Array.isArray(stored) || !stored.every(isPaneTab)) return fallback
+  // Two chats side by side may each have the same page open: only panes of
+  // the same chat (or two shared ones) are one place.
+  const chat = tab.paneChats?.[paneId]
   const elsewhere = new Set(
-    screens.filter((screen, index) => index !== column && screen !== null),
+    screens.filter(
+      (screen, index) =>
+        index !== column &&
+        screen !== null &&
+        tab.paneChats?.[paneIds[index]] === chat,
+    ),
   )
   const seenIds = new Set<string>()
   const seenScreens = new Set<string>()
   const kept = stored.filter((entry) => {
     if (seenIds.has(entry.id) || seenScreens.has(entry.screen)) return false
-    if (elsewhere.has(entry.screen)) return false
+    if (entry.screen !== active && elsewhere.has(entry.screen)) return false
     seenIds.add(entry.id)
     seenScreens.add(entry.screen)
     return true
@@ -122,19 +131,22 @@ function withPaneTabLists(
   const live = new Set(tabPaneIds(tab))
   const kept: PaneTabsByPane = {}
   for (const [paneId, list] of Object.entries(lists)) {
-    // One tab is what a pane shows anyway: nothing to remember.
-    if (live.has(paneId) && list.length > 1) kept[paneId] = list
+    // One tab is what a pane shows anyway: nothing to remember, unless it is
+    // not the pane's first. Its id is what its page keeps its state under.
+    if (live.has(paneId) && (list.length > 1 || list[0]?.id !== paneId))
+      kept[paneId] = list
   }
   const { paneTabs: _previous, ...rest } = tab
   return Object.keys(kept).length > 0 ? { ...rest, paneTabs: kept } : rest
 }
 
-/** The normalized lists of every pane that has more than one tab. */
+/** The normalized lists of every pane that has more than its first tab. */
 function normalizedLists(tab: WorkspaceTab): PaneTabsByPane {
   const lists: PaneTabsByPane = {}
   for (const paneId of tabPaneIds(tab)) {
     const list = paneTabsOf(tab, paneId)
-    if (list.length > 1) lists[paneId] = list
+    if (list.length > 1 || (list.length === 1 && list[0].id !== paneId))
+      lists[paneId] = list
   }
   return lists
 }
@@ -240,25 +252,24 @@ export function withPaneTabMoved(
  * beside the anchor (the chat, unless the caller named another screen), on
  * the asked-for side, when it shows a page rather than a chat. `null` when
  * there is no such pane: the caller splits one off as before, and that pane
- * is where the next resource lands.
+ * is where the next resource lands. A chat's page (`forChat`) only joins that
+ * chat's own pane, and a page of every chat only a shared one.
  */
 export function resourcePaneFor(
   tab: WorkspaceTab,
   anchor: TabScreen = CHAT_SCREEN,
   direction: OpenDirection = 'right',
+  forChat?: string,
 ): string | null {
   const screens = columnScreens(tab)
-  const anchorIndex = screens.findIndex(
-    (candidate) =>
-      candidate === anchor ||
-      (anchor === CHAT_SCREEN && candidate !== null && isChatScreen(candidate)),
-  )
+  const anchorIndex = anchorColumn(screens, anchor)
   if (anchorIndex < 0) return null
   const column = direction === 'right' ? anchorIndex + 1 : anchorIndex - 1
   const screen = screens[column]
   if (screen === undefined || screen === null || isChatScreen(screen))
     return null
-  return tabPaneIds(tab)[column] ?? null
+  const paneId = tabPaneIds(tab)[column]
+  return paneId && tab.paneChats?.[paneId] === forChat ? paneId : null
 }
 
 /** Whether a placement asks for anything a plain tab cannot honour. */
@@ -307,6 +318,7 @@ export function withScreenInPaneTabs(
     target,
     placement.relativeTo,
     placement.direction,
+    placement.forChat,
   )
   if (!paneId) return null
   const next = withPaneTabAdded(target, paneId, screen, makeTabId)

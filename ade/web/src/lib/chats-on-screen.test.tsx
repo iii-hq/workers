@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  askingChatIn,
+  chatsShownIn,
+  notePaneUsed,
+  resetChatsOnScreenForTest,
+  setPaneChatShown,
+} from './chats-on-screen'
+import {
+  requestPanelOpen,
+  resetPanelContextForTests,
+  setAskingChat,
+  useFreshContext,
+  usePanelContext,
+} from './panel-context'
+import type { WorkspaceTab } from './workspace-tabs'
+
+const tab: WorkspaceTab = {
+  id: 'home',
+  columns: 4,
+  screens: ['chat', 'ext:ide', 'chat:b', 'traces'],
+  paneIds: ['p-a', 'ide-a', 'p-b', 'p-traces'],
+  paneChats: { 'ide-a': 'a' },
+}
+
+function renderHook<T>(hook: () => T) {
+  const result = {} as { current: T }
+  const root = createRoot(document.createElement('div'))
+  function Probe() {
+    result.current = hook()
+    return null
+  }
+  act(() => root.render(<Probe />))
+  return {
+    result,
+    rerender: () => act(() => root.render(<Probe />)),
+    unmount: () => act(() => root.unmount()),
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  window.localStorage.clear()
+  window.sessionStorage.clear()
+  resetChatsOnScreenForTest()
+  resetPanelContextForTests()
+})
+afterEach(() => {
+  resetPanelContextForTests()
+  vi.unstubAllGlobals()
+})
+
+describe('the chat a page is opened for', () => {
+  it('is the one whose column or panel was used last', () => {
+    setPaneChatShown('home:p-a', 'a')
+    expect(chatsShownIn(tab)).toEqual([
+      { paneId: 'p-a', chatId: 'a' },
+      { paneId: 'p-b', chatId: 'b' },
+    ])
+    expect(askingChatIn(tab)).toBe('a')
+    notePaneUsed(tab, 'p-b')
+    expect(askingChatIn(tab)).toBe('b')
+    notePaneUsed(tab, 'ide-a')
+    expect(askingChatIn(tab)).toBe('a')
+    // A page every chat shares says nothing about which one is meant.
+    notePaneUsed(tab, 'p-b')
+    notePaneUsed(tab, 'p-traces')
+    expect(askingChatIn(tab)).toBe('b')
+  })
+
+  it('is what the column of the panel used last shows by now', () => {
+    setPaneChatShown('home:p-a', 'a')
+    notePaneUsed(tab, 'ide-a')
+    setPaneChatShown('home:p-a', 'c')
+    expect(askingChatIn({ ...tab, paneChats: {} })).toBe('c')
+  })
+
+  it('is none where no chat is on screen', () => {
+    expect(
+      askingChatIn({ id: 't', columns: 1, screens: ['traces'] }),
+    ).toBeNull()
+  })
+})
+
+describe('what is sent to a page', () => {
+  it('reaches only the panel of the chat it was sent from', () => {
+    setAskingChat(() => 'a')
+    const own = renderHook(() => usePanelContext('ide', 'a'))
+    const other = renderHook(() => usePanelContext('ide', 'b'))
+    const shared = renderHook(() => usePanelContext('ide'))
+    act(() => void requestPanelOpen({ pageId: 'ide', context: 'readme' }))
+    expect(own.result.current?.context).toBe('readme')
+    expect(other.result.current).toBeUndefined()
+    expect(shared.result.current?.context).toBe('readme')
+    act(
+      () =>
+        void requestPanelOpen({
+          pageId: 'ide',
+          context: 'licence',
+          conversationId: 'b',
+        }),
+    )
+    expect(own.result.current?.context).toBe('readme')
+    expect(other.result.current?.context).toBe('licence')
+  })
+
+  it('is not run when the panel is given to every chat, or taken back', () => {
+    const send = (context: string, conversationId: string) =>
+      act(
+        () => void requestPanelOpen({ pageId: 'ide', context, conversationId }),
+      )
+    let owner: string | null = 'a'
+    const pane = renderHook(() =>
+      useFreshContext(
+        'ide-a',
+        usePanelContext('ide', owner ?? undefined),
+        owner,
+      ),
+    )
+    send('of a', 'a')
+    expect(pane.result.current?.context).toBe('of a')
+    send('of b', 'b')
+    owner = null
+    pane.rerender()
+    expect(pane.result.current).toBeUndefined()
+    send('for all', 'b')
+    expect(pane.result.current?.context).toBe('for all')
+    owner = 'a'
+    pane.rerender()
+    expect(pane.result.current).toBeUndefined()
+  })
+
+  it('is not run again when the page comes back with its chat', () => {
+    const event = requestPanelOpen({ pageId: 'ide', context: 'terminal' })
+    const shared = renderHook(() => useFreshContext('p', event))
+    shared.unmount()
+    // A page every chat shares starts over when it mounts, with its context.
+    expect(renderHook(() => useFreshContext('p', event)).result.current).toBe(
+      event,
+    )
+    const first = renderHook(() => useFreshContext('ide-a', event, 'a'))
+    expect(first.result.current).toBe(event)
+    first.unmount()
+    const back = renderHook(() => useFreshContext('ide-a', event, 'a'))
+    expect(back.result.current).toBeUndefined()
+    const next = requestPanelOpen({ pageId: 'ide', context: 'again' })
+    const after = renderHook(() => useFreshContext('ide-a', next, 'a'))
+    expect(after.result.current).toBe(next)
+  })
+})

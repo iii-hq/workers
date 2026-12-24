@@ -61,7 +61,7 @@ import {
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
-import { useTabLimit } from '@/hooks/use-tab-limit'
+import { usePanelsFollowChat, useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
   useTheme,
@@ -73,7 +73,9 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
+import { columnForChat, isSharedScreen } from '@/lib/chat-panels'
 import { requestChatDialog } from '@/lib/chat-requests'
+import { askingChatIn, chatsShownIn, notePaneUsed } from '@/lib/chats-on-screen'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
@@ -82,7 +84,7 @@ import {
 } from '@/lib/conversations-context'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
-import { PaneActionsProvider } from '@/lib/pane-actions'
+import { type PaneActions, PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
   paneRoot,
@@ -91,7 +93,11 @@ import {
   usePaneFocus,
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
-import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
+import {
+  setAskingChat,
+  subscribePanelOpen,
+  subscribeScreenOpen,
+} from '@/lib/panel-context'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -116,9 +122,10 @@ import {
   extPageIdForScreen,
   isChatScreen,
   MAX_COLUMNS,
-  MIN_COLUMN_FRACTION,
+  minColumnFraction,
   type ScreenPlacement,
   screenLabel,
+  screensForChat,
   sessionIdForChatScreen,
   swappedPlacement,
   type TabScreen,
@@ -146,11 +153,27 @@ function firstPartyPageTitle(screen: TabScreen): string {
   return screen
 }
 
+/** Whether opening `screen` changes a chat `tab` does not show: it waits there. */
+function opensOffScreen(
+  tab: WorkspaceTab,
+  screen: TabScreen,
+  placement: ScreenPlacement | undefined,
+): boolean {
+  const chatId = placement?.forChat
+  return (
+    chatId !== undefined &&
+    !isChatScreen(screen) &&
+    !isSharedScreen(screen) &&
+    !chatsShownIn(tab).some((chat) => chat.chatId === chatId)
+  )
+}
+
 /** Focus the pane of the screen the keyboard asked for, if it is open. */
 function focusRequestedPane(tab: WorkspaceTab): void {
   const screen = takePaneFocusRequest(tab.screens)
   if (screen === null) return
-  const paneId = tabPaneIds(tab)[tab.screens.indexOf(screen)]
+  const column = columnForChat(tab, screen, askingChatIn(tab))
+  const paneId = tabPaneIds(tab)[column]
   if (!paneId) return
   const root = paneRoot(paneId)
   // Already inside it (the chat's composer takes the caret as it mounts):
@@ -203,11 +226,15 @@ export function usePaneCommandsApi(
 
 /** Every key unsaved work may be registered under: each pane, and each of
  *  its tabs (`lib/pane-tabs.ts`). */
-function paneIdsByTab(tabs: WorkspaceTab[]): Map<string, Set<string>> {
+function paneIdsByTab(
+  tabs: WorkspaceTab[],
+  chatPaneIds: readonly string[],
+): Map<string, Set<string>> {
   return new Map(
     tabs.map((tab) => [
       tab.id,
-      new Set([...tabPaneIds(tab), ...paneTabIds(tab)]),
+      // A chat's panel holds its unsaved work while another chat is on screen.
+      new Set([...tabPaneIds(tab), ...paneTabIds(tab), ...chatPaneIds]),
     ]),
   )
 }
@@ -256,7 +283,12 @@ export function App({
     [],
   )
   const tabLimit = useTabLimit()
-  const workspace = useWorkspaceTabs({ tabLimit })
+  const panelsFollowChat = usePanelsFollowChat()
+  const workspace = useWorkspaceTabs({
+    tabLimit,
+    isSharedScreen,
+    panelsFollowChat,
+  })
   const { activeTabId, layoutSource } = workspace
   // One report per change of what the active workspace shows: switching tabs
   // or changing a panel's screen.
@@ -274,6 +306,10 @@ export function App({
   }, [activeScreens, layoutSource])
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
+  useEffect(
+    () => setAskingChat(() => askingChatIn(workspaceRef.current.activeTab)),
+    [],
+  )
   // Per-workspace phone panel, derived so a tab switch renders its own panel first.
   const [mobilePanelIndexes, setMobilePanelIndexes] = useState(
     loadMobilePanelIndexes,
@@ -288,13 +324,15 @@ export function App({
       return next
     })
   }, [])
-  const layoutSignature = JSON.stringify(
+  const layoutSignature = JSON.stringify([
+    workspace.chatPaneIds,
     workspace.tabs.map((tab) => [tab.id, tabPaneIds(tab), paneTabIds(tab)]),
-  )
+  ])
   // biome-ignore lint/correctness/useExhaustiveDependencies: the layout signature is the trigger, not a value read here.
   useEffect(() => {
     const live = new Set(workspaceRef.current.tabs.map((tab) => tab.id))
-    pruneDirty(live, paneIdsByTab(workspaceRef.current.tabs))
+    const { tabs, chatPaneIds } = workspaceRef.current
+    pruneDirty(live, paneIdsByTab(tabs, chatPaneIds))
     // The temporary layout may not contain the workspace being restored.
     if (layoutSource === 'pending') return
     setMobilePanelIndexes((current) => {
@@ -396,7 +434,9 @@ export function App({
     (screen: TabScreen, placement?: ScreenPlacement) => {
       // The keyboard asked for this screen, so the keyboard lands in it: the
       // panes consume the request once the screen has a pane.
-      requestPaneFocus(screen)
+      // A page for a chat that is not on screen takes nothing.
+      if (!opensOffScreen(workspaceRef.current.activeTab, screen, placement))
+        requestPaneFocus(screen)
       const commands = panelCommandsRef.current
       if (commands) commands.openScreen(screen, placement)
       else workspaceRef.current.openScreen(screen, placement)
@@ -480,7 +520,9 @@ export function App({
   useEffect(
     () =>
       subscribePanelOpen((event) => {
-        openWorkspaceScreen(`ext:${event.pageId}`)
+        openWorkspaceScreen(`ext:${event.pageId}`, {
+          forChat: event.conversationId ?? undefined,
+        })
       }),
     [openWorkspaceScreen],
   )
@@ -665,6 +707,7 @@ export function App({
           onRequestClosePaneTab={requestClosePaneTab}
           onPaneInteraction={(paneId) => {
             decisionCaller.current = { tabId: activeTabId, paneId }
+            notePaneUsed(workspaceRef.current.activeTab, paneId)
           }}
         />
         <ExtOverlays />
@@ -792,6 +835,12 @@ export function WorkspacePanes({
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
+  // Which arrangement is on screen: this tab with these chats. Showing another
+  // chat brings its panels at once, it does not open them one by one.
+  const arrangement = JSON.stringify([
+    activeTab.id,
+    chatsShownIn(activeTab).map((chat) => chat.chatId),
+  ])
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
   usePaneFocus(
     workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
@@ -808,7 +857,7 @@ export function WorkspacePanes({
   workspaceRef.current = workspace
   const pendingPanelEntryRef = useRef<PendingPanelEntry | undefined>(undefined)
   const previousPanelLayoutRef = useRef({
-    tabId: activeTab.id,
+    arrangement,
     paneIds,
     signature: layoutSignature,
   })
@@ -844,9 +893,12 @@ export function WorkspacePanes({
     if (exiting?.tabId === activeTab.id && !paneIds.includes(exiting.paneId)) {
       exitingPanelRef.current = null
       setExitingPanel(null)
+      // It left with its chat before it was gone: close it there.
+      workspaceRef.current.closeChatPane(exiting.paneId)
     }
     const previousLayout = previousPanelLayoutRef.current
     if (previousLayout.signature === layoutSignature) {
+      previousLayout.arrangement = arrangement
       if (commandWorkspaceArrived) setPanelCommandInFlight(null)
       if (reducedMotion) setEnteringPanel(null)
       return
@@ -854,7 +906,7 @@ export function WorkspacePanes({
 
     const pendingEntry = pendingPanelEntryRef.current
     const addedWithinActiveTab =
-      previousLayout.tabId === activeTab.id &&
+      previousLayout.arrangement === arrangement &&
       paneIds.length === previousLayout.paneIds.length + 1
     const addedPaneIds = addedWithinActiveTab
       ? paneIds.filter((paneId) => !previousLayout.paneIds.includes(paneId))
@@ -882,12 +934,13 @@ export function WorkspacePanes({
     }
     pendingPanelEntryRef.current = undefined
     previousPanelLayoutRef.current = {
-      tabId: activeTab.id,
+      arrangement,
       paneIds,
       signature: layoutSignature,
     }
   }, [
     activeTab.id,
+    arrangement,
     columns,
     layoutSignature,
     paneIds,
@@ -925,7 +978,10 @@ export function WorkspacePanes({
     index: number
     armed: boolean
   } | null>(null)
-  const pendingMobileScreenRef = useRef<TabScreen | null>(null)
+  const pendingMobileScreenRef = useRef<{
+    screen: TabScreen
+    forChat?: string
+  } | null>(null)
 
   const focusMobilePanel = useCallback(
     (index: number) => {
@@ -958,6 +1014,7 @@ export function WorkspacePanes({
     [activeTab.id],
   )
 
+  const shownPaneRef = useRef({ arrangement: '', paneId: '' })
   // A tab switch restores the panel that tab was last showing. An `open`
   // command takes precedence and reveals its exact target once committed.
   // Keeping both cases in one layout effect prevents the tab restoration
@@ -972,11 +1029,29 @@ export function WorkspacePanes({
 
     const pendingScreen = pendingMobileScreenRef.current
     const pendingIndex = pendingScreen
-      ? activeTab.screens.indexOf(pendingScreen)
+      ? columnForChat(
+          activeTab,
+          pendingScreen.screen,
+          pendingScreen.forChat ?? askingChatIn(activeTab),
+        )
       : -1
     if (pendingIndex >= 0) {
       pendingMobileScreenRef.current = null
+      shownPaneRef.current = { arrangement, paneId: paneIds[pendingIndex] }
       focusMobilePanel(pendingIndex)
+      return
+    }
+    // Another chat may have panels on the other side: a phone stays on the pane
+    // it shows, wherever that is now.
+    const last = shownPaneRef.current
+    const kept = tabChanged ? -1 : paneIds.indexOf(last.paneId)
+    const moved = last.arrangement !== arrangement
+    shownPaneRef.current = {
+      arrangement,
+      paneId: paneIds[moved && kept >= 0 ? kept : shownMobilePanel],
+    }
+    if (moved && kept >= 0 && kept !== shownMobilePanel) {
+      focusMobilePanel(kept)
       return
     }
     if (container && tabChanged) {
@@ -987,11 +1062,13 @@ export function WorkspacePanes({
       })
     }
   }, [
-    activeTab.id,
-    activeTab.screens,
+    activeTab,
+    arrangement,
     columns,
     focusMobilePanel,
     mobilePanelIndex,
+    paneIds,
+    shownMobilePanel,
   ])
 
   useEffect(() => {
@@ -1085,7 +1162,7 @@ export function WorkspacePanes({
     isResizingRef.current = false
     setIsResizing(false)
   }, [activeTab.id, clearPanelDrag])
-  const sizesKey = `${activeTab.id}:${columns}`
+  const sizesKey = `${arrangement}:${columns}`
   const prevSizesKeyRef = useRef(sizesKey)
   if (prevSizesKeyRef.current !== sizesKey) {
     prevSizesKeyRef.current = sizesKey
@@ -1112,10 +1189,11 @@ export function WorkspacePanes({
   const resizePair = (index: number, delta: number) => {
     if (enteringPanel || exitingPanelRef.current) return
     const current = dragSizesRef.current ?? tabSizes(activeTab)
-    // With many horizontally scrollable panels, an equal share can be below
-    // the normal split minimum. Scale the floor with the panel count so the
-    // resize math remains valid instead of forcing a pair in one direction.
-    const minFraction = Math.min(MIN_COLUMN_FRACTION, 1 / (columns * 2))
+    // A pair that is narrower than that already shares what it has.
+    const minFraction = Math.min(
+      minColumnFraction(columns),
+      (current[index] + current[index + 1]) / 4,
+    )
     const bounded = Math.max(
       -(current[index] - minFraction),
       Math.min(current[index + 1] - minFraction, delta),
@@ -1263,6 +1341,7 @@ export function WorkspacePanes({
         return
       }
       const column = paneIds.indexOf(pending.paneId)
+      if (column < 0) workspaceRef.current.closeChatPane(pending.paneId)
       if (column < 0 || columns <= 1) continue
       requestPanelRemoval(column)
       return
@@ -1318,20 +1397,43 @@ export function WorkspacePanes({
     (command: PendingPanelCommand): boolean => {
       const current = workspaceRef.current
       if (command.type === 'open') {
+        const { activeTab, panelsFollowChat } = current
         const origin = current.tabs.find((tab) => tab.id === command.tabId)
-        if (!origin || origin.id === current.activeTab.id) {
-          const existingColumn = current.activeTab.screens.indexOf(
+        if (
+          panelsFollowChat &&
+          opensOffScreen(origin ?? activeTab, command.screen, command.placement)
+        ) {
+          // Nothing on screen changes, so there is nothing to wait for.
+          current.openScreenInTab(
+            (origin ?? activeTab).id,
             command.screen,
+            command.placement,
+          )
+          return false
+        }
+        if (!origin || origin.id === activeTab.id) {
+          const existingColumn = columnForChat(
+            activeTab,
+            command.screen,
+            command.placement?.forChat ?? askingChatIn(activeTab),
           )
           if (existingColumn >= 0) {
             focusMobilePanel(existingColumn)
             return false
           }
-          pendingMobileScreenRef.current = command.screen
+          pendingMobileScreenRef.current = {
+            screen: command.screen,
+            forChat: command.placement?.forChat,
+          }
           current.openScreen(command.screen, command.placement)
           return true
         }
-        if (current.tabs.some((tab) => tab.screens.includes(command.screen))) {
+        const forChat = command.placement?.forChat ?? askingChatIn(origin)
+        if (
+          current.tabs.some((tab) =>
+            screensForChat(tab, forChat).includes(command.screen),
+          )
+        ) {
           return false
         }
         current.openScreenInTab(origin.id, command.screen, command.placement)
@@ -1348,6 +1450,8 @@ export function WorkspacePanes({
           beside.paneId,
           side,
           beside.screen ?? null,
+          undefined,
+          beside.forChat,
         )
         if (split === target) return false
         const anchor = tabPaneIds(target).indexOf(beside.paneId)
@@ -1367,7 +1471,10 @@ export function WorkspacePanes({
           setEdgeNudge(false)
         }
         if (beside.screen && current.activeTab.id === command.tabId)
-          pendingMobileScreenRef.current = beside.screen
+          pendingMobileScreenRef.current = {
+            screen: beside.screen,
+            forChat: beside.forChat ?? undefined,
+          }
         current.addColumn(command.tabId, side, beside)
         return true
       }
@@ -1533,14 +1640,34 @@ export function WorkspacePanes({
     [activeTab.id, onRequestClosePanes, paneIds, setPanelCommandInFlight],
   )
 
-  const openScreens = activeTab.screens.filter(
-    (candidate): candidate is TabScreen => candidate !== null,
-  )
+  /** What the tab shows the chat a pane belongs to, else the one used last. */
+  const screensOpenFor = (paneId: string) =>
+    screensForChat(
+      activeTab,
+      chatsShownIn(activeTab).find((chat) => chat.paneId === paneId)?.chatId ??
+        activeTab.paneChats?.[paneId] ??
+        askingChatIn(activeTab),
+    ).filter((candidate): candidate is TabScreen => candidate !== null)
   // An empty column offers what the split menu offers: a page already open in
   // this tab is not opened twice (a page finds its column by screen).
-  const emptyPaneOptions = screenOptions.filter(
-    (option) => !openScreens.includes(option.value),
-  )
+  const emptyPaneOptions = (paneId: string) =>
+    screenOptions.filter(
+      (option) => !screensOpenFor(paneId).includes(option.value),
+    )
+
+  /** Whose panel the pane shows, where a chat is on screen to own it. */
+  const paneChatAction = (
+    paneId: string,
+    screen: TabScreen,
+  ): PaneActions['chat'] => {
+    const asking = askingChatIn(activeTab)
+    if (!asking || !workspace.panelsFollowChat || isChatScreen(screen)) return
+    return {
+      inEveryChat: activeTab.paneChats?.[paneId] === undefined,
+      setInEveryChat: (next) =>
+        workspace.givePaneToChat(activeTab.id, paneId, next ? null : asking),
+    }
+  }
 
   const resetSizes = () => {
     if (enteringPanel || exitingPanelRef.current) return
@@ -1729,7 +1856,7 @@ export function WorkspacePanes({
               <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
                 {screen === null ? (
                   <EmptyPane
-                    screenOptions={emptyPaneOptions}
+                    screenOptions={emptyPaneOptions(paneId)}
                     onAttach={(next) =>
                       workspace.attachScreen(activeTab.id, column, next)
                     }
@@ -1752,13 +1879,18 @@ export function WorkspacePanes({
                                 type: 'add',
                                 tabId: activeTab.id,
                                 side,
-                                beside: { paneId, screen: next },
+                                beside: {
+                                  paneId,
+                                  screen: next,
+                                  forChat: askingChatIn(activeTab),
+                                },
                               }),
                             closeOthers:
                               columns > 1
                                 ? () => requestOnlyPane(paneId)
                                 : undefined,
-                            openScreens: openScreens,
+                            openScreens: screensOpenFor(paneId),
+                            chat: paneChatAction(paneId, screen),
                             busy: panelInteractionDisabled,
                           }
                         : undefined
@@ -1861,6 +1993,8 @@ interface ScreenBodyProps {
   tabId: string
   /** Hosting pane id; the key under which the page reports unsaved work. */
   paneId: string
+  /** The chat this screen belongs to; `null` when every chat shares it. */
+  chatId: string | null
   /** Close this pane — the standard PageHeader ✕ on screens that carry it. */
   onClose: () => void
 }
@@ -1873,11 +2007,16 @@ function ScreenBody({
   panelSide,
   tabId,
   paneId,
+  chatId,
   onClose,
 }: ScreenBodyProps) {
-  // The active conversation's working dir, forwarded live so ext pages
-  // (e.g. the shell explorer) can follow the chat's folder in a split.
+  // The working dir of the page's chat (the active one when every chat shares
+  // the page), forwarded live so ext pages (e.g. the shell explorer) can
+  // follow the chat's folder in a split.
   const { active, conversations, conversationRecords } = useConversationsCtx()
+  const pageChat = chatId
+    ? (conversationRecords ?? conversations).find((row) => row.id === chatId)
+    : active
   const conversationId = sessionIdForChatScreen(screen)
   const decisionBinding = useDecisionChatBinding(conversationId ?? '')
   const decisionCopy =
@@ -1927,8 +2066,9 @@ function ScreenBody({
         onRequestClose={onClose}
         setDirty={setDirty}
         commands={commands}
-        workingDir={active?.workingDir ?? null}
-        conversationId={active?.id ?? null}
+        workingDir={pageChat?.workingDir ?? null}
+        conversationId={chatId ?? active?.id ?? null}
+        ownedByChat={chatId !== null}
       />
     )
   }
@@ -2031,6 +2171,7 @@ function PaneScreens({
                 panelSide={panelSide}
                 tabId={tab.id}
                 paneId={entry.id}
+                chatId={tab.paneChats?.[paneId] ?? null}
                 onClose={() => closeEntry(entry.id)}
               />
             </div>
