@@ -447,6 +447,13 @@ pub struct FixStatus {
     /// The files it changed that are not in `changes`, which has 60 at most.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_files: u32,
+    /// With `ready`, of `unpublished`: the person's own commits that go live with it, the newest first, at most 50.
+    /// While nothing is live there, only the newest. Absent: none of theirs goes, or git did not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<CommitLine>,
+    /// With it too: the ones that only their folder has, and that stay behind when it goes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves_out: Vec<CommitLine>,
 }
 
 fn is_zero(number: &u32) -> bool {

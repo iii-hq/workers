@@ -359,6 +359,13 @@
               "null"
             ]
           },
+          "commits": {
+            "description": "With `ready`, of `unpublished`: the person's own commits that go live with it, the newest first, at most 50. While nothing is live there, only the newest. Absent: none of theirs goes, or git did not say.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
           "deployment_id": {
             "description": "The deployment that failed, when it is about one.",
             "type": [
@@ -411,6 +418,13 @@
               "string",
               "null"
             ]
+          },
+          "leaves_out": {
+            "description": "With it too: the ones that only their folder has, and that stay behind when it goes.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
           },
           "more_files": {
             "description": "The files it changed that are not in `changes`, which has 60 at most.",

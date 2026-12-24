@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::{action, close_and_tell, item};
 use crate::ctx::Ctx;
 use crate::federation::cloud::{self, Environment};
-use crate::federation::fixes::{self as worker, Press};
+use crate::federation::fixes::{self as worker, Commits, Press};
 use crate::ingest::{ATTENTION, Emit};
 use crate::store::rows;
 use crate::types::AttentionEvent;
@@ -55,6 +55,9 @@ struct Ready {
     carries: u32,
     /// "Do it for me": its button leads to the review on the cloud's page.
     review: bool,
+    /// The person's commits that go live with it, and the ones that stay in their folder.
+    commits: Option<Commits>,
+    leaves_out: Option<Commits>,
 }
 
 /// What an item knows of its fix, in its subject. Never in its id, which leaves the machine: iii
@@ -151,23 +154,39 @@ impl Ready {
         Some(format!("{what} · {place}"))
     }
 
-    /// The commits that go, by the name of the newest.
-    fn commits(&self, seen: &[Environment]) -> Option<String> {
-        let not_live = self.environment(seen)?.not_live.as_ref()?;
-        let newest = not_live.commits.first()?.message.lines().next()?;
-        let name = crate::federation::names::clip(newest)?;
-        Some(match not_live.count {
-            0 | 1 => name,
+    /// The person's commits that go, by the name of the newest.
+    fn commits(&self) -> Option<String> {
+        let commits = self.commits.as_ref()?;
+        let name = commits.names.first()?;
+        Some(match commits.count {
+            0 | 1 => name.clone(),
             n => format!("{name} and {} more", n - 1),
         })
     }
 
-    fn title(&self, seen: &[Environment]) -> String {
+    /// The person's commits that stay behind, in the words of the review on the cloud's page.
+    fn leaves_out(&self) -> Option<String> {
+        let left = self.leaves_out.as_ref()?;
+        let names = left.names.join(", ");
+        Some(match left.count.saturating_sub(left.names.len()) {
+            _ if left.count < 2 => format!("Leaves out your commit {names}, not on GitHub yet."),
+            0 => format!(
+                "Leaves out your {} commits, not on GitHub yet: {names}.",
+                left.count
+            ),
+            more => format!(
+                "Leaves out your {} commits, not on GitHub yet: {names} and {more} more.",
+                left.count
+            ),
+        })
+    }
+
+    fn title(&self) -> String {
         let what = match self.unpublished() {
             true => "Ready to deploy",
             false => "Fix ready",
         };
-        if let Some(commits) = self.commits(seen).filter(|_| self.unpublished()) {
+        if let Some(commits) = self.commits().filter(|_| self.unpublished()) {
             return format!("{what} · {commits}");
         }
         match self.files {
@@ -184,14 +203,18 @@ impl Ready {
             return refusal(code, environment.and_then(|e| e.branch.as_deref())).words();
         }
         let place = environment.map_or("iii cloud", |e| &e.name);
-        if self.review {
-            return format!(
-                "Checked on this machine. Its review says what changes in {place} before anything goes live."
-            );
-        }
         if self.unpublished() {
+            let says = match self.commits {
+                _ if self.review => {
+                    format!("Its review says what changes in {place} before anything goes live.")
+                }
+                Some(_) => format!("Deploy it to put your commits live in {place}."),
+                None => format!("Deploy it to put the change live in {place}."),
+            };
+            let left = self.leaves_out().map(|left| format!(" {left}"));
             return format!(
-                "Checked on this machine. Deploy it to put your commits live in {place}."
+                "Checked on this machine. {says}{}",
+                left.unwrap_or_default()
             );
         }
         let gain = match self.deployment {
@@ -261,7 +284,7 @@ impl Ready {
                 Some(self.activity.clone()),
                 "action_required",
                 AttentionSeverity::Warning,
-                self.title(seen),
+                self.title(),
                 self.description(seen),
                 self.actions(),
             )
@@ -427,12 +450,17 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
                 COALESCE(json_extract(f.last, '$.files'), 0), COALESCE(json_extract(f.last, '$.commit'), ''),
                 json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why'),
                 COALESCE(json_array_length(f.last, '$.carries'), 0),
-                json_extract(f.last, '$.deployment_number'), COALESCE(json_extract(f.last, '$.review'), 0)
+                json_extract(f.last, '$.deployment_number'), COALESCE(json_extract(f.last, '$.review'), 0),
+                json_extract(f.last, '$.commits'), json_extract(f.last, '$.leaves_out')
          FROM fixes f JOIN activities a ON a.id = f.activity_id
          WHERE f.closed_at IS NULL AND json_extract(f.last, '$.state') = 'ready'
            AND COALESCE(json_extract(f.last, '$.deploy.state'), 'refused') = 'refused'",
     )?
     .query_map([], |r| {
+        let commits = |at: usize| -> rusqlite::Result<Option<Commits>> {
+            let text: Option<String> = r.get(at)?;
+            Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+        };
         Ok(Ready {
             activity: r.get(0)?,
             project: r.get(1)?,
@@ -447,6 +475,8 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
             carries: r.get(10)?,
             number: r.get(11)?,
             review: r.get(12)?,
+            commits: commits(13)?,
+            leaves_out: commits(14)?,
         })
     })?
     .collect()
@@ -1048,21 +1078,59 @@ mod tests {
     }
 
     /// D-94: commits of the person's were offered as "the fix", with no word on what they are.
+    /// D-188: nor on the first deploy, with nothing live to compare with. D-197: and one that stays in their
+    /// folder was the name of what goes without it.
     #[test]
     fn commits_that_are_not_a_fix_say_which_they_are() {
         let store = store();
         let mut place = broken();
-        let commit = |message: &str| json!({ "sha": "1", "message": message });
-        place["not_live"] = json!({ "count": 1, "commits": [commit("Ignora .venv/\n\nE mais.")] });
-        told(&store, "unpublished", a_ready(1, "a"), &place);
-        assert_eq!(items(&store), [open("Ready to deploy · Ignora .venv/")]);
-        assert_eq!(button(&store), ("deploy".into(), "Deploy".into()));
+        let of = |names: &[&str], count: usize| json!({ "count": count, "names": names });
+        let ready = |commits: Value, leaves_out: Value| {
+            let mut ready = a_ready(1, "a");
+            (ready["commits"], ready["leaves_out"]) = (commits, leaves_out);
+            ready
+        };
+        let said = || {
+            let all = store.with_conn(raised).unwrap();
+            (all[0].title.clone(), all[0].description.clone())
+        };
+        let both = |title: &str, description: &str| (title.to_owned(), description.to_owned());
+        // Whatever the folder has that is not live.
         place["not_live"] =
-            json!({ "count": 3, "commits": [commit("Ignora .venv/"), commit("Add coupons")] });
-        assert_eq!(again(&store, &place), ["set"]);
+            json!({ "count": 9, "commits": [{ "sha": "1", "message": "Something else" }] });
+        told(
+            &store,
+            "unpublished",
+            ready(of(&["Ignora .venv/"], 1), Value::Null),
+            &place,
+        );
+        let goes = "Checked on this machine. Deploy it to put your commits live in production.";
+        assert_eq!(said(), both("Ready to deploy · Ignora .venv/", goes));
+        assert_eq!(button(&store), ("deploy".into(), "Deploy".into()));
+        let three = of(&["Ignora .venv/", "Add coupons", "Fix"], 3);
+        let next = told(
+            &store,
+            "unpublished",
+            ready(three, of(&["Later"], 1)),
+            &place,
+        );
+        assert_eq!(next, ["set"]);
         assert_eq!(
-            items(&store),
-            [open("Ready to deploy · Ignora .venv/ and 2 more")]
+            said(),
+            both(
+                "Ready to deploy · Ignora .venv/ and 2 more",
+                &format!("{goes} Leaves out your commit Later, not on GitHub yet."),
+            )
+        );
+        // None of theirs goes: it has the name of the work, and says what stays.
+        let four = of(&["One", "Two", "Three"], 4);
+        told(&store, "unpublished", ready(Value::Null, four), &place);
+        assert_eq!(
+            said(),
+            both(
+                "Ready to deploy · 1 file",
+                "Checked on this machine. Deploy it to put the change live in production. Leaves out your 4 commits, not on GitHub yet: One, Two, Three and 1 more.",
+            )
         );
         // A fix is a fix, whatever else waits in the folder.
         told(&store, FAILED, a_ready(1, "b"), &place);

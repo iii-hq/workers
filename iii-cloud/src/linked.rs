@@ -157,6 +157,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
     for fix in fixes.iter_mut().filter(|f| is_going(f)) {
         if is_up_already(&folders, fix).await {
             (fix.state, fix.why) = (FixState::Stopped, Some("already_live".into()));
+        } else {
+            (fix.commits, fix.leaves_out) = of_theirs(ctx, &folders, fix).await.unwrap_or_default();
         }
     }
     for folder in &folders {
@@ -800,6 +802,60 @@ fn sent_from(ctx: &Ctx, root: &Path, project: &LinkedProject) -> HashSet<String>
         }
         sent
     })
+}
+
+/// The person's commits that go live with `fix`, and the ones that only their folder has and that stay behind.
+async fn of_theirs(
+    ctx: &Ctx,
+    folders: &[FolderStatus],
+    fix: &FixStatus,
+) -> Option<(Vec<CommitLine>, Vec<CommitLine>)> {
+    let mut all = folders.iter().flat_map(|f| &f.projects);
+    let env = all.find_map(|p| p.environments.iter().find(|e| e.id == fix.environment_id))?;
+    let commit = fix.commit.as_deref()?;
+    let (copy, folder, tip) = ctx.store.read(|s| {
+        let mut all = s.handoffs.iter().chain(&s.ready_fixes);
+        let h = all.find(|h| h.id == fix.handoff_id)?;
+        let project = &h.fix.as_ref()?.project;
+        let source = project.workspace.as_ref().and_then(|w| w.source.clone());
+        Some((
+            h.workspace_path.clone(),
+            project.path.clone(),
+            source.unwrap_or_else(|| "HEAD".into()),
+        ))
+    })?;
+    let (copy, folder) = (Path::new(&copy), Path::new(&folder));
+    let theirs = crate::check::of_the_person(ctx, copy, commit).await;
+    let live: Vec<String> = match &env.current {
+        None => vec![],
+        // Code that came with no commit: what is new over it is not known.
+        Some(live) => [Some(live.sha.as_ref()?), live.pull_head.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|sha| format!("^{sha}"))
+            .collect(),
+    };
+    let goes = match theirs.is_empty() {
+        true => vec![],
+        false => {
+            // With nothing live all there is goes, and only the newest is news.
+            let most = if live.is_empty() { "1" } else { "50" };
+            let mut log = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", most];
+            log.extend(theirs.iter().chain(&live).map(String::as_str));
+            crate::check::commit_lines(&git(copy, &log).await.ok()?)
+        }
+    };
+    let branch = format!("origin/{}", env.branch.as_deref().unwrap_or("HEAD"));
+    let mut stays = crate::check::only_here(folder, &tip, &branch)
+        .await
+        .unwrap_or_default();
+    if !stays.is_empty() {
+        let without = git(folder, &["rev-list", &tip, &format!("^{commit}")])
+            .await
+            .ok()?;
+        stays.retain(|c| without.lines().any(|sha| sha == c.sha));
+    }
+    Some((goes, stays))
 }
 
 /// What `fix` has is live by another way: in another commit, or in one after it. Its own commit says so by

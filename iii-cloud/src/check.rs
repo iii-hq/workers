@@ -1121,25 +1121,23 @@ pub(crate) async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> O
 
 /// The newest commits of the person's that `commit` has, by what a copy took from their folder and by
 /// what that folder is on now: all under them is theirs, whenever they made it. None in the folder itself.
-async fn of_the_person(ctx: &Ctx, sel: &Selected, commit: &str) -> Vec<String> {
-    let Ok(folder) = crate::project::main_checkout(&sel.workspace).await else {
+pub(crate) async fn of_the_person(ctx: &Ctx, copy: &Path, commit: &str) -> Vec<String> {
+    let Ok(folder) = crate::project::main_checkout(copy).await else {
         return vec![];
     };
-    if crate::project::same_path(&folder, &sel.workspace) {
+    if crate::project::same_path(&folder, copy) {
         return vec![];
     }
-    let copy = sel.workspace.to_string_lossy().into_owned();
-    let took = ctx
-        .store
-        .read(|s| s.worktree_source_sha.get(&copy).cloned());
+    let of = copy.to_string_lossy().into_owned();
+    let took = ctx.store.read(|s| s.worktree_source_sha.get(&of).cloned());
     let mut theirs = vec![];
     if let Some(took) = took
-        && is_ancestor(&sel.workspace, &took, commit).await
+        && is_ancestor(copy, &took, commit).await
     {
         theirs.push(took);
     }
     if let Ok(head) = git(&folder, &["rev-parse", "HEAD"]).await
-        && let Ok(both) = git(&sel.workspace, &["merge-base", head.trim(), commit]).await
+        && let Ok(both) = git(copy, &["merge-base", head.trim(), commit]).await
     {
         theirs.push(both.trim().to_owned());
     }
@@ -1151,7 +1149,7 @@ async fn unsent(ctx: &Ctx, sel: &Selected, commits: &[CommitLine]) -> Vec<Commit
     let Some(newest) = commits.first() else {
         return vec![];
     };
-    let theirs = of_the_person(ctx, sel, &newest.sha).await;
+    let theirs = of_the_person(ctx, &sel.workspace, &newest.sha).await;
     if theirs.is_empty() {
         return vec![];
     }
@@ -1191,7 +1189,7 @@ async fn left_an_earlier_try(ctx: &Ctx, sel: &Selected, id: &str, commit: &str) 
     if before.is_empty() {
         return false;
     }
-    let theirs = of_the_person(ctx, sel, commit).await;
+    let theirs = of_the_person(ctx, &sel.workspace, commit).await;
     let origin = format!("refs/remotes/origin/{}", sel.env.branch);
     let mut old = vec![];
     for checked in before {

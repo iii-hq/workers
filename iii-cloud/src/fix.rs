@@ -1844,6 +1844,8 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             carries: vec![],
             changes,
             more_files,
+            commits: vec![],
+            leaves_out: vec![],
         });
     }
     crate::kept::go_together(ctx, &mut out).await;
@@ -1901,6 +1903,8 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         carries: vec![],
         changes: vec![],
         more_files: 0,
+        commits: vec![],
+        leaves_out: vec![],
     }
 }
 

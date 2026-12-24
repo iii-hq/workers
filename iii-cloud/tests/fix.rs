@@ -2640,9 +2640,13 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     commits("later", "Something else");
     let status = async |served: &str| {
         w.server.reset().await;
+        let live = match served.is_empty() {
+            true => Value::Null,
+            false => deployment(LIVE, 40, served, "ready"),
+        };
         let environment = |id: &str, name: &str| {
             json!({ "id": id, "name": name, "production": false, "branch": format!("iii-cloud/{name}"),
-                "current": deployment(LIVE, 40, served, "ready") })
+                "current": live })
         };
         let me = json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme"}]});
         get(&w.server, "/me", me).await;
@@ -2670,6 +2674,21 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     assert_eq!(not_live(0), Some((1, vec!["Explain the swaps".to_owned()])));
     assert_eq!(not_live(1), None, "nobody asked for this one");
     assert_eq!(told.fixes[0].state, FixState::Ready);
+    let goes = |told: &iii_cloud::types::ProjectStatus| {
+        let names =
+            |all: &[CommitLine]| -> Vec<String> { all.iter().map(|c| c.message.clone()).collect() };
+        (
+            names(&told.fixes[0].commits),
+            names(&told.fixes[0].leaves_out),
+        )
+    };
+    let (swaps, later) = (
+        vec!["Explain the swaps".to_owned()],
+        vec!["Something else".to_owned()],
+    );
+    assert_eq!(goes(&told), (swaps.clone(), later.clone()));
+    // On the first deploy too, with nothing live to compare with (D-188).
+    assert_eq!(goes(&status("").await), (swaps.clone(), later.clone()));
 
     // Once it is live, what stayed in the folder is said of that environment.
     let told = status(&commit).await;
@@ -2717,6 +2736,7 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
 #[tokio::test]
 async fn do_it_for_me_waits_for_the_person_once_it_is_ready() {
     let w = world(&[]).await;
+    let live = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
     w.ask(HandoffRequest {
         kind: HandoffKind::Ready,
         target: Some(w.target(PROD)),
@@ -2767,6 +2787,14 @@ async fn do_it_for_me_waits_for_the_person_once_it_is_ready() {
     assert_eq!(
         (told.pull_request, told.commit.as_deref()),
         (Some(7), Some(&*commit))
+    );
+    // A commit that only their folder has does not go: it is not the name of what does.
+    w.commits_in_their_folder("offers", "Get the offers ready");
+    let told = w.status_with(&live).await;
+    let names: Vec<&str> = told.leaves_out.iter().map(|c| &*c.message).collect();
+    assert_eq!(
+        (told.commits.len(), names),
+        (0, vec!["Get the offers ready"])
     );
     // What it may do with no OK is what it was: nothing.
     let call = json!({ "session_id": "chat-1", "function_id": "iii-cloud::handoff::push",
@@ -5655,6 +5683,30 @@ impl World {
         let of = json!({ "path": self.repo.checkout, "environment_id": environment,
             "cloud_project_id": SHOP, "mode": "worktree", "from": "checkout" });
         by.on_the_page("iii-cloud::project::use", of).await;
+    }
+
+    /// The newest fix, as the control plane reads it, with `served` live in production.
+    async fn status_with(&self, served: &str) -> FixStatus {
+        self.server.reset().await;
+        let me = json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme"}]});
+        get(&self.server, "/me", me).await;
+        let production = json!({ "id": PROD, "name": "production", "production": true, "branch": "main",
+            "current": deployment(LIVE, 40, served, "ready") });
+        let project = json!({"id": SHOP, "name": "Shop", "endpoint_slug": "shop",
+            "repository": {"id": 1, "full_name": "ada/hello-iii", "default_branch": "main"},
+            "environments": [production]});
+        let board = format!("/teams/{ACME}/projects/summary");
+        get(&self.server, &board, json!({ "projects": [project] })).await;
+        self.h.ctx.linked.forget();
+        let request = ProjectStatusRequest {
+            folders: vec![self.repo.checkout.to_string_lossy().into_owned()],
+            chosen: vec![],
+            removed: vec![],
+        };
+        let mut told = iii_cloud::linked::status(&self.h.ctx, request)
+            .await
+            .unwrap();
+        told.fixes.remove(0)
     }
 
     fn commits_in_their_folder(&self, file: &str, message: &str) {

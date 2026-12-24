@@ -319,8 +319,34 @@ pub struct Told {
     pub fixed_by: Option<FixedBy>,
     /// The fixes that go up with this one, when it is ready.
     pub carries: Vec<String>,
+    /// The person's commits that go live with it, and the ones that stay in their folder.
+    pub commits: Vec<cloud::Commit>,
+    pub leaves_out: Vec<cloud::Commit>,
     #[serde(flatten)]
     pub changed: Changed,
+}
+
+/// Commits of the person's, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Commits {
+    pub count: usize,
+    /// The subjects of the newest three, the newest first.
+    pub names: Vec<String>,
+}
+
+impl Commits {
+    fn of(all: &[cloud::Commit]) -> Option<Self> {
+        let named = all
+            .iter()
+            .take(3)
+            .filter_map(|c| super::names::clip(&c.message));
+        let names: Vec<String> = named.collect();
+        (!names.is_empty()).then_some(Self {
+            count: all.len(),
+            names,
+        })
+    }
 }
 
 /// What a ready fix changed: the files are git's, and the rest is what its agent said.
@@ -454,6 +480,10 @@ struct Last {
     #[serde(skip_serializing_if = "Option::is_none")]
     fixed_by: Option<FixedBy>,
     carries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commits: Option<Commits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    leaves_out: Option<Commits>,
     deploy: Option<Deploy>,
     /// The project here, while no conversation says it ([`no_conversation`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -635,6 +665,8 @@ pub(super) fn keep(
             goes_with: fix.goes_with.clone(),
             fixed_by: fix.fixed_by.clone(),
             carries,
+            commits: Commits::of(&fix.commits),
+            leaves_out: Commits::of(&fix.leaves_out),
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
@@ -772,6 +804,12 @@ pub(super) struct Entry {
     /// The fixes that its press puts live with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     carries: Vec<String>,
+    /// Of `unpublished`, when it is ready: the person's commits that its press puts live, and the ones that
+    /// stay in their folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commits: Option<Commits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    leaves_out: Option<Commits>,
     /// What it changed, when it is ready or goes with one.
     #[serde(flatten)]
     changed: Changed,
@@ -874,6 +912,8 @@ pub(super) fn shown(
             goes_with: last.goes_with,
             fixed_by: last.fixed_by,
             carries: last.carries,
+            commits: last.commits,
+            leaves_out: last.leaves_out,
             changed,
             deploy: last.deploy.map(|d| Deploy { at: None, ..d }),
         });
@@ -1888,6 +1928,8 @@ mod tests {
                 goes_with: None,
                 fixed_by: None,
                 carries: vec![],
+                commits: None,
+                leaves_out: None,
                 changed: Changed::default(),
                 state: "ready".into(),
                 why: None,

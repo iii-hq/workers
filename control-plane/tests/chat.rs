@@ -4609,11 +4609,18 @@ async fn what_do_it_for_me_has_ready_leads_to_its_review() {
         "incident_id": null, "about": "unpublished", "state": "ready", "why": null, "files": 3,
         "checked_at": "2026-12-22T09:41:07Z", "pull_url": "https://github.com/ada/shop/pull/7", "risk": null,
         "check_id": "c1", "pull_request": 7, "commit": "0c7a95e3", "review": true,
+        "leaves_out": [{ "sha": "da56629", "message": "Prepara as ofertas" }],
     });
     *linked.fixes.lock().unwrap() = json!([ready]);
     let item = w.fix_waits("ready").await;
     let title = item["title"].as_str().unwrap();
-    assert!(title.starts_with("Ready to deploy · "), "{title}");
+    assert_eq!(
+        title, "Ready to deploy · 3 files",
+        "none of their commits goes"
+    );
+    let says = item["description"].as_str().unwrap();
+    let left = "Leaves out your commit Prepara as ofertas, not on GitHub yet.";
+    assert!(says.ends_with(left), "{says}");
     assert_eq!(
         item["actions"][0],
         json!({ "id": "review", "label": "Review and deploy", "style": "primary",
@@ -4630,6 +4637,8 @@ async fn what_do_it_for_me_has_ready_leads_to_its_review() {
         (&fix["review"], &fix["about"]),
         (&json!(true), &json!("unpublished"))
     );
+    let left = json!({ "count": 1, "names": ["Prepara as ofertas"] });
+    assert_eq!((&fix["leaves_out"], fix.get("commits")), (&left, None));
 
     // What a check asked for has its own press, as before.
     ready.as_object_mut().unwrap().remove("review");
