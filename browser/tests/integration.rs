@@ -5033,3 +5033,92 @@ async fn a_blocked_host_never_reaches_a_proxy_from_the_environment() {
     let seen = seen.lock().unwrap().clone();
     assert!(seen.is_empty(), "{seen:?}");
 }
+
+/// Chromium's resolver rules are those of its launch. A list set later holds
+/// from the next launch on; until then a tab with a proxy keeps sending
+/// everything there, and nothing goes out directly for want of a rule.
+#[tokio::test]
+async fn a_running_browser_keeps_the_blocked_hosts_it_was_started_with() {
+    let (proxy, through) = recording_socks5_proxy("via-proxy");
+    let (service, reached) = serve_recording();
+    let seed = format!(
+        "browser:\n  allowed_proxies: ['{proxy}']\n  scrapling:\n    allow_loopback: true\n"
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let first = ask(&client, "browser::sessions::start", json!({}))
+        .await
+        .expect("the browser runs");
+
+    let stored = ask(&client, "configuration::get", json!({ "id": "browser" })).await;
+    let mut stored = stored.expect("the configuration")["value"].clone();
+    // Stored as seeded, under the worker's name, or without it.
+    let settings = match stored.get("browser") {
+        Some(_) => &mut stored["browser"],
+        None => &mut stored,
+    };
+    settings["blocked_hosts"] = json!(["127.*", "*.inside.test"]);
+    let set = json!({ "id": "browser", "value": stored });
+    ask(&client, "configuration::set", set)
+        .await
+        .expect("the list is set");
+    // The worker's own requests follow at once: that shows it has the list.
+    let mut applied = false;
+    for _ in 0..40 {
+        let fetched = ask(&client, "browser::fetch", json!({ "url": service })).await;
+        applied = fetched.is_err_and(|error| error.contains("blocked_hosts"));
+        if applied {
+            break;
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    assert!(applied, "the list never arrived");
+    reached.lock().unwrap().clear();
+
+    let private = |url: &str| json!({ "incognito": true, "proxy": proxy, "proxy_bypass": "<-loopback>", "url": url });
+    let mut open = vec![first["session_id"].clone()];
+    for url in [
+        format!("{service}/by-address"),
+        "http://console.inside.test/".into(),
+    ] {
+        let tab = ask(&client, "browser::sessions::start", private(&url))
+            .await
+            .expect("start failed");
+        assert!(tab["error"].is_null(), "{url}: {tab}");
+        open.push(tab["session_id"].clone());
+    }
+    // Chromium may ask for icons too.
+    for wanted in ["/by-address ", "console.inside.test:80 "] {
+        let through = through.lock().unwrap();
+        assert!(
+            through.iter().any(|line| line.contains(wanted)),
+            "{through:?}"
+        );
+    }
+    assert!(reached.lock().unwrap().is_empty(), "{reached:?}");
+
+    // The next browser has the list.
+    for id in open {
+        ask(
+            &client,
+            "browser::sessions::stop",
+            json!({ "session_id": id }),
+        )
+        .await
+        .expect("stop");
+    }
+    through.lock().unwrap().clear();
+    for url in [
+        format!("{service}/again"),
+        "http://console.inside.test/".into(),
+    ] {
+        assert!(tab_error(&client, private(&url)).await.is_some(), "{url}");
+    }
+    assert!(through.lock().unwrap().is_empty(), "{through:?}");
+    assert!(reached.lock().unwrap().is_empty(), "{reached:?}");
+    client.shutdown_async().await;
+}

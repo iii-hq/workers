@@ -818,6 +818,9 @@ pub struct SharedBrowser {
     renders: Mutex<RenderActivity>,
     browser: tokio::sync::Mutex<Browser>,
     pub engine: BrowserEngine,
+    /// The settings this process was launched with. Its resolver rules stay
+    /// as they are until it ends, whatever `blocked_hosts` says by then.
+    launched: Arc<WorkerConfig>,
     pub headless: bool,
     /// The `frame_density` this process was launched with
     /// (`--force-device-scale-factor`): the most device pixels per CSS
@@ -846,7 +849,7 @@ pub struct SharedBrowser {
 impl SharedBrowser {
     fn new(
         browser: Browser,
-        engine: BrowserEngine,
+        launched: Arc<WorkerConfig>,
         headless: bool,
         frame_density: f64,
         child: Option<tokio::process::Child>,
@@ -854,7 +857,8 @@ impl SharedBrowser {
         Arc::new(Self {
             renders: Mutex::new(RenderActivity::default()),
             browser: tokio::sync::Mutex::new(browser),
-            engine,
+            engine: launched.engine,
+            launched,
             headless,
             frame_density,
             user_agent: Mutex::new(String::new()),
@@ -2465,7 +2469,7 @@ impl Sessions {
             if let Some(proxy) = &tab.proxy {
                 params.proxy_server = Some(proxy.server.clone());
                 params.proxy_bypass_list =
-                    crate::blocked_hosts::proxy_bypass(&cfg, proxy.bypass.as_deref());
+                    crate::blocked_hosts::proxy_bypass(&shared.launched, proxy.bypass.as_deref());
             }
             Some(
                 shared
@@ -2725,7 +2729,7 @@ impl Sessions {
                 (browser, handler, Some(child), true, None)
             }
         };
-        let shared = SharedBrowser::new(browser, cfg.engine, headless, frame_density, child);
+        let shared = SharedBrowser::new(browser, cfg.clone(), headless, frame_density, child);
         // The handler pump ends when the CDP connection drops: a clean
         // close (the slot was already emptied) or Chromium dying underneath
         // us, in which case every live tab goes to sleep so the next call
@@ -6121,7 +6125,7 @@ mod tests {
             let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
                 .await
                 .unwrap();
-            let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+            let shared = SharedBrowser::new(browser, Arc::new(cfg.clone()), true, 1.0, None);
             let stale = shared.clone();
             let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
             let slots = RenderSlots::new(1);

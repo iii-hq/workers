@@ -109,7 +109,8 @@ pub fn resolver_rules(cfg: &WorkerConfig) -> Option<String> {
     Some(rules.join(", "))
 }
 
-/// The bypass list of a tab with a proxy: the caller's, then the blocked
+/// The bypass list of a tab with a proxy, from the settings its browser was
+/// launched with, since what skips the proxy meets that launch's rules: the caller's, then the blocked
 /// patterns and every bare IP address. Chromium lets the last match count, so
 /// a caller cannot send a blocked address through the proxy. IPv6 patterns
 /// are left out: that list takes no wildcards in them, and `::/0` (which
