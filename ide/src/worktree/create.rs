@@ -286,10 +286,10 @@ async fn add(
         Some(start) => vec!["-b", branch, "--", &path, &start.rev],
         None => vec!["--", &path, branch],
     };
-    let mut plain = [&["worktree", "add"], &what[..]].concat();
+    let mut plain = [&["worktree", "add"][..], &what[..]].concat();
     let mut refusal = None;
     if let Some(cache) = cache {
-        let empty = [&["worktree", "add", "--no-checkout"], &what[..]].concat();
+        let empty = [&["worktree", "add", "--no-checkout"][..], &what[..]].concat();
         let made = git(repo, &empty, QUICK).await?;
         if made.ok() {
             if cache.fill(folder, repo.cfg).await == Filled::Yes {

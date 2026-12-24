@@ -275,7 +275,8 @@ mod tests {
         fs::create_dir(dir.path().join("src")).unwrap();
         fs::write(dir.path().join("a.txt"), "a\n").unwrap();
         // Longer than an entry's flags can count.
-        let long = ["d".repeat(200); 2].join("/");
+        let d = "d".repeat(200);
+        let long = format!("{d}/{d}");
         fs::create_dir_all(dir.path().join(&long)).unwrap();
         fs::write(dir.path().join(&long).join("b.txt"), "b\n").unwrap();
         git(dir.path(), &["add", "."]);

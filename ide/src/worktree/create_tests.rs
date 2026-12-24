@@ -275,7 +275,7 @@ async fn a_folder_that_can_have_no_worktree_says_so_by_its_code() {
     let broken = r.dir.path().join("broken");
     std::fs::create_dir(&broken).unwrap();
     std::fs::write(broken.join(".git"), "gitdir: /nowhere/at/all").unwrap();
-    let lost = create(ask(&broken, None), cfg()).await.unwrap_err();
+    let lost = create(ask(&broken, None), cfg(), None).await.unwrap_err();
     assert_eq!(lost.code, "S216", "{}", lost.message);
 }
 
