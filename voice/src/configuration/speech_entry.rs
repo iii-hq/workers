@@ -79,7 +79,8 @@ where
         ));
     }
     if let Some(value) = stored_value(&mut call, deployment).await?
-        && is_speech_record(&mut call, deployment, &value).await?
+        && (deployment.ends_with("-speech") || speech_wrapper(&value))
+        && named_speech(&mut call, deployment).await?
     {
         return Err(format!(
             "configuration `{deployment}` holds another Voice deployment's speech settings; \
@@ -103,7 +104,7 @@ where
     match stored_value(&mut call, &id).await? {
         Some(stored) => {
             if let Err(error) = decode(stored.clone()) {
-                if is_speech_record(&mut call, &id, &stored).await? {
+                if speech_wrapper(&stored) && named_speech(&mut call, &id).await? {
                     initialization::ensure_with(payload, call).await?;
                 }
                 return Err(format!("configuration `{id}`: {error}"));
@@ -147,7 +148,12 @@ where
     if let Some(preview) = preview_id(deployment)
         && let Some(value) = stored_value(call, &preview).await?
     {
-        if is_speech_record(call, &preview, &value).await? {
+        if named_speech(call, &preview).await? {
+            if !speech_wrapper(&value) {
+                return Err(format!(
+                    "configuration `{preview}` has a damaged speech wrapper; restore it from backup before importing"
+                ));
+            }
             return match decode(value) {
                 Ok(record) => Ok(record),
                 Err(error) => {
@@ -192,24 +198,35 @@ where
     }
 }
 
-/// Whether Voice wrote this entry as a speech record. The shape alone does not
-/// tell: a deployment may store nothing but an inline `speech`.
-async fn is_speech_record<F, Fut>(call: &mut F, id: &str, value: &Value) -> Result<bool, String>
+fn speech_wrapper(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|fields| fields.len() == 1 && fields.contains_key("speech"))
+}
+
+/// A preview id can also name another deployment. A stored value without
+/// an identifiable owner is neither safe to import nor safe to skip.
+async fn named_speech<F, Fut>(call: &mut F, id: &str) -> Result<bool, String>
 where
     F: FnMut(&'static str, Value) -> Fut,
     Fut: Future<Output = Result<Value, String>>,
 {
-    let only_speech = value
-        .as_object()
-        .is_some_and(|fields| fields.len() == 1 && fields.contains_key("speech"));
-    if !only_speech {
-        return Ok(false);
-    }
-    match call("configuration::schema", json!({ "id": id })).await {
-        Ok(entry) => Ok(entry.get("name").and_then(Value::as_str) == Some(ENTRY_NAME)),
-        Err(e) if is_not_found(&e) => Ok(false),
-        Err(e) => Err(e),
-    }
+    let unknown = || {
+        format!(
+            "cannot identify configuration `{id}`; verify ownership and restore its name before starting Voice"
+        )
+    };
+    let entry = match call("configuration::schema", json!({ "id": id })).await {
+        Ok(entry) => entry,
+        Err(e) if is_not_found(&e) => return Err(unknown()),
+        Err(e) => return Err(e),
+    };
+    let name = entry
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(unknown)?;
+    Ok(name == ENTRY_NAME)
 }
 
 #[cfg(test)]
@@ -451,6 +468,46 @@ mod tests {
         assert_eq!(ensured.len(), 1);
         assert_eq!(ensured[0]["id"], "voice-speech");
         assert!(ensured[0].get("initial_value").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_preview_wrapper_never_falls_back_to_inline_settings() {
+        for value in [
+            json!({"speed":1.5}),
+            json!({"speech":{}, "extra":true}),
+            json!("bad"),
+        ] {
+            let store = Store::with(&[
+                ("voice", "Voice", speech(1.1)),
+                ("voice-speech", ENTRY_NAME, value.clone()),
+            ]);
+            let err = store.register("voice", None).await.unwrap_err();
+            assert!(err.contains("voice-speech"), "{err}");
+            assert!(store.check("voice-speech").await.is_err());
+            assert_eq!(store.value("voice-speech"), value);
+            assert!(store.ensured.borrow().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_preview_without_ownership_metadata_blocks_import() {
+        let store = Store::with(&[("voice-speech", ENTRY_NAME, speech(1.25))]);
+        for missing in [
+            Ok(json!({})),
+            Err("remote error (NOT_FOUND): missing".into()),
+        ] {
+            let err = register_with("voice", Some(&SpeechSettings::default()), |f, p| {
+                if f == "configuration::schema" {
+                    ready(missing.clone())
+                } else {
+                    store.call(f, p)
+                }
+            })
+            .await
+            .unwrap_err();
+            assert!(err.contains("voice-speech"), "{err}");
+            assert!(store.ensured.borrow().is_empty());
+        }
     }
 
     /// `voice-speech` is a deployment here, even when it stores only `speech`.

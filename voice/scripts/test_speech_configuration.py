@@ -239,10 +239,15 @@ def check_startup(call, url, env, voice, expected, *args, edit=False):
 
 
 def check_import(binary, home, voice, preview):
-    with isolated_engine(binary, home) as (call, _, _):
+    with isolated_engine(binary, home) as (call, url, env):
         seed(call, DEPLOYMENT, "Voice", 3, 1.1)
         if preview:
             seed(call, PREVIEW, NAME, 7, 1.25)
+            broken = {"speed": 1.5}
+            original = call("configuration::set", id=PREVIEW, value=broken)["old_value"]
+            expect_refusal(voice, url, env, "damaged speech wrapper")
+            if call("configuration::set", id=PREVIEW, value=original)["old_value"] != broken:
+                raise AssertionError("Voice changed the damaged preview")
     with isolated_engine(binary, home) as (call, url, env):
         if preview:
             check_cold_entry(call, PREVIEW)
