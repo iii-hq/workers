@@ -1897,7 +1897,7 @@ pub(crate) fn ready_by<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option
 }
 
 /// A hand-off that is done leaves nothing to merge: it went up, its fix is not ready, or newer code is live
-/// since, and that failure is over.
+/// since, and that failure is over. The page opens the pull request of a check, and knows it by itself.
 pub(crate) fn nothing_to_merge(s: &crate::store::State, h: &Handoff) -> bool {
     let newer = |number| {
         s.deploys.iter().any(|d| {
@@ -1909,7 +1909,7 @@ pub(crate) fn nothing_to_merge(s: &crate::store::State, h: &Handoff) -> bool {
     };
     h.agent.state == AgentPhase::Done
         && (h.went_up.is_some()
-            || (h.fix.is_some() && ready_by(s, h).is_none())
+            || (h.fix.is_some() && !of_a_check(h) && ready_by(s, h).is_none())
             || number_of(s, h).is_some_and(newer))
 }
 

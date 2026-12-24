@@ -865,6 +865,12 @@ async fn a_done_fix_leaves_something_to_merge_only_while_it_is_ready_and_did_not
         s.handoffs[0].fix.as_mut().unwrap().pull = None;
     });
     assert_eq!(listed().await, over, "its fix is not ready");
+    // Of a check, the page opens it, and nothing in the record says so.
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        (h.kind, h.check_id) = (HandoffKind::Ready, Some("passed".into()));
+    });
+    assert_eq!(listed().await, (None, vec![Some(true)]), "asked on a check");
 }
 
 /// Another waits already: the one asked for again goes behind it, and the line goes on.
