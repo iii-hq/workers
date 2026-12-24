@@ -4231,6 +4231,10 @@ pub(crate) fn check_baseline(
 /// The person's word on the pull request comes before every text of this worker that asks for one.
 pub(crate) const THEIR_WORD: &str = "But if the person asked for no pull request, in their message or in this chat, open none, whatever `push` says: send `pull_request: false`, and end your turn by telling them what you did, the branch it is on, and that its pull request waits for them.";
 
+/// How the agent talks to the person. Without it they read `RUNTIME_LOCK_MISSING`, "tested: no" and "the
+/// hand-off" (D-220).
+pub(crate) const IN_WORDS: &str = "The person reads what you write to them, and knows their app and not this worker: say what a problem is and not its code, what you did and not the field you filled or the function you called, and call this the fix or the work, never a hand-off.";
+
 /// How a fix goes from the worktree to GitHub. `said_no`: the person asked for no pull request.
 fn way_out(production: bool, said_no: bool, is_fix: bool) -> String {
     let opens = match production && !said_no {
@@ -4458,6 +4462,11 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             "The person paused the fix to ask something. {} The fix goes on when they say so.",
             question_step(i)
         ),
+    };
+    // The first turn of a fix answers the worker, not the person.
+    let next_step = match crate::fix::studying(h) {
+        true => next_step,
+        false => format!("{next_step} {IN_WORDS}"),
     };
     let base = worktree
         .as_ref()

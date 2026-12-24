@@ -45,6 +45,8 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - Never print or store a token or an API key.
 - A literal credential (`LITERAL_CREDENTIAL`) is visible in the file. Replace the value by its line number, so it never enters a call's input: `sed -i.bak -E '<N>s#^([[:space:]-]*<KEY>[:=][[:space:]]*).*#\1${NAME}#' <file> && rm <file>.bak` (`N` is the problem's `line`, `<KEY>` the key on it; it changes nothing if the line moved), then check the line now reads `${NAME}` and the file still parses. Where the project already runs the `secrets` worker and the container resolves its keys through it, write `secret://NAME` instead (`\1secret://NAME`): iii cloud gives the value to the environment's `secrets` worker, with the containers that name it as its readers, as the person's own `secrets` worker does here. Never repeat the value in chat, a commit message or a pull request body.
 - iii cloud's GitHub App is read-only. Pull requests use the person's own `gh` login.
+- Write to the person in words: what a problem is, not its code; what you did, not the field
+  you filled or the function you called; "the fix" or "the work", never "the hand-off".
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, cancels, retries, or writes variables, secrets or environment settings. They do it
   on the page. The one exception is an automatic hand-off whose brief says `auto.may_deploy`:

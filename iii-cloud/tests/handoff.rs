@@ -3115,7 +3115,7 @@ async fn a_worktree_on_another_branch_is_a_continue_and_then_stalls_with_the_rea
     let messages = sent(&h);
     assert_eq!(messages.len(), 1);
     assert!(
-        messages[0].contains("WRONG_WORKTREE: This hand-off works on")
+        messages[0].contains("WRONG_WORKTREE: This work is on")
             && messages[0].contains("the worktree is on elsewhere"),
         "{}",
         messages[0]
@@ -4498,6 +4498,12 @@ async fn a_scoped_hand_off_briefs_only_its_problems_and_its_run_only_with_local_
     assert_eq!(b.agent_problems[0].id, "p1");
     assert!(
         b.next_step.contains("leave every other problem as it is"),
+        "{}",
+        b.next_step
+    );
+    // What it writes to the person has no code nor name of this worker's (D-220).
+    assert!(
+        b.next_step.ends_with("never a hand-off."),
         "{}",
         b.next_step
     );

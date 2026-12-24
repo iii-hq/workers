@@ -88,5 +88,30 @@
     "is": "nothing",
     "text": "",
     "words": ""
+  },
+  {
+    "is": "the field as a label",
+    "text": "The fix is ready.\n\n- **cause_found:** true. Two files had the same typo, `[i[\"id\"]`.\n- **Change:** both lines.",
+    "words": "The fix is ready.\n\n- **Cause:** Two files had the same typo, `[i[\"id\"]`.\n- **Change:** both lines."
+  },
+  {
+    "is": "the label with its mark before the colon",
+    "text": "* **cause_found**: true — **Two** files.\n1. `cause_found: true` The key.",
+    "words": "* **Cause:** **Two** files.\n1. Cause: The key."
+  },
+  {
+    "is": "the label of a guess",
+    "text": "- cause_found: false. The key may be old.\n- Risks: none.",
+    "words": "- Cause (a guess): The key may be old.\n- Risks: none."
+  },
+  {
+    "is": "the label alone",
+    "text": "Ready.\n- cause_found: true\n- cause_found: false\nDone.",
+    "words": "Ready.\n- Cause: a guess\nDone."
+  },
+  {
+    "is": "the field inside a sentence",
+    "text": "The check reads cause_found: true from the call.",
+    "words": "The check reads cause_found: true from the call."
   }
 ]

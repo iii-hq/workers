@@ -1057,7 +1057,7 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
         return Err(CloudError::new(
             "WRONG_WORKTREE",
             format!(
-                "This hand-off works on {} in {}; the worktree is on {}.",
+                "This work is on {} in {}; the worktree is on {}.",
                 h.branch,
                 h.workspace_path,
                 head.unwrap_or_else(|_| "an unknown branch".into())
