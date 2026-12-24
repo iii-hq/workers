@@ -6,13 +6,14 @@
 import { around, type Rect } from '@iii-dev/native-ui/surface'
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, calm, FOLD, PHONE } from './fake'
+import { app, calm, changed, FOLD, PHONE } from './fake'
 import { Live, type Phone, Slow } from './live'
 import type { Region, Window } from './sight'
-import { type Canvas, loans, only, repair } from './world'
+import { type Canvas, checkout, loans, only, repair, type World } from './world'
 
 let host: TestHost
 let live: Live
+let w: World
 const close = () => {
   calm(host)
   host.dispose()
@@ -32,11 +33,12 @@ const PHONES = {
   'one whose script hears late': { builds: 60, hears: 200, sizes: 100 },
 } satisfies Record<string, Phone>
 type Name = keyof typeof PHONES
-/** What is on it, how long it takes to be read, and how the panel is. `asks`: the last round changed no screen, and asks about one. */
+/** What is on it, how long it takes to be read, and how the panel is. `asks`: the last round changed no screen, and asks about one. `born`: all of it is shown. */
 const CANVASES = {
   asks: { made: loans, reads: [60, 40], storage: {} },
   done: { made: () => repair('done'), reads: [200, 300], storage: { side: 'away' } },
   'done, read late': { made: loans, reads: [60, 740], storage: {} },
+  born: { made: () => checkout('born'), reads: [60, 40], storage: {} },
 } satisfies Record<string, { made: () => Canvas; reads: [canvas: number, round: number]; storage: object }>
 type What = keyof typeof CANVASES
 
@@ -45,7 +47,8 @@ async function open(window: Window, what: What, name: Name): Promise<void> {
   const canvas = made()
   const hold = new Slow({ 'canvas::get': reads[0], 'canvas::rounds::get': reads[1] })
   const env = { ...window, platform: 'android' }
-  host = await app(only(canvas), { env: env as never, storage: storage as never, hold })
+  w = only(canvas)
+  host = await app(w, { env: env as never, storage: storage as never, hold })
   await host.mount('canvas', { id: canvas.id } as never)
   live = new Live(host, window, PHONES[name], hold)
 }
@@ -82,6 +85,7 @@ const CASES = [
   ['done', 'one that draws slowly'] as const,
   ['done', 'one whose script hears late'] as const,
   ['done, read late', 'one whose script hears late'] as const,
+  ['born', 'one whose script hears late'] as const,
 ]
 
 describe.each(TURNS)('a canvas that opens and is %s meanwhile', (_, from, to) => {
@@ -125,7 +129,8 @@ describe.each(TURNS)('a canvas that opens and is %s meanwhile', (_, from, to) =>
       return { there: off(there, live.region) }
     })
   })
-  it.each(CASES.slice(1))('stays where the person took it on its way: %s, on %s', async (what, name) => {
+  // The last one is as small on a phone as no larger window can have it.
+  it.each(CASES.slice(1, -1))('stays where the person took it on its way: %s, on %s', async (what, name) => {
     let stayed = 0
     await at(every(300, 300), from, what, name, async () => {
       while (!live.isThere) await live.pass(100)
@@ -163,5 +168,42 @@ describe.each(TURNS)('a canvas that opens and is %s meanwhile', (_, from, to) =>
     live.turn(to)
     await settle()
     expect(off(before, live.region)).toBe('')
+  })
+})
+
+describe('all of it is shown, and the person makes it smaller by hand, with all of it still in sight', () => {
+  const NAMES = Object.keys(PHONES) as Name[]
+  const smaller = async () => {
+    await live.enlarge(0.01)
+    await live.pass(900)
+    const { region } = live
+    const all = around((host.prop('surface', 'boards') ?? []) as unknown as Rect[]) as Rect
+    const [right, end] = [region.x + region.w, region.y + region.h]
+    expect([region.x < all.x, region.y < all.y, right > all.x + all.w, end > all.y + all.h]).toEqual(
+      Array(4).fill(true),
+    )
+    return region
+  }
+  it.each(NAMES)('that stays when it is folded, on %s', async (name) => {
+    await open(OPEN, 'born', name)
+    await settle()
+    const by = await smaller()
+    live.turn(PHONE)
+    await settle()
+    expect(off(by, live.region)).toBe('')
+  })
+  it.each(NAMES)('and also on its way to a screen that is new, on %s', async (name) => {
+    await open(OPEN, 'born', name)
+    await settle()
+    const asked = live.asked.length
+    w.canvases[0] = checkout('drawn')
+    await changed(host, 'checkout')
+    while (live.asked.length === asked) await live.pass(20)
+    expect(live.asked.at(-1)).not.toEqual({ all: true })
+    await live.pass(160)
+    const by = await smaller()
+    live.turn(PHONE)
+    await settle()
+    expect(off(by, live.region)).toBe('')
   })
 })
