@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
 import { realBackend } from './real'
 
@@ -67,4 +67,31 @@ it('resumes what is held', async () => {
     { session_id: 's' },
     expect.anything(),
   )
+})
+
+describe('an edit whose answer is lost', () => {
+  const edit = () => realBackend.editQueued?.('s', 'e', 'new words')
+  const lost = new Error('invocation timed out')
+
+  it.each([
+    ['is saved once more, and was there', [lost, { updated: true }], true],
+    ['is not asked for twice when it answers', [{ updated: false }], false],
+  ])('%s', async (_name, answers, expected) => {
+    for (const answer of answers) {
+      if (answer instanceof Error) call.mockRejectedValueOnce(answer)
+      else call.mockResolvedValueOnce(answer)
+    }
+    await expect(edit()).resolves.toBe(expected)
+    expect(call).toHaveBeenCalledTimes(answers.length)
+  })
+
+  it.each([
+    ['the message is gone by then', { updated: false }],
+    ['the second answer is lost too', lost],
+  ])('is unclear when %s', async (_name, second) => {
+    call.mockRejectedValueOnce(lost)
+    if (second instanceof Error) call.mockRejectedValueOnce(second)
+    else call.mockResolvedValueOnce(second)
+    await expect(edit()).rejects.toThrow()
+  })
 })

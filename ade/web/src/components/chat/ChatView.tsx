@@ -1375,11 +1375,16 @@ export function ChatView({
       refillComposers(conversationId)
       onAppendMessage(
         conversationId,
-        makeSystemNotice(
-          reason === 'edit'
-            ? 'Your edit was not sent. It is back in the composer.'
-            : pulledBackNotice(1),
-        ),
+        reason === 'unsure'
+          ? makeSystemNotice(
+              'Your edit may have been saved. It is in the composer too: look before you send it.',
+              'warn',
+            )
+          : makeSystemNotice(
+              reason === 'edit'
+                ? 'Your edit was not sent. It is back in the composer.'
+                : pulledBackNotice(1),
+            ),
       )
     },
     [conversationsCtx, putBack, onAppendMessage],
