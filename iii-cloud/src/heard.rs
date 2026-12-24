@@ -2,8 +2,9 @@
 //! chat, iii cloud or a channel. Words that ask for the fix of another deployment begin that one, in its
 //! turn, as they do on the page (`minichat::send`). The harness asks before each step of a turn
 //! (`harness::hook::on-pre-generate`), so this worker reads the words before the agent does, and tells
-//! it that they are not for it. It is asked of the chats of fixes alone: no other conversation, a side
-//! chat of one of these included, calls this worker or waits for it.
+//! it that they are not for it; or, when they answer whether a fix goes on, who takes it from there. It
+//! is asked of the chats of fixes alone: no other conversation, a side chat of one of these included,
+//! calls this worker or waits for it.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -47,7 +48,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             "type": "object",
             "properties": { "decision": { "type": "string" }, "mutations": { "type": "object" } },
         }))
-        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one.")
+        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one, and the answer about a risk says what comes next.")
         .metadata(json!({ "internal": true })),
     );
 }
@@ -89,7 +90,7 @@ pub async fn before_step(ctx: &Arc<Ctx>, step: &Value) -> Value {
     answer
 }
 
-/// What the agent of a fix is told of the words that are not for it.
+/// What the agent of a fix is told of the words that are not for it, or that another message follows up.
 async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let (session, turn) = (step["session_id"].as_str()?, step["turn_id"].as_str()?);
     let h = ctx.store.read(|s| {
@@ -116,7 +117,9 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         }
     }
     if notes.is_empty() {
-        return None;
+        let theirs = begins && new.iter().any(|entry| !is_ours(entry));
+        let told = theirs.then(|| crate::fix::after_the_answer(ctx, &h, session))?;
+        return timeout_at(until, told).await.ok()?.map(|told| vec![told]);
     }
     let only = begins && notes.len() == new.len();
     if only {

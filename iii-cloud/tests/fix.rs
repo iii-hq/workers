@@ -4259,6 +4259,40 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
     assert_eq!(note(&first), Value::Null);
 }
 
+/// The answer about a risk goes in a turn that may only ask, and the next step comes in a message of this
+/// worker's: the agent said "The fix is blocked… Send me a session that can edit and push", and then went
+/// on by itself (D-204).
+#[tokio::test]
+async fn the_turn_of_an_answer_says_that_the_fix_goes_on_and_not_that_it_is_blocked() {
+    let w = world(&["boom"]).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(hostile());
+    w.sends(2).await;
+    w.until("a question", |f| f.state == FixState::Asking).await;
+    // The turn that asks has nothing of this in it.
+    w.agent.lock().unwrap().by = Some(format!("e_idem_iii-cloud-handoff-{}-ask-1", w.handoff().id));
+    assert_eq!(w.writes("Call `harness::ask` now").await, Value::Null);
+
+    for (answer, says) in [
+        (json!({ "choice": "Fix it anyway" }), "go on with the fix"),
+        (json!({ "choice": "Stop here" }), "nothing was changed"),
+        (
+            json!({ "other": "Qual linha do log?" }),
+            "waits for the person",
+        ),
+    ] {
+        w.answered("answering", answer);
+        w.agent.lock().unwrap().by = Some("e_idem_ask~3Aq1".into());
+        let told = w.writes("Risk: …").await;
+        let told = told.as_str().expect("the agent is told");
+        for part in [says, "end your turn", "nothing is blocked"] {
+            assert!(told.contains(part), "{told}");
+        }
+        assert_eq!(w.step("theirs", 1).await, Value::Null, "once");
+    }
+    assert_eq!(w.sent().len(), 2, "the next step waits for the turn to end");
+}
+
 /// The turn that brings the words may be seen before they are read: the ready fix is back at once, and not
 /// only when that turn ends (D-168).
 #[tokio::test]

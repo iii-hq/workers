@@ -1424,8 +1424,17 @@ async fn ask(ctx: &Ctx, h: &Handoff, session: &str, risk: Risk) -> Step {
     Step::Asks(question)
 }
 
-/// The turn after the question ended: what the person said.
-async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &Risk) -> Step {
+/// What the person said to the question about the risk.
+enum Said {
+    Go,
+    Stop,
+    /// The agent asked nothing yet.
+    NotAsked,
+    /// Nothing, or something that is neither.
+    Other,
+}
+
+async fn said_of_the_risk(ctx: &Ctx, h: &Handoff, session: &str, study: &Study) -> Said {
     let since = study.asked_at_ms.unwrap_or(i64::MAX);
     let list = ctx
         .plat
@@ -1443,9 +1452,9 @@ async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &R
         .max_by_key(|e| e["asked_at"].as_i64());
     let answer = newest.map_or(&Value::Null, |e| &e["answers"][0]);
     match answer["choice"].as_str() {
-        Some(GO) => return go(ctx, h, session).await,
-        Some(STOP) => return Step::Stopped,
-        _ if newest.is_some_and(|e| e["state"] == "dismissed") => return Step::Stopped,
+        Some(GO) => return Said::Go,
+        Some(STOP) => return Said::Stop,
+        _ if newest.is_some_and(|e| e["state"] == "dismissed") => return Said::Stop,
         _ => {}
     }
     // The person's own words, there or in the chat: only ones that say to fix it do.
@@ -1458,14 +1467,44 @@ async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &R
             if crate::minichat::intent_of(&w, Intent::Ask) == Intent::Fix
                 && !crate::heard::names_another(ctx, h, &w) =>
         {
-            go(ctx, h, session).await
+            Said::Go
         }
-        // It never asked: once more.
-        None if newest.is_none() && list["entries"].is_array() && study.asks < ASKS => {
-            ask(ctx, h, session, risk.clone()).await
-        }
+        None if newest.is_none() && list["entries"].is_array() => Said::NotAsked,
+        _ => Said::Other,
+    }
+}
+
+/// The turn after the question ended: what the person said.
+async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &Risk) -> Step {
+    match said_of_the_risk(ctx, h, session, study).await {
+        Said::Go => go(ctx, h, session).await,
+        Said::Stop => Step::Stopped,
+        // Once more.
+        Said::NotAsked if study.asks < ASKS => ask(ctx, h, session, risk.clone()).await,
         _ => Step::Asks(question_of(risk)),
     }
+}
+
+/// What the agent is told before the turn that brings the person's answer about the risk. That turn may
+/// only ask, as the one that asked, and what comes next is this worker's to tell ([`answered`]): an agent
+/// that does not know so tells the person that the fix is blocked (D-204).
+pub(crate) async fn after_the_answer(ctx: &Ctx, h: &Handoff, session: &str) -> Option<String> {
+    let study = h.fix.as_ref()?.study.as_ref().filter(|_| at_risk(h))?;
+    study.asked_at_ms?;
+    let said = match said_of_the_risk(ctx, h, session, study).await {
+        Said::Go => {
+            "The person said to go on with the fix. The worker iii-cloud has their answer: it tells you the next step in a message of its own, as soon as this turn ends. Tell them in one short sentence that you go on with the fix"
+        }
+        Said::Stop => {
+            "The person said to stop here. The worker iii-cloud has their answer, and ends the fix. Tell them in one short sentence that nothing was changed"
+        }
+        Said::NotAsked | Said::Other => {
+            "The fix waits for the person to say whether to go on with it: the worker iii-cloud hears it in this chat. Answer what they wrote in words, and remind them of that in one short sentence"
+        }
+    };
+    Some(format!(
+        "{said}, in the language they write in, and end your turn. Call nothing. Say nothing of what this turn, or this session, can or cannot call: nothing is blocked."
+    ))
 }
 
 /// What the person last wrote in the chat after `since`.
