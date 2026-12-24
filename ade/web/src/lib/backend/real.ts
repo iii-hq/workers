@@ -712,7 +712,7 @@ async function realChecklist(sessionId: string): Promise<ChecklistState> {
 
 /** How long one `harness::unqueue` may take, and how often it is tried. */
 const UNQUEUE_TIMEOUT_MS = 5_000
-const UNQUEUE_TRIES = 3
+const UNQUEUE_TRIES = 2
 
 /**
  * `harness::unqueue` — pull a still-parked message back out of the queue.
