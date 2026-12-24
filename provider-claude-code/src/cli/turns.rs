@@ -25,6 +25,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
+- Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.
@@ -3841,6 +3842,15 @@ mod tests {
         assert!(files.starts_with("In every reply, "), "{files}");
         // The form the console opens (`parseMarkdownFileLink`).
         assert!(files.contains("[retry.ts:47](/abs/path/retry.ts:47)"));
+    }
+
+    // Prevents: a chat named by an id the person cannot read or open.
+    #[test]
+    fn the_iii_note_says_how_to_link_a_chat() {
+        assert!(
+            III_NOTE
+                .contains(r#"@session(id="<its iii session id>"), never by a bare or guessed id"#)
+        );
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

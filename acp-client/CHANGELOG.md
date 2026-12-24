@@ -11,6 +11,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in.
+- **Agents link the chats they name.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises
