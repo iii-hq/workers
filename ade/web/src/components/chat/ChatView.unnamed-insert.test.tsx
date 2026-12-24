@@ -101,41 +101,49 @@ const settle = () =>
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 const noop = () => {}
-async function open(id: string, status: Conversation['status']) {
+/** The chats on screen, side by side. */
+async function show(...chats: [id: string, status: Conversation['status']][]) {
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          key={id}
-          conversation={{
-            id,
-            title: id,
-            model: MODEL,
-            started: true,
-            hydrated: true,
-            status,
-            messages: [],
-            createdAt: 1,
-            updatedAt: 2,
-          }}
-          backend={
-            { id: 'mock', queueMessage, stream } as unknown as ChatBackend
-          }
-          modelOptions={[{ id: MODEL, label: 'Astra' }]}
-          catalogLoading={false}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={noop}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-        />
+        {chats.map(([id, status]) => (
+          <div key={id} data-chat={id}>
+            <ChatView
+              conversation={{
+                id,
+                title: id,
+                model: MODEL,
+                started: true,
+                hydrated: true,
+                status,
+                messages: [],
+                createdAt: 1,
+                updatedAt: 2,
+              }}
+              backend={
+                { id: 'mock', queueMessage, stream } as unknown as ChatBackend
+              }
+              modelOptions={[{ id: MODEL, label: 'Astra' }]}
+              catalogLoading={false}
+              onUpdateModel={noop}
+              onUpdateThinkingLevel={noop}
+              onUpdateWorkingDir={noop}
+              onAppendMessage={noop}
+              onPatchMessage={noop}
+              onCompactConversation={noop}
+            />
+          </div>
+        ))}
       </TooltipProvider>,
     ),
   )
   await settle()
 }
-const box = () => document.querySelector('[contenteditable="true"]')
+const open = (id: string, status: Conversation['status']) => show([id, status])
+const box = (chat = '') =>
+  document.querySelector<HTMLElement>(
+    `${chat && `[data-chat="${chat}"] `}[contenteditable="true"]`,
+  )
 async function send() {
   await act(async () =>
     document
@@ -170,4 +178,29 @@ it('a page that names the chat, as a question card does, still sends', async () 
   await settle()
   expect(stream).toHaveBeenCalledOnce()
   expect(box()?.textContent).not.toContain('Pear')
+})
+
+it('a card answers in its own chat after a refused message there, though the other one was used last', async () => {
+  drafts.set('first', 'Refused')
+  await show(['first', 'working'], ['second', 'idle'])
+  await send()
+  expect(queueMessage).toHaveBeenCalledOnce()
+  await act(async () => {
+    box('first')?.blur()
+    box('second')?.focus()
+  })
+  expect(document.activeElement).toBe(box('second'))
+
+  queueMessage.mockClear().mockResolvedValue(undefined)
+  act(() => {
+    page.chat.compose({ text: 'Pear', submit: true, sessionId: 'first' })
+  })
+  await settle()
+  expect(queueMessage).toHaveBeenCalledExactlyOnceWith(
+    'Pear',
+    MODEL,
+    expect.objectContaining({ sessionId: 'first' }),
+  )
+  expect(stream).not.toHaveBeenCalled()
+  expect(box('second')?.textContent).toBe('')
 })
