@@ -213,9 +213,9 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   written since the last count is counted: a line that came late is not in it.
 - **What is hidden is what this machine knows, and what looks like a secret.** The values come from the `.env` files
   (`.env.local`, `.env.production`, `prod.env`, not `.env.example`) in the project's folder, in the folders right
-  inside it and where the environment runs. A file deeper than that isn't read, and neither is a value that was only
-  typed in iii cloud: such a value is hidden only when its name or its look tells. A value with an ordinary name and
-  look (`COLOR=blue`) is shown, or it would hide that word everywhere.
+  inside it (100 of them: `unhidden` says when there are more) and where the environment runs. A file deeper than that
+  isn't read, and neither is a value that was only typed in iii cloud: such a value is hidden only when its name or its
+  look tells. A value with an ordinary name and look (`COLOR=blue`) is shown, or it would hide that word everywhere.
 - **In the log, each secret it can tell by a part of its name (`apiKeys.acme`), its place or its look is hidden where it
   is answered**: in a sentence, its values, its sample and its lines. A value that is a secret and new is told as a new
   one, hidden. The ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers, how many

@@ -392,6 +392,14 @@ pub(crate) fn worked() -> f64 {
     time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
 }
 
+/// Held by a test that measures what something takes, or compares two: they run one at a time.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // One that failed is no reason for the next.
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

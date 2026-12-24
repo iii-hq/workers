@@ -4,6 +4,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -358,38 +359,37 @@ async fn an_environment_taken_into_use_meanwhile_lets_no_call_through() {
     let mut other = used.clone();
     other.environment.as_mut().unwrap().id = PROD.into();
     other.path = "/of/another".into();
-    let done = std::sync::atomic::AtomicBool::new(false);
     let folder = Some(PathBuf::from(&used.path));
-    let ended = || done.load(std::sync::atomic::Ordering::Relaxed);
-    let (mut wrote, mut refused) = (0, 0);
+    let (seen, changes) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let (mut wrote, mut refused, mut wrong) = (0, 0, None);
     std::thread::scope(|threads| {
+        // It goes on until the calls have seen enough of both.
         threads.spawn(|| {
-            for now in [&other, &used].into_iter().cycle().take(4_000) {
+            for now in [&other, &used].into_iter().cycle() {
                 w.h.ctx.store.update(|s| s.project = Some(now.clone()));
-                // The records are free meanwhile: the next change may come at any moment of a call.
-                std::thread::sleep(Duration::from_micros(20));
-                if ended() {
+                changes.fetch_add(1, Ordering::SeqCst);
+                if seen.load(Ordering::SeqCst) {
                     break;
                 }
+                // The records are free meanwhile: the next change may come at any moment of a call.
+                std::thread::sleep(Duration::from_micros(20));
             }
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
         });
-        while !ended() {
+        while wrong.is_none()
+            && (wrote < 20 || refused < 20 || changes.load(Ordering::SeqCst) < 4_000)
+        {
             let call = Some(called_by("queue", false));
             let to = chosen_to_write(&w.h.ctx, Some(ENV));
             match iii_sdk::scope(call, to).now_or_never() {
                 Some(Ok(to)) if to.in_use && to.folder == folder => wrote += 1,
                 Some(Err(e)) if e.code == "PERSON_ONLY" => refused += 1,
-                // It asks iii cloud about an environment that isn't in use.
-                _ => {
-                    refused = -1;
-                    break;
-                }
+                // Without an answer it asks iii cloud about an environment that isn't in use.
+                told => wrong = Some(told.map(|to| to.map(|to| (to.in_use, to.folder)))),
             }
         }
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        seen.store(true, Ordering::SeqCst);
     });
-    assert!(wrote >= 20 && refused >= 20, "{wrote} {refused}");
+    assert!(wrong.is_none(), "{wrong:?}");
 }
 
 /// What a queue, a schedule and the code of an agent could do in the one in use, they still can.

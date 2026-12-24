@@ -2506,6 +2506,7 @@ fn same(name: &str, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::{alone, worked};
 
     #[test]
     fn the_lists_are_sorted_for_the_search() {
@@ -2642,8 +2643,9 @@ mod tests {
     /// A text made to be slow takes no longer than its length, and is never cut in a character.
     #[test]
     fn a_text_made_to_be_slow_is_not() {
-        // A build without optimization, on a machine that is busy, takes some seconds.
-        let most = if cfg!(debug_assertions) { 10 } else { 2 };
+        let _alone = alone();
+        // A build without optimization takes some seconds.
+        let most = if cfg!(debug_assertions) { 10.0 } else { 2.0 };
         for unit in [
             "password=",
             "password='",
@@ -2703,20 +2705,20 @@ mod tests {
             "a=${B:-c}",
         ] {
             for path in ["a.ts", "a.yaml", "a.md", "a.properties"] {
-                let started = std::time::Instant::now();
+                let started = worked();
                 let text = unit.repeat((64 << 10) / unit.len());
                 let _ = veil(path, &text);
                 let _ = veil(path, &format!("kind: Secret\ndata:\n  {text}"));
-                let took = started.elapsed();
-                assert!(took.as_secs() < most, "{path} {unit:?} {took:?}");
+                let took = worked() - started;
+                assert!(took < most, "{path} {unit:?} {took:?}");
             }
-            let started = std::time::Instant::now();
+            let started = worked();
             let text = unit.repeat((64 << 10) / unit.len());
             let _ = logged(&text);
             let _ = logged(&format!("{text}-----END PRIVATE KEY-----"));
             let _ = tells(&text);
-            let took = started.elapsed();
-            assert!(took.as_secs() < most, "a log {unit:?} {took:?}");
+            let took = worked() - started;
+            assert!(took < most, "a log {unit:?} {took:?}");
         }
     }
 }
