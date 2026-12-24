@@ -77,6 +77,14 @@ export const UI_ASSETS_FN = 'iii::console::ui-assets'
 /** The console worker's feed of asset changes this tab observes. */
 export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
 
+/**
+ * Worker scripts downloaded side by side at startup. A browser opens six
+ * connections to a host over HTTP/1.1: hinting every script would keep the
+ * `/vendor/*` files all of them import, and whatever the person opens
+ * meanwhile, waiting behind the last one.
+ */
+const SCRIPTS_AT_ONCE = 4
+
 interface LoadedScript {
   kind: 'script'
   path: string
@@ -787,6 +795,35 @@ export function startUiLoader(
     }
   }
 
+  /**
+   * Download the scripts a sync is about to import, several at once. A hint
+   * only fetches: `applySync` still imports and sets up one script after
+   * another, since the last registration of an id wins and two workers may
+   * share one. A browser that ignores the hint loads them in turn, as before.
+   */
+  function hintScripts(scripts: UiAssetRef[]): () => void {
+    const waiting = scripts.filter(
+      ({ path, hash }) => loaded.get(path)?.hash !== hash,
+    )
+    const links: HTMLLinkElement[] = []
+    const next = () => {
+      const script = waiting.shift()
+      if (!script) return
+      const link = document.createElement('link')
+      link.rel = 'modulepreload'
+      link.href = assetUrl(script.path, script.hash)
+      link.onload = next
+      link.onerror = next
+      links.push(link)
+      document.head.append(link)
+    }
+    for (let i = 0; i < SCRIPTS_AT_ONCE; i++) next()
+    return () => {
+      waiting.length = 0
+      for (const link of links) link.remove()
+    }
+  }
+
   async function applySync(assets: UiAssetRef[]) {
     const advertised = new Set(assets.map((a) => a.path))
     for (const path of [...loaded.keys(), ...modules.keys()]) {
@@ -800,9 +837,13 @@ export function startUiLoader(
       script: 2,
     }
     const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
-    for (const asset of ordered) {
+    const firstScript = ordered.findIndex((asset) => asset.kind === 'script')
+    let dropHints: (() => void) | undefined
+    for (const [i, asset] of ordered.entries()) {
+      if (i === firstScript) dropHints = hintScripts(ordered.slice(i))
       await applySet(asset.path, asset.kind, asset.hash)
     }
+    dropHints?.()
   }
 
   // Pushes can arrive while a previous import is still in flight; a simple
