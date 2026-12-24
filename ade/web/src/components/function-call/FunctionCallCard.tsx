@@ -1116,9 +1116,7 @@ export function FunctionCallCard({
               <Skeleton className="h-3 w-5/6" />
             </div>
           )}
-          {summary || description || observeTitle !== undefined ? (
-            <FunctionCallRowFooter functionId={message.functionId} />
-          ) : null}
+          <FunctionCallRowFooter functionId={message.functionId} />
         </div>
       ) : open && !displayCustomTerminal ? (
         <div className="chat-tool-row__body">

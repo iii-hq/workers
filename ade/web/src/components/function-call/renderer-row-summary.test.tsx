@@ -263,6 +263,22 @@ describe('rowSummary', () => {
     )
   })
 
+  it('an open row names its function before its details are there', () => {
+    const html = renderToStaticMarkup(
+      <FunctionCallCard
+        message={message({
+          unloaded: true,
+          input: undefined,
+          output: undefined,
+          resultEntryId: 'e',
+        })}
+        defaultOpen
+      />,
+    )
+    const footer = html.slice(html.indexOf('data-function-call-footer'))
+    expect(footer).toContain('execute')
+  })
+
   it('a call that waits for approval names its function', () => {
     register({ rowSummary: () => ({ title: 'Clean up' }) })
     const html = collapsedHtml({ pendingApproval: true, output: undefined })
