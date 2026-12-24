@@ -16,12 +16,18 @@ use crate::folder::{Canvas, objects};
 use crate::page::version::{Source, Version};
 use crate::page::whole::dropped;
 
+/// Bytes one more file takes, at most, besides its own: its line in the list,
+/// or its name among those that went before.
+const LISTED: u64 = 100;
+
 /// Seals all of a canvas from one engine to another: its screens, the rounds
 /// that are over, and what was agreed. `sent`: what is remembered of it, when
 /// that engine had it before; it is the same canvas there then, and becomes
 /// what this one is.
 ///
-/// While a round is drawn, the screens are as that round found them.
+/// While a round is drawn, the screens are as that round found them. When all
+/// of it is over [`MOST`], how the oldest rounds looked stays: see
+/// [`Packed::without_look`].
 pub fn pack(
     canvas: &Canvas,
     keys: (&SecretKey, &PublicKey),
@@ -85,7 +91,7 @@ fn send(
         now: i64::MAX,
     };
     let mut files = Vec::new();
-    let mut needs = Needs::default();
+    let mut looks = Vec::new();
     let mut rounds = sent.rounds.clone();
     for n in canvas.round_numbers()? {
         let Some((round, bytes)) = news(canvas, n, &sent)? else {
@@ -93,29 +99,35 @@ fn send(
         };
         reader.round(n, &round).map_err(unsendable)?;
         files.push((Entry::Round(n), bytes.len() as u64));
-        // How one that went before looked went with it.
+        // How one that went before looked went with it, or stays for good.
         if rounds.insert(n, sha256(&bytes)).is_none() {
-            for scene in [&round.before, &round.after].into_iter().flatten() {
-                needs.old(canvas, scene)?;
-            }
+            looks.push(round);
         }
     }
 
     let (title, scene) = settled(canvas)?;
+    let mut needs = Needs::default();
     needs.now(canvas, &scene)?;
-    let had = |sha: &String| sent.objects.contains(sha);
-    let parcel = Parcel {
+    let mut parcel = Parcel {
         canvas: sent.canvas.clone(),
         nth: sent.nth + 1,
         after: (kind == Kind::Round).then(|| sent.package.clone()),
         title,
         sections: scene.sections,
         screens: scene.screens,
-        sent_before: needs.files.keys().filter(|sha| had(sha)).cloned().collect(),
+        sent_before: BTreeSet::new(),
     };
+    let agreed = canvas.agreed()?;
+    let words = files.iter().map(|(_, size)| LISTED + size).sum::<u64>();
+    let words = words + (json(&parcel).len() + agreed.len()) as u64 + 3 * LISTED;
+    let always = words + needs.take(&sent.objects);
+    let room = MOST.saturating_sub(always);
+    let without_look = needs.looks(canvas, &looks, &sent.objects, room)?;
+
+    let had = |sha: &String| sent.objects.contains(sha);
+    parcel.sent_before = needs.files.keys().filter(|sha| had(sha)).cloned().collect();
     check::parcel(&parcel).map_err(unsendable)?;
     let parcel = json(&parcel);
-    let agreed = canvas.agreed()?;
     files.push((Entry::Canvas, parcel.len() as u64));
     if !agreed.trim().is_empty() {
         files.push((Entry::Agreed, agreed.len() as u64));
@@ -136,7 +148,7 @@ fn send(
         return Err(refuse(
             codes::TOO_BIG,
             format!(
-                "this canvas takes {} MB with its earlier rounds, and a package takes {} MB at most",
+                "this canvas takes {} MB without how its earlier rounds looked, and a package takes {} MB at most",
                 size.div_ceil(1_000_000),
                 MOST / 1_000_000
             ),
@@ -168,6 +180,7 @@ fn send(
         },
         header,
         located,
+        without_look,
     })
 }
 
@@ -210,16 +223,52 @@ impl Needs {
         Ok(())
     }
 
-    /// How the screens of an old round looked, as far as it is still kept.
-    fn old(&mut self, canvas: &Canvas, scene: &Scene) -> Res<()> {
-        for screen in &scene.screens {
-            if let Some(id) = &screen.version
-                && !self.files.contains_key(id)
-            {
-                self.version(canvas, id, &screen.id)?;
+    /// How rounds looked, as far as it is still kept: the newest first, while
+    /// there is `room`. How many of the oldest go without.
+    fn looks(
+        &mut self,
+        canvas: &Canvas,
+        rounds: &[Round],
+        had: &BTreeSet<String>,
+        mut room: u64,
+    ) -> Res<usize> {
+        let mut without = 0;
+        for round in rounds.iter().rev() {
+            let mut look = Self::default();
+            let scenes = [&round.before, &round.after].into_iter().flatten();
+            for screen in scenes.flat_map(|scene| &scene.screens) {
+                if let Some(id) = &screen.version
+                    && !self.files.contains_key(id)
+                    && !look.files.contains_key(id)
+                {
+                    look.version(canvas, id, &screen.id)?;
+                }
+            }
+            look.files.retain(|sha, _| !self.files.contains_key(sha));
+            // What newer rounds show too is there already.
+            if look.files.is_empty() {
+                continue;
+            }
+            match room.checked_sub(look.take(had)) {
+                Some(left) if without == 0 => {
+                    room = left;
+                    self.files.append(&mut look.files);
+                    look.names.append(&mut self.names);
+                    self.names = look.names;
+                }
+                _ => without += 1,
             }
         }
-        Ok(())
+        Ok(without)
+    }
+
+    /// Bytes they take in a package for who `had` some of them, at most.
+    fn take(&self, had: &BTreeSet<String>) -> u64 {
+        let bytes = |(sha, size): (&String, &u64)| match had.contains(sha) {
+            true => LISTED,
+            false => LISTED + size,
+        };
+        self.files.iter().map(bytes).sum()
     }
 
     fn version(&mut self, canvas: &Canvas, id: &str, screen: &str) -> Res<Option<Version>> {

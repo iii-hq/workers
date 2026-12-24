@@ -28,7 +28,8 @@ pub use located::says_where;
 pub use pack::{pack, pack_rounds};
 pub use receive::receive;
 
-/// Bytes in one package, before it is sealed. More is neither sent nor taken.
+/// Bytes in one package, before it is sealed. More is neither sent nor taken: of
+/// a longer history, how the oldest rounds looked stays.
 pub const MOST: u64 = 200_000_000;
 
 /// What an engine remembers of a canvas it sent to another one. It is made by
@@ -44,7 +45,7 @@ pub struct Sent {
     /// The rounds the other engine has, each with the sha256 of what went. A
     /// round that is over may still be given a summary, or an answer.
     pub rounds: BTreeMap<u32, String>,
-    /// The sha256 of every file it has.
+    /// The sha256 of every file that went.
     pub objects: BTreeSet<String>,
 }
 
@@ -57,6 +58,10 @@ pub struct Packed {
     /// with them: the file each is (`assets/mug.jpg`), or the id of the screen.
     /// Not one written inside a page.
     pub located: Vec<String>,
+    /// How many of the oldest rounds went without all of how they looked,
+    /// because it didn't fit. What they say went. There, they are as rounds
+    /// whose days are over. Those whose days are over here aren't counted.
+    pub without_look: usize,
 }
 
 /// What became of a package.

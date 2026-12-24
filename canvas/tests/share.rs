@@ -596,19 +596,8 @@ fn a_canvas_over_the_limit_isnt_packed() {
     a.with(&there, |canvas| canvas.finish(None, None));
     let keys = (&a.key, a.key.public());
     let mut package = Vec::new();
-    // In one go: whoever opens it next would put them right.
     let refused = a.store.look(&there, |canvas| {
-        for n in 1..=26 {
-            let sha = objects::sha256(&png(n, 1));
-            let path = canvas
-                .dir
-                .root()
-                .join("objects")
-                .join(&sha[..2])
-                .join(&sha[2..]);
-            let file = std::fs::File::options().write(true).open(path).unwrap();
-            file.set_len(8_000_000).unwrap();
-        }
+        (1..=26).for_each(|n| grow(canvas, &png(n, 1)));
         pack(canvas, keys, None, &mut package)
     });
     let refused: Refusal = refused.unwrap_err();

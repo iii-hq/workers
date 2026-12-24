@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use iii_canvas::error::Res;
 use iii_canvas::folder::boards::{Draw, Outline};
 use iii_canvas::folder::model::Note;
-use iii_canvas::folder::{Canvas, Store};
+use iii_canvas::folder::{Canvas, Store, objects};
 use iii_canvas::share::{Arrived, MOST, Packed, Sent, pack, pack_rounds, receive};
 use iii_sealed_package::{Header, Kind, SecretKey, seal, unseal};
 use serde_json::{Value, json};
@@ -186,6 +186,16 @@ pub fn png(w: u32, h: u32) -> Vec<u8> {
     let plain = image::RgbImage::from_pixel(w, h, image::Rgb([200, 40, w as u8]));
     plain.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     bytes.into_inner()
+}
+
+/// Makes a file of an open canvas one of 8 MB, on a disk that has no such room.
+/// It is so until the canvas is opened again, and its name is wrong.
+pub fn grow(canvas: &Canvas, bytes: &[u8]) {
+    let sha = objects::sha256(bytes);
+    let (shelf, rest) = sha.split_at(2);
+    let path = canvas.dir.root().join("objects").join(shelf).join(rest);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_len(8_000_000).unwrap();
 }
 
 /// A photograph that says where it was taken, as a phone writes it: a list with
