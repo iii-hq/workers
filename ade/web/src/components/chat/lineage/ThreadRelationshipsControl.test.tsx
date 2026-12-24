@@ -8,8 +8,9 @@ import type { Conversation } from '@/types/chat'
 import { deriveLineage } from './lineage-tree'
 import { ThreadRelationshipsPanel } from './ThreadRelationshipsControl'
 
+const mocks = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => new Promise(() => {}),
+  getIiiClient: () => Promise.resolve({ call: mocks.call }),
 }))
 
 let root: Root
@@ -32,11 +33,15 @@ function chat(id: string, status: Conversation['status']): Conversation {
 function draw(
   states: Record<string, Conversation['status']>,
   link: Partial<Conversation> = {},
+  each: Partial<Conversation> = {},
 ) {
   const main = { ...chat('main', 'done'), ...link }
   const lineage = deriveLineage({
     conversation: main,
-    conversations: Object.entries(states).map(([id, s]) => chat(id, s)),
+    conversations: Object.entries(states).map(([id, s]) => ({
+      ...chat(id, s),
+      ...each,
+    })),
     connectionState: 'connected',
   })
   act(() =>
@@ -69,6 +74,8 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
   open.mockReset()
+  mocks.call.mockReset()
+  mocks.call.mockReturnValue(new Promise(() => {}))
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -218,6 +225,7 @@ describe('opening a chat', () => {
     expect(items.map((el) => el.textContent)).toEqual([
       'Open beside',
       'Open in the main chat',
+      'Stop',
       'Details',
     ])
     act(() => (items[1] as HTMLElement).click())
@@ -228,5 +236,59 @@ describe('opening a chat', () => {
     off()
     fire('boss', click())
     expect(open).toHaveBeenCalledWith('boss')
+  })
+})
+
+describe('stopping a sub-agent', () => {
+  const stopButton = (id: string) =>
+    host.querySelector<HTMLButtonElement>(`[aria-label="Stop ${id}"]`)
+  const press = (id: string) =>
+    act(async () => {
+      stopButton(id)?.click()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+  it('is offered only while there is a turn to stop', () => {
+    draw({ a1: 'working', a2: 'done', a3: 'error' })
+    act(() => pressable('Previous agents')?.click())
+    expect(stopButton('a1')).not.toBeNull()
+    expect(stopButton('a2')).toBeNull()
+    expect(stopButton('a3')).toBeNull()
+  })
+
+  it('stops that chat, once, and does not open it', async () => {
+    draw({ a1: 'working' })
+    await press('a1')
+    expect(stopButton('a1')?.disabled).toBe(true)
+    await press('a1')
+    expect(mocks.call.mock.calls).toEqual([
+      ['harness::stop', { session_id: 'a1', quiet_deadlines: true }],
+    ])
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('waits while the accepted stop takes hold', () => {
+    draw({ a1: 'working' }, {}, { statusReason: 'stopping' })
+    // Still at work, so still in its place, but there is nothing more to press.
+    expect(ids()).toEqual(['a1'])
+    expect(stopButton('a1')?.disabled).toBe(true)
+  })
+
+  it('takes one that finished in the meantime as stopped', async () => {
+    mocks.call.mockResolvedValue({ stopping: false })
+    draw({ a1: 'working' })
+    await press('a1')
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(stopButton('a1')?.disabled).toBe(false)
+  })
+
+  it('says when it could not, and can be asked again', async () => {
+    mocks.call.mockRejectedValue(new Error('engine is away'))
+    draw({ a1: 'working' })
+    await press('a1')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'engine is away',
+    )
+    expect(stopButton('a1')?.disabled).toBe(false)
   })
 })

@@ -11,6 +11,7 @@ import type { SideThreadOpenIntent } from './sideThread'
 import { ThreadRelationshipRow } from './ThreadRelationshipRow'
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from './threadDetailsPanelStyles'
 import type { ThreadShell } from './threadRelationships'
+import { canStop, isStopping } from './use-stop-subagent'
 
 /** What the list does for its rows; the same object on every render. */
 export interface LineageActions {
@@ -18,6 +19,7 @@ export interface LineageActions {
     row: Pick<LineageRowProps, 'threadId' | 'kind' | 'own'>,
     intent: SideThreadOpenIntent,
   ) => void
+  stop: (threadId: string) => void
   keep: (threadId: string) => void
   remove: (threadId: string) => void
   /** "Show in conversation", for a chat whose start is in the transcript. */
@@ -34,6 +36,7 @@ export interface LineageRowProps {
   catalog: HarnessCatalog
   parentWorkingDir: string | null
   current: boolean
+  stopping: boolean
   actions: LineageActions
 }
 
@@ -51,6 +54,7 @@ export const LineageRow = memo(function LineageRow({
   catalog,
   parentWorkingDir,
   current,
+  stopping,
   actions,
 }: LineageRowProps) {
   const open = (intent: SideThreadOpenIntent) =>
@@ -58,6 +62,11 @@ export const LineageRow = memo(function LineageRow({
   const harness = thread?.conversation
     ? harnessEntry(catalog, conversationHarnessId(thread.conversation))
     : undefined
+  const stoppable =
+    kind === 'subagent' &&
+    thread !== null &&
+    canStop(thread) &&
+    harness?.capabilities.stop !== false
   return (
     <ThreadRelationshipRow
       threadId={threadId}
@@ -68,6 +77,8 @@ export const LineageRow = memo(function LineageRow({
       parentWorkingDir={parentWorkingDir}
       current={current}
       onOpen={open}
+      onStop={stoppable ? () => actions.stop(threadId) : undefined}
+      stopping={stopping || (thread !== null && isStopping(thread))}
       menu={() => [
         {
           label: 'Open beside',

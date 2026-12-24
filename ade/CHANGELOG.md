@@ -44,6 +44,9 @@
   beside this chat, the parent or a fork in the main chat; the card says which. ⌘ click (Ctrl
   elsewhere), ⌘Enter or a middle click takes the other place, and the row's menu, also on a right
   click, offers both.
+- **Stop a sub-agent from the list.** A sub-agent at work has a Stop button on its row and in its
+  menu, on a touch screen in the menu alone. It stops the agents under it too. One that finished in
+  the meantime is no error.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

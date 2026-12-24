@@ -16,7 +16,9 @@ import {
   EllipsisVertical,
   GitFork,
   Info,
+  LoaderCircle,
   MessagesSquare,
+  Square,
 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -28,6 +30,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
+import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
@@ -79,6 +82,10 @@ export interface ThreadRelationshipRowProps {
   current?: boolean
   /** Click and Enter are `primary`; ⌘ or Ctrl, or a middle click, `alternate`. */
   onOpen: (intent: SideThreadOpenIntent) => void
+  /** Its chat can be stopped: a button on the row, and in its menu. */
+  onStop?: () => void
+  /** The stop is on its way. */
+  stopping?: boolean
   /** Entries before the row's own "Details", asked for when the menu opens. */
   menu?: () => readonly ItemMenuEntry[]
 }
@@ -93,6 +100,8 @@ export function ThreadRelationshipRow({
   parentWorkingDir,
   current,
   onOpen,
+  onStop,
+  stopping = false,
   menu,
 }: ThreadRelationshipRowProps) {
   const { title, gone } = useThreadTitle(threadId, thread)
@@ -192,6 +201,28 @@ export function ThreadRelationshipRow({
       )}
       {gone ? null : (
         <span className="absolute right-1 flex items-center opacity-0 group-hover/lineage:opacity-100 group-focus-within/lineage:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:static pointer-coarse:opacity-100">
+          {/* Under a finger only the menu has it: it asks nothing first. */}
+          {onStop ? (
+            <IconButton
+              label={`Stop ${title}`}
+              tooltip="Stop agent"
+              tooltipSide="left"
+              variant="destructive"
+              size="xs"
+              className="pointer-coarse:hidden"
+              disabled={stopping}
+              onClick={onStop}
+            >
+              {stopping ? (
+                <LoaderCircle
+                  aria-hidden
+                  className="motion-safe:animate-spin"
+                />
+              ) : (
+                <Square aria-hidden className="fill-current" />
+              )}
+            </IconButton>
+          ) : null}
           <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -210,6 +241,15 @@ export function ThreadRelationshipRow({
                   {entry.label}
                 </DropdownMenuItem>
               ))}
+              {onStop ? (
+                <DropdownMenuItem disabled={stopping} onSelect={onStop}>
+                  <Square
+                    aria-hidden
+                    className={THREAD_DETAILS_PANEL_ICON_CLASS}
+                  />
+                  Stop
+                </DropdownMenuItem>
+              ) : null}
               {/* The card's facts, where nothing can hover. */}
               <DropdownMenuItem onSelect={() => setDetailsOpen(true)}>
                 <Info aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />

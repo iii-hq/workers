@@ -12,6 +12,7 @@ import {
 import type { ThreadShell } from './threadRelationships'
 
 type Row = Pick<ThreadRelationshipRowProps, 'kind' | 'status'> &
+  Pick<ThreadRelationshipRowProps, 'stopping' | 'onStop'> &
   Partial<ThreadShell> & { title: string }
 
 /** Every state a row can be in, and the titles that break one. */
@@ -24,6 +25,14 @@ const ROWS: readonly Row[] = [
     status: 'running',
     title: 'Read the session code',
     name: 'Explore',
+    onStop: () => {},
+  },
+  {
+    kind: 'subagent',
+    status: 'running',
+    title: 'Being stopped',
+    onStop: () => {},
+    stopping: true,
   },
   { kind: 'subagent', status: 'pending', title: 'About to start' },
   { kind: 'subagent', status: 'waiting', title: 'Asked a question' },
@@ -62,7 +71,7 @@ export default meta
 export const EveryState: StoryObj<typeof ThreadRelationshipRow> = {
   render: () => (
     <div className="flex w-80 flex-col rounded-lg border border-card-edge bg-card p-1.5">
-      {ROWS.map(({ kind, status, ...thread }, index) => (
+      {ROWS.map(({ kind, status, stopping, onStop, ...thread }, index) => (
         <ThreadRelationshipRow
           key={thread.title}
           threadId={`row-${index}`}
@@ -81,6 +90,8 @@ export const EveryState: StoryObj<typeof ThreadRelationshipRow> = {
           }}
           harness={BUILT_IN_HARNESS}
           onOpen={() => {}}
+          onStop={onStop}
+          stopping={stopping}
         />
       ))}
       <ThreadRelationshipRow

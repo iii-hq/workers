@@ -14,7 +14,9 @@
  */
 import { Bot, ChevronDown, Plus } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { Pressable } from '@/components/ui/Pressable'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { useHarnessCatalog } from '@/lib/harnesses'
 import { openMentionSession } from '@/lib/mentions/open-session'
@@ -34,6 +36,7 @@ import {
   threadRelationshipRowStatus,
 } from './threadRelationships'
 import { useHeldPlaces } from './use-held-places'
+import { useStopSubagent } from './use-stop-subagent'
 import { useThreadTitle } from './use-thread-title'
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6
@@ -199,6 +202,7 @@ export function ThreadRelationshipsPanel({
   const [openId, setOpenId] = useState<string | null>(null)
   const { graph, rows, truncated, unloaded } = lineage
   const listRef = useRef<HTMLDivElement>(null)
+  const stop = useStopSubagent()
   const catalog = useHarnessCatalog(useKnownChatCapabilities().harnesses)
   const { places, holdProps, update } = useHeldPlaces(rows, listRef)
 
@@ -207,6 +211,7 @@ export function ThreadRelationshipsPanel({
   useEffect(() => {
     latest.current = { onOpenConversation, sideChats, showEntries }
   })
+  const { stop: stopSubagent } = stop
   const actions = useMemo<LineageActions>(
     () => ({
       open: ({ threadId, kind, own }, intent) => {
@@ -224,11 +229,12 @@ export function ThreadRelationshipsPanel({
         setOpenId(threadId)
         latest.current.onOpenConversation(threadId)
       },
+      stop: (threadId) => void stopSubagent(threadId),
       keep: (threadId) => latest.current.sideChats?.onKeep(threadId),
       remove: (threadId) => latest.current.sideChats?.onDelete(threadId),
       showEntries: (thread) => latest.current.showEntries?.(thread) ?? [],
     }),
-    [],
+    [stopSubagent],
   )
 
   if (rows.length === 0) {
@@ -265,6 +271,7 @@ export function ThreadRelationshipsPanel({
               ?.workingDir ?? null
           }
           current={openId === threadId}
+          stopping={stop.stopping.has(threadId)}
           actions={actions}
         />
         {row.children.length > 0 ? (
@@ -320,6 +327,20 @@ export function ThreadRelationshipsPanel({
           <Plus aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
           Show {arrived} new
         </Pressable>
+      ) : null}
+      {stop.error ? (
+        <StatusPanel
+          variant="alert"
+          role="alert"
+          className="mx-2 mt-1"
+          headline="Could not stop the agent"
+          detail={stop.error}
+          action={
+            <Button variant="secondary" onClick={stop.dismiss}>
+              Dismiss
+            </Button>
+          }
+        />
       ) : null}
       {truncated ? (
         <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">

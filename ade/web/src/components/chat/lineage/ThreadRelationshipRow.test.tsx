@@ -267,3 +267,19 @@ describe('the card of a chat', () => {
     expect(dialog?.textContent).toContain('All fixed.')
   })
 })
+
+describe('stopping from a row', () => {
+  const stop = () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Stop Read the code"]')
+
+  it('has its button, which waits while the stop is on its way', () => {
+    draw({ status: 'running' })
+    expect(stop()).toBeNull()
+    draw({ status: 'running', onStop: vi.fn() })
+    expect(stop()?.disabled).toBe(false)
+    // Under a finger it is in the menu alone.
+    expect(stop()?.className).toContain('pointer-coarse:hidden')
+    draw({ status: 'running', onStop: vi.fn(), stopping: true })
+    expect(stop()?.disabled).toBe(true)
+  })
+})
