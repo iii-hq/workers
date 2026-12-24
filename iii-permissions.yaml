@@ -70,6 +70,7 @@ rules:
   # makes those calls on the person's behalf. list/get/status/detect return
   # metadata only (masked hints, fingerprints) and stay at the default.
   - '!secrets::resolve'
+  - '!secrets::backend-references'
   - '!secrets::set'
   # compare-and-set is the atomic twin of set; deny it too.
   - '!secrets::compare-and-set'
@@ -807,7 +808,12 @@ rules:
   - tailscale::ip
   - tailscale::netcheck
   - tailscale::ping
-  - tailscale::whois
+  # A whois that names a `capability` reads the tailnet policy's grants to a
+  # machine, so it falls through to needs_approval.
+  - function: tailscale::whois
+    action: allow
+    args:
+      capability: { equals: null }
   - tailscale::dns::status
   - tailscale::dns::query
   - tailscale::peers::list
@@ -870,7 +876,8 @@ rules:
   - fp::countBy
   # github: read-only GitHub queries (list/view/diff/checks/attention/search)
   # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
-  # rerun/cancel/workflow run/release create) and the escape hatches
+  # rerun/cancel/workflow run/release create/branch create/commit create) and
+  # the escape hatches
   # (github::exec — arbitrary gh commands; github::api — any REST endpoint
   # including writes) stay at the needs_approval default.
   - github::info

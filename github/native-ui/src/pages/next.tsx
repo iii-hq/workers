@@ -37,7 +37,7 @@ import { ROW } from '../model/much'
 import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
 import { said } from '../model/text'
 import { Gone, InFront, Moved, stillIn, useFront, useShown } from '../seen'
-import { filesSlot, hostOf, onSwitch, type Reading, rerunOf, usePending, useSlot, useWords } from '../store'
+import { filesSlot, hostOf, onSwitch, type Reading, rerunOf, usePages, useSlot, useWords } from '../store'
 import { Act, isWide, LateLine, nothingWaits, Read, Section, Some, Who } from '../ui'
 import { AskFor, Failed, MergeIt, mergeTitle, Stands } from './pull'
 import { againState } from './repos'
@@ -66,7 +66,7 @@ onSwitch((host) => {
 
 /** What waits in the order to go through it, without what was answered here and with what was left for later at the end. */
 export function useQueue() {
-  const pending = usePending()
+  const pending = usePages()
   const all = createMemo<Card[]>(() => {
     const p = pending.value()
     if (!p) return []

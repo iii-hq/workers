@@ -50,10 +50,10 @@ import {
   reruns,
   rerunsOf,
   settings,
-  usePending,
+  usePages,
   useSlot,
 } from '../store'
-import { Act, hueFor, iconFor, isWide, KeptBack, LateLine, nothingWaits, Waiting } from '../ui'
+import { Act, hueFor, iconFor, isWide, KeptBack, LateLine, LoadMore, nothingWaits, Waiting } from '../ui'
 import { DeskPage } from './desk'
 import { Peek, quick } from './peek'
 
@@ -73,9 +73,6 @@ interface PlaceRow {
   tone: Tone
   at: number | null
 }
-
-/** How long it waits: since the question was asked, or since it was opened. */
-const since = (c: GitHubCard): number | null => (c.waits?.reason === 'reply' ? c.waits.at : null) ?? c.created
 
 export const matches = (c: GitHubCard, query: string, me: Person): boolean => {
   const q = query.trim().toLowerCase()
@@ -102,14 +99,15 @@ export const itemRow = (c: GitHubCard, me: Person): PlaceRow => {
     hue: hueFor(c.author),
     mark: kindIcon(c.kind),
     tone: said.tone === 'muted' ? 'default' : said.tone,
-    at: since(c),
+    // What the list is ordered by.
+    at: c.updated,
   }
   made.set(c, { me: me.login, row })
   return row
 }
 
 export function ReposPage() {
-  const pending = usePending()
+  const pending = usePages()
   const [finding, setFinding] = createSignal(false)
   const [query, setQuery] = createSignal('')
   const [choosing, setChoosing] = createSignal(false)
@@ -277,13 +275,7 @@ export function ReposPage() {
                 />
               ),
             ]}
-            footer={
-              <Column padding={[12, 16, 24, 16]} visible={p().leftOut > 0 && !query().trim()}>
-                <Text testTag="left-out" role="small" tone="muted">
-                  {`${count(p().leftOut, 'other')} open on GitHub ${p().leftOut === 1 ? 'is' : 'are'} not here. Open the repository to see all of it.`}
-                </Text>
-              </Column>
-            }
+            footer={<LoadMore of={pending} />}
             empty={
               <EmptyState
                 testTag="empty"

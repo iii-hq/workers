@@ -155,6 +155,12 @@ iii.observe_with(
 | `engine::queue::dlq_messages` | `{ "topic" \| "queue", "offset", "limit" }` | DLQ messages |
 | `queue::on-message` | the message (private: only this worker calls it; observe it, see above) | the same message |
 
+A job's `data` can be nested at most 122 levels deep (arrays and objects, one
+inside another). `engine::queue::enqueue`, both publish calls and
+`queue::replace` answer an error for more. A message that an older version
+stored deeper is still delivered or dead-lettered; where a reply could not
+carry its data, the data is left out (`null` in `engine::queue::dlq_messages`).
+
 ### Under the worker's own name
 
 The older ids stay as they are. The same work also answers under `queue::`,

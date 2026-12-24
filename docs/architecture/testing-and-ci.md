@@ -68,6 +68,15 @@ cargo. On a pull request the `rust` job ends with the interface boot smoke
 below, on the binary its tests already compiled; the `interface-smoke` job
 covers Go workers and Voice, which boots its release archive.
 
+**The ADE's cold start limits.** After its boot smoke, the `ade` row opens the
+built console in Chromium with 129 worker page files installed and fails when
+a visit asks for more files or bytes than
+[`cold-start.spec.ts`](../../ade/web/e2e/stress/cold-start.spec.ts) allows. The
+median of three rounds is compared with each limit, so one odd visit does not
+fail a run. The limits are counts and sizes, which the machine hardly moves;
+times are printed only. A change that makes opening the console cheaper lowers
+them ([README](../../ade/web/e2e/stress/README.md#cold-start)).
+
 ### Rust reproducibility and caches
 
 - [`rust-toolchain.toml`](../../rust-toolchain.toml) pins the compiler used by

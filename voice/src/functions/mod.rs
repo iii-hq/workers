@@ -248,12 +248,23 @@ impl WorkerChange {
 
 /// Tells [`Steps`] who comes and who leaves. Without the first, a page that
 /// calls before it has said its name waits, and may be refused; without the
-/// second, a step whose fp came and went is taken for a call of nobody.
-pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps) {
+/// second, a step whose fp came and went is taken for a call of nobody. The
+/// list of who can listen and read changes with some of them: the router says
+/// nothing of a provider that it knew already.
+pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps, desk: Arc<choices::Desk>) {
     iii.register_function(
         WORKER_CHANGE_ID,
         RegisterFunction::new(move |change: WorkerChange| {
-            change.tell(|who| steps.came(who), |who| steps.left(who));
+            change.tell(
+                |who| {
+                    steps.came(who);
+                    desk.came();
+                },
+                |who| {
+                    steps.left(who);
+                    desk.left(who);
+                },
+            );
             Ok::<_, Error>(WorkerChangeAck { ok: true })
         })
         .description("Internal: who came to the engine and who left, to tell a step's call.")

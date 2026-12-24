@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use iii_queue::config::QueueConfig;
+use iii_queue::config::{QueueConfig, seed_adapter_ignored};
 use iii_queue::configuration;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, WorkerIdentityMode, register_worker};
@@ -103,9 +103,8 @@ async fn main() -> Result<()> {
         && seed.adapter != config.adapter
     {
         tracing::warn!(
-            seed_adapter = ?seed.adapter,
-            stored_adapter = ?config.adapter,
-            "--config seed adapter ignored; the stored configuration is authoritative"
+            "{}",
+            seed_adapter_ignored(seed.adapter.as_ref(), config.adapter.as_ref())
         );
     }
 

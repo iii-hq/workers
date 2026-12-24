@@ -8,15 +8,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AppState, agreed_to};
-use crate::agreed::Agreed;
+use crate::address::program_missing;
+use crate::agreed::{AgreedFor, BySide};
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::call::driver::{Refused, Start, ask, waiting};
 use crate::call::machine::{LONGEST_SECS, NO_AUDIO_SECS, SILENCE_SECS};
 use crate::call::{CallState, CallTurn, EndReason, Playing, tap};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::language_choice;
-use crate::problem::Side;
+use crate::problem::{Problem, Side};
+use crate::router::{self, Asked};
 use crate::session::validate_output_function_id;
+use crate::tts::{self, HOST_MISSING};
 
 pub const START_ID: &str = "voice::call::start";
 pub const START_DESC: &str = "Start a spoken call in a side chat of the harness \
@@ -64,12 +67,18 @@ pub struct StartRequest {
     /// Sample rate of the audio the caller will push. Only 16000 is accepted.
     #[serde(default)]
     pub sample_rate: Option<u32>,
-    /// Who the person said yes to, for who listens and for who reads, as in
-    /// `voice::dictation::start`. When another is chosen for the engine
-    /// meanwhile, one that is not here gets nothing: the call goes on with who
-    /// had it. Absent, nothing is refused.
+    /// Who the person said yes to, as in `voice::dictation::start`. A yes in
+    /// this one list is for both sides, who listens and who reads: `agreed_for`
+    /// tells them apart. When another is chosen for the engine meanwhile, one
+    /// that is not here gets nothing: the call goes on with who had it. Absent,
+    /// nothing is refused.
     #[serde(default)]
     pub agreed: Option<Vec<String>>,
+    /// The same with a list for each side, through the whole call. With it
+    /// `agreed` is not looked at; send both all the same, a worker of before
+    /// knows only that one.
+    #[serde(default)]
+    pub agreed_for: Option<AgreedFor>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -203,6 +212,16 @@ async fn check_side_chat(state: &AppState, session_id: &str) -> Result<(), Strin
         .map_err(|error| missing(&error).unwrap_or(error))
 }
 
+/// Nothing would be read aloud. `code` and `message` are the ones of before
+/// there was a `problem`: an app that knows no more goes by them.
+fn unread(message: &str, problem: Problem) -> String {
+    let problem = Problem {
+        side: Some(Side::Reading),
+        ..problem
+    };
+    json!({ "code": "voice_unavailable", "message": message, "problem": problem }).to_string()
+}
+
 /// Reading aloud works, in this language and voice. Answers the Piper voice.
 async fn check_voice(
     state: &AppState,
@@ -210,39 +229,43 @@ async fn check_voice(
     voice: Option<&str>,
     language: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let (reader, problem) = match cfg.tts.backend {
+    match cfg.tts.backend {
         TtsBackend::Piper => {
             let cfg = language_choice::reader(cfg, voice, language)?;
-            let problem = crate::tts::piper_paths(&cfg)
-                .err()
-                .map(|problem| problem.message);
-            (Some(cfg.tts.piper.model), problem)
+            if let Err(problem) = tts::piper_paths(&cfg) {
+                let message = problem.message.clone();
+                return Err(unread(&message, problem));
+            }
+            return Ok(Some(cfg.tts.piper.model));
         }
-        TtsBackend::Off => (
-            None,
-            Some("Reading aloud is off; choose a voice in Voice → Setup".to_string()),
-        ),
-        TtsBackend::Host => (
-            None,
-            crate::tts::host_command()
-                .is_none()
-                .then(|| "The engine's machine has no say or espeak".to_string()),
-        ),
-        TtsBackend::Openai => (
-            None,
-            cfg.tts
-                .openai
-                .base_url
-                .trim()
-                .is_empty()
-                .then(|| "tts.openai.base_url is empty".to_string()),
-        ),
-        TtsBackend::Router => (None, crate::router::problem(&state.iii, "tts").await),
-    };
-    match problem {
-        Some(problem) => Err(refusal("voice_unavailable", problem)),
-        None => Ok(reader),
+        TtsBackend::Off => {
+            return Err(unread(
+                "Reading aloud is off; choose a voice in Voice → Setup",
+                Problem::off(Side::Reading),
+            ));
+        }
+        TtsBackend::Host if tts::host_command().is_none() => {
+            return Err(unread(
+                "The engine's machine has no say or espeak",
+                program_missing(Side::Reading, HOST_MISSING),
+            ));
+        }
+        TtsBackend::Openai if cfg.tts.openai.base_url.trim().is_empty() => {
+            return Err(unread(
+                "tts.openai.base_url is empty",
+                Problem::nobody(Side::Reading),
+            ));
+        }
+        TtsBackend::Router => {
+            if let Some(message) = router::problem(&state.iii, "tts").await {
+                let asked = Asked::by(&cfg.tts.router.model, &cfg.tts.router.only);
+                let problem = router::nobody(&state.iii, Side::Reading, asked).await;
+                return Err(unread(&message, problem));
+            }
+        }
+        TtsBackend::Host | TtsBackend::Openai => {}
     }
+    Ok(None)
 }
 
 pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResponse, String> {
@@ -257,9 +280,9 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let language = language_choice::tag(req.language.as_deref())?;
     let voice = req.voice.filter(|voice| !voice.trim().is_empty());
     let cfg = state.cfg.read().await.clone();
-    let agreed = Agreed::from(req.agreed);
-    let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
-    let cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
+    let agreed = BySide::of(req.agreed, req.agreed_for);
+    let cfg = agreed_to(state, cfg, Side::Listening, &agreed.listening).await?;
+    let cfg = agreed_to(state, cfg, Side::Reading, &agreed.reading).await?;
     // What costs nothing first: the speech model loads last.
     check_side_chat(state, &req.session_id).await?;
     let reader = check_voice(state, &cfg, voice.as_deref(), language.as_deref()).await?;

@@ -36,8 +36,8 @@ import { cardMenu, openRepo } from '../actions'
 import { type Card, type Item, keyOf, type Person, type Ref, urlOf } from '../model/api'
 import { count, nameOf, notRead, shortRepo } from '../model/say'
 import { Gone, InFront, stillIn, useSeen } from '../seen'
-import { artifactsSlot, itemSlot, overviewSlot, usePending, useSlot } from '../store'
-import { KeptBack, LabelBadge, LateLine, nothingWaits, Read, Section, under, Who } from '../ui'
+import { artifactsSlot, itemSlot, overviewSlot, usePages, useSlot } from '../store'
+import { KeptBack, LabelBadge, LateLine, LoadMore, nothingWaits, Read, Section, under, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
 import { itemMenu } from './item'
 import { About, type Answers, Checks, FileList, PullFooter, PullView, Size, Stands, Strip, Ties } from './pull'
@@ -62,7 +62,7 @@ interface DeskRow {
 const MOST = 12
 
 export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; children?: JSX.Element }) {
-  const pending = usePending()
+  const pending = usePages()
   const [every, setEvery] = createSignal(false)
   const [query, setQuery] = createSignal('')
   const [picked, setPicked] = createSignal<Ref | null>(null)
@@ -71,6 +71,13 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
   const repos = () => pending.value()?.repos ?? []
   const mine = createMemo(() => repos().reduce((n, r) => n + r.items.length, 0))
   const all = createMemo(() => repos().reduce((n, r) => n + r.prs + r.issues, 0))
+  /** What waits is one list, the last updated first; everything open is by repository. */
+  const newest = createMemo(() =>
+    repos()
+      .flatMap((r) => r.items)
+      .filter((c) => matches(c, query(), me()))
+      .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)),
+  )
   const groups = createMemo(() =>
     repos()
       .map((r, i) => {
@@ -88,7 +95,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
     })
     return Math.min(MOST, at < 0 ? MOST : at + 2)
   })
-  const flat = createMemo(() => groups().flatMap((g) => g.cards))
+  const flat = createMemo(() => (every() ? groups().flatMap((g) => g.cards) : newest()))
   // The one beside the list stays until the person moves on, also the first, which nobody picked.
   const now = createMemo<Ref | null>((was) => (pending.value() ? (picked() ?? was ?? flat()[0] ?? null) : null))
   createEffect(() => {
@@ -103,7 +110,25 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
   const rows = createList<DeskRow>({ key: 'key', kind: 'kind' })
   createEffect(() => {
     const out: DeskRow[] = []
+    const add = (c: Card, place = '') => {
+      const r = itemRow(c, me())
+      out.push({
+        key: r.key,
+        kind: 1,
+        title: r.title,
+        detail: place + r.detail,
+        tone: r.tone,
+        who: r.who,
+        icon: r.icon,
+        hue: r.hue,
+        on: r.key === key(),
+        at: r.at,
+      })
+    }
+    if (!every()) for (const c of newest()) add(c, `${shortRepo(c.repo)} · `)
     for (const g of groups()) {
+      // One that could not be read says so, also under the list.
+      if (!every() && !g.problem) continue
       out.push({
         key: g.repo,
         kind: 0,
@@ -116,21 +141,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         on: false,
         at: null,
       })
-      for (const c of g.cards) {
-        const r = itemRow(c, me())
-        out.push({
-          key: r.key,
-          kind: 1,
-          title: r.title,
-          detail: r.detail,
-          tone: r.tone,
-          who: r.who,
-          icon: r.icon,
-          hue: r.hue,
-          on: r.key === key(),
-          at: r.at,
-        })
-      }
+      if (every()) for (const c of g.cards) add(c)
     }
     rows.set(lastPerKey(out, 'key'))
   })
@@ -208,7 +219,11 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
             <Column gap={10} padding={[12, 16]}>
               <Segmented
                 testTag="which"
-                options={[`For you ${mine()}`, `All open ${all()}`]}
+                options={
+                  pending.value()
+                    ? [`For you ${mine()}${pending.more() ? '+' : ''}`, `All open ${all()}`]
+                    : ['For you', 'All open']
+                }
                 selected={every() ? 1 : 0}
                 onSelect={(i: number) => setEvery(i === 1)}
               />
@@ -254,6 +269,11 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
                     />
                   ),
                 ]}
+                footer={
+                  <Show when={!every()}>
+                    <LoadMore of={pending} />
+                  </Show>
+                }
                 empty={
                   <EmptyState
                     testTag="empty"
