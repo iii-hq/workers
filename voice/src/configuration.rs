@@ -41,6 +41,9 @@ const CONFIG_RETRIES: u32 = 3;
 /// Base backoff between configuration RPC retries, multiplied by the attempt
 /// number for a linear backoff.
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
+/// How often settings are stored at most while somebody else changes the
+/// dictionary at the same moment.
+const STORE_TRIES: u32 = 5;
 /// How often the connection is looked at. The SDK connects again by itself, 2 s
 /// after it lost one at the earliest, and tells nobody that it did.
 const LOOK: Duration = Duration::from_millis(500);
@@ -157,14 +160,68 @@ pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
         .map_err(|_| "the settings of voice could not be read".to_string())
 }
 
-/// Keep `value` whole. The error does not repeat it: an old setting may hold a
-/// key in clear.
-pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {
-    let payload = json!({ "id": config_id(), "value": value });
-    call_configuration_with_retry(iii, "configuration::set", payload)
-        .await
-        .map(|_| ())
-        .map_err(|_| "the settings of voice could not be saved".to_string())
+/// Keep `value`, which has the `dictionary` that was read. The engine replaces
+/// the whole record, so one that somebody turned off or changed since then would
+/// be back. The engine says what it replaced: theirs is put in again. The errors
+/// do not repeat `value`: an old setting may hold a key in clear.
+pub async fn store(iii: &IIIClient, mut value: Value) -> Result<(), String> {
+    const UNSURE: &str = "the settings of voice may be saved, with the dictionary as it was \
+                          before: look at both in the settings";
+    let mut before = value.get("dictionary").cloned();
+    for at in 0..STORE_TRIES {
+        let reply = match set(iii, &value).await {
+            Ok(reply) => reply,
+            Err(NotSet::Refused) if at == 0 => {
+                return Err("the settings of voice could not be saved".to_string());
+            }
+            Err(_) => return Err(UNSURE.to_string()),
+        };
+        let Some(replaced) = reply["old_value"].as_object() else {
+            return Ok(());
+        };
+        let theirs = replaced.get("dictionary").cloned();
+        let Some(record) = value.as_object_mut().filter(|_| theirs != before) else {
+            return Ok(());
+        };
+        before = match theirs {
+            Some(theirs) => record.insert("dictionary".into(), theirs),
+            None => record.remove("dictionary"),
+        };
+    }
+    Err(UNSURE.to_string())
+}
+
+enum NotSet {
+    /// The engine said no, and stored nothing.
+    Refused,
+    /// Its answer is missing, or does not say: the value may be stored.
+    Unknown,
+}
+
+/// Tries again only after a refusal. If just the answer was lost, the next one
+/// would name this worker's own record as the one it replaced, and hide what
+/// somebody else had changed.
+async fn set(iii: &IIIClient, value: &Value) -> Result<Value, NotSet> {
+    for attempt in 1..=CONFIG_RETRIES {
+        let payload = json!({ "id": config_id(), "value": value });
+        match call_configuration(iii, "configuration::set", payload).await {
+            Ok(reply) => return Ok(reply),
+            // An engine that keeps its settings on another one also says
+            // ADAPTER_ERROR when they are stored there and can't be read back.
+            Err(Error::Remote { code, .. }) if code != "ADAPTER_ERROR" => {
+                tracing::warn!(attempt, code, "the engine did not take the settings");
+            }
+            Err(_) => {
+                tracing::warn!("no answer to whether the settings are stored");
+                return Err(NotSet::Unknown);
+            }
+        }
+        if attempt < CONFIG_RETRIES {
+            let pause = CONFIG_RETRY_BACKOFF_MS * u64::from(attempt);
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+        }
+    }
+    Err(NotSet::Refused)
 }
 
 pub(crate) async fn reload(
@@ -183,7 +240,19 @@ async fn reload_with(
     // have the previous snapshot while the engine answers.
     static RELOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = RELOADING.lock().await;
-    apply_config(cell, fetch.await?).await;
+    match fetch.await {
+        Ok(cfg) => apply_config(cell, cfg).await,
+        Err(error) => {
+            // What could not be read may have turned the dictionary off, so
+            // nobody's words are used until the settings are read again.
+            let mut cfg = WorkerConfig::clone(&*cell.read().await);
+            if cfg.dictionary.take().is_some() {
+                tracing::warn!("dictionary off until the settings of voice can be read again");
+                apply_config(cell, cfg).await;
+            }
+            return Err(error);
+        }
+    }
     Ok(cell.read().await.clone())
 }
 
@@ -271,7 +340,7 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<Work
         Err(e) => {
             tracing::error!(
                 error = %e,
-                "config-change: failed to fetch authoritative configuration; keeping previous config"
+                "config-change: failed to fetch authoritative configuration; keeping the previous one, without its dictionary"
             );
             return None;
         }
@@ -300,6 +369,20 @@ fn is_not_found(error: &str) -> bool {
         || raw.starts_with("remote error (NOT_FOUND): ")
 }
 
+async fn call_configuration(
+    iii: &IIIClient,
+    function_id: &str,
+    payload: Value,
+) -> Result<Value, Error> {
+    let request = CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: None,
+    };
+    iii.call(request.namespace("default")).await
+}
+
 async fn call_configuration_with_retry(
     iii: &IIIClient,
     function_id: &str,
@@ -307,18 +390,7 @@ async fn call_configuration_with_retry(
 ) -> Result<Value, String> {
     let mut last_err = String::new();
     for attempt in 1..=CONFIG_RETRIES {
-        match iii
-            .call(
-                CallRequest {
-                    function_id: function_id.to_string(),
-                    payload: payload.clone(),
-                    action: None,
-                    timeout_ms: None,
-                }
-                .namespace("default"),
-            )
-            .await
-        {
+        match call_configuration(iii, function_id, payload.clone()).await {
             Ok(v) => return Ok(v),
             Err(e) => {
                 last_err = e.to_string();
@@ -408,6 +480,19 @@ mod tests {
         assert!(old.await.unwrap().dictionary.is_some());
         assert!(disable.await.unwrap().dictionary.is_none());
         assert!(cell.read().await.dictionary.is_none());
+    }
+
+    #[tokio::test]
+    async fn settings_that_cannot_be_read_turn_only_the_dictionary_off() {
+        let cell: ConfigCell = Arc::default();
+        let on = || WorkerConfig::from_yaml("{ max_sessions: 3, dictionary: { worker: words } }");
+        reload_with(&cell, async { on() }).await.unwrap();
+        let failed = reload_with(&cell, async { Err("no answer".to_string()) }).await;
+        assert_eq!(failed.unwrap_err(), "no answer");
+        assert!(cell.read().await.dictionary.is_none());
+        assert_eq!(cell.read().await.max_sessions, 3);
+        reload_with(&cell, async { on() }).await.unwrap();
+        assert!(cell.read().await.dictionary.is_some());
     }
 
     #[tokio::test]

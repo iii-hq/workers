@@ -37,13 +37,23 @@ where
             json!({"name":name, "namespace":namespace}),
         )
         .await
-        .map_err(|_| FetchError::Missing)?;
-        owner_id(&info, name, namespace).ok_or(FetchError::Missing)
+        .map_err(|_| {
+            FetchError::Missing(
+                "no worker of that name in Voice's namespace, or the engine did not say: \
+                 check that it runs, its name in the settings and what Voice may call",
+            )
+        })?;
+        owner_id(&info, name, namespace).ok_or(FetchError::Missing(
+            "the worker does not serve dictionary::list in Voice's namespace: \
+             name the one that does",
+        ))
     };
     let before = owner().await?;
     let reply = call(LIST_FN, namespace, json!({})).await;
     if owner().await? != before {
-        return Err(FetchError::Missing);
+        return Err(FetchError::Missing(
+            "the worker changed or reconnected while the list was read: Voice asks again",
+        ));
     }
     Ok(Verified {
         owner: before,
@@ -72,7 +82,9 @@ fn engine_fetch(iii: Arc<IIIClient>, name: String) -> Fetch {
                             if code.eq_ignore_ascii_case("function_not_found")
                                 || code.eq_ignore_ascii_case("not_found") =>
                         {
-                            FetchError::Missing
+                            FetchError::Missing(
+                                "dictionary::list answered `not found`: check the worker and what it depends on",
+                            )
                         }
                         _ => FetchError::Failed,
                     })
@@ -121,7 +133,7 @@ impl Selection {
             self.store = cfg
                 .dictionary
                 .as_ref()
-                .map(|d| Store::new(make(d.worker.clone())));
+                .map(|d| Store::new(&d.worker, make(d.worker.clone())));
         }
         self.store.as_ref().map(Store::current).unwrap_or_default()
     }

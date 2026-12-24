@@ -583,6 +583,53 @@ async fn the_yes_to_live_words_goes_away_with_what_it_was_given_to() {
     assert!(!world.live().await, "an old copy");
 }
 
+/// The engine stores the whole record, and a choice brings the one it read.
+#[tokio::test]
+async fn a_dictionary_that_changes_while_a_choice_is_saved_stays_as_it_was_left() {
+    let words = json!({ "worker": "words" });
+    let world = World::new(json!({ "dictionary": words })).await;
+    for (minutes, theirs) in [
+        (7, None),
+        (8, Some(json!({ "worker": "others" }))),
+        (9, Some(words.clone())),
+    ] {
+        let mut left = world.kept();
+        left["dictionary"] = words.clone();
+        *world.bus.configuration.lock().unwrap() = left.clone();
+        match &theirs {
+            Some(theirs) => left["dictionary"] = theirs.clone(),
+            None => drop(left.as_object_mut().unwrap().remove("dictionary")),
+        }
+        *world.bus.stored_first.lock().unwrap() = Some(left);
+        let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
+        choices::set(&world.state, request).await.unwrap();
+        let kept = world.kept();
+        assert_eq!(kept.get("dictionary"), theirs.as_ref());
+        assert_eq!(kept["unload_after_minutes"], minutes, "and the choice");
+        let live = world.state.cfg.read().await.to_json();
+        assert_eq!(live.get("dictionary"), theirs.as_ref());
+    }
+
+    let refused = async |minutes: u64| {
+        let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
+        choices::set(&world.state, request).await.err().unwrap()
+    };
+    // Turned off again, and what they left can't be put back: it is said.
+    let mut left = world.kept();
+    left.as_object_mut().unwrap().remove("dictionary");
+    *world.bus.stored_first.lock().unwrap() = Some(left);
+    *world.bus.then_loses_the_schema.lock().unwrap() = true;
+    let why = refused(5).await;
+    assert!(
+        why.contains("with the dictionary as it was before"),
+        "{why}"
+    );
+    // Nothing is stored of one that the engine refuses each time.
+    let (kept, why) = (world.kept(), refused(6).await);
+    assert!(why.contains("could not be saved"), "{why}");
+    assert_eq!(world.kept(), kept);
+}
+
 #[tokio::test]
 async fn the_yes_to_live_words_holds_while_the_service_listens() {
     let world = World::said_yes().await;

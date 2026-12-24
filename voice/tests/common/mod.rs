@@ -26,6 +26,10 @@ pub struct Bus {
     /// An engine that has started again has the configuration without its
     /// schema.
     lost_the_schema: Mutex<bool>,
+    /// What somebody else stores right before the next one does.
+    pub stored_first: Mutex<Option<Value>>,
+    /// It starts again right after that next one is stored.
+    pub then_loses_the_schema: Mutex<bool>,
     registered: Mutex<HashSet<String>>,
     /// Who is called for what: the function observed, the target, and of which
     /// events ([`hears`]).
@@ -163,8 +167,14 @@ impl Bus {
                 Err(json!({ "code": "SCHEMA_UNAVAILABLE", "message": "no schema yet" }))
             }
             "configuration::set" => {
-                *configuration = data["value"].clone();
-                Ok(json!({ "ok": true }))
+                if let Some(theirs) = self.stored_first.lock().unwrap().take() {
+                    *configuration = theirs;
+                    *lost_the_schema =
+                        std::mem::take(&mut *self.then_loses_the_schema.lock().unwrap());
+                }
+                let value = data["value"].clone();
+                let replaced = std::mem::replace(&mut *configuration, value.clone());
+                Ok(json!({ "old_value": replaced, "new_value": value }))
             }
             _ => {
                 let answers = self.answers.lock().unwrap();
@@ -187,6 +197,8 @@ impl Bus {
             slow: Mutex::default(),
             takes: Mutex::default(),
             lost_the_schema: Mutex::default(),
+            stored_first: Mutex::default(),
+            then_loses_the_schema: Mutex::default(),
             registered: Mutex::default(),
             observers: Mutex::default(),
             drawn: Mutex::default(),

@@ -709,12 +709,16 @@ in the background on startup and configuration reload, then on use after
 refresh checks ownership. A reload drops the old list. A request or dictation still
 using the previous configuration loses access to the dictionary. Restart
 dictation to use the new settings. Work already sent cannot be recalled.
+If changed settings can't be read, Voice turns the dictionary off. It is
+back once they are read: at their next change, or when Voice connects or
+starts again.
 A missing function, failed ownership check or change of worker ID clears
 the old list on refresh. Only the same verified worker can keep its last
 list after a failed call, a malformed reply or a nonempty list with no valid
 rows. The next use after five seconds retries. A valid empty list clears
 it. Voice uses the valid rows of a partial reply and logs rejection
-counts by reason without recording the words. Identical warnings
+counts by reason without recording the words. A warning names the worker
+and what is wrong. Identical warnings
 are suppressed until the outcome or counts change.
 A form split across two dictated sentences is not replaced.
 

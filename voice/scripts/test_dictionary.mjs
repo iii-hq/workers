@@ -211,7 +211,7 @@ dictionary: {worker: words}
     // A cold cache also leaves the text alone. Wait for the ownership
     // decision before checking the result in the wrong-owner case.
     if (owner !== "words") {
-      await until("ownership refusal", () => log.includes("ownership unverified"));
+      await until("ownership refusal", () => log.includes("in Voice's namespace") && log.includes("words"));
     }
     const speak = (language) => call(caller, "voice::speak", {
       text: "iii", text_format: "plain", language,

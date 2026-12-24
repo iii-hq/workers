@@ -239,8 +239,8 @@ impl Dictionary {
 /// Why a fetch gave no list.
 #[derive(Debug)]
 pub enum FetchError {
-    /// No `dictionary::list` on the engine: the list is empty.
-    Missing,
+    /// The configured worker does not serve the list, and why: it is empty.
+    Missing(&'static str),
     /// The worker answered but did not supply a usable list.
     Malformed(&'static str),
     /// A transient failure. Only the same worker can retain a cached list.
@@ -278,10 +278,13 @@ struct Store {
 }
 
 impl Store {
-    fn new(fetch: Fetch) -> Arc<Self> {
+    fn new(worker: &str, fetch: Fetch) -> Arc<Self> {
         Arc::new(Self {
             fetch,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                warnings: reply::Warnings::of(worker),
+                ..State::default()
+            }),
         })
     }
 
@@ -313,7 +316,7 @@ impl Store {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.refreshing = false;
         // A successor cannot vouch for the previous worker's words.
-        if state.owner != owner || matches!(fetched, Err(FetchError::Missing)) {
+        if state.owner != owner || matches!(fetched, Err(FetchError::Missing(_))) {
             state.dict = None;
             state.fetched_at = None;
             state.owner = owner;
@@ -564,7 +567,7 @@ mod tests {
                 })
             })
         });
-        (Store::new(fetch), calls)
+        (Store::new("words", fetch), calls)
     }
 
     async fn settle() {
@@ -607,7 +610,7 @@ mod tests {
         let (store, calls) = counting(vec![
             Ok(json!([{ "word": "iii" }])),
             Err(FetchError::Failed),
-            Err(FetchError::Missing),
+            Err(FetchError::Missing("gone")),
         ]);
         store.current();
         settle().await;
@@ -641,15 +644,18 @@ mod tests {
                 ("next", reply),
                 ("next", Ok(json!([{"word":"new"}]))),
             ]);
-            let store = Store::new(Arc::new(move || {
-                let (owner, reply) = results.lock().unwrap().remove(0);
-                Box::pin(async move {
-                    Ok(Verified {
-                        owner: owner.into(),
-                        reply,
+            let store = Store::new(
+                "words",
+                Arc::new(move || {
+                    let (owner, reply) = results.lock().unwrap().remove(0);
+                    Box::pin(async move {
+                        Ok(Verified {
+                            owner: owner.into(),
+                            reply,
+                        })
                     })
-                })
-            }));
+                }),
+            );
             store.refresh().await;
             assert_eq!(store.current().hints(None).as_deref(), Some("old"));
             store.refresh().await;
@@ -662,7 +668,7 @@ mod tests {
     #[tokio::test]
     async fn a_dictionary_that_starts_later_is_found() {
         let (store, calls) = counting(vec![
-            Err(FetchError::Missing),
+            Err(FetchError::Missing("gone")),
             Ok(json!([{ "word": "iii" }])),
         ]);
         store.current();

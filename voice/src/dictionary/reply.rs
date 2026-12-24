@@ -71,10 +71,19 @@ impl Dictionary {
 /// Log changes in outcome or rejection counts, never the raw reply.
 #[derive(Default)]
 pub(super) struct Warnings {
+    /// The configured worker, by its name.
+    worker: String,
     last: Option<(&'static str, &'static str, Rejected)>,
 }
 
 impl Warnings {
+    pub(super) fn of(worker: &str) -> Self {
+        Self {
+            worker: worker.to_string(),
+            last: None,
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         error: Option<&FetchError>,
@@ -87,10 +96,7 @@ impl Warnings {
             "no vocabulary available"
         };
         let (reason, action) = match error {
-            Some(FetchError::Missing) => (
-                "dictionary worker unavailable or ownership unverified",
-                "clearing vocabulary",
-            ),
+            Some(FetchError::Missing(reason)) => (*reason, "no vocabulary until then"),
             Some(FetchError::Malformed(reason)) => (*reason, retained),
             Some(FetchError::Failed) => ("dictionary call failed", retained),
             None if rejected.count() > 0 => {
@@ -106,6 +112,7 @@ impl Warnings {
             return false;
         }
         tracing::warn!(
+            worker = %self.worker,
             rejected = rejected.count(),
             invalid_word = rejected.invalid_word,
             invalid_fields = rejected.invalid_fields,
@@ -137,8 +144,8 @@ mod tests {
         assert!(warnings.update(malformed, counts, true));
         assert_eq!(warnings.last.unwrap().1, "keeping the last list");
         assert!(!warnings.update(malformed, counts, true));
-        assert!(warnings.update(Some(&FetchError::Missing), none, true));
-        assert!(!warnings.update(Some(&FetchError::Missing), none, true));
+        assert!(warnings.update(Some(&FetchError::Missing("gone")), none, true));
+        assert!(!warnings.update(Some(&FetchError::Missing("gone")), none, true));
         assert!(warnings.update(None, counts, true));
         assert!(!warnings.update(None, counts, true));
         let more = Rejected {
