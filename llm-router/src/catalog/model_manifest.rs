@@ -12,6 +12,8 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::types::model::{Model, ReasoningEffort};
+use crate::types::options::{OFF, descriptors};
+use crate::types::router::ListedModel;
 
 /// The one layout this build reads; a file with another is refused. Fields a
 /// build does not know are ignored, so additions need no new version. A layout
@@ -43,9 +45,12 @@ struct ManifestModel {
     /// effort but `thinking_off`: listed here, a picker would show it beside Off.
     efforts: Vec<String>,
     /// The effort the model runs at when a request names none, where the
-    /// vendor documents it.
+    /// vendor documents it; `off` for one that does not reason then.
     #[serde(default)]
     default_effort: Option<String>,
+    /// An older model, for a picker to fold away.
+    #[serde(default)]
+    legacy: bool,
     /// Whether the provider worker can ask this model to think.
     thinking: bool,
     /// Whether thinking can be switched off; absent when there is none to switch.
@@ -64,11 +69,8 @@ static BUNDLED: LazyLock<Arc<ModelManifest>> = LazyLock::new(|| {
 static EFFORT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,31}$").expect("valid (tested)"));
 
-/// `default_effort` of a model that does not think until it is told to.
-const OFF: &str = "off";
-
 /// The known names, least first.
-const EFFORT_ORDER: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORT_ORDER: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// The one way `updated_at` is written, so that two compare as text.
 static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
@@ -128,6 +130,20 @@ impl ModelManifest {
         let models = &self.providers.get(provider)?.models;
         let exact = models.iter().find(|m| m.id == id);
         exact.or_else(|| models.iter().find(|m| is_a_form_of(id, &m.id)))
+    }
+
+    /// `model`, already filled, as a picker reads it.
+    pub fn listed(&self, model: Model) -> ListedModel {
+        let known = self.find(&model.provider, &model.id);
+        let starts_off = known.is_some_and(|k| k.default_effort.as_deref() == Some(OFF));
+        ListedModel {
+            option_descriptors: model
+                .speech
+                .is_none()
+                .then(|| descriptors(&model, starts_off)),
+            legacy: known.is_some_and(|k| k.legacy),
+            model,
+        }
     }
 
     /// Fill what the provider did not say about `model`; never replace what it did.
@@ -245,6 +261,32 @@ mod tests {
             assert_eq!(model.supports_thinking, None, "{id}: not the file's to say");
             assert_eq!(model.supports_xhigh, Some(want.contains(&"xhigh")), "{id}");
         }
+    }
+
+    #[test]
+    fn a_listed_row_says_its_options_and_whether_a_newer_model_took_its_place() {
+        let manifest: ModelManifest = serde_json::from_value(json!({
+            "version": 1, "updated_at": "2026-12-24T16:00:00Z",
+            "providers": { "openai": { "models": [
+                { "id": "old", "efforts": ["low", "high"], "default_effort": "off",
+                  "thinking": true, "thinking_off": true, "legacy": true },
+                { "id": "new", "efforts": ["low", "high"], "default_effort": "high",
+                  "thinking": true },
+            ] } },
+        }))
+        .unwrap();
+        for (id, default, legacy) in [("old", "off", true), ("new", "high", false)] {
+            let mut model = bare("openai", id);
+            manifest.fill(&mut model);
+            let row = serde_json::to_value(manifest.listed(model)).unwrap();
+            assert_eq!(row["id"], id, "the model's own fields stay where they were");
+            assert_eq!(row["legacy"] == true, legacy, "{row}");
+            let choices = row["option_descriptors"][0]["options"].as_array().unwrap();
+            let marked = choices.iter().find(|c| c["isDefault"] == true).unwrap();
+            assert_eq!(marked["id"], default, "{row}");
+        }
+        let unknown = manifest.listed(bare("openai", "unknown"));
+        assert_eq!(unknown.option_descriptors, Some(Vec::new()));
     }
 
     #[test]

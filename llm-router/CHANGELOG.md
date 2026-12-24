@@ -4,6 +4,10 @@
 
 ### Added
 
+- **What can be chosen for a model, as one list.** A row of
+  `router::models::list` carries `option_descriptors`: the effort, the speed
+  and whatever comes later, each a choice or a switch with its label and
+  default. `legacy: true` marks an older model.
 - **A model's own effort is marked.** One of its `reasoning_efforts` may carry
   `default: true`: the level the model runs at when a request names none. The
   model file has it for the Claude models, from Anthropic's documentation.
