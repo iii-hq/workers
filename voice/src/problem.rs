@@ -248,6 +248,56 @@ impl Problem {
         )
     }
 
+    /// The settings leave a side to a service, and name none that is there.
+    pub fn nobody(side: Side) -> Self {
+        let message = match side {
+            Side::Listening => "Nobody writes what you say on this engine. Choose who does.",
+            Side::Reading => "Nobody reads aloud on this engine. Choose who does.",
+        };
+        Self {
+            message: message.into(),
+            ..Self::off(side)
+        }
+    }
+
+    /// The worker of `service`, or without one llm-router, is not on the engine
+    /// now. `added`: it is in the engine's project, so it was stopped or is
+    /// coming back, and there is nothing to install. `None`: nobody can tell.
+    pub fn not_here(side: Side, service: Option<Service>, added: Option<bool>) -> Self {
+        use WayOut::{Again, Choose, Install};
+        let problem = match (&service, added) {
+            (Some(service), Some(false)) => {
+                return Self::service(side, service.clone(), Fault::WorkerMissing);
+            }
+            (None, Some(false)) => Self::new(
+                "worker_missing",
+                "Voice reaches services through the llm-router worker, which is not on this engine.",
+                &[Install, Choose],
+            ),
+            (who, added) => {
+                let name = who.as_ref().map_or("llm-router", |it| &it.name);
+                let message = format!("{name} is not answering on this engine now.");
+                match added {
+                    Some(_) => Self::new(
+                        "worker_away",
+                        format!("{message} Try again in a moment, or choose another."),
+                        &[Again, Choose],
+                    ),
+                    None => Self::new(
+                        "worker_away",
+                        format!("{message} Try again in a moment. If it was never added, add it."),
+                        &[Again, Install, Choose],
+                    ),
+                }
+            }
+        };
+        Self {
+            side: Some(side),
+            service,
+            ..problem
+        }
+    }
+
     /// Settings of before name a model and no provider, and nobody has it.
     pub fn nobody_can_tell(side: Side) -> Self {
         let message = match side {

@@ -21,7 +21,7 @@ use voice::config::WorkerConfig;
 use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
 use voice::functions::{AppState, catalog, choices, dictation, setup, speak, transcribe, voices};
-use voice::problem::Problem;
+use voice::problem::{Problem, Service, Side, WayOut};
 use voice::session::{Output, Sessions};
 use voice::steps::Steps;
 use voice::store::Store;
@@ -1831,6 +1831,32 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         let yes = json!({ "agreed": [of] });
         dictates(&world, phone, json!({}), yes).await;
         assert_eq!(named(), (json!(of), Value::Null), "{setting}");
+    }
+}
+
+/// The worker of who listens or reads was here and does not answer. No Compose
+/// can tell here whether it was taken out, so to try again comes first.
+#[tokio::test]
+async fn a_worker_that_does_not_answer_is_first_one_to_wait_for() {
+    let world = World::new(json!({
+        "stt": { "backend": "router", "router": { "model": "elevenlabs::scribe_v2" } },
+        "tts": { "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } },
+    }))
+    .await;
+    world.eleven(true);
+    let nobody = json!({ "functions": [] });
+    world.bus.answer("engine::functions::list", nobody);
+    let gone = "router/no_speech_provider: provider \"elevenlabs\" has no such surface";
+    world.bus.fail("router::speak", gone);
+    world.bus.fail("router::transcribe", gone);
+    let [speak, transcribe, _] = with_yes(&world, None).await;
+    for (problem, side) in [(speak, Side::Reading), (transcribe, Side::Listening)] {
+        let problem = problem.unwrap();
+        assert_eq!(problem.code, "worker_away", "{problem}");
+        assert_eq!(problem.side, Some(side));
+        assert_eq!(problem.service, Some(Service::of("elevenlabs")));
+        let ways_out = [WayOut::Again, WayOut::Install, WayOut::Choose];
+        assert_eq!(problem.ways_out, ways_out);
     }
 }
 

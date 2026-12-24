@@ -153,7 +153,8 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
   goes on as it was. A stretch ends when the app closes a sentence, with `done`
-  or, muted, an empty chunk.
+  or, muted, an empty chunk: in a hands-free talk, whoever is chosen to listen
+  hears nothing before one of those.
 - **A call has two sides**, and a yes to read the answers is none to hear the
   person. `voice::call::start` takes a list for each, and goes by them through
   the whole call, and for the sentence of a call that it takes the place of:
@@ -671,7 +672,10 @@ same goes for English and for a call without `language`:
 A service that fails answers the same shape, with `service` in place of `model`:
 `key_missing`, `key_refused`, `key_permission`, `plan_denied`, `credits_over`, `rate_limited`,
 `offline`, `service_failed`, `voice_gone`, and `not_agreed` before anything is
-sent. In a dictation `problem` carries it in
+sent. `worker_missing` is a worker to install. `worker_away` is one that does not
+answer now: `ways_out` begins with `again`, and has `install` only where Voice
+cannot tell whether it was ever added. Voice asks Compose, which knows the
+stopped ones too. In a dictation `problem` carries it in
 the event of that sentence and in the answer of `stop`; the rest of the dictation
 goes on. `live_words_stopped`, in a `partial` with no text, loses nothing: show
 its sentence.
@@ -712,7 +716,11 @@ iii call voice::call::stop call_id=c_… call_token=…
   a model that writes the language and a voice that speaks it. Its refusals are
   JSON objects with a `code`: `not_a_side_chat`, `harness_missing`,
   `voice_unavailable`, `too_many_calls` (`max_sessions` at a time), and the ones
-  of dictation. A side chat has one call; a second `start` ends the first.
+  of dictation. `voice_unavailable` has a `problem`: an object as those of a
+  dictation, with what the person can do for the answers to be read aloud. A side
+  chat has one call; a second `start` ends the first.
+- What fails later comes in an event, and the call goes on: `error`, one
+  sentence, and `problem` beside it when there is something the person can do.
 - `start` answers a `call_token`, and `push`, `cut` and `stop` ask for it:
   observers of `voice::on-call` learn the `call_id`, and only the app that
   started the call may use it. No worker can observe the functions that carry

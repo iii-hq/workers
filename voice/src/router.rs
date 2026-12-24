@@ -8,6 +8,7 @@
 //! What a service answers when it fails becomes a [`Problem`]: its code picks
 //! the sentence, and its own words stay out of it.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,11 +24,13 @@ use tokio::sync::mpsc;
 
 use crate::audio;
 use crate::audio::TARGET_SAMPLE_RATE;
+use crate::compose;
 use crate::config::WorkerConfig;
 use crate::engine::{Segment, Transcript};
 use crate::live;
-use crate::problem::{Fault, Problem, Service, Side, WayOut};
+use crate::problem::{Fault, Problem, Service, Side};
 
+const PROVIDERS: &str = "router::provider::list";
 const TRANSCRIBE_TIMEOUT_MS: u64 = 300_000;
 /// Longer than any sentence: who follows it has shorter limits of its own.
 const LIVE_TIMEOUT_MS: u64 = 1_800_000;
@@ -261,27 +264,119 @@ fn fault(error: &str) -> Fault {
     }
 }
 
-/// A failed call to a service, for the person. The code goes to the log.
-fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Problem {
-    let text = match error {
-        Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
-            tracing::warn!(function_id, "llm-router is not there, or too old");
-            return Problem {
-                side: Some(side),
-                ..Problem::new(
-                    "worker_missing",
-                    "Voice reaches services through the llm-router worker, which is not on this engine.",
-                    &[WayOut::Install, WayOut::Choose],
-                )
-            };
-        }
+/// No worker on the engine has the function.
+fn is_not_found(error: &Error) -> bool {
+    matches!(error, Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found"))
+}
+
+/// What an error says, its code first.
+fn text_of(error: &Error) -> String {
+    match error {
         Error::Remote { code, message, .. } => format!("{code}: {message}"),
         Error::Handler(message) => message.clone(),
         _ => String::new(),
-    };
+    }
+}
+
+/// A failed call to a service, for the person. The code goes to the log.
+fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Problem {
+    if is_not_found(error) {
+        tracing::warn!(function_id, "llm-router is not there, or too old");
+        return Problem::not_here(side, None, Some(false));
+    }
+    let text = text_of(error);
     let code = code_in(&text).unwrap_or("no code");
     tracing::warn!(function_id, code, "a speech service failed");
     Problem::service(side, service_of(model), fault(&text))
+}
+
+/// [`problem_of`] for sound or text that nobody took. Where it is the worker of
+/// the service that is not there, or llm-router, it says for how long.
+async fn untaken(
+    iii: &IIIClient,
+    side: Side,
+    (model, only): (&str, &Option<String>),
+    function_id: &str,
+    error: &Error,
+) -> Problem {
+    let problem = problem_of(side, model, function_id, error);
+    let unserved = matches!(
+        code_in(&text_of(error)),
+        Some("router/no_provider_for_model" | "router/no_speech_provider")
+    );
+    match unserved || problem.code == "worker_missing" {
+        true => nobody(iii, side, (model, only)).await,
+        false => problem,
+    }
+}
+
+/// Why the router has nobody for `side`, with the model and the one provider
+/// that the settings name.
+pub async fn nobody(
+    iii: &IIIClient,
+    side: Side,
+    (model, only): (&str, &Option<String>),
+) -> Problem {
+    let (listed, serves, declared) = tokio::join!(
+        invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS),
+        speech_functions(iii),
+        compose::declared(iii),
+    );
+    let listed = match listed {
+        Ok(reply) => {
+            serde_json::from_value(reply).map_or_else(|_| vec![], |it: WireProviders| it.providers)
+        }
+        Err(e) if is_not_found(&e) => {
+            let added = declared.map(|names| names.contains("llm-router"));
+            return Problem::not_here(side, None, added);
+        }
+        Err(e) => return problem_of(side, model, PROVIDERS, &e),
+    };
+    let named = model.split_once("::").and_then(|(id, _)| non_empty(id));
+    let named = named.or(only.as_deref());
+    why_nobody(side, named, &listed, &serves, declared.as_ref())
+}
+
+/// The service the settings name, or the only one there is, has no key, or its
+/// worker is not here.
+fn why_nobody(
+    side: Side,
+    named: Option<&str>,
+    listed: &[RouterProvider],
+    serves: &[(String, String)],
+    declared: Option<&HashSet<String>>,
+) -> Problem {
+    let does = match side {
+        Side::Listening => "transcribe",
+        Side::Reading => "speak",
+    };
+    let mut able = serves.iter().filter(|(_, name)| name == does);
+    let alone = match (able.next(), able.next()) {
+        (Some((id, _)), None) => Some(id.as_str()),
+        _ => None,
+    };
+    let Some(id) = named.or(alone) else {
+        return Problem::nobody(side);
+    };
+    let here = serves.iter().any(|(it, name)| it == id && name == does);
+    let known = listed.iter().find(|provider| provider.id == id);
+    let mut service = Service::of(id);
+    if let Some(it) = known.filter(|it| !it.display_name.is_empty()) {
+        service.name = it.display_name.clone();
+    }
+    match known {
+        Some(it) if here && it.configured => Problem::service(side, service, Fault::Failed),
+        Some(_) if here => Problem::service(side, service, Fault::KeyMissing),
+        // It runs, and the router has not heard of it yet.
+        None if here => Problem::not_here(side, Some(service), Some(true)),
+        _ => {
+            let added = declared.map(|names| names.contains(&format!("provider-{id}")));
+            // One that the router remembers was here: somebody runs it without
+            // Compose or under another name, or took it out.
+            let added = added.filter(|added| *added || known.is_none());
+            Problem::not_here(side, Some(service), added)
+        }
+    }
 }
 
 /// `payload`, for `only` when the call has one: the router then serves it from
@@ -395,29 +490,33 @@ pub async fn transcribe_within(
     let language = language
         .and_then(non_empty)
         .or_else(|| non_empty(&cfg.stt.router.language));
+    let router = &cfg.stt.router;
     let reply = invoke(
         iii,
         "router::transcribe",
         for_one(
             json!({
-                "model": non_empty(&cfg.stt.router.model),
+                "model": non_empty(&router.model),
                 "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
                 "mime": "audio/wav",
                 "language": language,
             }),
-            &cfg.stt.router.only,
+            &router.only,
         ),
         timeout_ms,
     )
-    .await
-    .map_err(|e| {
-        problem_of(
-            Side::Listening,
-            &cfg.stt.router.model,
-            "router::transcribe",
-            &e,
-        )
-    })?;
+    .await;
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(e) => {
+            let asked = (router.model.as_str(), &router.only);
+            return Err(
+                untaken(iii, Side::Listening, asked, "router::transcribe", &e)
+                    .await
+                    .into(),
+            );
+        }
+    };
     let wire: WireTranscript = serde_json::from_value(reply)
         .map_err(|e| format!("router::transcribe answered an unexpected shape: {e}"))?;
     let duration_secs = wire
@@ -503,8 +602,16 @@ pub async fn speak(
         speak_payload(cfg, text, opts),
         SPEAK_TIMEOUT_MS,
     )
-    .await
-    .map_err(|e| problem_of(Side::Reading, &cfg.tts.router.model, "router::speak", &e))?;
+    .await;
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(e) => {
+            let asked = (cfg.tts.router.model.as_str(), &cfg.tts.router.only);
+            return Err(untaken(iii, Side::Reading, asked, "router::speak", &e)
+                .await
+                .into());
+        }
+    };
     let wire: WireSpeech = serde_json::from_value(reply)
         .map_err(|e| format!("router::speak answered an unexpected shape: {e}"))?;
     let audio = base64::engine::general_purpose::STANDARD
@@ -535,9 +642,7 @@ pub async fn check(
     let payload = json!({ "provider": provider, "spend": spend });
     match invoke(iii, FUNCTION, payload, CHECK_TIMEOUT_MS).await {
         Ok(answer) => Ok(Some(answer)),
-        Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("function_not_found") => {
-            Ok(None)
-        }
+        Err(e) if is_not_found(&e) => Ok(None),
         Err(e) => Err(problem_of(side, &format!("{provider}::"), FUNCTION, &e)),
     }
 }
@@ -571,7 +676,7 @@ pub async fn writes_live(iii: &IIIClient, cfg: &WorkerConfig) -> bool {
 
 /// Every provider the router knows, speech or not. `None`: no router.
 pub async fn providers(iii: &IIIClient) -> Option<Vec<RouterProvider>> {
-    let reply = invoke(iii, "router::provider::list", json!({}), LOOK_TIMEOUT_MS)
+    let reply = invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS)
         .await
         .ok()?;
     serde_json::from_value::<WireProviders>(reply)
@@ -678,6 +783,7 @@ pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::problem::WayOut::{self, Again, Choose, Install, Key};
 
     #[test]
     fn speak_sends_language_and_speed_when_asked() {
@@ -781,6 +887,122 @@ mod tests {
         let of = |e: &Error| problem_of(Side::Listening, "elevenlabs::scribe_v3", "f", e).code;
         assert_eq!(of(&unknown), "worker_missing");
         assert_eq!(of(&Error::Timeout), "service_failed");
+    }
+
+    #[test]
+    fn a_worker_is_offered_only_where_it_was_never_added() {
+        let eleven = |configured| RouterProvider {
+            id: "elevenlabs".into(),
+            display_name: "ElevenLabs".into(),
+            configured,
+            ..RouterProvider::default()
+        };
+        let speaks = [("elevenlabs".to_string(), "speak".to_string())];
+        let two = [
+            speaks[0].clone(),
+            ("sarvam".to_string(), "speak".to_string()),
+        ];
+        let project = HashSet::from(["provider-elevenlabs".to_string()]);
+        let other = HashSet::from(["voice".to_string()]);
+        let named = Some("elevenlabs");
+        type Case<'a> = (
+            Option<&'a str>,
+            &'a [RouterProvider],
+            &'a [(String, String)],
+            Option<&'a HashSet<String>>,
+            &'a str,
+            &'a [WayOut],
+        );
+        let cases: [Case; 11] = [
+            // Never added.
+            (
+                named,
+                &[],
+                &[],
+                Some(&other),
+                "worker_missing",
+                &[Install, Choose],
+            ),
+            // Stopped, or not back from a restart yet.
+            (
+                named,
+                &[],
+                &[],
+                Some(&project),
+                "worker_away",
+                &[Again, Choose],
+            ),
+            (
+                named,
+                &[eleven(true)],
+                &[],
+                Some(&project),
+                "worker_away",
+                &[Again, Choose],
+            ),
+            // It runs, and the router has not heard of it yet.
+            (
+                named,
+                &[],
+                &speaks,
+                Some(&other),
+                "worker_away",
+                &[Again, Choose],
+            ),
+            // Without Compose, or with a router that knows it from before.
+            (
+                named,
+                &[],
+                &[],
+                None,
+                "worker_away",
+                &[Again, Install, Choose],
+            ),
+            (
+                named,
+                &[eleven(true)],
+                &[],
+                Some(&other),
+                "worker_away",
+                &[Again, Install, Choose],
+            ),
+            (
+                named,
+                &[eleven(false)],
+                &speaks,
+                None,
+                "key_missing",
+                &[Key, Choose],
+            ),
+            (
+                named,
+                &[eleven(true)],
+                &speaks,
+                None,
+                "service_failed",
+                &[Again, Choose],
+            ),
+            // No name in the settings: the only one there is, or nobody.
+            (
+                None,
+                &[eleven(false)],
+                &speaks,
+                None,
+                "key_missing",
+                &[Key, Choose],
+            ),
+            (None, &[eleven(false)], &two, None, "reading_off", &[Choose]),
+            (None, &[], &[], Some(&other), "reading_off", &[Choose]),
+        ];
+        for (at, (named, listed, serves, declared, code, ways_out)) in cases.iter().enumerate() {
+            let problem = why_nobody(Side::Reading, *named, listed, serves, *declared);
+            assert_eq!(problem.code, *code, "{at}: {problem}");
+            assert_eq!(problem.ways_out, *ways_out, "{at}: {problem}");
+            assert_eq!(problem.side, Some(Side::Reading));
+            let service = problem.service.map(|it| it.name);
+            let nobody = *code == "reading_off";
+            assert_eq!(service, (!nobody).then(|| "ElevenLabs".into()), "{at}");
+        }
     }
 
     #[test]

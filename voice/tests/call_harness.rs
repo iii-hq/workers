@@ -6,6 +6,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +22,8 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 const SIDE_CHAT: &str = "s_side";
 const APP: &str = "app::voice-call";
 const RETURNED: &str = "harness::on-message-returned";
+/// What the engine says of a function that no worker has.
+const GONE: &str = "function_not_found";
 
 #[derive(Default)]
 struct Seen {
@@ -40,6 +43,8 @@ struct Seen {
     refuses: bool,
     /// The turn that runs, whatever is asked to stop.
     running: Option<String>,
+    /// What other functions answer, or the error of theirs.
+    others: HashMap<String, Result<Value, Value>>,
 }
 
 struct Harness {
@@ -170,11 +175,18 @@ impl Seen {
             }
             "invokefunction" => {
                 let function_id = frame["function_id"].as_str()?;
-                let result = self.answer(function_id, &frame["data"]);
+                let result = match function_id {
+                    // Only the daemon has it, in a namespace of its own.
+                    "compose::status" if frame["namespace"] != "stack" => {
+                        Err(json!({ "code": GONE, "message": "not in this namespace" }))
+                    }
+                    _ => self.answer(function_id, &frame["data"]),
+                };
                 let mut answer = json!({ "type": "invocationresult",
                     "invocation_id": frame["invocation_id"], "function_id": function_id });
                 match result {
                     Ok(result) => answer["result"] = result,
+                    Err(error) if error["code"] == GONE => answer["error"] = error,
                     Err(message) => {
                         answer["error"] =
                             json!({ "code": "invocation_failed", "message": message.to_string() })
@@ -187,6 +199,9 @@ impl Seen {
     }
 
     fn answer(&mut self, id: &str, data: &Value) -> Result<Value, Value> {
+        if let Some(other) = self.others.get(id) {
+            return other.clone();
+        }
         Ok(match id {
             "engine::functions::info" => json!({ "request_schema": { "properties": {
                 "options": { "properties": { "voice": {
@@ -322,6 +337,20 @@ async fn talk_read_at(reads: &str, agreed: Value) -> Talk {
 
 /// With a server that listens as well, or the Whisper fixture.
 async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk {
+    let tts = json!({ "backend": "openai", "openai": { "base_url": reads } });
+    let (harness, worker, dir) = voice(listens, tts).await;
+    let call = harness.call("voice::call::start", start(&agreed)).await;
+    Talk {
+        harness,
+        microphone: Microphone { call, seq: 0 },
+        _worker: worker,
+        _dir: dir,
+    }
+}
+
+/// The worker with these settings for the voice that reads, in a project of
+/// Compose, ready to begin a call.
+async fn voice(listens: Option<&str>, tts: Value) -> (Harness, Worker, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.bin");
     std::fs::write(&model, b"custom weights").unwrap();
@@ -331,12 +360,13 @@ async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk
         "stt": { "backend": backend,
                  "whisper_cpp": { "model": model, "command": whisper },
                  "openai": { "base_url": listens.unwrap_or_default(), "model": "whisper-1" } },
-        "tts": { "backend": "openai", "openai": { "base_url": reads } },
+        "tts": tts,
     }))
     .await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
         .env("III_URL", &harness.url)
         .env("OTEL_ENABLED", "false")
+        .env("III_COMPOSE_NAMESPACE", "stack")
         .env("NO_PROXY", "127.0.0.1")
         .env("HOME", dir.path())
         .stdout(Stdio::null())
@@ -345,18 +375,12 @@ async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk
         .expect("spawn voice");
     let worker = Worker(worker);
     harness
-        .until("voice::call::stop", |seen| {
-            let ready = |id: &String| id == "voice::call::stop";
-            seen.registered.iter().any(ready).then_some(())
+        .until("the functions of voice", |seen| {
+            let ready = |id| seen.registered.iter().any(|it| it == id);
+            (ready("voice::call::stop") && ready("voice::on-config-change")).then_some(())
         })
         .await;
-    let call = harness.call("voice::call::start", start(&agreed)).await;
-    Talk {
-        harness,
-        microphone: Microphone { call, seq: 0 },
-        _worker: worker,
-        _dir: dir,
-    }
+    (harness, worker, dir)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -866,5 +890,235 @@ async fn nobody_hears_the_rest_once_listening_is_turned_off() {
         let ended = microphone.stops(harness, false).await;
         assert_eq!(ended["turns"], json!([]), "goes on: {goes_on}: {ended}");
         assert_eq!(listened.lock().unwrap().asked, 0, "goes on: {goes_on}");
+    }
+}
+
+/// llm-router with ElevenLabs, as `speaks` and `configured` have it, and what
+/// Compose declares. `None`: nobody answers.
+fn services(configured: Option<bool>, speaks: bool, declared: Option<&[&str]>) -> Others {
+    let gone = || Err(json!({ "code": GONE, "message": "no worker has it" }));
+    let provider = |configured| json!({ "id": "elevenlabs", "display_name": "ElevenLabs", "configured": configured });
+    let functions = match speaks {
+        true => json!([{ "function_id": "provider::elevenlabs::speak" }]),
+        false => json!([]),
+    };
+    let rows =
+        |names: &[&str]| -> Value { names.iter().map(|it| json!({ "container": it })).collect() };
+    HashMap::from([
+        ("router::models::list".into(), Ok(json!({ "models": [] }))),
+        (
+            "router::provider::list".into(),
+            Ok(json!({ "providers": Vec::from_iter(configured.map(provider)) })),
+        ),
+        (
+            "engine::functions::list".into(),
+            Ok(json!({ "functions": functions })),
+        ),
+        (
+            "compose::status".into(),
+            declared.map_or_else(gone, |names| Ok(json!({ "containers": rows(names) }))),
+        ),
+    ])
+}
+
+type Others = HashMap<String, Result<Value, Value>>;
+
+/// A call that nobody would read aloud does not begin. An app of before goes by
+/// `voice_unavailable`; the others learn what the person can do. A worker is one
+/// to add only when it never was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_nobody_would_read_says_what_can_be_done() {
+    let eleven = || json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
+    let (harness, _worker, _dir) = voice(None, eleven()).await;
+    let none = || services(None, false, None);
+    let no_router = |declared| {
+        let mut others = services(None, false, declared);
+        for id in ["router::models::list", "router::provider::list"] {
+            others.insert(id.into(), Err(json!({ "code": GONE, "message": "no" })));
+        }
+        others
+    };
+    let mine: &[&str] = &["voice", "llm-router", "provider-elevenlabs"];
+    let other: &[&str] = &["voice"];
+    let models = "llm-router lists no text-to-speech models";
+    let router = "llm-router is not running";
+    let off = json!({ "backend": "off" });
+    let nowhere = json!({ "backend": "openai", "openai": { "base_url": "" } });
+    let no_piper = json!({ "backend": "piper", "piper": { "command": "/no/such/piper" } });
+    // The settings, what is there, and the sentence, the code, the service and
+    // the ways out of the refusal.
+    for (tts, others, said, expected) in [
+        (
+            off,
+            none(),
+            "Reading aloud is off; choose a voice in Voice → Setup",
+            json!(["reading_off", null, ["choose"]]),
+        ),
+        (
+            nowhere,
+            none(),
+            "tts.openai.base_url is empty",
+            json!(["reading_off", null, ["choose"]]),
+        ),
+        (
+            no_piper,
+            none(),
+            "Piper is not installed",
+            json!(["program_missing", null, ["choose"]]),
+        ),
+        (
+            eleven(),
+            services(Some(false), true, Some(mine)),
+            models,
+            json!(["key_missing", "elevenlabs", ["key", "choose"]]),
+        ),
+        (
+            eleven(),
+            services(None, false, Some(other)),
+            models,
+            json!(["worker_missing", "elevenlabs", ["install", "choose"]]),
+        ),
+        (
+            eleven(),
+            services(None, false, Some(mine)),
+            models,
+            json!(["worker_away", "elevenlabs", ["again", "choose"]]),
+        ),
+        (
+            eleven(),
+            services(None, false, None),
+            models,
+            json!(["worker_away", "elevenlabs", ["again", "install", "choose"]]),
+        ),
+        (
+            eleven(),
+            no_router(Some(other)),
+            router,
+            json!(["worker_missing", null, ["install", "choose"]]),
+        ),
+        (
+            eleven(),
+            no_router(Some(mine)),
+            router,
+            json!(["worker_away", null, ["again", "choose"]]),
+        ),
+        (
+            eleven(),
+            no_router(None),
+            router,
+            json!(["worker_away", null, ["again", "install", "choose"]]),
+        ),
+    ] {
+        {
+            let mut seen = harness.seen.lock().unwrap();
+            seen.configuration["tts"] = tts;
+            seen.others = others;
+        }
+        let changed = json!({ "id": "voice" });
+        harness.call("voice::on-config-change", changed).await;
+        let mut asked = start(&Value::Null);
+        if said == "Piper is not installed" {
+            // With one, the voice to download comes first.
+            asked["language"] = Value::Null;
+        }
+        let refused = harness.ask("voice::call::start", asked).await;
+        let refused = refused["error"]["message"].as_str().unwrap();
+        let object = &refused[refused.find('{').expect(refused)..];
+        let refused: Value = serde_json::from_str(object).unwrap();
+        assert_eq!(refused["code"], "voice_unavailable", "{refused}");
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.starts_with(said), "{refused}");
+        let problem = &refused["problem"];
+        assert_eq!(problem["for"], "reading", "{refused}");
+        let told = json!([
+            problem["code"],
+            problem["service"]["id"],
+            problem["ways_out"]
+        ]);
+        assert_eq!(told, expected, "{refused}");
+    }
+}
+
+/// The reader fails in the middle: the call goes on, and its event has beside
+/// the sentence what a dictation has when who listens fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_that_is_not_read_says_what_can_be_done() {
+    let tts = json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
+    let (harness, _worker, _dir) = voice(None, tts).await;
+    let there = || {
+        let mut others = services(Some(true), true, Some(&["voice", "provider-elevenlabs"]));
+        let models = json!({ "models": [{ "id": "eleven_v3", "provider": "elevenlabs",
+            "speech": { "modality": "tts" } }] });
+        others.insert("router::models::list".into(), Ok(models));
+        others
+    };
+    let gone = |declared| services(None, false, declared);
+    harness.seen.lock().unwrap().others = there();
+    let call = harness
+        .call("voice::call::start", start(&Value::Null))
+        .await;
+    let mut microphone = Microphone { call, seq: 0 };
+    microphone.says_something(&harness).await;
+    harness.words(0).await;
+    let turn = json!({ "session_id": SIDE_CHAT, "turn_id": "t_1" });
+    harness.tells("harness::on-turn-started", turn).await;
+    let unserved = "router/no_provider_for_model: No registered provider serves the model";
+    let stopped = "router/no_speech_provider: provider \"elevenlabs\" has no speak surface";
+    // What is there, what the router answers, and what the event says of it.
+    for (number, (mut others, answer, says, expected)) in [
+        (
+            there(),
+            "provider/auth_expired: HTTP 401: secret-tail",
+            "ElevenLabs did not accept your key. Check it, or type another.",
+            json!(["key_refused", ["key", "choose"]]),
+        ),
+        (
+            there(),
+            "provider/quota_exceeded: HTTP 402: secret-tail",
+            "Your ElevenLabs account has no credits left for this.",
+            json!(["credits_over", ["account", "choose"]]),
+        ),
+        (
+            gone(Some(&["voice"])),
+            unserved,
+            "ElevenLabs is not on this engine. Add its worker, or choose another.",
+            json!(["worker_missing", ["install", "choose"]]),
+        ),
+        (
+            gone(Some(&["voice", "provider-elevenlabs"])),
+            stopped,
+            "ElevenLabs is not answering on this engine now. Try again in a moment, or choose another.",
+            json!(["worker_away", ["again", "choose"]]),
+        ),
+        (
+            gone(None),
+            unserved,
+            "ElevenLabs is not answering on this engine now. Try again in a moment. If it was never added, add it.",
+            json!(["worker_away", ["again", "install", "choose"]]),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        others.insert("router::speak".into(), Err(json!(answer)));
+        harness.seen.lock().unwrap().others = others;
+        let message = json!({ "session_id": SIDE_CHAT, "entry_id": format!("e_{number}"),
+            "origin": { "turn_id": "t_1" },
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Two runs passed." }] } });
+        harness.tells("session::on-message-added", message).await;
+        let event = harness
+            .until(&format!("failure {number}"), |seen| {
+                let failed = |event: &&Value| event["error"].is_string();
+                seen.events.iter().filter(failed).nth(number).cloned()
+            })
+            .await;
+        let error = format!("The reply could not be read aloud: {says}");
+        assert_eq!(event["error"], error, "{event}");
+        let problem = &event["problem"];
+        assert_eq!(problem["message"], says, "{event}");
+        assert_eq!(problem["for"], "reading", "{event}");
+        assert_eq!(problem["service"]["id"], "elevenlabs", "{event}");
+        let told = json!([problem["code"], problem["ways_out"]]);
+        assert_eq!(told, expected, "{event}");
     }
 }

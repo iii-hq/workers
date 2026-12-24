@@ -13,6 +13,18 @@
   did not say which side a yes is for, so a service with a yes to read the
   answers got what the person said once it was chosen to listen, also in the
   middle of a call. With `agreed_for` it does not. `agreed` alone works as before.
+- **`voice::call::start` says what to do when nobody would read aloud.** The
+  refusal `voice_unavailable` has a `problem` beside its `message`, as the events
+  of a call and of a dictation have: `key_missing`, `worker_missing`,
+  `worker_away`, `program_missing`, `reading_off`, `voice_gone` or
+  `service_failed`, with the service and the ways out. `code` and `message` are as
+  before.
+- **`worker_away`: a worker that does not answer now.** When the worker of a
+  service, or llm-router, is not there, Voice asks Compose whether it was ever
+  added. One that was stopped or has not come back from a restart is
+  `worker_away`, and the way out is to try again; `worker_missing`, with `install`,
+  stays for one that was never added. Where nobody can tell there are both, to try
+  again first. A model that nobody on the engine serves was `service_failed`.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
