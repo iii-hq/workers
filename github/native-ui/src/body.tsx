@@ -22,7 +22,7 @@ import {
   Video,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { open } from './actions'
+import { openGoal } from './actions'
 import type { Ref } from './model/api'
 import { beginning, LONG, WHOLE } from './model/much'
 import { type Block, blocks, fileOf, imagesIn, type Shot, type Sizes, sizesIn, target } from './model/text'
@@ -45,7 +45,7 @@ export function follow(href: string, from: string): void {
   const to = target(href, from)
   if (!to) return
   if ('url' in to) void iii.openUrl(to.url)
-  else open(to)
+  else openGoal(to)
 }
 
 /**

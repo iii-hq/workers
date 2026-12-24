@@ -9,6 +9,10 @@
   --nui-font-mono:
     "JetBrains Mono", var(--font-geist-mono, "Geist Mono"), ui-monospace, SFMono-Regular, Menlo, monospace;
   --nui-font-ui-mono: var(--font-geist-mono, "Geist Mono"), ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Of its own: a page without Tailwind has none of these, and every text would come out at 400. */
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
   --nui-radius-sm: 6px;
   --nui-radius-md: 8px;
   --nui-radius-lg: 12px;

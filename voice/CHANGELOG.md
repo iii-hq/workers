@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
+  person who takes back their yes to who listens. What they were saying goes to
+  nobody and is not in `turns`. Without it the last words are written as before,
+  by the service that was listening.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
@@ -14,6 +18,16 @@
 
 ### Changed
 
+- **A dictation with a step of a pipe in it says why its text stays as it was
+  said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
+  when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
+  nothing.
+- **`voice::choices::list` with a `language` offers the voice of Piper that reads
+  it**, with the sizes of that voice, while something else reads. It was the
+  configured one, in Brazilian Portuguese at first. `voice::choices::set` keeps the
+  configured voice when none is named, so send the one that was shown. Where
+  several read the language as well, Amy, Thorsten and Siwis come first, also in
+  the refusal of a missing voice.
 - **The text of a dictation that a step of `fp::pipe` or `fp::batch` opened or
   ends is not sent to a chat model outside the engine.** It stays as it was said,
   and `cleanup_error` says why. A model on the engine's own machine tidies it as
@@ -47,6 +61,15 @@
 
 ### Fixed
 
+- **A call that takes the place of another doesn't have its last sentence written
+  by a service that the new one has no yes to.** With `agreed` in the new `start`,
+  that sentence is dropped.
+- **A call doesn't go on with a service that was taken out, or with listening
+  turned off.** From then on each `voice::call::push` is refused with
+  `listening_off`, as the one that closes a sentence was, and what was being said
+  goes to nobody.
+- **A dictation stopped with `discard` sends nothing after it.** A chunk of sound
+  still on its way in could close the sentence and have it written all the same.
 - **A yes can be given to a server with a long address.** The refusal of a call with
   `agreed` could name the service "agreed" in the place of its id.
 - **A dictation no longer makes a caller without a name wait 5 seconds** at its

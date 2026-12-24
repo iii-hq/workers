@@ -34,6 +34,8 @@ pub struct Bus {
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
+    /// How long it takes to answer anything.
+    pub takes: Mutex<Duration>,
     /// An engine that has started again has the configuration without its
     /// schema.
     lost_the_schema: Mutex<bool>,
@@ -197,6 +199,7 @@ impl Bus {
             configuration: Mutex::new(configuration),
             answers: Mutex::default(),
             asked: Mutex::default(),
+            takes: Mutex::default(),
             lost_the_schema: Mutex::default(),
             registered: Mutex::default(),
             observers: Mutex::default(),
@@ -239,6 +242,8 @@ impl Bus {
                     };
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
                     if let Some(answer) = bus.take(&frame) {
+                        let takes = *bus.takes.lock().unwrap();
+                        tokio::time::sleep(takes).await;
                         let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                     }
                 }

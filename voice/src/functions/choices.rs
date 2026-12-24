@@ -297,7 +297,8 @@ fn memory_of(cfg: &WorkerConfig, facts: &Facts) -> MemoryReport {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListRequest {
-    /// BCP-47 tag of the language spoken: adds speaks_language to each option.
+    /// BCP-47 tag of the language spoken: adds speaks_language to each option,
+    /// and offers the voice of Piper that reads it.
     #[serde(default)]
     pub language: Option<String>,
 }

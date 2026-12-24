@@ -10,7 +10,7 @@ async fn legacy_run(
     policy: &Policy,
     session: &str,
     params: &Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, tools::Refusal> {
     tools::run(bus, policy, &Grant::Legacy, session, params).await
 }
 
@@ -99,6 +99,58 @@ async fn a_missing_hook_deny_hold_or_unknown_verdict_never_dispatches() {
             .unwrap_err();
         assert!(!e.contains("private detail"));
         assert!(!bus.calls().iter().any(|(id, _)| id == "books::list"));
+    }
+}
+
+#[tokio::test]
+async fn the_guards_reason_reaches_the_client_and_nothing_else_it_says_does() {
+    let ask = |answer: Value| {
+        let bus = base().on("policy::guard", move |q| {
+            Ok(if q["call"]["function_id"] == "books::list" {
+                answer.clone()
+            } else {
+                json!({"decision":"continue"})
+            })
+        });
+        async move {
+            let error = legacy_run(&bus, &policy(), "session", &request())
+                .await
+                .unwrap_err();
+            assert!(!bus.calls().iter().any(|(id, _)| id == "books::list"));
+            error.into_owned()
+        }
+    };
+    let why = "books::list reached its limit of 50 calls a day; it resets at 00:00 UTC.";
+    assert_eq!(
+        ask(json!({"decision":"deny","reason":why})).await,
+        format!("Refused by this server's policy. {why}")
+    );
+    assert_eq!(
+        ask(json!({"decision":"deny","reason":"Limit\u{1b}[31m reached.\r\n\tTry later.\n"})).await,
+        "Refused by this server's policy. Limit[31m reached. Try later."
+    );
+    for answer in [
+        json!({"decision":"deny"}),
+        json!({"decision":"deny","reason":""}),
+        json!({"decision":"deny","reason":" \n\u{0}"}),
+        json!({"decision":"deny","reason":{"text":why}}),
+        json!({"decision":"deny","reason":"use secret://books/key"}),
+        json!({"decision":"deny","reason":"use secret:\u{1}//books/key"}),
+        json!({"decision":"deny","reason":"send Bea\u{1}rer abc"}),
+        json!({"decision":"deny","reason":"Authorization: Bearer\nabc"}),
+        json!({"decision":"deny","reason":"-----BEGIN PRIVATE\u{0} KEY-----"}),
+        json!({"decision":"deny","reason":"-----BEGIN PGP PRIVATE KEY BLOCK-----"}),
+        json!({"decision":"deny","reason":"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"}),
+        json!({"decision":"deny","reason":"PuTTY-User-Key-File-3: ssh-ed25519"}),
+        json!({"decision":"hold","reason":why}),
+        json!({"decision":"continue","mutations":{},"reason":why}),
+        json!({"reason":why}),
+    ] {
+        assert_eq!(
+            ask(answer.clone()).await,
+            "Not an available read. This client cannot perform writes or approve calls.",
+            "{answer}"
+        );
     }
 }
 
@@ -251,6 +303,48 @@ async fn credentials_stop_at_transport_and_sessions_require_the_same_active_acco
     );
     active.store(false, Ordering::SeqCst);
     assert_eq!(post(&s, &a, Some(id), call).await.status(), 401);
+}
+
+#[tokio::test]
+async fn a_guards_reason_is_cut_and_never_holds_the_bearer() {
+    let key = "a1".repeat(32);
+    let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+    for (reason, expected) in [
+        (
+            format!("{}{key}", "b".repeat(440)),
+            "Not an available read. This client cannot perform writes or approve calls.".into(),
+        ),
+        (
+            "b".repeat(900),
+            format!("Refused by this server's policy. {}", "b".repeat(467)),
+        ),
+    ] {
+        let digest = digest.clone();
+        let bus = base()
+            .on("accounts::clients", move |_| {
+                Ok(json!({"clients":[{"id":"a","digest":digest}]}))
+            })
+            .on("policy::guard", move |_| {
+                Ok(json!({"decision":"deny","reason":reason}))
+            });
+        let s = Arc::new(Server {
+            bus: Arc::new(bus),
+            policy: policy(),
+            sessions: Mutex::default(),
+            authentication: Mutex::default(),
+            accounts: Mutex::default(),
+            requests: tokio::sync::Semaphore::new(4),
+            idle: Duration::from_secs(30),
+            limit: 5,
+        });
+        let init = post(&s, &key, None, msg("initialize", json!({}))).await;
+        let id = one(init.headers(), SESSION_HEADER).unwrap();
+        let answer = post(&s, &key, Some(id), msg("tools/call", request())).await;
+        let body = to_bytes(answer.into_body(), 4096).await.unwrap();
+        let result = &serde_json::from_slice::<Value>(&body).unwrap()["result"];
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], expected);
+    }
 }
 
 #[tokio::test]

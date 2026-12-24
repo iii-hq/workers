@@ -95,6 +95,26 @@ describe('a text of GitHub', () => {
   it('a link of an item opens it here, another asks, and a script goes nowhere', () => {
     expect(target('ref:#96', 'acme/shop')).toEqual({ repo: 'acme/shop', number: 96 })
     expect(target('https://github.com/acme/mailer/pull/96', 'acme/shop')).toEqual({ repo: 'acme/mailer', number: 96 })
+    const pull = 'https://github.com/acme/mailer/pull/96'
+    const at = { repo: 'acme/mailer', number: 96 }
+    expect(target('https://www.github.com/acme/mailer/pull/96/', 'acme/shop')).toEqual(at)
+    expect(target('https://github.com/acme/mailer/issues/96#issuecomment-1', 'acme/shop')).toEqual(at)
+    expect(target(`${pull}/commits`, 'acme/shop')).toEqual(at)
+    expect(target(`${pull}/files#diff-1`, 'acme/shop')).toEqual({ ...at, tab: 'files' })
+    expect(target(`${pull}/changes`, 'acme/shop')).toEqual({ ...at, tab: 'files' })
+    expect(target(`${pull}/checks?check_run_id=1`, 'acme/shop')).toEqual({ ...at, tab: 'checks' })
+    expect(target(`${pull}/artifacts`, 'acme/shop')).toEqual({ ...at, tab: 'artifacts' })
+    expect(target(`${pull}/artifacts/3`, 'acme/shop')).toEqual({ ...at, artifact: 3 })
+    // What has no page here stays an address.
+    for (const there of [
+      `${pull}.diff`,
+      `${pull}/commits/9f2c1ab`,
+      `${pull}/commits/1234567`,
+      `${pull}/conflicts`,
+      'https://github.com/acme/mailer/issues/96/files',
+      'https://github.com.acme.example/acme/mailer/pull/96',
+    ])
+      expect(target(there, 'acme/shop')).toEqual({ url: there })
     expect(target('https://acme.example/a', 'acme/shop')).toEqual({ url: 'https://acme.example/a' })
     for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'iii://settings', '/x'])
       expect(target(bad, 'acme/shop')).toBeNull()

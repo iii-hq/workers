@@ -189,7 +189,8 @@ pub struct StopResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleanup_error: Option<String>,
     /// What a person can do about it: with the code `not_agreed`, say yes to
-    /// the `service` that would clean the text up.
+    /// the `service` that would clean the text up. With `stays_on_engine`,
+    /// nothing: a step had a part in the dictation, and no yes changes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleanup_problem: Option<Problem>,
     /// Why part of the speech has no text, in a dictation without live words.

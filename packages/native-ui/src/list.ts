@@ -209,7 +209,7 @@ function wireFields(node: ElementNode): Map<string, EnumName | typeof BOXED> {
       }
       plain.add(value.$item)
       if (spec?.[1] !== 'enum') continue
-      const enumName = spec[2] as EnumName
+      const enumName = spec[3] as EnumName
       const had = fields.get(value.$item)
       if (had === BOXED) continue
       if (had && had !== enumName) {
