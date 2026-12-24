@@ -1111,6 +1111,7 @@ async fn seed_child(
             inherits_prompt: false,
             budget_ledger: None,
             voice: None,
+            hold_on_restart: false,
         },
     )
     .await;

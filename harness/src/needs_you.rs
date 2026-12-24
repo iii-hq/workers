@@ -1032,7 +1032,7 @@ pub async fn rebuild_asks_at_boot(deps: &Deps) -> Result<usize, HarnessError> {
     at_boot("rebuild the cards", || rebuild_asks(deps)).await
 }
 
-async fn at_boot<T, F, Fut>(what: &str, mut step: F) -> Result<T, HarnessError>
+pub(crate) async fn at_boot<T, F, Fut>(what: &str, mut step: F) -> Result<T, HarnessError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, HarnessError>>,
@@ -1042,7 +1042,7 @@ where
         match step().await {
             Ok(value) => return Ok(value),
             Err(error) if attempt < BOOT_ATTEMPTS => {
-                tracing::warn!(attempt, %error, "needs-you: could not {what} at boot; trying again");
+                tracing::warn!(attempt, %error, "could not {what} at boot; trying again");
                 tokio::time::sleep(BOOT_BACKOFF).await;
                 attempt += 1;
             }

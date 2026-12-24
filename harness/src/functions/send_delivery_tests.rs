@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "held_queue_tests.rs"]
+mod held_queue;
 
 #[derive(Default)]
 struct Data {
@@ -1196,6 +1198,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            hold_on_restart: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1237,6 +1240,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        hold_on_restart: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -3340,6 +3344,7 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            hold_on_restart: false,
         },
     )
     .await
@@ -5765,6 +5770,7 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                hold_on_restart: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

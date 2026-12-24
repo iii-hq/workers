@@ -3608,8 +3608,8 @@ fn turn_step_matches(
 }
 
 /// Whether model-visible messages are parked in the session's queue
-/// (harness.md § Concurrency & steering). Custom-role rows never reach the
-/// model context, so a custom-only queue must not steer — a re-generate over
+/// (harness.md § Concurrency & steering), held ones aside
+/// ([`crate::held_queue`]). Custom-role rows never reach the model context, so a custom-only queue must not steer — a re-generate over
 /// an assistant-tailed context is a guaranteed provider prefill rejection.
 /// The finalize drain still delivers them to the transcript.
 async fn has_queued(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessError> {
@@ -3618,7 +3618,7 @@ async fn has_queued(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessErr
         crate::state::list_queued(&deps.iii, &record.session_id, cfg.session_timeout_ms).await?;
     Ok(rows
         .iter()
-        .any(|r| !matches!(r.message, AgentMessage::Custom(_))))
+        .any(|r| !r.held && !matches!(r.message, AgentMessage::Custom(_))))
 }
 
 /// How many of these parked rows are MODEL-VISIBLE (non-custom). Custom-role
@@ -3645,8 +3645,8 @@ pub(crate) async fn drain_queued(
     Ok(count_model_visible(&rows))
 }
 
-/// Drain the session's message queue into the transcript in arrival order,
-/// pushing each row onto `delivered` once it is in the transcript — on error
+/// Drain the session's message queue into the transcript in arrival order
+/// (held rows stay, [`crate::held_queue`]), pushing each row onto `delivered` once it is in the transcript — on error
 /// it still holds the rows that reached the transcript before the failure.
 ///
 /// Recheck each listed row under the same guard as console edits. A
@@ -3654,7 +3654,7 @@ pub(crate) async fn drain_queued(
 /// but before deletion retries with the same idempotent entry id.
 /// `turn_id` is the turn that takes them. When it was stopped and nothing
 /// follows it, `dropped_before` says when: what came before is not answered.
-async fn drain_rows(
+pub(crate) async fn drain_rows(
     deps: &Deps,
     session: &SessionClient,
     session_id: &str,
@@ -3664,7 +3664,7 @@ async fn drain_rows(
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    for row in rows {
+    for row in rows.into_iter().filter(|row| !row.held) {
         let Some(_guard) =
             crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
         else {
@@ -5031,7 +5031,8 @@ async fn answers_next(deps: &Deps, record: &TurnRecord) -> bool {
 /// drain and the terminal write finds it here.
 async fn note_waiting(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) {
     let noted = async {
-        let rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
+        let mut rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
+        rows.retain(|row| !row.held);
         if note_written(record, &rows) && record.written_after_stop() {
             crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
         }
@@ -8975,6 +8976,8 @@ mod tests {
             turn_opts: None,
             voice: None,
             queued_at: 0,
+            hold_on_restart: false,
+            held: false,
         }
     }
 

@@ -4,6 +4,11 @@
 
 ### Added
 
+- **What a person queued no longer sends itself after a restart.** A message
+  sent with `options.hold_on_restart` that still waits in the queue when the
+  harness starts again is held (`harness::status` → `queued[].held`): no turn
+  reads it until `harness::resume_queued { session_id }`, new and internal, or
+  the person's next message. Without the option nothing changes.
 - **A conversation in another harness gets the name its agent gives it.**
   `harness::agent-named {session_id, title?, description?}`, internal, for
   the worker that runs the agent: the title replaces a client's provisional

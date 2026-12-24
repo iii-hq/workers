@@ -1138,6 +1138,14 @@ pub struct QueuedMessage {
     /// The person said it aloud, in a side chat: what its send said of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// Its send asked for it (`options.hold_on_restart`): the harness holds it
+    /// when it starts again ([`crate::held_queue`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_on_restart: bool,
+    /// Held: it keeps its place, and no turn reads it until
+    /// `harness::resume_queued` or the person's next message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     pub queued_at: i64,
 }
 
@@ -1162,10 +1170,17 @@ pub async fn list_queued(
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<Vec<QueuedMessage>, HarnessError> {
-    let mut rows: Vec<QueuedMessage> = parse_list(&state_list(iii, QUEUE_SCOPE, timeout_ms).await?)
-        .into_iter()
-        .filter(|r: &QueuedMessage| r.session_id == session_id)
-        .collect();
+    let mut rows = list_all_queued(iii, timeout_ms).await?;
+    rows.retain(|row| row.session_id == session_id);
+    Ok(rows)
+}
+
+/// The queued messages of every session, in arrival order.
+pub async fn list_all_queued(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let mut rows = parse_list(&state_list(iii, QUEUE_SCOPE, timeout_ms).await?);
     sort_queued(&mut rows);
     Ok(rows)
 }
@@ -1861,6 +1876,8 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 queued_at: at,
+                hold_on_restart: false,
+                held: false,
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];

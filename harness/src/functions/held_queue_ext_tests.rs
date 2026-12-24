@@ -1,0 +1,106 @@
+//! Messages held over a restart ([`crate::held_queue`]) in a session another
+//! harness runs, which takes one message per turn.
+use super::*;
+use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, resume};
+
+const TURN: &str = "acp-fake::harness::turn";
+
+async fn write(stack: &Stack, text: &str, key: &str) -> SendResponse {
+    let req = request(
+        json!({ "session_id": "s1", "message": text, "idempotency_key": key,
+        "options": { "hold_on_restart": true } }),
+    );
+    crate::functions::send::handle_call(&stack.deps, req)
+        .await
+        .unwrap()
+}
+
+async fn held(stack: &Stack) -> usize {
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000);
+    let rows = rows.await.unwrap();
+    rows.iter().filter(|row| row.held).count()
+}
+
+/// The running turn ends; answers what the harness was given since.
+async fn end(stack: &Stack) {
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    let done = serde_json::from_value(done).unwrap();
+    assert!(report(&stack.deps, done).await.unwrap().ok);
+}
+
+fn given(stack: &Stack) -> Vec<String> {
+    let calls = stack.calls(TURN);
+    let id = |call: &Value| call["user_entry_id"].as_str().unwrap().to_string();
+    calls.iter().map(id).collect()
+}
+
+/// Two messages wait behind a running turn, the harness starts again, and the
+/// turn ends.
+async fn restarted() -> Stack {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    for (text, key) in [("running", "k0"), ("first", "k1"), ("second", "k2")] {
+        write(&stack, text, key).await;
+    }
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 2);
+    end(&stack).await;
+    stack
+}
+
+// Prevents: the end of the turn the restart cut starting what was queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_turn_starts_no_held_message() {
+    let stack = restarted().await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_starts_the_first_and_the_next_follows() {
+    let stack = restarted().await;
+    let request = || ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+
+    assert_eq!(resume(&stack.deps, request()).await.unwrap().resumed, 2);
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(resume(&stack.deps, request()).await.unwrap().resumed, 0);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: Resume writing the messages into the chat as failed when the
+// other harness has not come back yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_without_the_other_harness_changes_nothing() {
+    let stack = restarted().await.with_registry(&[]).await;
+    let session_id = "s1".into();
+
+    let refused = resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        refused.rejected_code().as_deref(),
+        Some("harness_unavailable")
+    );
+    assert_eq!(held(&stack).await, 2);
+    assert_eq!(stack.appended("s1").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_next_message_starts_at_once_and_they_follow() {
+    let stack = restarted().await;
+
+    write(&stack, "something else first", "k3").await;
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k3"]);
+    assert_eq!(held(&stack).await, 0);
+    end(&stack).await;
+    end(&stack).await;
+    assert_eq!(given(&stack)[2..], ["e_idem_k1", "e_idem_k2"]);
+}

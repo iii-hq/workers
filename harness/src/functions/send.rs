@@ -70,6 +70,13 @@ pub struct SendOptions {
     /// delivery uses this so an answer cannot resurrect a deleted session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_existing_session: bool,
+    /// Hold this message when the harness starts again while it still waits
+    /// in the queue, instead of sending it then: `harness::resume_queued` or
+    /// the person's next message releases it. For a client that shows held
+    /// messages (`harness::status` → `queued[].held`). Only for a person's own
+    /// message, not one said aloud.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_on_restart: bool,
     /// Explicit continuation of a user entry on this session's active path.
     /// Resolved and bounded by Harness; never inferred from message text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -537,7 +544,7 @@ pub(crate) async fn handle_from_invoke(
 
 async fn handle_with_delivery_lock(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
@@ -552,6 +559,11 @@ async fn handle_with_delivery_lock(
         return Err(HarnessError::InvalidRequest(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
+    }
+    // Written, not spoken, by a person.
+    let writes = written_at.is_some() && !spoken(&req);
+    if let Some(options) = req.options.as_mut() {
+        options.hold_on_restart &= writes;
     }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
@@ -578,7 +590,16 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        return super::ext_turn::send(deps, req, target, stored).await;
+        let response = super::ext_turn::send(deps, req, target, stored).await?;
+        // One message per turn there: the new one goes first, what was held
+        // follows it.
+        if writes && response.deduplicated.is_none() {
+            let session_id = &response.session_id;
+            if let Err(error) = Box::pin(crate::held_queue::follow(deps, session_id)).await {
+                tracing::warn!(session_id, %error, "could not release the held messages");
+            }
+        }
+        return Ok(response);
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
@@ -1327,6 +1348,10 @@ async fn start_with_delivery_lock(
                     .is_some_and(|options| options.skills.is_some()),
                 written_at,
                 keyed: req.idempotency_key.is_some(),
+                hold_on_restart: req
+                    .options
+                    .as_ref()
+                    .is_some_and(|options| options.hold_on_restart),
                 inherits_prompt,
                 budget_ledger: req
                     .options
@@ -1453,6 +1478,7 @@ pub async fn inject(
             inherits_prompt: true,
             budget_ledger: None,
             voice: None,
+            hold_on_restart: false,
         },
     )
     .await
@@ -1812,6 +1838,8 @@ async fn try_enqueue(
         written_at: None,
         turn_opts: None,
         voice: d.voice.cloned(),
+        hold_on_restart: d.hold_on_restart,
+        held: false,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1823,7 +1851,16 @@ async fn try_enqueue(
     }
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
-    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+    // Before the new one is there, so the turn cannot read that one first.
+    let released = match d.releases_held() {
+        true => crate::held_queue::release(deps, session_id).await?,
+        false => Vec::new(),
+    };
+    if let Err(error) = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await
+    {
+        crate::held_queue::hold_again(deps, released).await;
+        return Err(error);
+    }
     drop(topology);
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
     // `harness::status` → `queued` without polling.
@@ -1863,6 +1900,7 @@ async fn try_enqueue(
             // doesn't wait for it to read either.
             Err(refused @ HarnessError::InvalidRequest(_)) => {
                 if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+                    crate::held_queue::hold_again(deps, released).await;
                     return Err(refused);
                 }
                 // It has read the message already, in the folder it is held to.
@@ -2042,6 +2080,8 @@ pub(crate) struct Delivery<'a> {
     pub written_at: Option<i64>,
     /// The send had an idempotency key: the turn that takes it in keeps it.
     pub keyed: bool,
+    /// See [`SendOptions::hold_on_restart`].
+    pub hold_on_restart: bool,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
@@ -2053,6 +2093,11 @@ pub(crate) struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
+    /// The person's own words, typed: what was held goes on with them.
+    fn releases_held(&self) -> bool {
+        self.written_at.is_some() && self.voice.is_none()
+    }
+
     /// What the turn that takes this send in keeps of it, `None` without a key.
     fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
         let entry_id = self.entry_id.filter(|_| self.keyed)?;
@@ -2148,6 +2193,7 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
+    let held_first = d.releases_held() && crate::held_queue::any(deps, session_id).await;
     // These checks read the turn under the lock its seed or merge takes, so
     // the message never lands on a turn they did not see.
     let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
@@ -2165,6 +2211,9 @@ pub(crate) async fn deliver(
                 if let Some(previous) = previous.as_ref() {
                     refuse_other_ledger(previous, d.budget_ledger)?;
                     check_hold(previous, &options)?;
+                }
+                if held_first {
+                    crate::held_queue::deliver_first(deps, session_id).await?;
                 }
                 let session = deps.session().await;
                 let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
@@ -2185,6 +2234,9 @@ pub(crate) async fn deliver(
     }
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
+    if held_first {
+        crate::held_queue::deliver_first(deps, session_id).await?;
+    }
     let appended = deps
         .session()
         .await
@@ -4264,6 +4316,8 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 queued_at: 0,
+                hold_on_restart: false,
+                held: false,
             }
         }
         let rows = [row("q_aaa", "e_idem_msg-1"), row("q_bbb", "e_idem_msg-2")];
@@ -4286,6 +4340,8 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 queued_at: at,
+                hold_on_restart: false,
+                held: false,
             }
         }
         let order = |rows: &[crate::state::QueuedMessage]| {
@@ -4329,6 +4385,8 @@ mod tests {
             turn_opts: None,
             voice: None,
             queued_at: 4242,
+            hold_on_restart: false,
+            held: false,
         };
         let before = (
             row.id.clone(),

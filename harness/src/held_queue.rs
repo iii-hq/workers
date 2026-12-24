@@ -1,0 +1,240 @@
+//! Held messages: what a person queued and nobody reads until they say so.
+//!
+//! A message queued behind a running turn was written for that moment. When
+//! the harness starts again, minutes or days may have passed, so a message
+//! whose send asked for it (`options.hold_on_restart`) is held instead of
+//! sent: it keeps its place in the queue ([`QueuedMessage::held`]) and no turn
+//! takes it in. A turn the restart cut goes on by itself, and the held ones
+//! still wait after it.
+//!
+//! Two things release them: [`resume`] (`harness::resume_queued`, a client's
+//! Resume button), and the person's next message. An agent's message, a
+//! notification or the answer to a card leaves them held.
+//!
+//! Holding is asked for per send because only a client that shows held
+//! messages can release them.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::functions::ext_turn;
+use crate::functions::send::{Opening, TurnLineage, seed_new};
+use crate::state::{QueuedMessage, list_all_queued, list_queued, swap_queued};
+use crate::types::turn::TurnStatus;
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ResumeQueuedRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ResumeQueuedResponse {
+    /// How many held messages were released; 0 when none was held.
+    pub resumed: usize,
+}
+
+/// Hold what waits from the last run. Runs before `harness::turn` is
+/// registered: that is what lets a restored step run and read the queue.
+/// Answers the rows it held, for [`announce`].
+pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessError> {
+    crate::needs_you::at_boot("hold the queued messages", || async {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        hold(deps, list_all_queued(&deps.iii, timeout).await?).await
+    })
+    .await
+}
+
+/// Tell clients to read the queue of each session again.
+pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
+    let mut told = std::collections::BTreeSet::new();
+    for row in rows {
+        if told.insert(&row.session_id) {
+            deps.events
+                .emit_queued(&row.session_id, &row.entry_id, row.queued_at)
+                .await;
+        }
+    }
+}
+
+async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut held = Vec::new();
+    for row in rows.into_iter().filter(|row| row.hold_on_restart) {
+        // Held by a boot that failed after it, or by the last run: told again.
+        if row.held {
+            held.push(row);
+            continue;
+        }
+        let next = QueuedMessage {
+            held: true,
+            ..row.clone()
+        };
+        if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
+            held.push(next);
+        }
+    }
+    Ok(held)
+}
+
+/// Whether messages of `session_id` are held. An unreadable queue answers no:
+/// they stay held, and the send that asked goes on without them.
+pub(crate) async fn any(deps: &Deps, session_id: &str) -> bool {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    match list_queued(&deps.iii, session_id, timeout).await {
+        Ok(rows) => rows.iter().any(|row| row.held),
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not look for held messages");
+            false
+        }
+    }
+}
+
+/// Let the turns of `session_id` read its held messages again, and answer
+/// them. The caller makes sure that a turn does.
+pub(crate) async fn release(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut released = Vec::new();
+    for row in list_queued(&deps.iii, session_id, timeout).await? {
+        if !row.held {
+            continue;
+        }
+        let next = QueuedMessage {
+            held: false,
+            ..row.clone()
+        };
+        if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
+            released.push(next);
+        }
+    }
+    announce(deps, &released).await;
+    Ok(released)
+}
+
+/// Hold `released` again when nothing followed the release: left as they are,
+/// they would wait for a turn that never comes. One a turn took is gone.
+pub(crate) async fn hold_again(deps: &Deps, released: Vec<QueuedMessage>) {
+    match hold(deps, released).await {
+        Ok(rows) => announce(deps, &rows).await,
+        Err(error) => tracing::warn!(%error, "could not hold the released messages again"),
+    }
+}
+
+/// Take out what iii's loop wrote to the transcript before the last run died,
+/// and only had to delete: the turn that went on has read it.
+async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let session = deps.session().await;
+    for row in list_queued(&deps.iii, session_id, timeout).await? {
+        if row.held && session.entry(session_id, &row.entry_id).await?.is_some() {
+            swap_queued(&deps.iii, &row, None, timeout).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The person wrote into an idle session: write its held messages to the
+/// transcript, ahead of the new one, so one turn answers them all and the
+/// newest has the last word.
+pub(crate) async fn deliver_first(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    drop_delivered(deps, session_id).await?;
+    let released = release(deps, session_id).await?;
+    if released.is_empty() {
+        return Ok(());
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    // Their sends were accepted into the turn before.
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    let turn_id = turn.ok().flatten().map(|turn| turn.turn_id);
+    let turn_id = turn_id.unwrap_or_default();
+    let session = deps.session().await;
+    let mut delivered = Vec::new();
+    let drained =
+        crate::turn_loop::drain_rows(deps, &session, session_id, &turn_id, None, &mut delivered)
+            .await;
+    if drained.is_err() {
+        hold_again(deps, released).await;
+    }
+    drained
+}
+
+/// The person wrote into a session another harness runs, which takes one
+/// message per turn: the new one goes first and the held ones follow it. They
+/// stay held when it could not start.
+pub(crate) async fn follow(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    if !any(deps, session_id).await {
+        return Ok(());
+    }
+    let _guard = deps.locks.guard(session_id).await;
+    match ext_turn::get_record(deps, session_id).await? {
+        Some(record) if record.status != TurnStatus::Failed => {
+            ext_turn::resume_locked(deps, record).await.map(|_| ())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `harness::resume_queued`: release the held messages. A running turn reads
+/// them as it reads any queued message; an idle session starts a turn.
+pub async fn resume(
+    deps: &Deps,
+    req: ResumeQueuedRequest,
+) -> Result<ResumeQueuedResponse, HarnessError> {
+    // Before anything is awaited, as a send's: a stop that comes later is
+    // about the turn this starts.
+    let asked_at = deps.cancels.tick(None);
+    let session_id = req.session_id.as_str();
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = list_queued(&deps.iii, session_id, timeout).await?;
+    if !rows.iter().any(|row| row.held) {
+        return Ok(ResumeQueuedResponse { resumed: 0 });
+    }
+    // Every end of a turn reads the queue under this lock: a turn that is not
+    // over by now still reads what is released here.
+    let _guard = deps.locks.guard(session_id).await;
+    crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
+    let resumed = match ext_turn::get_record(deps, session_id).await? {
+        Some(record) => ext_turn::resume_locked(deps, record).await?,
+        None => resume_iii(deps, session_id, asked_at).await?,
+    };
+    Ok(ResumeQueuedResponse { resumed })
+}
+
+async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usize, HarnessError> {
+    let cfg = deps.cfg().await;
+    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+        .await?
+        .ok_or_else(|| {
+            HarnessError::InvalidRequest(format!("session {session_id} has no turn to go on from"))
+        })?;
+    drop_delivered(deps, session_id).await?;
+    let released = release(deps, session_id).await?;
+    let resumed = released.len();
+    // A finished turn that still promises one seeds it, and that one reads
+    // the queue.
+    if resumed == 0 || !turn.status.is_terminal() || turn.continues {
+        return Ok(resumed);
+    }
+    let seeded = seed_new(
+        deps,
+        &cfg,
+        session_id,
+        turn.options.clone(),
+        Some(&turn),
+        Opening {
+            written_at: Some(deps.cancels.later_than(asked_at, turn.stopped_at)),
+            ..Default::default()
+        },
+        &TurnLineage::continuing(&turn),
+    )
+    .await;
+    if let Err(error) = seeded {
+        hold_again(deps, released).await;
+        return Err(error);
+    }
+    Ok(resumed)
+}

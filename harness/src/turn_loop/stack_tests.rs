@@ -2167,6 +2167,8 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 turn_opts: None,
                 voice: None,
                 queued_at: 1,
+                hold_on_restart: false,
+                held: false,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
                 .await
@@ -2645,6 +2647,8 @@ async fn queue_three_messages(deps: &Deps) {
             turn_opts: None,
             voice: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -2736,6 +2740,8 @@ async fn queue_notification_then_message(deps: &Deps) {
             turn_opts: None,
             voice: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -3629,6 +3635,8 @@ async fn finalize_t1_after_queueing_a_notification(
         channel: None,
         written_at: None,
         turn_opts: None,
+        hold_on_restart: false,
+        held: false,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
         .await
