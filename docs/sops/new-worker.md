@@ -90,6 +90,17 @@ happened ("A run ended"). In Rust, test them with
 [`crates/function-titles`](../../crates/function-titles/src/lib.rs), as `cron`
 and `state` do in `tests/titles.rs`.
 
+## Events and watches
+
+A worker whose data can change announces it: a private
+`<worker>::on-<what>` function that it calls after every change and anyone
+observes. A worker that reads something a person follows also has `watch`,
+`unwatch` and `watch-status`, so that a chat can be told when that one thing
+needs it. [`events-and-watches.md`](events-and-watches.md) has the names, the
+fields, and the rules for when a watch notifies and when it ends.
+
+## Startup defaults and screenshots
+
 If registration needs safe startup defaults, add `config.collect.yaml` beside
 `iii.worker.yaml`. The compiler records its SHA-256 in the immutable descriptor;
 release prepare reads those exact bytes from the selected source SHA and passes
