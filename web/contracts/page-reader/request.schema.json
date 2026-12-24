@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "web page reader request",
+  "description": "Request forwarded by web::fetch to a configured page reader. A URL query is present only when the operator enabled forwarding it.",
+  "type": "object",
+  "required": ["url", "format", "method", "timeout_ms", "max_bytes"],
+  "properties": {
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://[^/?#@]+([/?][^#]*)?$",
+      "description": "Normalized absolute HTTP or HTTPS URL. May include a query only when the operator explicitly allows query forwarding. Fragments are omitted."
+    },
+    "format": {
+      "type": "string",
+      "enum": ["markdown", "text"]
+    },
+    "method": {
+      "type": "string",
+      "const": "GET"
+    },
+    "headers": {
+      "type": "object",
+      "description": "Optional content-negotiation headers. Header names are case-insensitive.",
+      "patternProperties": {
+        "^[Aa][Cc][Cc][Ee][Pp][Tt]$": { "type": "string" },
+        "^[Aa][Cc][Cc][Ee][Pp][Tt]-[Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee]$": { "type": "string" },
+        "^[Uu][Ss][Ee][Rr]-[Aa][Gg][Ee][Nn][Tt]$": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 1000
+    },
+    "max_bytes": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Starting byte offset in the reader’s UTF-8 text. Zero starts the first window."
+    },
+    "fresh": {
+      "type": "boolean",
+      "const": true,
+      "description": "Only present as true on a first window when the caller asked for a fresh read."
+    }
+  },
+  "if": { "required": ["fresh"] },
+  "then": { "properties": { "offset": { "const": 0 } } },
+  "additionalProperties": false
+}

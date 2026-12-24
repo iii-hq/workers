@@ -208,7 +208,8 @@ NATIVE_UI_DOCS_PATHS = {"biome.json"}
 # The ade-web job (ci.yml) runs the ADE console's vitest suite (ade/web) and
 # ade/ui's tests. That suite reads files outside ade/web: the workspace
 # packages it imports, every worker UI (its design scans walk <worker>/ui/,
-# and it imports ide/ui), provider icons, and fixtures shared with Rust crates.
+# and it imports ide/ui), provider and judge logos, and fixtures shared with Rust
+# crates.
 ADE_WEB_PREFIXES = (
     "ade/web/",
     "packages/traces-ui/",
@@ -216,8 +217,10 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "judge/assets/marks/",
 )
-ADE_WEB_PATHS = {"cursor/src/provider-icon.ts"}
+# The agents that need a logo (logo-conformance.test.tsx).
+ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a

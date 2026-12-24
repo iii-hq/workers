@@ -12,7 +12,10 @@ import type { Conversation, Message } from '@/types/chat'
  * the strip of an idle chat, paused, until the person resumes them.
  */
 
-const mocks = vi.hoisted(() => ({ draft: '' }))
+const mocks = vi.hoisted(() => ({
+  draft: '',
+  saved: [] as string[],
+}))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
 }))
@@ -32,6 +35,10 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
       mocks.draft = text
     },
     getDraftAttachments: () => undefined,
+    saveDraftNow: async (_id: string, next?: { text: string }) => {
+      mocks.saved.push(next?.text ?? mocks.draft)
+      return true
+    },
     setDraftAttachments: () => {},
     settleUnsentMessage: () => {},
   }),
@@ -392,12 +399,14 @@ it('Stop takes back what waits, not what is held', async () => {
   await act(async () => ring())
   await pass()
   mocks.draft = ''
+  mocks.saved = []
   await click(host.querySelector<HTMLElement>('[aria-label="stop generating"]'))
   expect(removeQueued).toHaveBeenCalledExactlyOnceWith(
     's-1',
     `e_idem_figs-${count}`,
   )
   expect(mocks.draft).toBe('The figs')
+  expect(new Set(mocks.saved)).toEqual(new Set(['The figs']))
   expect(words('user')).toEqual([])
   queue = queue.slice(0, 2)
   await show('idle')

@@ -75,6 +75,7 @@ beforeEach(() => {
       draft.text = text
     },
     getDraftAttachments: () => draft.attachments,
+    saveDraftNow: async () => true,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
       draft.attachments = attachments
     },
