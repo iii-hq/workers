@@ -73,6 +73,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use anyhow::Context;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -278,7 +279,7 @@ impl QueueAdapter for BuiltinAdapter {
         data: Value,
         _traceparent: Option<String>,
         _baggage: Option<String>,
-    ) {
+    ) -> anyhow::Result<()> {
         // This store's `Job` carries no trace context yet, so traceparent/
         // baggage are accepted (for trait parity) but dropped.
         //
@@ -293,15 +294,29 @@ impl QueueAdapter for BuiltinAdapter {
         let subscription_ids = self.topic_subscriptions.lock().await.get(topic).cloned();
         match subscription_ids {
             Some(subscription_ids) if !subscription_ids.is_empty() => {
-                for subscription_id in &subscription_ids {
+                for (stored, subscription_id) in subscription_ids.iter().enumerate() {
                     let queue_name = internal_queue_name(topic, subscription_id);
-                    let _ = self.store.enqueue(&queue_name, data.clone()).await;
+                    // The publisher sends the message again, so the first
+                    // failure ends the fan-out: fewer subscriptions get it twice.
+                    self.store
+                        .enqueue(&queue_name, data.clone())
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "the message was stored for {stored} of the {} subscribers of topic '{topic}'",
+                                subscription_ids.len()
+                            )
+                        })?;
                 }
             }
             _ => {
-                let _ = self.store.enqueue(topic, data).await;
+                self.store
+                    .enqueue(topic, data)
+                    .await
+                    .with_context(|| format!("the message was not stored on topic '{topic}'"))?;
             }
         }
+        Ok(())
     }
 
     async fn subscribe(
@@ -2150,7 +2165,10 @@ mod tests {
 
             for round in 1..=3 {
                 let enqueued_at = Instant::now();
-                adapter.enqueue("demo", json!(round), None, None).await;
+                adapter
+                    .enqueue("demo", json!(round), None, None)
+                    .await
+                    .unwrap();
                 tokio::time::timeout(
                     Duration::from_millis(50),
                     calls.wait_for(|count| *count == round),
@@ -2237,7 +2255,10 @@ mod tests {
                     }),
                 )
                 .await;
-            adapter.enqueue("demo", json!("job"), None, None).await;
+            adapter
+                .enqueue("demo", json!("job"), None, None)
+                .await
+                .unwrap();
 
             tokio::time::timeout(Duration::from_secs(2), calls.wait_for(|count| *count == 2))
                 .await
@@ -2280,7 +2301,10 @@ mod tests {
                 .await;
 
             for round in 1..=200usize {
-                adapter.enqueue("demo", json!(round), None, None).await;
+                adapter
+                    .enqueue("demo", json!(round), None, None)
+                    .await
+                    .unwrap();
                 tokio::time::timeout(
                     Duration::from_secs(1),
                     calls.wait_for(|count| *count == round),
@@ -2297,7 +2321,8 @@ mod tests {
                     for i in 0..50 {
                         adapter
                             .enqueue("demo", json!(1_000 + publisher * 100 + i), None, None)
-                            .await;
+                            .await
+                            .unwrap();
                         tokio::task::yield_now().await;
                     }
                 });
@@ -2381,7 +2406,8 @@ mod tests {
             .await;
         adapter
             .enqueue("demo", json!({"hello": "world"}), None, None)
-            .await;
+            .await
+            .unwrap();
 
         wait_until(|| {
             let invoker = invoker.clone();
@@ -2409,7 +2435,7 @@ mod tests {
             .await;
 
         for i in 0..3 {
-            adapter.enqueue("demo", json!(i), None, None).await;
+            adapter.enqueue("demo", json!(i), None, None).await.unwrap();
         }
 
         wait_until(|| {
@@ -2437,7 +2463,8 @@ mod tests {
 
         adapter
             .enqueue("demo", json!("no subscribers yet"), None, None)
-            .await;
+            .await
+            .unwrap();
 
         assert_eq!(store.topic_stats("demo").await.depth, 1);
         let job = store
@@ -2469,7 +2496,8 @@ mod tests {
             .await;
         adapter
             .enqueue("demo", json!({"hello": "world"}), None, None)
-            .await;
+            .await
+            .unwrap();
 
         sleep(Duration::from_millis(200)).await;
         assert!(
@@ -2498,7 +2526,7 @@ mod tests {
             )
             .await;
         for i in 0..12 {
-            adapter.enqueue("demo", json!(i), None, None).await;
+            adapter.enqueue("demo", json!(i), None, None).await.unwrap();
         }
 
         wait_until(|| {
@@ -2534,7 +2562,7 @@ mod tests {
             )
             .await;
         for i in 0..20 {
-            adapter.enqueue("demo", json!(i), None, None).await;
+            adapter.enqueue("demo", json!(i), None, None).await.unwrap();
         }
 
         wait_until(|| {
@@ -2571,7 +2599,10 @@ mod tests {
                 }),
             )
             .await;
-        adapter.enqueue("demo", json!("job"), None, None).await;
+        adapter
+            .enqueue("demo", json!("job"), None, None)
+            .await
+            .unwrap();
 
         wait_until(|| async { adapter.dlq_count("demo").await.unwrap_or(0) > 0 }).await;
 
@@ -2606,7 +2637,10 @@ mod tests {
             .subscribe("demo", "sub-b", Subscriber::new("fn-b"), retry_cfg())
             .await;
 
-        adapter.enqueue("demo", json!("job"), None, None).await;
+        adapter
+            .enqueue("demo", json!("job"), None, None)
+            .await
+            .unwrap();
 
         // Both subscribers get their own copy and both fail straight to
         // their own DLQ (max_retries: 1) -> dlq_count aggregates both.
@@ -2676,7 +2710,7 @@ mod tests {
         adapter
             .subscribe("demo", "sub1", Subscriber::new("backend"), None)
             .await;
-        adapter.enqueue("demo", json!(1), None, None).await;
+        adapter.enqueue("demo", json!(1), None, None).await.unwrap();
         wait_for_calls(&mut calls, 1).await;
         wait_until(|| async { adapter.topic_stats("demo").await.unwrap().delivered == 1 }).await;
         (adapter, store, invoker, calls)
@@ -2694,7 +2728,7 @@ mod tests {
             .unsubscribe("demo", "sub1", Duration::from_secs(60))
             .await;
         for n in [2, 3] {
-            adapter.enqueue("demo", json!(n), None, None).await;
+            adapter.enqueue("demo", json!(n), None, None).await.unwrap();
         }
         sleep(Duration::from_secs(59)).await;
 
@@ -2717,7 +2751,7 @@ mod tests {
             .unsubscribe("demo", "sub1", Duration::from_secs(60))
             .await;
         for n in [2, 3] {
-            adapter.enqueue("demo", json!(n), None, None).await;
+            adapter.enqueue("demo", json!(n), None, None).await.unwrap();
         }
         sleep(Duration::from_secs(30)).await;
         adapter
@@ -2729,7 +2763,7 @@ mod tests {
         // Past the deadline of the cancelled stop.
         sleep(Duration::from_secs(120)).await;
         assert!(routes_to(&adapter, "demo", "sub1").await);
-        adapter.enqueue("demo", json!(4), None, None).await;
+        adapter.enqueue("demo", json!(4), None, None).await.unwrap();
         wait_for_calls(&mut calls, 4).await;
         sleep(Duration::from_secs(1)).await;
         assert_eq!(delivered(&invoker).await, vec![1, 2, 3, 4]);
@@ -2746,12 +2780,12 @@ mod tests {
         adapter
             .unsubscribe("demo", "sub1", Duration::from_secs(60))
             .await;
-        adapter.enqueue("demo", json!(2), None, None).await;
+        adapter.enqueue("demo", json!(2), None, None).await.unwrap();
         sleep(Duration::from_secs(61)).await;
         assert!(!routes_to(&adapter, "demo", "sub1").await);
         assert!(adapter.retained.lock().await.is_empty());
 
-        adapter.enqueue("demo", json!(3), None, None).await;
+        adapter.enqueue("demo", json!(3), None, None).await.unwrap();
         assert_eq!(depth(&store, &queue_name).await, 1, "only 2 is queued");
         assert_eq!(depth(&store, "demo").await, 1, "3 is on the bare topic");
 
@@ -2773,7 +2807,7 @@ mod tests {
         adapter.unsubscribe("demo", "sub1", Duration::ZERO).await;
         assert!(!routes_to(&adapter, "demo", "sub1").await);
         assert!(adapter.retained.lock().await.is_empty());
-        adapter.enqueue("demo", json!(2), None, None).await;
+        adapter.enqueue("demo", json!(2), None, None).await.unwrap();
         sleep(Duration::from_secs(1)).await;
         assert_eq!(depth(&store, &queue_name).await, 0);
         assert_eq!(depth(&store, "demo").await, 1);
@@ -2841,9 +2875,9 @@ mod tests {
         adapter
             .subscribe("demo", "@billing", Subscriber::new("member-b"), None)
             .await;
-        adapter.enqueue("demo", json!(1), None, None).await;
+        adapter.enqueue("demo", json!(1), None, None).await.unwrap();
         sleep(Duration::from_secs(120)).await;
-        adapter.enqueue("demo", json!(2), None, None).await;
+        adapter.enqueue("demo", json!(2), None, None).await.unwrap();
         wait_until(|| {
             let invoker = invoker.clone();
             async move { invoker.calls().await.len() == 2 }
@@ -2913,7 +2947,10 @@ mod tests {
                 }),
             )
             .await;
-        adapter.enqueue("demo", json!("queued"), None, None).await;
+        adapter
+            .enqueue("demo", json!("queued"), None, None)
+            .await
+            .unwrap();
         let queue_name = internal_queue_name("demo", "sub1");
         assert_eq!(store.topic_stats(&queue_name).await.depth, 1);
 
@@ -2954,7 +2991,10 @@ mod tests {
         adapter
             .subscribe("demo", "sub1", Subscriber::new("backend"), None)
             .await;
-        adapter.enqueue("demo", json!("inflight"), None, None).await;
+        adapter
+            .enqueue("demo", json!("inflight"), None, None)
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), invoker.started.notified())
             .await
             .expect("delivery should start");
@@ -3011,7 +3051,10 @@ mod tests {
         let publishing = {
             let adapter = adapter.clone();
             tokio::spawn(async move {
-                adapter.enqueue("demo", json!("racing"), None, None).await;
+                adapter
+                    .enqueue("demo", json!("racing"), None, None)
+                    .await
+                    .unwrap();
             })
         };
         tokio::time::timeout(Duration::from_secs(1), entered)
@@ -3023,7 +3066,8 @@ mod tests {
             adapter.enqueue("other", json!("free"), None, None),
         )
         .await
-        .expect("an unrelated topic's publish must not wait on demo's store write");
+        .expect("an unrelated topic's publish must not wait on demo's store write")
+        .unwrap();
         assert_eq!(
             store
                 .inner

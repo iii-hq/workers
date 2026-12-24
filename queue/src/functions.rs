@@ -59,8 +59,8 @@ pub struct RedriveSingleResult {
     pub redriven: u64,
 }
 
-/// Acknowledgement type for `iii::durable::publish`. The function always
-/// returns `null` on the wire (engine parity — the builtin returns
+/// Acknowledgement type for `iii::durable::publish`. A message the transport
+/// took returns `null` on the wire (engine parity — the builtin returns
 /// `Success(None)`); this type exists so the registered response schema is
 /// typed instead of `AnyValue`, which the registry publish gate rejects.
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
@@ -263,7 +263,8 @@ pub async fn publish(
     adapter
         .enqueue(&input.topic, input.data, None, None)
         .fx::<Write<Jobs>>()
-        .await;
+        .await
+        .map_err(|e| Error::Handler(format!("{e:#}")))?;
     // Always `None` → `null` on the wire, matching the engine builtin's
     // `Success(None)`. The `PublishAck` type only exists to keep the
     // registered response schema typed.
@@ -498,11 +499,12 @@ mod tests {
             data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push(Call::Enqueue {
                 topic: topic.to_string(),
                 data,
             });
+            Ok(())
         }
 
         async fn subscribe(

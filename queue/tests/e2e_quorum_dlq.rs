@@ -156,7 +156,10 @@ async fn dead_topic(adapter: &RabbitMQAdapter) -> String {
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     for n in 0..5 {
-        adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+        adapter
+            .enqueue(&topic, json!({ "n": n }), None, None)
+            .await
+            .unwrap();
     }
     until_dead(adapter, &topic, 5).await;
     topic
@@ -435,7 +438,10 @@ async fn a_redrive_runs_every_job_at_every_subscriber() {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         for n in 0..JOBS {
-            adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+            adapter
+                .enqueue(&topic, json!({ "n": n }), None, None)
+                .await
+                .unwrap();
         }
         let dead = JOBS * subscribers.len();
         until_dead(&adapter, &topic, dead).await;

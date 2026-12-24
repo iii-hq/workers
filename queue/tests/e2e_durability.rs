@@ -473,7 +473,8 @@ async fn file_based_pending_message_survives_subscriber_restart() {
         .await;
     adapter
         .enqueue(&queue_name, json!({"survives": true}), None, None)
-        .await;
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(3), invoker.started.notified())
         .await
         .expect("subscriber should start the blocked delivery");

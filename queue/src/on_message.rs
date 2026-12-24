@@ -687,7 +687,8 @@ mod tests {
         for i in 0..3 {
             f.adapter
                 .enqueue("orders", json!({ "n": i }), None, None)
-                .await;
+                .await
+                .unwrap();
         }
         wait_until(|| async {
             first.delivered().await.len() == 3 && second.delivered().await.len() == 3
@@ -709,7 +710,8 @@ mod tests {
         f.add(&observer, json!({ "topic": "orders" })).await;
         f.adapter
             .enqueue("orders", json!({ "id": 1 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { observer.delivered().await.len() == 1 }).await;
         wait_until(|| async {
             let stats = f.store.topic_stats("orders::observer:obs-1").await;
@@ -730,7 +732,8 @@ mod tests {
             .await;
         f.adapter
             .enqueue("orders", json!({ "skip": true }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async {
             f.store
                 .topic_stats("orders::observer:obs-1")
@@ -757,7 +760,8 @@ mod tests {
         .await;
         f.adapter
             .enqueue("orders", json!({ "id": 1 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { f.adapter.dlq_count("orders").await.unwrap_or(0) == 1 }).await;
         let dead = f.adapter.dlq_peek("orders", 0, 10).await.unwrap();
         assert_eq!(dead.len(), 1);
@@ -785,7 +789,8 @@ mod tests {
         .await;
         f.adapter
             .enqueue("orders", json!({ "id": 1 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { observer.delivered().await.len() == 1 }).await;
         assert_eq!(observer.delivered().await, vec![json!({ "id": 1 })]);
         assert_eq!(observer.attempts.load(Ordering::SeqCst), 3);
@@ -806,14 +811,16 @@ mod tests {
         f.add(&leaves, json!({ "topic": "orders" })).await;
         f.adapter
             .enqueue("orders", json!({ "n": 1 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { leaves.delivered().await.len() == 1 }).await;
 
         f.remove("obs-1").await;
         assert_eq!(f.subscribers.registrations().await.len(), 1);
         f.adapter
             .enqueue("orders", json!({ "n": 2 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { stays.delivered().await.len() == 2 }).await;
         sleep(Duration::from_millis(100)).await;
         assert_eq!(
@@ -828,7 +835,8 @@ mod tests {
         f.add(&again, json!({ "topic": "orders" })).await;
         f.adapter
             .enqueue("orders", json!({ "n": 3 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { again.delivered().await.len() == 2 }).await;
         sleep(Duration::from_millis(100)).await;
         let mut delivered = again.delivered().await;
@@ -851,18 +859,21 @@ mod tests {
         f.add(&leaves, json!({ "topic": "orders" })).await;
         f.adapter
             .enqueue("orders", json!({ "n": 1 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { leaves.delivered().await.len() == 1 }).await;
 
         f.remove("obs-1").await;
         f.adapter
             .enqueue("orders", json!({ "n": 2 }), None, None)
-            .await;
+            .await
+            .unwrap();
         let again = FakeObserver::new("obs-1");
         f.add(&again, json!({ "topic": "orders" })).await;
         f.adapter
             .enqueue("orders", json!({ "n": 3 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { again.delivered().await.len() == 1 }).await;
         sleep(Duration::from_millis(100)).await;
         assert_eq!(again.delivered().await, vec![json!({ "n": 3 })]);
@@ -887,18 +898,21 @@ mod tests {
         f.add(&b, group).await;
         f.adapter
             .enqueue("orders", json!({ "n": 1 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { a.delivered().await.len() == 1 }).await;
 
         f.remove("obs-a").await;
         f.adapter
             .enqueue("orders", json!({ "n": 2 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { b.delivered().await.len() == 1 }).await;
         sleep(Duration::from_secs(60)).await;
         f.adapter
             .enqueue("orders", json!({ "n": 3 }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { b.delivered().await.len() == 2 }).await;
         assert_eq!(a.delivered().await, vec![json!({ "n": 1 })]);
         assert_eq!(
@@ -921,7 +935,8 @@ mod tests {
         for i in 0..4 {
             f.adapter
                 .enqueue("orders", json!({ "n": i }), None, None)
-                .await;
+                .await
+                .unwrap();
         }
         wait_until(|| async { a.delivered().await.len() + b.delivered().await.len() == 4 }).await;
         sleep(Duration::from_millis(100)).await;
@@ -947,7 +962,8 @@ mod tests {
 
         f.adapter
             .enqueue("orders", json!({ "after": "swap" }), None, None)
-            .await;
+            .await
+            .unwrap();
         wait_until(|| async { observer.delivered().await.len() == 1 }).await;
         f.subscribers.shutdown().await;
     }

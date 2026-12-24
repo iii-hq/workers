@@ -189,14 +189,17 @@ impl FunctionQueueConfig {
 #[allow(clippy::too_many_arguments)]
 #[async_trait]
 pub trait QueueAdapter: Send + Sync + 'static {
-    /// Enqueue a message onto `topic`.
+    /// Enqueue a message onto `topic`. `Ok` means the transport took the
+    /// message for every subscription the topic routes to. An error means that
+    /// at least one of them may not have it: the publisher sends it again, and
+    /// a subscription that did get it then sees it twice.
     async fn enqueue(
         &self,
         topic: &str,
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
-    );
+    ) -> anyhow::Result<()>;
 
     /// Register a subscription (`id`) on `topic` that hands each delivered
     /// message to `subscriber` ([`Subscriber::deliver`]), a
@@ -412,11 +415,11 @@ impl QueueAdapter for SwappableAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
-    ) {
+    ) -> anyhow::Result<()> {
         self.current()
             .await
             .enqueue(topic, data, traceparent, baggage)
-            .await;
+            .await
     }
 
     async fn subscribe(
@@ -592,8 +595,9 @@ mod tests {
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
             self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }
 
         async fn subscribe(
@@ -655,12 +659,18 @@ mod tests {
     async fn current_reflects_replace() {
         let first = Arc::new(CountingAdapter::default());
         let swappable = SwappableAdapter::new(first.clone(), "first");
-        swappable.enqueue("demo", Value::Null, None, None).await;
+        swappable
+            .enqueue("demo", Value::Null, None, None)
+            .await
+            .unwrap();
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
 
         let second = Arc::new(CountingAdapter::default());
         swappable.replace_adapter(second.clone(), "second").await;
-        swappable.enqueue("demo", Value::Null, None, None).await;
+        swappable
+            .enqueue("demo", Value::Null, None, None)
+            .await
+            .unwrap();
 
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
         assert_eq!(second.enqueue_calls.load(Ordering::SeqCst), 1);

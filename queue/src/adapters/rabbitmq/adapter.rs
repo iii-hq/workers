@@ -54,6 +54,7 @@ use std::{
     },
 };
 
+use anyhow::Context;
 use async_trait::async_trait;
 use iii_sdk::fx::{Connect, Fx};
 use lapin::{Channel, Connection, ConnectionProperties, message::Delivery, options::*};
@@ -645,41 +646,31 @@ impl QueueAdapter for RabbitMQAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
-    ) {
+    ) -> anyhow::Result<()> {
         // Topic fanout publishes one message to every bound subscriber queue, so
         // the priority is resolved once here from the adapter-level
         // `priority_field`. Each subscriber queue honors it only if declared with
         // `max_priority`, and clamps it to its own `x-max-priority`.
-        if let Err(e) = self.ensure_connected() {
-            tracing::error!(error = %e, topic = %topic, "Message not published to RabbitMQ");
-            return;
-        }
+        let not_published = || format!("the message was not published to RabbitMQ topic '{topic}'");
+        self.ensure_connected().with_context(not_published)?;
         let priority = priority_from_data(&data, self.config.priority_field.as_deref());
         let job = Job::new(topic, data, self.config.max_attempts, traceparent, baggage)
             .with_priority(priority);
 
-        if let Err(e) = self.topology.setup_topic(topic).await {
-            tracing::error!(
-                error = ?e,
-                topic = %topic,
-                "Failed to setup RabbitMQ topology"
-            );
-            return;
-        }
-
-        if let Err(e) = self.publisher.publish(topic, &job).await {
-            tracing::error!(
-                error = ?e,
-                topic = %topic,
-                "Failed to publish to RabbitMQ"
-            );
-        } else {
-            tracing::debug!(
-                topic = %topic,
-                job_id = %job.id,
-                "Published to RabbitMQ queue"
-            );
-        }
+        self.topology
+            .setup_topic(topic)
+            .await
+            .with_context(not_published)?;
+        self.publisher
+            .publish(topic, &job)
+            .await
+            .with_context(not_published)?;
+        tracing::debug!(
+            topic = %topic,
+            job_id = %job.id,
+            "Published to RabbitMQ queue"
+        );
+        Ok(())
     }
 
     async fn subscribe(

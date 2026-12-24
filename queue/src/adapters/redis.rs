@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use async_trait::async_trait;
 use futures::StreamExt;
 use iii_sdk::fx::{Connect, Fx};
@@ -126,8 +127,7 @@ impl QueueAdapter for RedisAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
-    ) {
-        let topic = topic.to_string();
+    ) -> anyhow::Result<()> {
         let publisher = Arc::clone(&self.publisher);
 
         tracing::debug!(topic = %topic, data = %data, "Publishing to Redis queue");
@@ -143,21 +143,13 @@ impl QueueAdapter for RedisAdapter {
             "data": data,
         });
 
-        let json = match serde_json::to_string(&envelope) {
-            Ok(json) => json,
-            Err(e) => {
-                tracing::error!(error = %e, topic = %topic, "Failed to serialize queue data");
-                return;
-            }
-        };
-
+        let json = serde_json::to_string(&envelope)?;
         let mut conn = publisher.lock().await;
-
-        if let Err(e) = conn.publish::<_, _, ()>(&topic, &json).await {
-            tracing::error!(error = %e, topic = %topic, "Failed to publish to Redis queue");
-        } else {
-            tracing::debug!(topic = %topic, "Published to Redis queue");
-        }
+        conn.publish::<_, _, ()>(topic, &json)
+            .await
+            .with_context(|| format!("the message was not published to Redis topic '{topic}'"))?;
+        tracing::debug!(topic = %topic, "Published to Redis queue");
+        Ok(())
     }
 
     async fn subscribe(

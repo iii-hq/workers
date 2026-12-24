@@ -440,7 +440,8 @@ mod tests {
             .unwrap();
         adapter
             .enqueue("demo", json!({"ok": true}), None, None)
-            .await;
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -538,7 +539,8 @@ mod tests {
         let adapter = build_adapter(&config, noop_invoker()).await.unwrap();
         adapter
             .enqueue("demo", json!({"ok": true}), None, None)
-            .await;
+            .await
+            .unwrap();
     }
 
     #[test]
