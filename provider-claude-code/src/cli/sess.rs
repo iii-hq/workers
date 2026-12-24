@@ -559,6 +559,9 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// What the Chat was last told of an effort the model does not have
+    /// (`models/effort.rs`).
+    pub effort_told: Option<String>,
     /// A move to another account waits (D392), and the Chat was told so:
     /// the account in use it was to move to (`in_use.rs`). Told again for
     /// another account.
@@ -673,6 +676,7 @@ impl Sess {
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,
+            effort_told: None,
             move_held_told: None,
             in_use: Default::default(),
             switching: 0,
