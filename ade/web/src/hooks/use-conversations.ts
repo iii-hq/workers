@@ -150,6 +150,11 @@ import {
   loadUnsentChats,
   unsentConversation,
 } from '@/lib/unsent-chats'
+import {
+  type DraftContent,
+  isDraftIn,
+  newestSent,
+} from '@/lib/unsent-elsewhere'
 import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
@@ -239,6 +244,8 @@ const DRAFT_SAVE_DEBOUNCE_MS = 500
 const UPDATED_AT_READ_DELAY_MS = 300
 /** A browser that sent a draft has saved its emptied composer by then. */
 const SENT_DRAFT_READ_DELAY_MS = DRAFT_SAVE_DEBOUNCE_MS + 1_000
+/** Enough of a chat's end to hold the message its turn began with. */
+const SENT_READ_LIMIT = 50
 
 /** One queued `session::set-draft` write. `attachmentIds` is the parked list
  *  when the chips changed; absent on a text-only save, which leaves the
@@ -269,11 +276,11 @@ export function draftSaveIsRedundant(
   if (!saved || saved.text !== pending.text) return false
   if (pending.attachmentIds === undefined) return true
   if (saved.attachmentIds === undefined) return false
-  return (
-    saved.attachmentIds.length === pending.attachmentIds.length &&
-    saved.attachmentIds.every((id, i) => id === pending.attachmentIds?.[i])
-  )
+  return sameIds(saved.attachmentIds, pending.attachmentIds)
 }
+
+const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i])
 
 /** Mention tokens read as their item (`@KAN-12`, `@fix login`) when its
  * view is cached — it is, for one just picked from the menu — else as
@@ -2633,6 +2640,8 @@ export function useConversations(
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
+  /** The stored files a session came with, before this tab changed its list. */
+  const loadedDraftFilesRef = useRef(new Map<string, string[]>())
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -2663,16 +2672,60 @@ export function useConversations(
       draftUploadChainRef.current.has(id)
     )
       return true
+    const saved = lastSavedDraftRef.current.get(id)
     const files = draftAttachmentsRef.current.get(id)
-    if (files && hasUnstoredDraftAttachments(files)) return true
+    if (files) {
+      if (hasUnstoredDraftAttachments(files)) return true
+      const known = saved?.attachmentIds ?? loadedDraftFilesRef.current.get(id)
+      if (known && !sameIds(draftAttachmentIds(files), known)) return true
+    }
     const typed = draftTextsRef.current.get(id)
     if (typed === undefined) return false
-    const saved =
-      lastSavedDraftRef.current.get(id)?.text ??
-      conversationsRef.current.find((c) => c.id === id)?.draftText ??
-      ''
-    return typed !== saved
+    const loaded = conversationsRef.current.find((c) => c.id === id)?.draftText
+    return typed !== (saved?.text ?? loaded ?? '')
   }, [])
+  /** Set where drafts are saved, below. */
+  const saveDraftAgainRef = useRef((_id: string, _draft: DraftContent) => {})
+  /**
+   * Take over what the session holds unsent, once nothing this tab holds is
+   * lost with it: it is in that draft, or another browser sent it. One that
+   * never knew this draft can empty the session's by sending something else;
+   * then the draft here is the last copy, and is saved again.
+   */
+  const followServerDraft = useCallback(
+    async (id: string, meta: SessionMeta) => {
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      if (!chat || chat.draft) return
+      const here: DraftContent = {
+        text: draftTextsRef.current.get(id) ?? chat.draftText ?? '',
+        files: draftAttachmentIds(
+          draftAttachmentsRef.current.get(id) ?? chat.draftAttachments ?? [],
+        ),
+      }
+      const there: DraftContent = {
+        text: meta.draft ?? '',
+        files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
+      }
+      if (!isDraftIn(here, there)) {
+        const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
+        const sent = newestSent(tail.items)
+        // Written on here meanwhile, or no telling what was sent: it stays.
+        if (!sent || writesDraft(id)) return
+        if (!isDraftIn(here, there, sent)) {
+          if (!there.text.trim() && there.files.length === 0)
+            saveDraftAgainRef.current(id, here)
+          return
+        }
+      }
+      draftTextsRef.current.delete(id)
+      draftAttachmentsRef.current.delete(id)
+      loadedDraftFilesRef.current.delete(id)
+      lastSavedDraftRef.current.delete(id)
+      publishLiveDraft(id, undefined)
+      patchConversation(id, (c) => withServerDraft(c, meta))
+    },
+    [patchConversation, writesDraft],
+  )
   const readUpdatedAt = useCallback(
     (sessionId: string, after = UPDATED_AT_READ_DELAY_MS) => {
       const timers = updatedAtReadTimersRef.current
@@ -2687,18 +2740,12 @@ export function useConversations(
           void getSession(sessionId).then(
             (meta) => {
               if (!meta) return
+              patchConversation(sessionId, (conversation) =>
+                withServerUpdatedAt(conversation, meta),
+              )
               // A read that left before a save landed knows the older draft.
-              const follows = !wrote && !writesDraft(sessionId)
-              if (follows) {
-                draftTextsRef.current.delete(sessionId)
-                draftAttachmentsRef.current.delete(sessionId)
-                lastSavedDraftRef.current.delete(sessionId)
-                publishLiveDraft(sessionId, undefined)
-              }
-              patchConversation(sessionId, (conversation) => {
-                const timed = withServerUpdatedAt(conversation, meta)
-                return follows ? withServerDraft(timed, meta) : timed
-              })
+              if (!wrote && !writesDraft(sessionId))
+                followServerDraft(sessionId, meta).catch(() => undefined)
             },
             // The next list read or event brings the time; nothing to show.
             () => undefined,
@@ -2706,7 +2753,7 @@ export function useConversations(
         }, after),
       )
     },
-    [patchConversation, writesDraft],
+    [patchConversation, writesDraft, followServerDraft],
   )
   useEffect(() => {
     const timers = updatedAtReadTimersRef.current
@@ -4469,6 +4516,7 @@ export function useConversations(
         draftAttachmentsRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
+        loadedDraftFilesRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
         if (pendingSelectIdRef.current === deletedId)
@@ -5057,6 +5105,12 @@ export function useConversations(
     [flushDraft],
   )
 
+  saveDraftAgainRef.current = (id, { text, files }) => {
+    // The session's is empty by now, whatever was saved there before.
+    lastSavedDraftRef.current.set(id, { text: '', attachmentIds: [] })
+    queueDraftSave(id, { text, attachmentIds: [...files] })
+  }
+
   const setDraftText = useCallback(
     (id: string, text: string) => {
       draftTextsRef.current.set(id, text)
@@ -5175,6 +5229,8 @@ export function useConversations(
       const conv = conversationsRef.current.find((c) => c.id === id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
+      if (!draftAttachmentsRef.current.get(id))
+        loadedDraftFilesRef.current.set(id, draftAttachmentIds(previous))
       const next = draftAttachmentsRef.current.set(id, attachments)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
