@@ -99,7 +99,8 @@ function view(c: Configured): Json {
       origin: w.origin,
       role: w.origin === 'path' ? 'code' : 'http',
       fields: w.fields.map((f) => {
-        const s = found(now, w.name, f.key)
+        // Where the draft has it from, as iii cloud says it: the draft is what a person edits.
+        const s = found([...now, ...c.draft], w.name, f.key)
         return {
           key: f.key,
           value: valueAt(c, now, w.name, f.key),

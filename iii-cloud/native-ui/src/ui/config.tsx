@@ -47,6 +47,7 @@ import {
   rulerOf,
   said,
   same,
+  stuckOf,
   unseenText,
 } from '../model/config'
 import { clean } from '../model/logs'
@@ -172,6 +173,16 @@ export function ConfigView(props: {
       .filter((w) => w.fields.length),
   )
   const past = (id: string) => pastOf(id, recent(), changed())
+  /** Nobody set it here before the draft did, as far as every version there was says. */
+  const bare = (f: Field): boolean =>
+    f.source === 'ui' &&
+    !!history().value &&
+    versions().length <= SHOWN &&
+    changes()
+      .values()
+      .every((c) => c.value) &&
+    (past(idOf(f)).pop()?.value ?? null) === null
+  const stuck = () => stuckOf(drafted(), bare)
   const setBy = (f: Field): string => {
     if (f.source !== 'ui') return SOURCE[f.source]
     const [last] = [...past(idOf(f))].reverse()
@@ -377,7 +388,7 @@ export function ConfigView(props: {
               </Button>
             )}
           </For>
-          <Show when={f().source === 'ui' || (f().changed && f().source === 'default')}>
+          <Show when={f().source === 'ui'}>
             <Button testTag="default" kind="outline" small enabled={!busy()} onPress={() => change(f(), null)}>
               Its default
             </Button>
@@ -494,16 +505,19 @@ export function ConfigView(props: {
             title={many(drafted().length, 'change')}
             text={restarts(restartsOf(drafted()))}
             unseen={unseenText(drafts())}
+            stuck={may() ? and(stuck().map(idOf)) : ''}
           >
             <Show when={may()}>
-              <Button
-                testTag="drop"
-                kind="outline"
-                enabled={!busy()}
-                onPress={() => void setDraft(env(), dropOf(drafted()))}
-              >
-                Drop
-              </Button>
+              <Show when={drafted().length > stuck().length}>
+                <Button
+                  testTag="drop"
+                  kind="outline"
+                  enabled={!busy()}
+                  onPress={() => void setDraft(env(), dropOf(drafted(), bare), true)}
+                >
+                  Drop
+                </Button>
+              </Show>
               <HoldOr
                 testTag="apply"
                 env={env()}
@@ -625,7 +639,7 @@ function put(value: JsonValue, path: readonly (string | number)[], to: JsonValue
 }
 
 /** What would happen on one side and the hand on the other. */
-function Half(props: { title: string; text: string; unseen?: string | null; children?: unknown }) {
+function Half(props: { title: string; text: string; unseen?: string | null; stuck?: string; children?: unknown }) {
   return (
     <>
       <Divider />
@@ -637,6 +651,9 @@ function Half(props: { title: string; text: string; unseen?: string | null; chil
           </Text>
           <Text role="small" testTag="unseen" visible={!!props.unseen}>
             {props.unseen ?? ''}
+          </Text>
+          <Text role="small" testTag="stuck" visible={!!props.stuck}>
+            {`${props.stuck} can’t be dropped from here.`}
           </Text>
         </Column>
         {props.children as never}

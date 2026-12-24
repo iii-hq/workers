@@ -310,20 +310,24 @@ const configNow = async (env: Env) => sure(readConfig, await cloud(`${envPath(en
 /** The same change asked again is the same; another value is another change. */
 const configure = (write: Write, env: Env, path: string, body: JsonObject, method: 'POST' | 'PATCH') =>
   write(`config ${env.id} ${path} ${JSON.stringify(body)}`, `${envPath(env)}/config/${path}`, body, method)
-/** Changes the draft, which nothing reads until it is applied; null: back to where the value came from. */
-export const setDraft = (env: Env, workers: Record<string, Record<string, JsonValue>>): Promise<boolean> =>
+/** Changes the draft, which nothing reads until it is applied; null: back to where the value came from. `drop`: it undoes what is there. */
+export const setDraft = (
+  env: Env,
+  workers: Record<string, Record<string, JsonValue>>,
+  drop?: boolean,
+): Promise<boolean> =>
   configured(env, {
     about: 'the draft',
     blind: true,
-    not: 'It isn’t in the draft',
+    not: drop ? 'Nothing was dropped' : 'It isn’t in the draft',
     own: 'done',
     send: (write) => configure(write, env, 'draft', { workers }, 'PATCH'),
-    done: () => 'It is in the draft',
+    done: () => (drop ? 'The changes are dropped' : 'It is in the draft'),
     look: async () => {
       const mine = fieldsOf(await configNow(env)).filter((f) => workers[f.worker]?.[f.key] !== undefined)
       return mine.every((f) => {
         const to = workers[f.worker][f.key]
-        return to === null ? !f.changed || f.source === 'ui' : JSON.stringify(f.draft) === JSON.stringify(to)
+        return to === null ? f.source !== 'ui' : JSON.stringify(f.draft) === JSON.stringify(to)
       })
     },
   })

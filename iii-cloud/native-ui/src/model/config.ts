@@ -17,6 +17,7 @@ export interface Field {
   /** What is in use, and what the draft has: the same where nobody changed it. */
   value: JsonValue
   draft: JsonValue
+  /** Where the draft has it from: `ui` is here. */
   source: 'default' | 'manifest' | 'managed' | 'ui'
   /** It may be changed here: a secret's never is. */
   editable: boolean
@@ -115,10 +116,18 @@ export const changedOf = (c: Config): Field[] => fieldsOf(c).filter((f) => f.cha
 /** What the draft changes, to know it again: another person may have added to it. */
 export const draftMark = (c: Config): string =>
   JSON.stringify([c.version, changedOf(c).map((f) => [f.worker, f.key, f.draft])])
-/** What undoes a draft: a value somebody set is set again, any other goes back to where it came from. What isn't shown isn't sent either. */
-export function dropOf(fields: readonly Field[]): Record<string, Record<string, JsonValue>> {
+type Bare = (f: Field) => boolean
+/** What of a draft can't be undone from here: what isn't shown isn't sent either, and what the file or iii cloud keeps isn't taken from here. */
+export const stuckOf = (fields: readonly Field[], bare: Bare): Field[] =>
+  fields.filter((f) => /^m/.test(f.source) || (isHidden(f.key, f.value) && !bare(f)))
+/**
+ * What undoes the rest: the value in use is set again, and the one that is known to be nobody's (`bare`) goes back to
+ * where it came from: set again it would be somebody's, which no screen tells.
+ */
+export function dropOf(fields: readonly Field[], bare: Bare): Record<string, Record<string, JsonValue>> {
   const out: Record<string, Record<string, JsonValue>> = {}
-  for (const f of fields) if (!f.hidden) (out[f.worker] ??= {})[f.key] = f.source === 'ui' ? f.value : null
+  const stuck = stuckOf(fields, bare)
+  for (const f of fields) if (!stuck.includes(f)) (out[f.worker] ??= {})[f.key] = bare(f) ? null : f.value
   return out
 }
 

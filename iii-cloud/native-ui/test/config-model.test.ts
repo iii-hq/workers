@@ -12,6 +12,7 @@ import {
   restartsOf,
   rulerOf,
   said,
+  stuckOf,
 } from '../src/model/config'
 import { answerConfig, configured } from './config'
 import type { Json } from './world'
@@ -46,7 +47,7 @@ describe('the fields', () => {
       ['notify', 'near_km', 1],
       ['notify', 'quiet', true],
     ]
-    expect(dropOf(changedOf(config(c)))).toEqual({ notify: { near_km: 2, quiet: null } })
+    expect(dropOf(changedOf(config(c)), (f) => f.key === 'quiet')).toEqual({ notify: { near_km: 2, quiet: null } })
   })
   it('know a draft that somebody else added to', () => {
     const c = configured()
@@ -65,7 +66,11 @@ describe('a secret in a worker’s configuration', () => {
     const f = config(c).workers[2].fields[3]
     expect(f).toMatchObject({ hidden: true, editable: false, changed: true })
     expect(said(f.key, f.value)).toBe('not shown')
-    expect(dropOf([f])).toEqual({})
+    expect(dropOf([f], () => false)).toEqual({})
+    expect(stuckOf([f], () => false)).toEqual([f])
+    // Nobody set it: it goes back without its value, and not what the file has over it by now.
+    expect(dropOf([f], () => true)).toEqual({ notify: { 'push.api_key': null } })
+    expect(stuckOf([{ ...f, key: 'near_km', value: 2, source: 'manifest' }], () => true)).toHaveLength(1)
   })
 })
 

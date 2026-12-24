@@ -1,6 +1,8 @@
 /** What the workers are told, on screen: versions, a draft, and what is held. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { lasts } from '../src/model/became'
+import { lossy } from './changes'
 import { app, called, DESK, FOLD, hold, read, tagged, worker } from './fake'
 import { giveInside, type Inside, inside, SECRET } from './inside'
 import { type Json, status, TEAM, world } from './world'
@@ -159,8 +161,48 @@ describe('a change', () => {
     await open(drafted(['notify', 'near_km', 1], ['notify', 'quiet', true]))
     await host.press('drop')
     await host.tick(300)
-    expect(sent()).toEqual([['PATCH', '/draft', { workers: { notify: { near_km: 2, quiet: null } } }]])
+    // There were more versions than the page reads: the switch may have been set in an old one.
+    expect(sent()).toEqual([['PATCH', '/draft', { workers: { notify: { near_km: 2, quiet: false } } }]])
     expect(read(host, 'in-view')).toEqual(['Version 9, Ana'])
+  })
+  it('is dropped, and what nobody set before it isn’t set by that', async () => {
+    const of = drafted(['notify', 'near_km', 1], ['notify', 'quiet', true])
+    of.config['cour-prod'].versions.splice(0, 2)
+    await open(of)
+    await host.press('drop')
+    await host.tick(300)
+    expect(sent()).toEqual([['PATCH', '/draft', { workers: { notify: { near_km: 2, quiet: null } } }]])
+    expect([read(host, 'in-view'), of.config['cour-prod'].draft]).toEqual([['Version 9, Ana'], []])
+  })
+  it('back to a default is dropped as well', async () => {
+    const of = inside()
+    await open(of)
+    await host.press('field:notify near_km')
+    await host.press('default')
+    await host.tick(300)
+    expect([read(host, 'changes'), there('default')]).toEqual([['notify near_km', '2 →', '5 km'], false])
+    await host.press('drop')
+    await host.tick(300)
+    expect(sent()[1][2]).toEqual({ workers: { notify: { near_km: 2 } } })
+    expect([of.config['cour-prod'].draft, there('foot')]).toEqual([[], false])
+  })
+  it.each(['default', 'drop'])('that is done although no answer came is not said to have failed: %s', async (tag) => {
+    const of = drafted(['notify', 'near_km', 1])
+    const w = giveInside(worker(world()), of)
+    const did = lossy(w, 'connection_lost', true, 2)
+    await open(of, {}, 'cour-prod', w)
+    await host.press(tag)
+    await host.tick(lasts() + 60_000)
+    expect(did).toHaveLength(1)
+    expect(said().join(' ')).not.toMatch(/isn’t|Nothing|didn’t/)
+  })
+  it('that iii cloud doesn’t let go is still there, and that is said', async () => {
+    const w = giveInside(worker(world()), drafted(['notify', 'near_km', 1]))
+    await open(inside(), {}, 'cour-prod', w)
+    w.more['iii-cloud::api::write'] = () => ({ status: 422, body: { error: { code: 'INVALID', message: 'No.' } } })
+    await host.press('drop')
+    await host.tick(300)
+    expect(said()).toEqual(['Nothing was dropped: No'])
   })
   it('takes a value it had, and its default', async () => {
     await open()
@@ -240,6 +282,45 @@ describe('a change that isn’t shown', () => {
     expect(read(host, 'foot')).toEqual(
       expect.arrayContaining(['3 fields would change', '1 of them isn’t shown here: notify maps.token.']),
     )
+  })
+  it('stays when the others are dropped, and is named before and after', async () => {
+    const of = drafted(['notify', 'push.api_key', `${words}-2`], ['notify', 'near_km', 1])
+    await open(of)
+    const stays = 'notify push.api_key can’t be dropped from here.'
+    expect(read(host, 'foot')).toEqual(
+      expect.arrayContaining(['2 changes', '1 of them isn’t shown here: notify push.api_key.', stays]),
+    )
+    await host.press('drop')
+    await host.tick(300)
+    expect(sent()).toEqual([['PATCH', '/draft', { workers: { notify: { near_km: 2 } } }]])
+    // Whoever holds now is told what else would be applied, and there is nothing left to drop.
+    expect(read(host, 'foot')).toEqual(
+      expect.arrayContaining(['1 change', 'It isn’t shown here: notify push.api_key.', stays, 'Hold to apply']),
+    )
+    expect(there('drop')).toBe(false)
+    expect(JSON.stringify([host.tree(), sent()])).not.toContain(words)
+  })
+  it('is dropped where nothing has to be sent for it: nobody had set it', async () => {
+    const of = drafted(['notify', 'push.api_key', `${words}-2`], ['notify', 'maps.token', `${words}-2`])
+    of.config['cour-prod'].versions.splice(0, 2)
+    of.config['cour-prod'].workers[2].fields.push({ key: 'maps.token', from: null, source: 'default', applies: 'live' })
+    await open(of)
+    expect(read(host, 'foot').join(' ')).not.toContain('dropped')
+    await host.press('drop')
+    await host.tick(300)
+    expect(sent()[0][2]).toEqual({ workers: { notify: { 'push.api_key': null, 'maps.token': null } } })
+    expect(of.config['cour-prod'].draft).toEqual([])
+  })
+  it('stays as well when the versions couldn’t all be read', async () => {
+    const of = drafted(['notify', 'push.api_key', `${words}-2`])
+    of.config['cour-prod'].versions.splice(0, 2)
+    const w = giveInside(worker(world()), of)
+    w.cloud.refused['/versions/5/diff'] = { status: 500, code: 'INTERNAL', message: 'x' }
+    await open(of, {}, 'cour-prod', w)
+    expect([there('drop'), read(host, 'foot')]).toEqual([
+      false,
+      expect.arrayContaining(['notify push.api_key can’t be dropped from here.']),
+    ])
   })
   it('has its reason and the way on its row, and only there', async () => {
     for (const env of [{}, DESK]) {
