@@ -97,6 +97,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
+        // Puts one chat's words into another chat's context.
+        || function_id == "harness::merge-fork"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
         || [

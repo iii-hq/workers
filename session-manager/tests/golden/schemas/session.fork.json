@@ -74,6 +74,24 @@
         ],
         "type": "object"
       },
+      "ForkPoint": {
+        "description": "The entry a fork was cut at, under both of its ids: a fork's entries get fresh ones.",
+        "properties": {
+          "entry_id": {
+            "description": "The fork's own copy of it: what follows it on the active path was added in the fork.",
+            "type": "string"
+          },
+          "source_entry_id": {
+            "description": "The entry in the source session (`forked_from`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "source_entry_id"
+        ],
+        "type": "object"
+      },
       "SessionKind": {
         "description": "Who a session is for. `user` (the default) is a human-facing chat — what the console lists by default; `automation` is a machine-driven run; `e2e` is a session created by an end-to-end suite (harness-e2e). Consumers filter on it (`session::list` `kinds`); the store never changes behaviour on it.",
         "enum": [
@@ -110,6 +128,17 @@
               "array",
               "null"
             ]
+          },
+          "fork_point": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ForkPoint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where `session::fork` cut the source. Absent on sessions it did not create, and on forks made before this field existed."
           },
           "forked_from": {
             "description": "Source session id when created by `session::fork`.",

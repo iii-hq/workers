@@ -74,6 +74,11 @@ pub fn switch_entry_id() -> String {
     format!("e_switch_{}", short_uuid())
 }
 
+/// The entry a merged fork leaves in its source chat (`e_merge_<uuid>`).
+pub fn merge_entry_id() -> String {
+    format!("e_merge_{}", short_uuid())
+}
+
 /// The assistant message of a generate step: `e_<turn_id>_<step>_assistant`.
 /// A resumed step streams into this same entry rather than appending a second.
 pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {

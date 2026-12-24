@@ -330,6 +330,9 @@ rules:
   - '!harness::side-chat::close'
   - '!harness::side-chat::keep'
   - '!harness::side-chat::summarize'
+  # Merging a fork puts its words into the chat it came from: the person
+  # does it from the fork's menu.
+  - '!harness::merge-fork'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'

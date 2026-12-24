@@ -220,7 +220,8 @@ that runs in another harness with its own permissions:
 `acp-client::*` and `ade::conversations::*` (an import that continues a
 session, and an attach, call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
-stored one). What only the person does in iii cloud is refused too:
+stored one). So is `harness::merge-fork`, which puts one chat's words into
+another's context. What only the person does in iii cloud is refused too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
 `iii-cloud::api::write`, `iii-cloud::handoff` and
 `iii-cloud::handoff::{reach,bind,stop}`,

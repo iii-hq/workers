@@ -1,0 +1,50 @@
+{
+  "function_id": "harness::merge-fork",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "description": "The fork to merge into the chat it was forked from.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "MergeForkRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_id": {
+        "description": "The entry it got.",
+        "type": "string"
+      },
+      "messages": {
+        "description": "The messages and replies the fork had added.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "omitted": {
+        "description": "How many items were left out of the text for size, or cut to fit.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "description": "The chat the fork was merged into.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "entry_id",
+      "messages",
+      "omitted",
+      "session_id"
+    ],
+    "title": "MergeForkResponse",
+    "type": "object"
+  }
+}

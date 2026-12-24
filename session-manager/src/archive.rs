@@ -278,6 +278,7 @@ mod tests {
             harness: None,
             metadata: Some(metadata),
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: 1,

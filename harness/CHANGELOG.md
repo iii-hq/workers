@@ -4,6 +4,15 @@
 
 ### Added
 
+- **A fork can be merged back into the chat it came from.** `harness::merge-fork
+  { session_id }`, internal and denied to agents, appends what the fork added
+  since it was forked, or since it was last merged, to the source as one
+  `model_notice` of kind `fork-merged`: at most 32,000 bytes of text, marked as
+  another conversation's words, which the source's next turn reads. No turn
+  starts, and the entry is no message, so memory, search and titles leave it
+  out. Refused as `merge_refused` with a `reason` while either chat works, when
+  the source is deleted, archived, read-only or runs in another harness, and
+  when there is nothing new. `harness::handoff::render` keeps such an entry.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
