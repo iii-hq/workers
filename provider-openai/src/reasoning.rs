@@ -118,6 +118,13 @@ pub fn can_be_off(row: &Model) -> bool {
     described(row).supports_thinking_off == Some(true)
 }
 
+/// The level the model runs at when a request names none, where the file says so.
+pub fn own_level(row: &Model) -> Option<String> {
+    let efforts = described(row).reasoning_efforts?;
+    let own = efforts.into_iter().find(|effort| effort.default)?;
+    Some(own.effort)
+}
+
 /// The level of `listed` nearest to `rank`: below first, then above. `max`, or
 /// a level this worker cannot rank, is only ever what somebody asked for.
 fn nearest(listed: &[&str], rank: usize) -> Option<String> {

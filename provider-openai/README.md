@@ -79,7 +79,8 @@ and costs nothing).
   Completions still exposes only `completion_tokens_details.reasoning_tokens`
   as `usage.reasoning`. OpenAI's Chat Completions
   calls functions of models from GPT-5.4 on only with `reasoning_effort: none`,
-  so a request with function tools sends that on the models that take it. At
+  so a request with function tools sends that on the models that take it, with a
+  warning when a named level, or the model's own default, is lost to it. At
   another endpoint a level somebody named is kept, except on GPT-6 Sol and the
   Luna models, and an id with the gateway's own prefix (`openai/gpt-5.5`, any but
   Luna's) gets no `none` by itself.
