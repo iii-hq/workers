@@ -13,7 +13,13 @@ import type { PageCommand } from '@/types/injectable-ui'
  * presses Stop. The tests answer or refuse each read themselves.
  */
 
-const mocks = vi.hoisted(() => ({ draft: '', connection: 'connected' }))
+const mocks = vi.hoisted(() => ({
+  draft: '',
+  /** What a page that is loaded now would find in the composer. */
+  saved: '',
+  saveDraftNow: vi.fn(),
+  connection: 'connected',
+}))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
 }))
@@ -34,6 +40,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     },
     getDraftAttachments: () => undefined,
     setDraftAttachments: () => {},
+    saveDraftNow: mocks.saveDraftNow,
     settleUnsentMessage: () => {},
   }),
 }))
@@ -42,6 +49,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
   MessageList: () => null,
 }))
 
+import { reloadReady } from '@/lib/reload-hold'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
 
@@ -70,6 +78,13 @@ beforeEach(() => {
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   mocks.draft = ''
+  mocks.saved = ''
+  mocks.saveDraftNow
+    .mockReset()
+    .mockImplementation(async (_id: string, next?: { text: string }) => {
+      mocks.saved = next?.text ?? mocks.draft
+      return true
+    })
   PLUMS = { id: `e_idem_${++count}`, text: 'And the plums' }
   said = []
   mocks.connection = 'connected'
@@ -173,6 +188,10 @@ const stop = async () => {
   )
   await pass()
 }
+const pressStop = () =>
+  act(async () => {
+    for (const { id, run } of commands) if (id === 'stop') run?.()
+  })
 const cameBack = () => {
   expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', PLUMS.id)
   expect(mocks.draft).toBe(PLUMS.text)
@@ -219,6 +238,85 @@ it('an answer from before a newer reading does not replace it', async () => {
   expect(host.textContent).toContain(PLUMS.text)
 })
 
+it('a page that goes away in the middle of a Stop has the message', async () => {
+  let save = () => {}
+  mocks.saveDraftNow.mockImplementationOnce(
+    (_id: string, next: { text: string }) =>
+      new Promise<boolean>((resolve) => {
+        save = () => {
+          mocks.saved = next.text
+          resolve(true)
+        }
+      }),
+  )
+  const queue = new Set([PLUMS.id])
+  let answer = (_removed: boolean) => {}
+  removeQueued.mockImplementation((_chat: string, id: string) => {
+    queue.delete(id)
+    return new Promise((resolve) => {
+      answer = resolve
+    })
+  })
+  await open('And the pears')
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  // Not saved yet: it still waits in the queue.
+  expect(queue.size).toBe(1)
+  await act(async () => save())
+  await pass()
+  // Out of the queue, and not in the composer yet.
+  expect(queue.size).toBe(0)
+  expect(mocks.draft).toBe('And the pears')
+  expect(mocks.saved).toBe('And the plums\n\nAnd the pears')
+  await act(async () => answer(true))
+  await pass()
+  expect(mocks.draft).toBe('And the plums\n\nAnd the pears')
+  expect(mocks.saved).toBe(mocks.draft)
+})
+
+it('a message that had gone to the agent does not stay in the draft', async () => {
+  removeQueued.mockResolvedValue(false)
+  await open('And the pears')
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  expect(mocks.saveDraftNow).toHaveBeenCalledTimes(2)
+  expect(mocks.saved).toBe('And the pears')
+})
+
+it('a draft that cannot be saved does not keep the Stop from going out', async () => {
+  let end = (_saved: boolean) => {}
+  mocks.saveDraftNow.mockReturnValue(
+    new Promise((resolve) => {
+      end = resolve
+    }),
+  )
+  await open()
+  await read([PLUMS])
+  await stop()
+  expect(abortRun).not.toHaveBeenCalled()
+  await pass(2_000)
+  cameBack()
+  await act(async () => end(true))
+})
+
+it('a reload waits until the draft is saved, however often that takes', async () => {
+  const saved = [false, false, false, true]
+  mocks.saveDraftNow.mockImplementation(async () => saved.shift())
+  await open()
+  await read([PLUMS])
+  await stop()
+  cameBack()
+  const reload = vi.fn()
+  await act(async () => void reloadReady().then(reload))
+  await pass(900)
+  expect(reload).not.toHaveBeenCalled()
+  await pass(100)
+  expect(reload).toHaveBeenCalledOnce()
+  expect(saved).toEqual([])
+})
+
 it('Stop does not read a queue it knows', async () => {
   await open()
   await read([PLUMS])
@@ -245,10 +343,6 @@ it('Stop takes back what it knows at once, and what it finds then', async () => 
   expect(abortRun).toHaveBeenCalledOnce()
 })
 
-const pressStop = () =>
-  act(async () => {
-    for (const { id, run } of commands) if (id === 'stop') run?.()
-  })
 const enter = async () => {
   await act(async () => {
     host.querySelector('[contenteditable="true"]')?.dispatchEvent(
