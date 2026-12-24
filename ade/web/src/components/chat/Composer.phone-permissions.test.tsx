@@ -1,0 +1,101 @@
+// @vitest-environment jsdom
+import { act, type ComponentProps } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { claudeCodePermissions } from '@/lib/chat-permissions'
+import { Composer } from './Composer'
+
+let root: Root | null = null
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // A phone: every layout query matches.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: true,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount())
+  root = null
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+const pick = vi.fn()
+async function render(props: Partial<ComponentProps<typeof Composer>> = {}) {
+  pick.mockClear()
+  await act(async () =>
+    root?.render(
+      <Composer
+        model="anthropic::claude-sonnet-5-5"
+        modelOptions={[]}
+        permissionMode="manual"
+        thinkingLevel="default"
+        onModelChange={vi.fn()}
+        onThinkingLevelChange={vi.fn()}
+        onPermissionModeChange={pick}
+        onSubmit={vi.fn()}
+        {...props}
+      />,
+    ),
+  )
+}
+const shown = () =>
+  document
+    .querySelector('.composer-shell [data-permission-button]')
+    ?.getAttribute('aria-label') ?? null
+const press = async (label: string) => {
+  const button = [
+    ...document.querySelectorAll<HTMLElement>('button, label, [role="radio"]'),
+  ].find(
+    (el) =>
+      el.getAttribute('aria-label') === label ||
+      el.textContent?.trim().startsWith(label),
+  )
+  if (!button) throw new Error(`no button ${label}`)
+  await act(async () => button.click())
+}
+
+// Prevents: a phone that shows the permissions only inside the "+" sheet.
+it.each([false, true])(
+  'shows the mode beside the field, one-row layout %s',
+  async (compact) => {
+    await render({ compact })
+    expect(shown()).toBe('Permissions: Manual')
+    await render({ compact, permissionMode: 'full' })
+    expect(shown()).toBe('Permissions: Full')
+  },
+)
+
+it('opens on the choice, and is done once it is made', async () => {
+  await render()
+  await press('Permissions: Manual')
+  expect(document.body.textContent).toContain(
+    'Control when functions require your approval.',
+  )
+  await press('Auto')
+  expect(pick).toHaveBeenCalledExactlyOnceWith('auto')
+  expect(document.body.textContent).not.toContain('Chat settings')
+})
+
+it('says that the mode is loading instead of guessing it', async () => {
+  await render({ permissionModeLoading: true })
+  expect(shown()).toBe('Permissions: loading')
+})
+
+it("names Claude Code's mode, and explains it in the sheet", async () => {
+  const note = claudeCodePermissions('bypassPermissions', null)
+  await render({ showPermissionMode: true, permissionNote: note })
+  expect(shown()).toBe('Permissions: Skips prompts')
+  await press('Permissions: Skips prompts')
+  expect(document.body.textContent).toContain(note.description)
+})
+
+it('shows none where there is nothing to say', async () => {
+  await render({ showPermissionMode: false })
+  expect(shown()).toBeNull()
+})
