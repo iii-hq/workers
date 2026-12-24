@@ -54,6 +54,9 @@ const settle = () => live.pass(2400)
 
 /** How far one is from the other: nothing where they are the same. */
 const off = (a: Region, b: Region): string => {
+  // A surface that isn't laid out has no place, and nothing is as far from it as from itself.
+  if (![a, b].every((one) => Object.values(one).every(Number.isFinite) && one.zoom > 0 && one.w > 0 && one.h > 0))
+    return 'not laid out'
   const larger = Math.round((b.zoom / a.zoom) * 100)
   if (Math.abs(larger - 100) > 2) return `${larger} % as large`
   const x = Math.round((b.x + b.w / 2 - a.x - a.w / 2) * b.zoom)
