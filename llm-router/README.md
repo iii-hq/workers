@@ -560,7 +560,8 @@ the stored rows are the provider's own. A vendor's word for no reasoning
 picker shows one Off. One level may carry `default: true`: the model runs at it
 when a request names none. Vendors rarely say so in their lists, so the file
 marks it also on a list the provider reported, unless the provider marked one
-itself. No mark means nobody says.
+itself. No mark means that nobody says, or that the model does not reason
+unless it is told to (GPT-5.4, 5.2 and 5.1).
 
 A new model needs an edit of that file and no release: the router downloads it
 from this repository every hour and keeps the last good copy in its state for
