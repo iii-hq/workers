@@ -120,10 +120,12 @@ pub(crate) fn first_text(message: &Value) -> String {
 /// What the harness calls the entry of a message this worker sent: `e_idem_` and the key of the send.
 const OURS: &str = "e_idem_iii-cloud-handoff-";
 
-/// Whether an entry of a chat, or of its queue, is a message somebody sent: not one the harness wrote
-/// itself. By its origin, never by its text.
+/// Whether an entry of a chat, or of its queue, is a message somebody sent, a worker included: not one the
+/// harness wrote itself. By its origin, never by its text.
 pub(crate) fn is_sent(entry: &Value) -> bool {
-    entry["message"]["role"] == "user" && !iii_activity::harness_wrote(entry.get("origin"))
+    let origin = entry.get("origin");
+    let noted = iii_activity::said_by_a_worker(origin).is_some();
+    entry["message"]["role"] == "user" && (noted || !iii_activity::harness_wrote(origin))
 }
 
 /// Whether an entry was sent by this worker, with words of its own or of the page's.
@@ -140,7 +142,8 @@ pub(crate) fn is_a_word(ctx: &Ctx, entry: &Value) -> bool {
         .as_str()
         .and_then(|id| id.strip_prefix(OURS));
     let ours = key.is_some_and(|key| crate::leave::wrote(ctx, key, &first_text(&entry["message"])));
-    is_sent(entry) && !ours
+    let noted = iii_activity::said_by_a_worker(entry.get("origin")).is_some();
+    is_sent(entry) && !ours && !noted
 }
 
 pub fn env_values(ctx: &Ctx) -> Vec<String> {
@@ -1750,6 +1753,7 @@ pub(crate) async fn deliver(
         key: handoff_id.to_string(),
         functions: function_policy(intent),
         output: None,
+        says: None,
     };
     deliver_turn(ctx, session, folder, &turn).await.is_some()
 }
@@ -1767,6 +1771,18 @@ pub(crate) fn typed(ctx: &Ctx, key: &str, message: &str) -> String {
     crate::minichat::person_text(&theirs)
 }
 
+/// What the person reads of what the agent is told so that it goes on: the first thing, and how many more.
+fn told(first: &str, more: usize) -> String {
+    let first = first.split(['\n', ';']).next().unwrap_or_default();
+    let first = first.split(". ").next().unwrap_or_default();
+    let more = match more {
+        0 => String::new(),
+        n => format!(", and {n} more"),
+    };
+    let first = first.trim().trim_end_matches('.');
+    format!("iii cloud told your agent: {first}{more}.")
+}
+
 /// A turn the worker asks for.
 pub(crate) struct Turn {
     pub message: String,
@@ -1776,6 +1792,9 @@ pub(crate) struct Turn {
     pub functions: Value,
     /// The shape of its answer, when the worker reads it.
     pub output: Option<Value>,
+    /// What the chat shows in its place, as this worker's, when nobody asked for it: one sentence for
+    /// the person (`options.worker_note` of `harness::send`).
+    pub says: Option<String>,
 }
 
 /// `deliver` with the turn's own policy and answer. `Some`: it was sent, with the turn's id when
@@ -1804,6 +1823,9 @@ pub(crate) async fn deliver_turn(
     });
     if let Some(output) = &turn.output {
         request["options"]["output"] = output.clone();
+    }
+    if let Some(says) = &turn.says {
+        request["options"]["worker_note"] = json!(says);
     }
     // The session's model, `provider::model`; absent, the harness uses its last turn's.
     if let Some((provider, model)) = metadata
@@ -2478,15 +2500,16 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             false => Intent::Fix,
         };
         crate::leave::writes(ctx, &handoff.id, &key, &marked);
-        if deliver(
-            ctx,
-            &session,
-            &marked,
-            &key,
-            &handoff.workspace_path,
-            intent,
-        )
-        .await
+        let turn = Turn {
+            says: Some(told(&text, 0)),
+            message: marked,
+            key,
+            functions: function_policy(intent),
+            output: None,
+        };
+        if deliver_turn(ctx, &session, &handoff.workspace_path, &turn)
+            .await
+            .is_some()
         {
             let ended = ctx.store.update(|s| {
                 let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
@@ -3739,15 +3762,20 @@ async fn send_continue(
     };
     crate::leave::writes(ctx, &handoff.id, &key, &text);
     let at = now_ms();
-    let sent = deliver(
-        ctx,
-        session,
-        &text,
-        &key,
-        &handoff.workspace_path,
-        Intent::Fix,
-    )
-    .await;
+    let first = problems.first().map_or("", |(_, title)| title.as_str());
+    let turn = Turn {
+        says: Some(crate::run::redact(
+            &told(first, problems.len().saturating_sub(1)),
+            secrets,
+        )),
+        message: text,
+        key,
+        functions: function_policy(Intent::Fix),
+        output: None,
+    };
+    let sent = deliver_turn(ctx, session, &handoff.workspace_path, &turn)
+        .await
+        .is_some();
     ctx.store.update(|s| {
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff.id) {
             h.continue_at_ms = Some(at);

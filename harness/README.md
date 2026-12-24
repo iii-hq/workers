@@ -446,6 +446,12 @@ a language that was there before the person wrote gives way to theirs. A worker
 that sends a person's words inside a message of its own names them in
 `options.person_text` (`""`: none of it is a person's).
 
+A worker that tells the agent something no person asked it to say sends
+`options.worker_note` too: one sentence that says it to the person. Every chat
+shows that sentence as a note, in place of the message, and never as the
+person's words. The harness keeps it as `worker_note` on the entry's origin,
+with the worker's name; it takes none from an agent.
+
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a
 side chat a `side-chat-voice` notice, told once while it stays in the window,

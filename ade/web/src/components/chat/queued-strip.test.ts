@@ -22,4 +22,9 @@ describe('isPersonQueuedRow', () => {
     expect(isPersonQueuedRow({ id: 'e_fire_abc' })).toBe(false)
     expect(isPersonQueuedRow({ id: 'msg-1', origin: {} })).toBe(true)
   })
+
+  it('hides what a worker told the agent by itself', () => {
+    const origin = { worker_note: 'iii cloud told your agent: x.' }
+    expect(isPersonQueuedRow({ channel: 'direct', origin })).toBe(false)
+  })
 })

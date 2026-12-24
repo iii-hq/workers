@@ -616,7 +616,7 @@ pub async fn send(
     )
     .await;
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
-    let origin = super::send::expiry_origin(req.idempotency_key.as_deref());
+    let origin = super::send::origin_of(req.idempotency_key.as_deref(), req.options.as_ref());
     let mut last = get_record(deps, &session_id).await?;
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.

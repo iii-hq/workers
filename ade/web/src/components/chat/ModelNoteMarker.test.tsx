@@ -83,6 +83,24 @@ describe('model note row', () => {
     )
   })
 
+  it("reads what a worker told the agent in the worker's own sentence", async () => {
+    const says = 'iii cloud told your agent: Main moved on.'
+    await render({
+      id: 'n-w',
+      role: 'system',
+      kind: 'model-note',
+      content: says,
+      note: {
+        label: '',
+        text: 'hand-off 6dcf · continue\nBASE_MOVED: x',
+        says,
+      },
+      createdAt: 1,
+    })
+    const row = container.querySelector('[data-message-role="model-note"]')
+    expect(row?.querySelector('[data-message-summary]')?.textContent).toBe(says)
+  })
+
   it('reads a memory note as its memories, with the exact text a click away', async () => {
     const text =
       '<memory bank="m">\n- likes tea (2026-11-20)\n- works on iii (2026-11-21)\n</memory>'

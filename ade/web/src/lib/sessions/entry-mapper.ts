@@ -923,6 +923,22 @@ export function entrySegments(
           }
         | undefined
       const { text, attachments } = splitUserContent(message.content)
+      const says = workerNoteOf(item.origin)
+      if (says) {
+        // A worker told the agent this by itself: the reader gets its one
+        // sentence, with the message behind the row.
+        return [
+          {
+            id: item.entry_id,
+            role: 'system',
+            kind: 'model-note',
+            tone: 'info',
+            content: says,
+            note: { label: '', text, says },
+            createdAt: message.timestamp,
+          },
+        ]
+      }
       if (
         origin?.skill_update === true ||
         /^e_.+_skills_\d+$/.test(item.entry_id)
@@ -1091,6 +1107,14 @@ export function notificationBindingId(
     }
   }
   return undefined
+}
+
+/** What a worker's own message to the agent says to the person: the harness
+ * marks it on the entry's origin, and no message a person sends has it. */
+export function workerNoteOf(origin: unknown): string | null {
+  const says = (origin as { worker_note?: unknown } | null | undefined)
+    ?.worker_note
+  return typeof says === 'string' && says ? says : null
 }
 
 /** The deterministic entry id of a Harness-injected notification. */

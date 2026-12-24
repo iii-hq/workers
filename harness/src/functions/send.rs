@@ -153,6 +153,13 @@ pub struct SendOptions {
     /// from the rest. Empty when nothing in the message is a person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person_text: Option<String>,
+    /// The message is a worker's own word to the agent, and no person's: one
+    /// sentence that says to the person what it tells the agent. The
+    /// conversation shows the sentence in its place, as a note of the worker
+    /// (`worker_note` on the entry's origin). Nothing in a send that an agent
+    /// makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_note: Option<String>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -558,10 +565,14 @@ pub(crate) async fn handle_ask(
 /// derived from its caller and never deserialized from the send request.
 pub(crate) async fn handle_from_invoke(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     caller_session_id: &str,
     caller_holds_session_lock: bool,
 ) -> Result<SendResponse, HarnessError> {
+    // An agent speaks for no worker.
+    if let Some(options) = req.options.as_mut() {
+        options.worker_note = None;
+    }
     let caller_holds_target_session_lock = caller_holds_target_session_lock(
         caller_session_id,
         req.session_id.as_deref(),
@@ -658,6 +669,31 @@ fn is_ask_idempotency_key(key: &str) -> bool {
 pub(super) fn expiry_origin(key: Option<&str>) -> Option<serde_json::Value> {
     key?.starts_with(ASK_EXPIRY)
         .then(|| serde_json::json!({ "ask_expired": true }))
+}
+
+/// The origin of the entry a send becomes: the harness's own notice, or the
+/// note of the worker that sends it ([`SendOptions::worker_note`]).
+pub(super) fn origin_of(
+    key: Option<&str>,
+    options: Option<&SendOptions>,
+) -> Option<serde_json::Value> {
+    let noted = || {
+        let says = options?.worker_note.as_deref()?;
+        worker_note(&iii_sdk::current_invocation()?, says)
+    };
+    expiry_origin(key).or_else(noted)
+}
+
+fn worker_note(ctx: &iii_sdk::InvocationCtx, says: &str) -> Option<serde_json::Value> {
+    let stamp = |metadata: &Value| {
+        metadata
+            .get(crate::clients::engine::SESSION_STAMP)
+            .is_some()
+    };
+    let by_an_agent = ctx.metadata.as_ref().is_some_and(stamp);
+    // The engine names the worker of the calling connection, which a caller cannot set.
+    let worker = ctx.caller.as_ref()?.worker_name.as_deref()?;
+    (!by_an_agent).then(|| iii_activity::worker_note(worker, says))?
 }
 
 /// The text a person typed, as the `command` row keeps it.
@@ -1361,7 +1397,7 @@ async fn start_with_delivery_lock(
         .idempotency_key
         .as_ref()
         .map(|k| ids::idem_user_entry_id(k));
-    let origin = expiry_origin(req.idempotency_key.as_deref());
+    let origin = origin_of(req.idempotency_key.as_deref(), req.options.as_ref());
 
     // Queue path: a `Running` step may be streaming — park the message as a
     // durable queue row the loop drains after the stream ends, instead of
@@ -3556,6 +3592,32 @@ mod tests {
         ] {
             assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
         }
+    }
+
+    // Prevents: what a worker tells the agent read as the person's words
+    // (D-207), or an agent writing in a worker's name.
+    #[test]
+    fn only_a_worker_leaves_a_note_and_never_an_agent() {
+        let says = "It told your agent.";
+        let ctx = |metadata: Option<Value>, worker: Option<&str>| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: None,
+        };
+        let origin = worker_note(&ctx(None, Some("iii-cloud")), says).unwrap();
+        assert_eq!(iii_activity::said_by_a_worker(Some(&origin)), Some(says));
+        assert_eq!(origin["worker"], "iii-cloud");
+        let agents = Some(crate::clients::engine::session_stamp("s2"));
+        assert_eq!(worker_note(&ctx(agents, Some("harness")), says), None);
+        assert_eq!(worker_note(&ctx(None, None), says), None);
     }
 
     // Prevents: a session a person's client creates having no origin, or a

@@ -1311,6 +1311,16 @@ async fn a_turn_that_ends_with_problems_left_gets_one_continue_per_idle_stretch_
         lines.len() >= 3 && lines[1].contains(": "),
         "one `<CODE>: <title>` line per problem: {lines:?}"
     );
+    // The chat shows it as this worker's, in one sentence, never as the person's words (D-207).
+    let says = {
+        let calls = h.fake.calls.lock().unwrap();
+        let first = calls.iter().find(|(f, _)| f == "harness::send").unwrap();
+        let says = first.1["options"]["worker_note"].as_str();
+        says.expect("a note").to_owned()
+    };
+    assert!(says.starts_with("iii cloud told your agent: "), "{says}");
+    let code = lines[1].split(": ").next().unwrap();
+    assert!(!says.contains(code) && !says.contains(id8), "{says}");
     // The fourth idle stretch: no more messages, and the state is stalled.
     idle_for(&w, 0).await;
     let a = until(&h, "stalled", |a| {
@@ -4657,6 +4667,9 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
         ], "timestamp": now}}),
         json!({"entry_id": "r1", "message": {"role": "function_result", "content": [{"type": "text", "text": "BODYTEXT"}], "timestamp": now}}),
         json!({"entry_id": "n1", "origin": {"binding": "sub_1", "notification": true}, "message": {"role": "user", "content": [{"type": "text", "text": "[notification] {\"kind\":\"deploy\"}"}], "timestamp": now}}),
+        // What this worker told the agent by itself (D-207).
+        json!({"entry_id": "w1", "origin": {"worker_note": "iii cloud told your agent: Main moved on.", "worker": "iii-cloud"},
+            "message": {"role": "user", "content": [{"type": "text", "text": format!("{} · continue\nBASE_MOVED: Main moved on.", created.marker)}], "timestamp": now}}),
     ]);
     h.fake.on("harness::ask::list", |_| {
         Ok(json!({"entries": [
@@ -4687,6 +4700,11 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
                 "a1.0",
                 FeedRole::Tool,
                 "edited api/worker-compose-prod.yaml +3 -3"
+            ),
+            (
+                "w1",
+                FeedRole::Worker,
+                "iii cloud told your agent: Main moved on."
             ),
         ]
     );

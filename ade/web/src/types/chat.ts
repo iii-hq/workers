@@ -519,6 +519,8 @@ export interface WorkingDirScope {
 export interface ModelNote {
   label: string
   text: string
+  /** The sentence a worker has for the person on what it told the agent (`origin.worker_note`). */
+  says?: string
   mentions?: ModelNoteMention[]
   /** A memory worker note read back (`@/lib/memory-note`). */
   memory?: MemoryNote

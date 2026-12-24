@@ -97,7 +97,7 @@ export function ModelNoteMarker({
                 <MemorySummary memory={memory} />
               ) : (
                 <span className="truncate">
-                  Note to the model
+                  {note.says ?? 'Note to the model'}
                   {note.label ? (
                     <span className="text-ink-ghost"> · {note.label}</span>
                   ) : null}

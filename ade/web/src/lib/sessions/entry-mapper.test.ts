@@ -737,6 +737,29 @@ describe('entrySegments', () => {
     expect(entrySegments(userItem('ordinary-id', content))[0].role).toBe('user')
   })
 
+  it("shows a worker's own message to the agent as its note, never as the person's", () => {
+    const text =
+      'iii-cloud hand-off 6dcfa94b · continue\nBASE_MOVED: Main moved on.'
+    const says = 'iii cloud told your agent: Main moved on.'
+    expect(
+      entrySegments(
+        userItem('e_idem_iii-cloud-handoff-1', text, {
+          worker_note: says,
+          worker: 'iii-cloud',
+        }),
+      ),
+    ).toMatchObject([
+      {
+        role: 'system',
+        kind: 'model-note',
+        content: says,
+        note: { text, says },
+      },
+    ])
+    // The words alone say nothing: only the harness writes the mark.
+    expect(entrySegments(userItem('e_1', text))[0].role).toBe('user')
+  })
+
   it('marks withdrawn skill guidance as a warning skill-index marker', () => {
     const content =
       'Skill guidance is no longer available. Do not use any previously listed skill.'

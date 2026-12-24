@@ -1115,6 +1115,8 @@ pub enum FeedRole {
     Person,
     /// A call the agent made: `text` is what it says it does.
     Tool,
+    /// What this worker told the agent by itself, in one sentence.
+    Worker,
 }
 
 /// One compact line of the agent's chat, secrets redacted.

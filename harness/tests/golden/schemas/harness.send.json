@@ -308,6 +308,13 @@
               }
             ],
             "description": "The message was said aloud and its reply will be read aloud. In a side chat a notice asks for a short reply that names file and line; anywhere else it changes nothing. Such a message never answers a question of the agent: that takes a tap."
+          },
+          "worker_note": {
+            "description": "The message is a worker's own word to the agent, and no person's: one sentence that says to the person what it tells the agent. The conversation shows the sentence in its place, as a note of the worker (`worker_note` on the entry's origin). Nothing in a send that an agent makes.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"

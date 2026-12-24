@@ -4222,6 +4222,12 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
     let typed = |sent: &Value| sent["options"]["person_text"].clone();
     let all: Vec<Value> = w.sent().iter().map(typed).collect();
     assert_eq!(all, ["", ""]);
+    // What nobody asked it to say is a note in the chat, in a sentence for the person (D-207). What a
+    // button of theirs says stays theirs.
+    let note = |sent: &Value| sent["options"]["worker_note"].clone();
+    let all: Vec<Value> = w.sent().iter().map(note).collect();
+    let goes_on = "iii cloud told your agent to go on with the fix.";
+    assert_eq!(all, [Value::Null, goes_on.into()]);
 
     w.shows();
     let words = "Tente também com um tempo de espera maior, por favor.";
@@ -4235,6 +4241,7 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
     let sent = w.sends(3).await;
     assert_ne!(sent["message"], words, "it says where they are too");
     assert_eq!(typed(&sent), words);
+    assert_eq!(note(&sent), Value::Null, "their words are theirs");
 
     // The first message of a fix asked for in words has the worker's own text after them.
     let w = world(&["boom"]).await;

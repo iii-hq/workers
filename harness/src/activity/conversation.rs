@@ -410,11 +410,17 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
             // What the harness itself writes in the person's place (an event it
             // was told of, a skill list that changed, a validation nudge) is
             // not the person's words (D-24).
-            let harness_note = iii_activity::harness_wrote(entry.origin.as_ref());
-            let text = ContentBlock::join_text(&user.content);
-            (!harness_note && !text.trim().is_empty()).then(|| TranscriptMessage {
+            // A worker's own message to the agent is a note, in the words
+            // it has for the person.
+            let origin = entry.origin.as_ref();
+            let (role, text) = match iii_activity::said_by_a_worker(origin) {
+                Some(says) => ("system", says.to_owned()),
+                None if iii_activity::harness_wrote(origin) => return None,
+                None => ("person", ContentBlock::join_text(&user.content)),
+            };
+            (!text.trim().is_empty()).then(|| TranscriptMessage {
                 id: entry.entry_id.clone(),
-                role: "person".into(),
+                role: role.into(),
                 text,
                 at: user.timestamp,
                 calls: Vec::new(),
@@ -527,6 +533,17 @@ mod tests {
         let ids: Vec<&str> = page.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["e1", "e5"]);
         assert!(page.messages.iter().all(|m| m.role == "person"));
+    }
+
+    /// D-207: "NOTHING_CHANGED: This worktree has…", which a worker tells the agent, read as the
+    /// person's words. It is a note, in the sentence the worker has for them.
+    #[test]
+    fn what_a_worker_tells_the_agent_is_a_note_in_its_own_sentence() {
+        let origin = iii_activity::worker_note("iii-cloud", "It told your agent.");
+        let told = user("iii-cloud hand-off 6dcf · continue\nNOTHING_CHANGED: x", 1);
+        let page = page_of(&[entry("e1", told, origin)], None);
+        let said: Vec<_> = page.messages.iter().map(|m| (&*m.role, &*m.text)).collect();
+        assert_eq!(said, [("system", "It told your agent.")]);
     }
 
     #[test]

@@ -922,7 +922,7 @@ pub struct TranscriptRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TranscriptMessage {
     pub id: String,
-    /// `person` or `agent`.
+    /// `person` or `agent`; `system` is a note of this machine, such as what a worker told the agent.
     pub role: String,
     pub text: String,
     pub at: i64,

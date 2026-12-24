@@ -317,6 +317,7 @@ async fn send_first(
         key: h.id.clone(),
         functions: function_policy(h.agent.intent),
         output: studying.then(study_output),
+        says: None,
     };
     if let Some(session) = previous
         && let Some(id) = deliver_turn(ctx, session, &h.workspace_path, &turn).await
@@ -1335,6 +1336,7 @@ async fn again(ctx: &Ctx, h: &Handoff, session: &str, study: &Study) -> Step {
         key: format!("{}-study-{}", h.id, study.turns + 1),
         functions: function_policy(Intent::Investigate),
         output: Some(study_output()),
+        says: Some("iii cloud asked your agent again what it found.".into()),
     };
     crate::leave::writes(ctx, &h.id, &turn.key, &turn.message);
     if let Some(id) = deliver_turn(ctx, session, &h.workspace_path, &turn).await {
@@ -1353,6 +1355,7 @@ async fn go(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
         key: format!("{}-fix", h.id),
         functions: function_policy(Intent::Fix),
         output: None,
+        says: Some("iii cloud told your agent to go on with the fix.".into()),
     };
     crate::leave::writes(ctx, &h.id, &turn.key, &turn.message);
     let at = chrono::Utc::now().timestamp_millis();
@@ -1404,6 +1407,7 @@ async fn ask(ctx: &Ctx, h: &Handoff, session: &str, risk: Risk) -> Step {
         key: format!("{}-ask-{asks}", h.id),
         functions: json!({ "allow": ["harness::ask"], "deny": [], "expose": "agent_call" }),
         output: None,
+        says: Some("iii cloud told your agent to ask you before it fixes anything.".into()),
     };
     crate::leave::writes(ctx, &h.id, &turn.key, &turn.message);
     let at = chrono::Utc::now().timestamp_millis();
@@ -1638,10 +1642,10 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     let (code, what) = if unchanged && over {
         (
             NOTHING_CHANGED,
-            "This worktree has nothing that the ready fix before it does not have.",
+            "This fix has nothing that the ready fix before it does not have.",
         )
     } else if unchanged {
-        (NOTHING_CHANGED, "Nothing is changed in the worktree.")
+        (NOTHING_CHANGED, "This fix changes nothing yet.")
     } else if opens && !opened {
         ("NO_PULL_REQUEST", "This fix has no pull request yet.")
     } else if check.plan.status == PlanStatus::NotPushed {
