@@ -168,6 +168,10 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
     pub on_expiry: AskExpiry,
+    /// The agent went on while the question was open; absent when its turn
+    /// ended on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_working: bool,
     pub state: AskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<Answer>>,
@@ -488,6 +492,7 @@ pub async fn accept_card(
         expires_in_min: req.expires_in_min,
         expires_at,
         on_expiry: req.on_expiry.clone(),
+        keep_working: req.keep_working,
         state: AskState::Open,
         answers: None,
         answer_text: None,
@@ -539,6 +544,7 @@ pub(crate) fn same_card(
         && about_matches
         && entry.expires_in_min == req.expires_in_min
         && entry.on_expiry == req.on_expiry
+        && entry.keep_working == req.keep_working
         && entry.card == *card
         && entry.deliver_to.as_deref() == deliver_to
 }
@@ -770,6 +776,7 @@ async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessErro
         expires_in_min: None,
         expires_at: None,
         on_expiry: AskExpiry::default(),
+        keep_working: asked.keep_working,
         state: AskState::Open,
         answers: None,
         answer_text: None,
@@ -865,7 +872,15 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
                 "options": { "require_existing_session": true } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
-        let sent = crate::functions::send::handle_ask(deps, request).await;
+        // The person's own answer comes after a Stop pressed before it, as a
+        // message they type does.
+        let by_person = !block
+            && entry
+                .by
+                .as_ref()
+                .is_some_and(|by| by.channel != Channel::Expiry);
+        let written_at = by_person.then(|| deps.cancels.tick(None));
+        let sent = crate::functions::send::handle_ask(deps, request, written_at).await;
         if let Err(error) = sent {
             exists = deps.session().await.exists(&entry.session_id).await?;
             if exists {
@@ -948,6 +963,10 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    // No turn ends on a worker's card.
+    if answered_by_next_message(&next) {
+        release_when_free(deps, &next.session_id, None).await;
+    }
     Ok(next)
 }
 
@@ -1333,10 +1352,32 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
-    if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
-        tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
-    }
+    release_when_free(deps, &req.session_id, None).await;
     Ok(next)
+}
+
+/// [`release_awaiting`] for a question that has just closed: never an error,
+/// and never a wait. A step holds the session lock for as long as its calls
+/// run, and an agent withdraws from inside its own step, so while the lock is
+/// taken the release goes on in the background.
+async fn release_when_free(deps: &Deps, session_id: &str, turn_id: Option<&str>) {
+    let warn = |session_id: &str, released: Result<(), HarnessError>| {
+        if let Err(error) = released {
+            tracing::warn!(session_id, %error, "question closed; awaiting-answer status not cleared");
+        }
+    };
+    if let Some(guard) = deps.locks.try_guard(session_id) {
+        return warn(
+            session_id,
+            release_locked(deps, session_id, turn_id, guard).await,
+        );
+    }
+    let (worker, session_id) = (deps.clone(), session_id.to_owned());
+    let turn_id = turn_id.map(str::to_owned);
+    tokio::spawn(async move {
+        let released = release_awaiting(&worker, &session_id, turn_id.as_deref()).await;
+        warn(&session_id, released);
+    });
 }
 
 /// Clear the "ended on a question" marker of a terminal turn once no
@@ -1349,7 +1390,16 @@ pub(crate) async fn release_awaiting(
     session_id: &str,
     turn_id: Option<&str>,
 ) -> Result<(), HarnessError> {
-    let _guard = deps.locks.guard(session_id).await;
+    let guard = deps.locks.guard(session_id).await;
+    release_locked(deps, session_id, turn_id, guard).await
+}
+
+async fn release_locked(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: Option<&str>,
+    _guard: crate::locks::LockGuard,
+) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some(mut record) =
         crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?
@@ -1384,6 +1434,45 @@ fn answered_by_next_message(entry: &Entry) -> bool {
     entry.deliver_to.is_none() && entry.card.is_empty()
 }
 
+/// Whether the person's message `text` answers `entry`, one of the session's
+/// open cards `open`. A turn that ended on its question takes any message as
+/// the answer, unless the message is the answer to another card. An agent that
+/// kept working may be told something else meanwhile, so its card closes only
+/// on a message with a line for each question, as the apps send an answer; of
+/// two such cards, on the one whose options the message names.
+fn message_answers(open: &[Entry], entry: &Entry, text: &str) -> bool {
+    if is_card_answer(entry, text) {
+        return true;
+    }
+    if has_answer_lines(entry, text) {
+        return !open.iter().any(|other| is_card_answer(other, text));
+    }
+    !entry.keep_working
+        && !open
+            .iter()
+            .any(|other| other.keep_working && has_answer_lines(other, text))
+}
+
+/// Whether `text` holds a `Header: ` line for each question of `entry`, in
+/// question order.
+fn has_answer_lines(entry: &Entry, text: &str) -> bool {
+    let mut lines = text.lines();
+    entry.questions.iter().all(|question| {
+        lines.any(|line| {
+            line.strip_prefix(question.header.as_str())
+                .is_some_and(|rest| rest.starts_with(": "))
+        })
+    })
+}
+
+/// Whether a question of the iii model in `session_id` waits for its person.
+/// An answer on its way does not count: it brings a turn of its own.
+pub(crate) async fn waits_for_answer(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    Ok(all(deps).await?.iter().any(|entry| {
+        entry.session_id == session_id && entry.is_open() && answered_by_next_message(entry)
+    }))
+}
+
 /// `text` cut to at most [`MESSAGE_ANSWER_MAX_BYTES`] on a character
 /// boundary, with an ellipsis when cut.
 fn message_answer_text(text: &str) -> String {
@@ -1415,9 +1504,15 @@ const EARLIER_DISMISS_TEXT: &str = "I dismissed your questions without answering
 fn is_card_message(entry: &Entry, text: &str) -> bool {
     text == EARLIER_DISMISS_TEXT
         || text == dismiss_text(&entry.questions)
-        || answers_each_question(entry, text, |question, answer| {
-            answer == "(skipped)" || picks_options(question, answer)
-        })
+        || is_card_answer(entry, text)
+}
+
+/// Whether `text` answers each question of `entry` with its options or
+/// `(skipped)`, as its card sends that.
+fn is_card_answer(entry: &Entry, text: &str) -> bool {
+    answers_each_question(entry, text, |question, answer| {
+        answer == "(skipped)" || picks_options(question, answer)
+    })
 }
 
 /// Whether `text` holds one `Header: answer` line per question, in question
@@ -1532,19 +1627,29 @@ pub async fn settle_by_message(
     sent_at: i64,
     text: &str,
 ) -> Result<Vec<Entry>, HarnessError> {
-    let answers = |entry: &Entry| {
+    let may_answer = |entry: &Entry| {
         entry.session_id == session_id
             && entry.is_open()
             && answered_by_next_message(entry)
             && entry.asked_at < sent_at
     };
+    let mut open = all(deps).await?;
+    open.retain(|entry| may_answer(entry));
+    let answers = |entry: &Entry| may_answer(entry) && message_answers(&open, entry, text);
     let mut settled = Vec::new();
-    for entry in all(deps).await?.into_iter().filter(|entry| answers(entry)) {
+    for entry in &open {
+        if !answers(entry) {
+            continue;
+        }
         let closed = close_quietly(deps, session_id, &entry.question_id, |current| {
             answers(current).then(|| closed_by_message(current, text))
         })
         .await?;
         settled.extend(closed);
+    }
+    if !settled.is_empty() {
+        // The turn that read the answer may have ended before its card closed.
+        release_when_free(deps, session_id, None).await;
     }
     Ok(settled)
 }
@@ -1704,11 +1809,13 @@ impl LegacySettle {
     /// its turn then releases it.
     async fn run(&self, deps: &Deps) -> Result<Option<Entry>, HarnessError> {
         let closed = settle_legacy(deps, &self.session_id, &self.question_id, self.outcome).await?;
+        if closed.is_some() {
+            release_when_free(deps, &self.session_id, None).await;
+        }
         if self.outcome == crate::ask_settlement::AskOutcome::Dismissed
             && let Some(turn_id) = self.turn_id.as_deref()
-            && let Err(error) = release_awaiting(deps, &self.session_id, Some(turn_id)).await
         {
-            tracing::warn!(session_id = %self.session_id, %error, "ask settled; awaiting-answer status not cleared");
+            release_when_free(deps, &self.session_id, Some(turn_id)).await;
         }
         Ok(closed)
     }
@@ -1950,6 +2057,9 @@ async fn heal_session(
             let Some((text, sent_at)) = message_after(row, card.asked_at) else {
                 continue;
             };
+            if !message_answers(&left, card, &text) {
+                continue;
+            }
             // Only a message from before stamps can go unstamped.
             let answers = if sent_at < since && is_formatted_answer(card, &text) {
                 Ok(true)
@@ -1988,6 +2098,9 @@ async fn heal_session(
                 failed.get_or_insert(error);
             }
         }
+    }
+    if settled > 0 {
+        release_when_free(deps, session_id, None).await;
     }
     (settled, failed)
 }

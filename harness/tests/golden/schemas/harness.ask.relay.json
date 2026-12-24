@@ -503,6 +503,10 @@
           "null"
         ]
       },
+      "keep_working": {
+        "description": "The agent went on while the question was open; absent when its turn ended on it.",
+        "type": "boolean"
+      },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
       },

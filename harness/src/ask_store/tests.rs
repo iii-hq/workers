@@ -960,6 +960,167 @@ async fn dismissal_tells_the_agent_nothing_and_releases_the_wait_after_the_last_
     server.abort();
 }
 
+// Prevents: a chat that reads "awaiting answer" for good after the agent
+// took its last question back.
+#[tokio::test]
+async fn a_withdrawal_releases_the_wait_after_the_last_question() {
+    let (deps, db, server) = fixture().await;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.ask_step = Some(record.step);
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    accept(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &request(json!({"keep_working": true})),
+    )
+    .await
+    .unwrap();
+    assert!(get(&deps, "s", "q").await.unwrap().keep_working);
+    let taken_back = WithdrawRequest {
+        session_id: "s".into(),
+        question_id: "q".into(),
+        reason: None,
+        detail: None,
+    };
+    {
+        // As from inside the agent's own step, which holds the session lock.
+        let _step = deps.locks.guard("s").await;
+        let withdrawn = withdraw(&deps, taken_back);
+        tokio::time::timeout(std::time::Duration::from_secs(5), withdrawn)
+            .await
+            .expect("a withdrawal never waits for the session lock")
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while db.lock().unwrap().statuses.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the status is written again");
+    let statuses = db.lock().unwrap().statuses.clone();
+    assert_eq!(statuses[0]["status"], "done");
+    assert!(statuses[0].get("reason").is_none_or(Value::is_null));
+    server.abort();
+}
+
+// Prevents: "Could not dismiss the question" after minutes, for a question
+// that is long closed: a step holds the session lock while its calls run.
+#[tokio::test]
+async fn a_dismissal_never_waits_for_a_running_step() {
+    let (deps, _db, server) = fixture().await;
+    accept(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &request(json!({"keep_working": true})),
+    )
+    .await
+    .unwrap();
+    let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"}});
+    let _step = deps.locks.guard("s").await;
+    let dismissed = dismiss(&deps, serde_json::from_value(req).unwrap());
+    let entry = tokio::time::timeout(std::time::Duration::from_secs(5), dismissed)
+        .await
+        .expect("a dismissal never waits for the session lock")
+        .unwrap();
+    assert_eq!(entry.state, AskState::Dismissed);
+    server.abort();
+}
+
+// Prevents: the answer to the question of an agent that kept working closing
+// another question, the one its turn ended on, unanswered.
+#[tokio::test]
+async fn an_answer_with_lines_closes_only_the_card_it_answers() {
+    let (deps, db, server) = fixture().await;
+    let working = request(json!({"keep_working": true}));
+    accept(&deps, "s", "t", "working", &working).await.unwrap();
+    let mut last = request(json!({}));
+    last.questions[0].header = "Scope".into();
+    accept(&deps, "s", "t", "last", &last).await.unwrap();
+    let after = AgentMessage::now_ms() + 60_000;
+    let settled = settle_by_message(&deps, "s", after, "Builds: Isolate")
+        .await
+        .unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(state_of(&db, "s", "working"), "answered");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // Two cards with one header: the options say which of them it answers.
+    let mut twin = request(json!({"keep_working": true}));
+    twin.questions[0].header = "Scope".into();
+    accept(&deps, "s", "t", "twin", &twin).await.unwrap();
+    let mut other = twin.clone();
+    other.questions[0].options[0].label = "Repo".into();
+    accept(&deps, "s", "t", "other", &other).await.unwrap();
+    settle_by_message(&deps, "s", after, "Scope: Repo")
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "other"), "answered");
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // Words of the person's own go to every card they have a line for.
+    let ended_on = json!({"questions":[
+        {"header":"Scope","question":"Where?","options":[{"label":"Here"},{"label":"There"}]},
+        {"header":"Tests","question":"Which?","options":[{"label":"All"},{"label":"None"}]}]});
+    let ended_on = serde_json::from_value(ended_on).unwrap();
+    accept(&deps, "s", "t", "both", &ended_on).await.unwrap();
+    settle_by_message(&deps, "s", after, "Scope: Here\nTests: only the slow ones")
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "both"), "answered");
+    accept(&deps, "s", "t", "final", &request(json!({})))
+        .await
+        .unwrap();
+    // Any other message still answers the question the turn ended on.
+    settle_by_message(&deps, "s", after, "The whole repository")
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "final"), "answered");
+    server.abort();
+}
+
+// Prevents: a remark to a working agent closing the question it still has
+// open; the apps' own answer (one line per question) does close it.
+#[tokio::test]
+async fn only_an_answer_closes_the_card_of_an_agent_that_kept_working() {
+    let (deps, db, server) = fixture().await;
+    accept(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &request(json!({"keep_working": true})),
+    )
+    .await
+    .unwrap();
+    let after = AgentMessage::now_ms() + 1_000;
+    for remark in [
+        "Also update the README",
+        "Buildscripts: gone",
+        "Scope: Repo",
+    ] {
+        let settled = settle_by_message(&deps, "s", after, remark).await.unwrap();
+        assert!(settled.is_empty(), "{remark}");
+        assert_eq!(state_of(&db, "s", "q"), "open");
+    }
+    assert!(waits_for_answer(&deps, "s").await.unwrap());
+    let settled = settle_by_message(&deps, "s", after, "Builds: my own words")
+        .await
+        .unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(state_of(&db, "s", "q"), "answered");
+    assert!(!waits_for_answer(&deps, "s").await.unwrap());
+    server.abort();
+}
+
 #[tokio::test]
 async fn a_dismissed_settlement_for_the_ending_turn_releases_the_wait() {
     // A card with no ask entry (asked before entries existed): only a
