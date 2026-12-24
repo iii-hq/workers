@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::cli::config::NS;
 use crate::cli::held::{self, Dialog, Release, Sender};
 use crate::cli::message::Fate;
+use crate::cli::sess::Due;
 use crate::cli::util::now_ms;
 use crate::cli::worker::{Worker, transcript_file};
 
@@ -682,7 +683,7 @@ impl Worker {
         if hidden > 0 {
             from["peer_message"]["hidden_chars"] = json!(hidden);
         }
-        self.write(
+        let due = Due::new(
             "session::append",
             json!({
                 "session_id": id,
@@ -694,9 +695,10 @@ impl Worker {
                 },
                 "origin": from,
             }),
-        )
-        .await;
-        self.save_state();
+        );
+        // Its line is not read again: kept until the entry is written.
+        self.with(id, |s| s.keep_due(due.clone()));
+        self.send_due(id, &due).await;
         if live {
             self.follow_peer(id, marker, &sender).await;
         }

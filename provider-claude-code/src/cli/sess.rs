@@ -252,6 +252,41 @@ pub struct FailedRelay {
     pub next_report_ms: u64,
 }
 
+/// The most kept of [`Due`] in a conversation.
+const DUE_KEPT: usize = 256;
+
+/// A call of the harness about a message from another session, kept until it
+/// is taken, over a restart too: how the message's card went, or the entry of
+/// one Claude read. Each says the same however often it is sent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Due {
+    pub function: String,
+    pub payload: Value,
+    /// Sent and not taken, and when it goes again (`u64::MAX`: on its way).
+    #[serde(skip)]
+    pub tries: u32,
+    #[serde(skip)]
+    pub next_ms: u64,
+}
+
+impl Due {
+    /// On its way at once: whoever makes it sends it ([`Worker::send_due`]).
+    ///
+    /// [`Worker::send_due`]: crate::cli::worker::Worker::send_due
+    pub fn new(function: &str, payload: Value) -> Self {
+        Self {
+            function: function.into(),
+            payload,
+            tries: 0,
+            next_ms: u64::MAX,
+        }
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        self.function == other.function && self.payload == other.payload
+    }
+}
+
 /// A permission Claude Code asked for with a card in the Chat, kept until
 /// its terminal shows no dialog any more (`permit.rs`).
 #[derive(Debug, Clone)]
@@ -465,6 +500,8 @@ pub struct Sess {
     /// The prompt Claude Code answers is a message from another session,
     /// whose line has not been read yet.
     pub peer_prompt: bool,
+    /// What the harness has to take and has not yet.
+    pub due: Vec<Due>,
     /// Transcript lines about such messages, from while the worker was away.
     pub away: Vec<Value>,
     /// The last prompt Claude Code read, by the id it gives each turn of its
@@ -634,6 +671,7 @@ impl Sess {
             let_through: Vec::new(),
             released: Vec::new(),
             peer_prompt: false,
+            due: Vec::new(),
             away: Vec::new(),
             prompt: None,
             stop_owed: None,
@@ -654,6 +692,14 @@ impl Sess {
 
     pub fn turn_id(&self) -> Option<String> {
         self.turn.as_ref().map(|t| t.id.clone())
+    }
+
+    /// Keeps `due` until the harness takes it.
+    pub fn keep_due(&mut self, due: Due) {
+        self.due.push(due);
+        if self.due.len() > DUE_KEPT {
+            self.due.remove(0);
+        }
     }
 }
 
@@ -742,6 +788,9 @@ pub struct SavedSession {
     /// Messages delivered here that the transcript had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub let_through: Vec<crate::cli::peer::Given>,
+    /// [`Sess::due`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub due: Vec<Due>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

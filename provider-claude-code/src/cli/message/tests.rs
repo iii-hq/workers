@@ -1289,3 +1289,96 @@ async fn another_turns_first_call_is_not_refused() {
     assert!(hook(call).await.is_some());
     w.stop();
 }
+
+/// The next worker on the same state, after this one's last save, its calls
+/// recorded; the session's terminal and transcript as they are.
+async fn restarted(w: &Arc<Worker>, root: &Path) -> Arc<Worker> {
+    w.save_now().await.unwrap();
+    w.stop();
+    let script = std::fs::read_to_string(root.join("claude")).unwrap();
+    let next = fake_worker_with(root, &script);
+    next.world().sessions.clear();
+    // Where Claude Code has it.
+    let slug = crate::cli::worker::slug_for(&root.join("acme-web").to_string_lossy());
+    let project = root.join("slot/projects").join(slug);
+    std::fs::create_dir_all(&project).unwrap();
+    let _ = std::os::unix::fs::symlink(root.join("t.jsonl"), project.join("u1.jsonl"));
+    next.load_state().await;
+    next.mark_resumed();
+    next
+}
+
+// Prevents: a card that stays "applying", or a Try again that finds nothing,
+// when the harness was away as its answer was given; or a second key for it.
+#[tokio::test]
+async fn how_a_card_went_is_told_until_the_harness_has_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    let down = |w: &Worker| {
+        reply(w, "harness::ask::relay", |p| {
+            match p["state"] == "applied" {
+                true => json!({ "__error": "timeout" }),
+                false => json!({}),
+            }
+        })
+    };
+    let due = |w: &Worker| w.with("c1", |s| s.due.len()).unwrap();
+    down(&w);
+    hold(root, 1, "one");
+    let first = card(&w, 1).await;
+    choose(&w, &first, "Deliver");
+    ticks(&w, "given", |w| phase(w).is_none()).await;
+    assert_eq!(due(&w), 1);
+    // Try again says how it is: not there yet.
+    assert_eq!(w.retry_held("c1", &first).await, Some(false));
+    let w = restarted(&w, root).await;
+    let said = (json!(first), json!("applied"), json!("delivered"));
+    assert_eq!(due(&w), 1);
+    assert_eq!(w.retry_held("c1", &first).await, Some(true));
+    assert_eq!(relays(&w), [said]);
+    assert_eq!(w.retry_held("c1", &first).await, None);
+    assert_eq!(typed(root), ["deliver 1"]);
+
+    // One that failed, then closed in the terminal; the tick tells it.
+    down(&w);
+    w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+    std::fs::write(root.join("stuck"), "").unwrap();
+    hold(root, 2, "two");
+    let second = card(&w, 1).await;
+    choose(&w, &second, "Deliver");
+    ticks(&w, "failed", |w| phase(w) == Some(Phase::Failed)).await;
+    std::fs::remove_file(root.join("msgs/2")).unwrap();
+    ticks(&w, "closed", |w| phase(w).is_none() && due(w) == 1).await;
+    reply(&w, "harness::ask::relay", |_| json!({}));
+    ticks(&w, "told", |w| due(w) == 0).await;
+    let (question, state, _) = relays(&w).pop().unwrap();
+    assert_eq!((question, state), (json!(second), json!("applied")));
+    w.stop();
+}
+
+// Prevents: the conversation left running by a message that only chose on a
+// card, when the choice could not be given.
+#[tokio::test]
+async fn an_answer_by_message_that_fails_ends_its_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    std::fs::write(root.join("stuck"), "").unwrap();
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    w.with("c1", |s| s.turn = None);
+    reply(
+        &w,
+        "harness::ask::answer",
+        |_| json!({ "outcome": "not_delivered" }),
+    );
+    w.on_turn(turn("t2", "Message: Deliver")).await;
+    ticks(&w, "ended", |w| w.with("c1", |s| s.turn.is_none()).unwrap()).await;
+    assert_eq!(phase(&w), Some(Phase::Failed));
+    let ends = crate::cli::worker::tests_support::turn_reports(&w);
+    assert_eq!(ends.last().unwrap(), &("t2".into(), "completed".into()));
+    std::fs::remove_file(root.join("stuck")).unwrap();
+    assert_eq!(w.retry_held("c1", &question).await, Some(true));
+    w.stop();
+}

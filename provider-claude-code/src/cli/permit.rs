@@ -92,6 +92,24 @@ fn terminal_outcome(screen: &str) -> &'static str {
     if denied { "denied" } else { CLOSED_IN_TERMINAL }
 }
 
+/// The harness function a relay state goes to, and its request.
+pub(crate) const RELAY_FN: &str = "harness::ask::relay";
+
+pub(crate) fn relayed(
+    id: &str,
+    question: &str,
+    state: &str,
+    choice: &str,
+    detail: Option<&str>,
+) -> Value {
+    let mut payload =
+        json!({ "session_id": id, "question_id": question, "state": state, "choice": choice });
+    if let Some(detail) = detail {
+        payload["detail"] = json!(crate::cli::js::clip(detail, 1_000));
+    }
+    payload
+}
+
 /// The permission dialog `pane` shows, as its identity.
 fn shown_identity(pane: &Pane) -> Option<String> {
     pane::permission_dialog(&pane.screen()).map(|d| pane::dialog_identity(&d))
@@ -140,15 +158,11 @@ impl Worker {
         attach: Option<&str>,
         detail: Option<&str>,
     ) -> bool {
-        let mut payload =
-            json!({ "session_id": id, "question_id": question, "state": state, "choice": choice });
+        let mut payload = relayed(id, question, state, choice, detail);
         if let Some(attach) = attach {
             payload["attach"] = json!(attach);
         }
-        if let Some(detail) = detail {
-            payload["detail"] = json!(crate::cli::js::clip(detail, 1_000));
-        }
-        match self.call("harness::ask::relay", payload, 10_000).await {
+        match self.call(RELAY_FN, payload, 10_000).await {
             Ok(_) => true,
             Err(error) => {
                 tracing::warn!(%error, %question, %state, "harness::ask::relay failed");
@@ -931,6 +945,7 @@ impl Worker {
         };
         for id in ids {
             self.report_closed_relays(&id);
+            self.send_all_due(&id);
             self.behind_tick(&id).await;
             let Some(pane) = self.pane(&id) else {
                 self.held_adrift(&id).await;

@@ -203,6 +203,7 @@ impl Worker {
             s.behind = saved.behind;
             s.held = saved.held;
             s.let_through = saved.let_through;
+            s.due = saved.due;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -407,6 +408,7 @@ impl Worker {
                 behind: crate::cli::behind::saved(s),
                 held: s.held.clone(),
                 let_through: s.let_through.clone(),
+                due: s.due.clone(),
             });
         }
         SavedState {

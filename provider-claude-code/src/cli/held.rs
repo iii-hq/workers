@@ -746,7 +746,8 @@ pub enum Told {
 }
 
 /// Why Claude Code released a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Release {
     /// The person let it through, in its dialog.
     Person,

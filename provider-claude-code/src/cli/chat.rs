@@ -1,18 +1,23 @@
 //! Writing to the Chat transcript (session-manager), and the shapes the Chat
 //! apps draw.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use iii_sdk::{CallAction, CallRequest};
 use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::cli::config::{NS, PROVIDER};
+use crate::cli::sess::Due;
 use crate::cli::util::{now_ms, random_hex, sleep_ms};
 use crate::cli::worker::Worker;
 
 /// How much of a tool result the Chat gets.
 pub const MAX_RESULT_CHARS: usize = 256 * 1024;
+/// What the harness did not take goes again after this, times the tries so
+/// far (30 at most), and no more after so many.
+const DUE_AFTER_MS: u64 = if cfg!(test) { 100 } else { 10_000 };
+const DUE_TRIES: u32 = 100;
 /// The harness's wrapper for a call: the Chat apps show its `description` as the call's label.
 pub const AGENT_CALL: &str = "agent_call";
 /// How much of a call's arguments, still arriving, the Chat gets.
@@ -105,6 +110,48 @@ impl Worker {
             }
         }
         None
+    }
+
+    /// Sends `due`, which `id` keeps; true once the harness has it. Else it
+    /// goes again, later and later ([`Self::send_all_due`]).
+    pub(crate) async fn send_due(self: &Arc<Self>, id: &str, due: &Due) -> bool {
+        self.save_state();
+        let taken = self.write(&due.function, due.payload.clone()).await;
+        let left = self.with(id, |s| {
+            let at = s.due.iter().position(|d| d.is(due))?;
+            if taken.is_some() {
+                s.due.remove(at);
+                return None;
+            }
+            let due = &mut s.due[at];
+            due.tries += 1;
+            due.next_ms = now_ms() + DUE_AFTER_MS * u64::from(due.tries.min(30));
+            Some(())
+        });
+        self.save_state();
+        left.flatten().is_none()
+    }
+
+    /// Sends again, off the tick and in their order, what is due in `id`.
+    pub(crate) fn send_all_due(self: &Arc<Self>, id: &str) {
+        let now = now_ms();
+        let due = self.with(id, |s| {
+            let due = (s.due.iter_mut()).filter(|d| d.tries < DUE_TRIES && d.next_ms <= now);
+            due.map(|d| {
+                d.next_ms = u64::MAX;
+                d.clone()
+            })
+            .collect::<Vec<_>>()
+        });
+        let Some(due) = due.filter(|due| !due.is_empty()) else {
+            return;
+        };
+        let (me, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            for due in due {
+                me.send_due(&id, &due).await;
+            }
+        });
     }
 
     /// `origin` for entries written while a turn runs.

@@ -710,6 +710,45 @@ async fn a_conversation_is_known_by_its_process_after_a_clear() {
     let _ = other.wait();
 }
 
+// Prevents: a message Claude read with no entry in the conversation, because
+// the Chat did not take it then: its line is not read again.
+#[tokio::test]
+async fn an_entry_the_chat_did_not_take_goes_again() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let down = |_: &Value| json!({ "__error": "timeout" });
+    reply(&w, "session::append", down);
+    w.on_peer("c1", &line("user"), false).await;
+    let due = |w: &Worker| w.with("c1", |s| s.due.len()).unwrap();
+    assert_eq!(due(&w), 1);
+    let entry = calls_to(&w, "session::append")[0].clone();
+    // Over a restart too.
+    w.save_now().await.unwrap();
+    let again = worker(root.path());
+    again.world().sessions.clear();
+    again.load_state().await;
+    assert_eq!(due(&again), 1);
+    reply(&again, "session::append", down);
+    let end = now_ms() + 10_000;
+    let asked = |w: &Worker| calls_to(w, "session::append");
+    while asked(&again).len() < 6 && now_ms() < end {
+        again.terminal_tick().await;
+        crate::cli::util::sleep_ms(50).await;
+    }
+    assert_eq!(due(&again), 1);
+    reply(&again, "session::append", |_| json!({}));
+    while due(&again) > 0 && now_ms() < end {
+        again.terminal_tick().await;
+        crate::cli::util::sleep_ms(50).await;
+    }
+    assert_eq!(due(&again), 0);
+    // The very same entry: the Chat keeps one.
+    assert!(asked(&again).iter().all(|sent| *sent == entry));
+    let sent = asked(&again).len();
+    again.terminal_tick().await;
+    assert_eq!(asked(&again).len(), sent);
+}
+
 // Prevents: a message Claude read as the worker started told by neither the
 // recovery nor the next read; or one of long ago left out because much was
 // written since.

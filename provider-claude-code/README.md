@@ -726,8 +726,9 @@ in every conversation, Decline.
   message the person let through (it repeats the one before it, or too many
   came at once). An answer that could not be given is `failed`, and Try again
   gives it (`claude-code::permissions::retry-relay`), never pressing Enter
-  twice. A dialog answered in the terminal, or out of time (`expired`),
-  withdraws the card.
+  twice. How it went is kept until the harness has it, over a restart too:
+  Try again then sends that, and presses nothing. A dialog answered in the
+  terminal, or out of time (`expired`), withdraws the card.
 - **Claude goes on** while the card waits, and so does its turn. A Stop
   meanwhile leaves the message: Escape would decline it. Claude is stopped at
   its next tool call instead, by the PreToolUse gate, or as soon as the
