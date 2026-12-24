@@ -344,6 +344,7 @@ fn summarizes_checks_by_their_worst_state() {
         })
     };
     let (early, late) = ("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z");
+    let never = "0001-01-01T00:00:00Z";
     let one = |passed: u32, failed: u32, running: u32| {
         Some(CheckCounts {
             total: passed + failed + running,
@@ -358,11 +359,14 @@ fn summarizes_checks_by_their_worst_state() {
             one(1, 0, 0),
         ),
         ([run("SUCCESS", late), run("SUCCESS", early)], one(1, 0, 0)),
-        (
-            [run("SUCCESS", early), run("", "0001-01-01T00:00:00Z")],
-            one(0, 0, 1),
-        ),
+        ([run("SUCCESS", early), run("", never)], one(0, 0, 1)),
         ([run("SUCCESS", early), run("SKIPPED", late)], one(0, 0, 0)),
+        // Ended without a start: never the later one.
+        ([run("SUCCESS", early), run("SKIPPED", never)], one(1, 0, 0)),
+        (
+            [run("CANCELLED", never), run("SUCCESS", early)],
+            one(1, 0, 0),
+        ),
         ([run("FAILURE", early), run("SUCCESS", late)], one(1, 1, 0)),
         (
             [run("SUCCESS", early), run("CANCELLED", late)],

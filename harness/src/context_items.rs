@@ -1802,7 +1802,9 @@ fn check_outcome(check: &Value) -> (bool, bool, bool) {
 }
 
 /// Whether `newer` is a later run of the same check as `older`. GitHub gives a
-/// run that has not started no time, or the year 1.
+/// run that has not started no time, or the year 1. One that ended without ever
+/// starting (skipped, or cancelled while it waited) can have that too: it is
+/// taken as the older one, since it says nothing about the code.
 fn supersedes(newer: &Value, older: &Value) -> bool {
     let name = check_field(older, "name");
     let started = |check: &Value| {
@@ -1815,10 +1817,12 @@ fn supersedes(newer: &Value, older: &Value) -> bool {
     {
         return false;
     }
+    let ended = |check: &Value| check_field(check, "status").eq_ignore_ascii_case("COMPLETED");
     match (started(newer), started(older)) {
         (Some(newer), Some(older)) => newer > older,
-        (None, Some(_)) => true,
-        _ => false,
+        (None, Some(_)) => !ended(newer),
+        (Some(_), None) => ended(older),
+        (None, None) => false,
     }
 }
 
