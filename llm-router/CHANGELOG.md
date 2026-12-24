@@ -9,7 +9,11 @@
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
   where a provider's row leaves them open, so a Claude model behind a gateway
   that sends ids and limits only has its effort choices again. What a provider
-  reports always wins, and requests that name no level go out as before.
+  reports always wins, and requests that name no level go out as before. Update
+  `provider-anthropic` and this worker together: an older provider ignores a
+  chosen `max` without a warning, and with an older router the new provider
+  sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
+  are listed without `capabilities`.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far

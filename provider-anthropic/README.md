@@ -125,6 +125,13 @@ file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-
 A request that names no level goes out as before, without a `thinking` field;
 only a row that reports adaptive thinking makes it the default.
 
+**Upgrading: update `llm-router` together with this worker.** Whether thinking
+can be turned off is no longer guessed from the model id here. With a router
+that does not have the model file yet, a model listed without `capabilities`
+offers no effort levels, and `off` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku
+5.5 is sent as adaptive thinking at `low`, with a warning, instead of turning
+thinking off.
+
 The API does not publish pricing, so that is the one hand-maintained table:
 [`src/curated.rs`](src/curated.rs), USD per MTok keyed by base model id
 (date suffixes stripped). A model missing there still routes and shows up;
