@@ -22,6 +22,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   archiveReadBegins,
+  blankDraft,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -60,7 +61,6 @@ import {
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
-  unsentDraft,
   visibleConversations,
   withServerUpdatedAt,
 } from './use-conversations'
@@ -2541,7 +2541,7 @@ describe('resolveActiveConversationId', () => {
   })
 })
 
-describe('unsentDraft', () => {
+describe('blankDraft', () => {
   const sent = conversation({
     id: 'sent',
     draft: true,
@@ -2558,16 +2558,32 @@ describe('unsentDraft', () => {
     draftText: 'half a thought',
   })
 
-  it('reuses a hidden draft, typed text and all, over making another', () => {
-    expect(unsentDraft([real, typed, older], 'real')?.id).toBe('typed')
+  const isWritten = (c: Conversation) => Boolean(c.draftText)
+
+  it('reuses an empty draft and leaves a written one alone', () => {
+    expect(blankDraft([real, typed, older], 'typed', isWritten)?.id).toBe(
+      'older',
+    )
+    expect(blankDraft([real, typed], 'typed', isWritten)).toBeUndefined()
+  })
+
+  it("never takes a page's own column for the new chat", () => {
+    const placed = conversation({
+      id: 'placed',
+      draft: true,
+      messages: [],
+      placedDraft: true,
+    })
+    expect(blankDraft([placed], 'placed', () => false)).toBeUndefined()
   })
 
   it('prefers the draft in front of you', () => {
-    expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+    const other = conversation({ id: 'other', draft: true, messages: [] })
+    expect(blankDraft([other, older], 'older', isWritten)?.id).toBe('older')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
-    expect(unsentDraft([sent, real], 'real')).toBeUndefined()
+    expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
 })
 

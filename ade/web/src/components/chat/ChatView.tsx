@@ -163,6 +163,7 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
+import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -202,6 +203,7 @@ import {
   useExtSessionChips,
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
+import { isNameOnly, withBytes } from '@/lib/unsent-files'
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -1210,7 +1212,9 @@ export function ChatView({
     const refill = () => setComposerGeneration((generation) => generation + 1)
     const refills = composerRefills.get(conversation.id) ?? new Set()
     composerRefills.set(conversation.id, refills.add(refill))
+    const off = onDraftReplaced(conversation.id, refill)
     return () => {
+      off()
       refills.delete(refill)
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
@@ -2629,10 +2633,30 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
+  const beginFirstSend = conversationsCtx?.beginFirstSend
   const submit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+    async (submitted: ComposerSubmitPayload) => {
       if (submitBlockedRef.current) return
       const conversationId = conversation.id
+      let payload = submitted
+      if (conversation.draft) {
+        beginFirstSend?.(conversationId)
+        if (payload.attachments.some(isNameOnly)) {
+          const read = await withBytes(conversationId, payload.attachments)
+          if (read.lost.length > 0) {
+            restoreDraft(payload)
+            onAppendMessage(
+              conversationId,
+              makeSystemNotice(
+                `${read.lost.join(', ')} could not be read back, so nothing was sent. Remove it and attach it again.`,
+                'warn',
+              ),
+            )
+            return
+          }
+          payload = { ...payload, attachments: read.attachments }
+        }
+      }
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
@@ -2721,6 +2745,9 @@ export function ChatView({
       // without its provider, which then guesses one from the name.
       const model = effectiveModel ?? conversation.model ?? sideLockedModel
       if (!model) {
+        // The composer empties itself as this returns: put them back after.
+        await Promise.resolve()
+        restoreDraft(payload)
         onAppendMessage(
           conversationId,
           makeSystemNotice('select a model before sending.', 'warn'),
@@ -3551,6 +3578,8 @@ export function ChatView({
       sideLocked,
       sideLockedModel,
       harnessSwitch.followMove,
+      beginFirstSend,
+      conversation.draft,
     ],
   )
 
