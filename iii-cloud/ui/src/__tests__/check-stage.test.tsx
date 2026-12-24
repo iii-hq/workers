@@ -816,7 +816,9 @@ describe('when the check cannot finish', () => {
     expect(said()).toContain('Your agent fixed what you asked')
     expect(said()).toContain('Another problem still locks Deploy.')
     expect(said()).not.toContain("couldn't")
-    await click([...region('Your agent')!.querySelectorAll('button')].find((b) => b.textContent === 'Fix with your agent'))
+    await click(
+      [...region('Your agent')!.querySelectorAll('button')].find((b) => b.textContent === 'Fix with your agent'),
+    )
     expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff').at(-1)?.payload).toMatchObject({
       kind: 'ready',
       problem_ids: [open.id],
