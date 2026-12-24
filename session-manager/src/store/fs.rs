@@ -305,13 +305,20 @@ pub fn decode_session_id(stem: &str) -> Option<String> {
 /// order. The file is read in offset order (one forward pass, whatever order
 /// `wanted` asks in). Each line must hold an entry record for the expected id.
 fn read_entries_at(path: &Path, wanted: &[(String, Loc)]) -> std::io::Result<Vec<SessionEntry>> {
-    let file = open_for_read(path)?;
+    read_entries_from(&open_for_read(path)?, wanted)
+}
+
+/// [`read_entries_at`] of an open file.
+fn read_entries_from(
+    file: &std::fs::File,
+    wanted: &[(String, Loc)],
+) -> std::io::Result<Vec<SessionEntry>> {
     let mut order: Vec<usize> = (0..wanted.len()).collect();
     order.sort_by_key(|&i| wanted[i].1.offset);
     let mut read: Vec<Option<SessionEntry>> = (0..wanted.len()).map(|_| None).collect();
     for i in order {
         let (id, loc) = &wanted[i];
-        let entry = read_entry_at(&file, *loc)?;
+        let entry = read_entry_at(file, *loc)?;
         if entry.id() != id {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -1219,6 +1226,82 @@ impl MetaIndex {
     }
 }
 
+/// One session read apart from the cache, for a pass over every session: it
+/// neither loads a session into the cache nor evicts one people use, and
+/// takes no lock.
+///
+/// It stays the file it opened. A rewrite puts a new file under the name and
+/// leaves this one whole, and an append only adds lines after those read here,
+/// so the index and the bodies always fit together.
+pub struct ApartSession {
+    file: std::sync::Arc<std::fs::File>,
+    session: LoadedSession,
+    file_bytes: u64,
+}
+
+impl ApartSession {
+    /// `None` when there is no such file. A malformed line is not logged: a
+    /// pass would name every such session again each time.
+    fn open(path: &Path) -> Result<Option<Self>, StoreError> {
+        let failed = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
+        let file = match open_for_read(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed(e)),
+        };
+        let file_bytes = file.metadata().map_err(failed)?.len();
+        let session = FsStore::replay(&file, path, |_, _| {})?;
+        Ok(Some(Self {
+            file: std::sync::Arc::new(file),
+            session,
+            file_bytes,
+        }))
+    }
+
+    pub fn meta(&self) -> Option<&SessionMeta> {
+        self.session.meta.as_ref()
+    }
+
+    pub fn active_leaf(&self) -> Option<&str> {
+        self.session.leaf.as_deref()
+    }
+
+    /// Every entry, in id order.
+    pub fn summaries(&self) -> Vec<&EntrySummary> {
+        self.session
+            .entries
+            .values()
+            .map(|entry| &*entry.summary)
+            .collect()
+    }
+
+    /// Whether every whole line was read. One that was not may be of another
+    /// version.
+    pub fn is_whole(&self) -> bool {
+        !self.session.unread_lines
+    }
+
+    /// Bytes of superseded lines, by the count a [`Trim`] goes by.
+    pub fn dead_bytes(&self) -> u64 {
+        self.file_bytes
+            .saturating_sub(self.session.line_bytes + self.session.meta_bytes)
+    }
+
+    /// The entries named by `entry_ids`, in that order; an unknown id is left
+    /// out.
+    pub async fn entries(&self, entry_ids: &[String]) -> Result<Vec<SessionEntry>, StoreError> {
+        let wanted: Vec<(String, Loc)> = entry_ids
+            .iter()
+            .filter_map(|id| Some((id.clone(), self.session.entries.get(id.as_str())?.loc)))
+            .collect();
+        let file = self.file.clone();
+        tokio::task::spawn_blocking(move || read_entries_from(&file, &wanted))
+            .await
+            .map_err(|e| StoreError(format!("read entries: {e}")))?
+            .map_err(|e| StoreError(format!("read entries: {e}")))
+    }
+}
+
 pub struct FsStore {
     dir: PathBuf,
     folder: FolderLock,
@@ -1364,7 +1447,23 @@ impl FsStore {
             }
             Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
         };
+        Self::replay(&file, path, |line, error| {
+            tracing::warn!(
+                session_id,
+                line,
+                error = %error,
+                "skipping malformed session record (possibly a truncated tail)"
+            );
+        })
+    }
 
+    /// [`Self::replay_file`] of an open file at its start. `path` names it in
+    /// an error; `skipped` hears of each malformed line.
+    fn replay(
+        file: &std::fs::File,
+        path: &Path,
+        skipped: impl Fn(usize, &serde_json::Error),
+    ) -> Result<LoadedSession, StoreError> {
         let mut reader = std::io::BufReader::new(file);
         let mut loaded = LoadedSession::default();
         let mut line = Vec::new();
@@ -1398,12 +1497,7 @@ impl FsStore {
                     // an older version wrote its next line right behind it.
                     loaded.unread_lines |= line.ends_with(b"\n")
                         && serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_ok();
-                    tracing::warn!(
-                        session_id,
-                        line = number,
-                        error = %e,
-                        "skipping malformed session record (possibly a truncated tail)"
-                    );
+                    skipped(number, &e);
                 }
             }
         }
@@ -2131,6 +2225,24 @@ impl SessionStore for FsStore {
                 .collect()
         })
         .await
+    }
+
+    fn holds_files(&self) -> bool {
+        true
+    }
+
+    async fn get_meta_apart(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
+        let path = self.file_path(session_id);
+        tokio::task::spawn_blocking(move || Self::last_meta(&path))
+            .await
+            .map_err(|e| StoreError(format!("read meta: {e}")))?
+    }
+
+    async fn open_apart(&self, session_id: &str) -> Result<Option<ApartSession>, StoreError> {
+        let path = self.file_path(session_id);
+        tokio::task::spawn_blocking(move || ApartSession::open(&path))
+            .await
+            .map_err(|e| StoreError(format!("open session: {e}")))?
     }
 
     /// Bodies are read from the file per call, so a pass over a large
@@ -3233,6 +3345,42 @@ mod tests {
         }
         let path = dir.join(format!("{}.jsonl", encode_session_id(session_id)));
         std::fs::write(path, text).unwrap();
+    }
+
+    /// A pass over every session neither fills the cache nor evicts what is
+    /// in it, and what it opened stays readable when the file is replaced.
+    #[tokio::test]
+    async fn a_session_read_apart_leaves_the_cache_alone_and_outlives_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_session_file(dir.path(), "s_used", "used", 3);
+        seed_session_file(dir.path(), "s_other", "other", 50);
+        let store = FsStore::new(dir.path()).unwrap();
+        store.list_entries("s_used").await.unwrap();
+        // Room for the session in use and nothing else.
+        let used = store.index_cache_bytes();
+        store.set_index_cache_bytes(used);
+
+        let clock = store.lock().clock;
+        for session_id in ["s_used", "s_other"] {
+            let meta = store.get_meta_apart(session_id).await.unwrap();
+            assert_eq!(meta.unwrap().session_id, session_id);
+        }
+        assert_eq!(store.lock().clock, clock);
+        let apart = store.open_apart("s_other").await.unwrap().unwrap();
+        assert!(apart.is_whole());
+        assert_eq!(apart.summaries().len(), 50);
+        assert_eq!(store.index_cache_bytes(), used);
+        {
+            let cache = store.lock();
+            assert!(cache.slots.contains_key("s_used"));
+            assert!(!cache.slots.contains_key("s_other"));
+        }
+
+        store.delete_entries("s_other").await.unwrap();
+        let ids: Vec<String> = apart.summaries().iter().map(|e| e.id.to_string()).collect();
+        assert_eq!(apart.entries(&ids).await.unwrap().len(), 50);
+        assert!(store.list_entries("s_other").await.unwrap().is_empty());
+        assert!(store.open_apart("s_unknown").await.unwrap().is_none());
     }
 
     /// The replay runs off the lock, so two callers can miss the cache and

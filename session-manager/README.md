@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (32 `session::*` functions: lifecycle,
+The full function surface (33 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -172,6 +172,29 @@ stored (superseded records included) plus every attachment file, which is
 what `harness::delete-session-tree` frees. Sizes come from a `stat`, never
 a log replay; a bridged instance asks its main
 (`session::store::stored-sizes`).
+
+`session::tool-output::report` (internal, no arguments) reports what cutting
+old tool output would free, and changes no file. No function deletes that
+output, because agents may call every function by default. The report reads
+every chat's whole file, one after the other and apart from the index cache,
+so it can take minutes, or hours on a large store: call it with a long
+timeout. One runs at a time, and a bridged instance refuses it: call its
+main.
+
+Only a function on a short list of functions that read or run a command
+(`src/cleanup/readers.rs`) can lose output. One that can send a POST, or
+whose result a model wrote, is not on it. It would go when its chat was
+compacted past it more than 2 days ago, or when the chat has been idle for
+more than 30 days (a sub-agent's: 2). These always stay: messages and
+answers, failed steps, results with a picture, a file or other bytes (as
+base64 too), outputs under 4 KB, what another branch also holds, and the last
+two turns of the person's in an idle chat (not in a sub-agent's or an
+automation's). Chats that work or wait for an answer, and the chats below
+them, are left out. The report has the chats checked and skipped (by reason),
+the results and bytes that would go (by rule and by function), the same for
+what stays only because its function is not listed (the ten largest
+functions), the ten largest chats, the picture data in results, and the
+superseded lines still in the files.
 
 A session records the harness that runs it: the agent loop, its tools and
 its sign-in. `session::create` and `session::ensure` take `harness` (a worker

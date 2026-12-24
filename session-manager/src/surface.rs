@@ -28,7 +28,7 @@ use crate::functions::{
     fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
     messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
     set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
-    unarchive, update_message,
+    tool_output_report, unarchive, update_message,
 };
 use crate::types::{SessionEntry, SessionMeta};
 use mention_contract::{
@@ -157,6 +157,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         >(read_attachment::FUNCTION_ID),
         spec::<search::SearchRequest, search::SearchResponse>(search::FUNCTION_ID),
         spec::<sizes::SizesRequest, sizes::SizesResponse>(sizes::FUNCTION_ID),
+        spec::<
+            tool_output_report::ToolOutputReportRequest,
+            tool_output_report::ToolOutputReportResponse,
+        >(tool_output_report::FUNCTION_ID),
         spec::<MentionSearchRequest, MentionSearchResponse>(mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),
         spec::<MentionSearchRequest, MentionSearchResponse>(attachment_mention::SEARCH_FN),
