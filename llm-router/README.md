@@ -458,9 +458,13 @@ A provider worker must:
    observer outlives router restarts. The declaration may carry `icon_svg`:
    one self-contained, monochrome `<svg>`
    document (square `viewBox`, no fixed size, at most 32 KiB). The router
-   echoes it in `router::provider::list` and the console paints it as a
-   `currentColor` mask beside the provider's models; a missing or malformed
-   mark falls back to the provider's initial.
+   echoes it in `router::provider::list` and the console paints it in one
+   colour beside the provider's models, so a new provider needs no console
+   release to show its logo; a missing or malformed mark falls back to the
+   provider's initial. For a brand the console has a logo of its own for
+   (`ade/web/src/lib/logos`), it shows that one, in the brand's colours, so a
+   service and the harness it runs look the same everywhere; change such a
+   logo there.
    The declaration may also carry `default_models`, the provider's
    recommended starting models in preference order (the current mid-range
    model first, then its predecessors), and `default_thinking_level`, the
