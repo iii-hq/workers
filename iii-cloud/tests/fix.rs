@@ -2579,6 +2579,68 @@ async fn commits_that_never_left_the_folder_go_with_it_and_need_no_first_turn() 
     assert_eq!(sent["session"]["title"], "Publish commits · production");
 }
 
+/// D-220: the files of the person's own commits were told with the ones the agent changed and said nothing of. A
+/// file both changed is the agent's: nobody else says that it did.
+#[tokio::test]
+async fn what_only_the_person_changed_is_told_as_theirs() {
+    let w = world(&[]).await;
+    github(&w);
+    w.commits_in_their_folder("worker-compose.yaml", APP);
+    for (file, message) in [("mine", "Mine"), ("both", "Both"), ("gone", "Gone")] {
+        w.commits_in_their_folder(file, message);
+    }
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    })
+    .await;
+    w.write("both", "Both, and the agent's");
+    w.write("quiet", "x");
+    w.write("told", "x");
+    std::fs::remove_file(w.worktree().join("gone")).unwrap();
+    let mut request = w.request().await;
+    request.changes = vec![said("Adds what is told", &["told"], "no")];
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    w.push(request).await.unwrap();
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let groups: Vec<(Value, Value, Vec<&str>)> = told
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let files = c["files"].as_array().unwrap().iter();
+            let files = files.map(|f| f["file"].as_str().unwrap()).collect();
+            (c["what"].clone(), c["yours"].clone(), files)
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            (json!("Adds what is told"), Value::Null, vec!["told"]),
+            (Value::Null, Value::Null, vec!["both", "quiet"]),
+            (
+                Value::Null,
+                json!(true),
+                vec!["mine", "worker-compose.yaml"]
+            ),
+        ],
+        "{told}"
+    );
+    let theirs = told[2].as_object().unwrap();
+    assert_eq!(theirs.keys().collect::<Vec<_>>(), ["files", "yours"]);
+
+    // Which commit is theirs is not known: nothing is told as theirs.
+    w.h.ctx.store.update(|s| s.worktree_source_sha.clear());
+    git(&w.repo.checkout, &["checkout", "-q", "--orphan", "other"]);
+    git(&w.repo.checkout, &["commit", "-q", "-m", "Other"]);
+    let told = changes(&w).await;
+    assert!(!told.to_string().contains("yours"), "{told}");
+    assert_eq!(told[1]["files"].as_array().unwrap().len(), 4, "{told}");
+}
+
 /// D-188: what the person asks of a check waits for them as any fix does once it is ready, in any
 /// environment, and they may have left the page by then. A newer check of theirs that is not ready ends that.
 #[tokio::test]

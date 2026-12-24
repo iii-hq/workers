@@ -223,6 +223,10 @@
               "string",
               "null"
             ]
+          },
+          "yours": {
+            "description": "The person's own commits changed these files, and the agent did not: nothing else is said of them.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -337,7 +341,7 @@
             "description": "Whether the agent saw the cause in what failed or in the code, or only took a guess at it. Absent: it did not say."
           },
           "changes": {
-            "description": "Of a fix that is ready, or goes with one: what it changed, as its agent told it, and last the files it said nothing of. Absent: git did not say.",
+            "description": "Of a fix that is ready, or goes with one: what it changed, as its agent told it, then the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`). Absent: git did not say.",
             "items": {
               "$ref": "#/definitions/FixChange"
             },

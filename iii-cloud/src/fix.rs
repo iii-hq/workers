@@ -507,12 +507,15 @@ async fn at(ctx: &Arc<Ctx>, target: &HandoffTarget, kind: HandoffKind) -> Res<Se
     })
 }
 
+/// What is about the person's own commits, and no failure.
+pub(crate) const UNPUBLISHED: &str = "unpublished";
+
 /// What a fix is about, so a request that repeats is told from another one.
 fn about(kind: HandoffKind, deployment: Option<&str>, incident: Option<&str>) -> String {
     match kind {
         HandoffKind::DeployFix => deployment.unwrap_or_default().to_string(),
         HandoffKind::LiveFix => incident.unwrap_or("errors").to_string(),
-        _ => "unpublished".to_string(),
+        _ => UNPUBLISHED.to_string(),
     }
 }
 
@@ -1812,7 +1815,14 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
         }
         let ready = check.filter(|_| state == FixState::Ready);
         let (changes, more_files) = match &ready {
-            Some(c) => crate::changes::of(Path::new(&h.workspace_path), fix, c).await,
+            Some(c) => {
+                let ws = Path::new(&h.workspace_path);
+                let theirs = match about_of(&h) == UNPUBLISHED {
+                    true => crate::check::of_the_person(ctx, ws, &c.commit).await,
+                    false => vec![],
+                };
+                crate::changes::of(ws, fix, c, &theirs).await
+            }
             None => None,
         }
         .unwrap_or_default();

@@ -805,7 +805,7 @@ fn is_sha(text: &str) -> bool {
 
 /// Commits of the person's that an agent has ready, and that wait for their press.
 fn is_going(fix: &FixStatus) -> bool {
-    fix.state == FixState::Ready && fix.about == "unpublished"
+    fix.state == FixState::Ready && fix.about == crate::fix::UNPUBLISHED
 }
 
 /// The environments of `project` that had a fix or a deployment from the folder at `root`: what stayed in it

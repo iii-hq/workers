@@ -583,9 +583,15 @@ fn is_test(words: &[String]) -> bool {
 
 // --- what a fix changed ------------------------------------------------------------------------------
 
-/// The changes of a fix's commit: what the agent said of each, then the files it said nothing of; and
-/// how many files are left out. `None` when git does not say.
-pub(crate) async fn of(ws: &Path, fix: &Fix, check: &Check) -> Option<(Vec<FixChange>, u32)> {
+/// The changes of a fix's commit: what the agent said of each, then the files it said nothing of, then the
+/// ones only the person changed, in `theirs`, their commits that it has; and how many files are left out. `None`
+/// when git does not say.
+pub(crate) async fn of(
+    ws: &Path,
+    fix: &Fix,
+    check: &Check,
+    theirs: &[String],
+) -> Option<(Vec<FixChange>, u32)> {
     if check.base.is_empty() {
         return None;
     }
@@ -651,11 +657,21 @@ pub(crate) async fn of(ws: &Path, fix: &Fix, check: &Check) -> Option<(Vec<FixCh
             tested,
             with,
             at,
+            ..FixChange::default()
         });
     }
-    if !left.is_empty() {
+    let (yours, quiet) = match left.is_empty() || theirs.is_empty() {
+        true => (BTreeSet::new(), left),
+        false => {
+            let same = as_the_person_left(ws, check, theirs).await;
+            left.into_iter().partition(|name| same(name.as_str()))
+        }
+    };
+    // The agent's first: what there is no room for is the person's, who knows of it.
+    for (names, yours) in [(quiet, false), (yours, true)] {
         all.push(FixChange {
-            files: left.into_iter().map(|name| own[name].clone()).collect(),
+            files: names.into_iter().map(|name| own[name].clone()).collect(),
+            yours,
             ..FixChange::default()
         });
     }
@@ -667,6 +683,39 @@ pub(crate) async fn of(ws: &Path, fix: &Fix, check: &Check) -> Option<(Vec<FixCh
     }
     all.retain(|change| !change.files.is_empty());
     Some((all, more as u32))
+}
+
+/// Whether a file of the commit is as the person's newest commit there has it. One the agent changed too is not,
+/// and none is when it can't be told which commit is theirs.
+async fn as_the_person_left(ws: &Path, check: &Check, theirs: &[String]) -> impl Fn(&str) -> bool {
+    let mut newest = vec!["merge-base", "--independent"];
+    newest.extend(theirs.iter().map(String::as_str));
+    let newest = git(ws, &newest).await.unwrap_or_default();
+    let mut touched = vec![];
+    for commit in newest.lines() {
+        // What the environment has already is no commit of theirs that goes.
+        let live = crate::project::is_ancestor(ws, commit, &check.base).await;
+        if live.unwrap_or(true) {
+            continue;
+        }
+        let since = [
+            "diff",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            commit,
+            &check.commit,
+        ];
+        if let Ok(since) = git(ws, &since).await {
+            touched.push(
+                since
+                    .split('\0')
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>(),
+            );
+        }
+    }
+    move |file| touched.iter().any(|since| !since.contains(file))
 }
 
 /// The files that differ from where `from` and `to` part to `to`, each with its lines.

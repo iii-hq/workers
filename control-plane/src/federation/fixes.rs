@@ -355,7 +355,8 @@ impl Commits {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Changed {
-    /// Last, the files the agent said nothing of. Empty when the worker does not say it.
+    /// After what the agent said of, the files it did not, then the person's own. Empty when the worker does
+    /// not say it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Change>,
     /// The files that are not in `changes`.
@@ -372,6 +373,9 @@ pub(crate) fn is_zero(number: &u32) -> bool {
 pub struct Change {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
+    /// Only the person's own commits changed these files.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
     pub files: Vec<ChangedFile>,
     /// `seen` (this machine has the test), `said` (only the agent does) or `no`. Absent: nobody said.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -400,7 +404,8 @@ impl Change {
     /// As a browser reads it: what this version does not know of a test is not known.
     pub(crate) fn known(&mut self) {
         self.what = self.what.as_deref().and_then(asked::told);
-        if !["seen", "said", "no"].contains(&self.tested.as_deref().unwrap_or_default()) {
+        let known = ["seen", "said", "no"].contains(&self.tested.as_deref().unwrap_or_default());
+        if self.yours || !known {
             (self.tested, self.with, self.at) = (None, None, None);
         }
     }
@@ -1620,6 +1625,7 @@ mod tests {
                   "tested": "seen", "with": "pnpm test", "at": 7 },
                 { "what": "Adds it", "files": [{ "file": "a.png", "is": "new" }], "tested": "no" },
                 { "files": [file("package.json")] },
+                { "yours": true, "files": [file("frete.py")] },
             ])
         };
         // As the worker says it; and with a word of a later version of it.

@@ -453,8 +453,9 @@ pub struct FixStatus {
     /// their changes too. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
-    /// Of a fix that is ready, or goes with one: what it changed, as its agent told it, and last the
-    /// files it said nothing of. Absent: git did not say.
+    /// Of a fix that is ready, or goes with one: what it changed, as its agent told it, then the files it
+    /// changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`).
+    /// Absent: git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<FixChange>,
     /// The files it changed that are not in `changes`, which has 60 at most.
@@ -482,6 +483,9 @@ pub struct FixChange {
     /// The agent's words for it. Absent: it said nothing of these files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
+    /// The person's own commits changed these files, and the agent did not: nothing else is said of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
     pub files: Vec<FixFile>,
     /// Absent: nobody said.
     #[serde(default, skip_serializing_if = "Option::is_none")]

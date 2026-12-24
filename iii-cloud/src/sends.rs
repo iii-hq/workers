@@ -94,7 +94,7 @@ fn changes_of(request: &HandoffPushRequest, secrets: &[String]) -> (Vec<FixChang
             files: files.intersection(&going).cloned().map(file).collect(),
             tested,
             with,
-            at: None,
+            ..FixChange::default()
         });
     }
     let first = request.message.lines().find(|line| !line.trim().is_empty());

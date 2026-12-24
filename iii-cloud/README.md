@@ -554,7 +554,10 @@ call, holds the fix back or asks anybody. `project::status` has it in `changes` 
 - `tested: said`: the agent says so and this machine did not see it. A command in a pipe or before a `;`, one that is no
   test, one of a subagent and one whose newest run failed are here;
 - `tested: no`: the agent says it did not test it. Absent: it did not say;
-- the files the agent said nothing of are the last entry, with no `what`. Over 60 files, `more_files` counts the rest.
+- the files the agent changed and said nothing of are an entry with no `what`. Of the person's own commits being made
+  ready to deploy (`about: unpublished`), the last entry has `yours: true`: the files that are as their newest commit
+  there has them, which the agent did not touch. A file both changed is the agent's. Nothing else is said of `yours`: no
+  `what`, `tested`, `with` or `at`. Over 60 files, `more_files` counts the rest.
 
 `seen` says that the command passed. That it tests that change is the agent's word, so show the command with it.
 

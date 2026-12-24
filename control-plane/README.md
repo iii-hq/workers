@@ -523,8 +523,9 @@ next one works again, stops or fails. An entry that is `failed`, `why: already_f
 A ready entry, or one with `goes_with`, says what the fix changed in `changes [{what, files [{file, added, removed, is}],
 tested, with, at}]`, as the `iii-cloud` worker tells it ("What the fix changed, and what was tested" in its README): the
 files are git's, `what` is the agent's words, and `tested` is `seen` (this machine has that test, `with` it, after the
-last edit), `said` (only the agent does) or `no`. The last one, with no `what`, has the files the agent said nothing of,
-and `more_files` counts the ones left out. Absent means not known. It is in memory only, like the agent's reasons, and of
+last edit), `said` (only the agent does) or `no`. One with no `what` has the files the agent said nothing of, and one with
+`yours: true` the files that only the person's own commits changed, of which nothing else is said.
+`more_files` counts the ones left out. Absent means not known. It is in memory only, like the agent's reasons, and of
 one conversation the newest fixes say it first, up to 40 KiB.
 
 **What the chat did.** Each action a conversation of the person takes through the control plane
