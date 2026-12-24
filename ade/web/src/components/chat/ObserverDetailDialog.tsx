@@ -16,6 +16,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
+import { LiveText } from '@/hooks/use-live-text'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { activityIdPrefix } from '@/lib/sessions/stored-records'
@@ -381,6 +382,7 @@ export function ObserverDetailDialog({
   onOpenChange: (open: boolean) => void
   onDispose: (id: string) => void
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const [details, setDetails] = useState(false)
   const name = observer ? observerDisplayName(observer) : ''
@@ -478,9 +480,13 @@ export function ObserverDetailDialog({
                           {text}
                         </span>
                         <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-                          {formatRelative(
-                            event.observer?.fired_at ?? event.createdAt,
-                          )}
+                          <LiveText
+                            read={() =>
+                              formatRelative(
+                                event.observer?.fired_at ?? event.createdAt,
+                              )
+                            }
+                          />
                         </span>
                       </li>
                     )

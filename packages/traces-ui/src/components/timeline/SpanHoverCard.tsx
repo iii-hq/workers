@@ -63,6 +63,7 @@ export function SpanHoverCard({
   relativeStart,
   tracePercent,
 }: SpanHoverCardProps) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const running = span.endTime == null
   const duration = effectiveEnd(span, now) - span.startTime
