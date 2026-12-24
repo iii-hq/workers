@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use engines::*;
 use iii_canvas::folder::Canvas;
+use iii_canvas::folder::boards::Draw;
 use iii_canvas::share::{Arrived, Sent, pack, receive};
 use iii_sealed_package::unseal;
 
@@ -113,9 +114,51 @@ fn goes(files: usize, size: usize) {
     }
 }
 
+/// Thirty rounds with a new picture of 8 MB each: the last ones go as they
+/// looked, and the first ones as they were told.
+fn a_history_goes() {
+    let (a, b) = (Engine::new(), Engine::new());
+    let there = a.create("Long");
+    for n in 1..=30 {
+        let photo = bytes(10_000 + n, 8_000_000);
+        let draw = Draw {
+            id: "cart".into(),
+            bytes: format!("<p>{n}<img src=assets/photo.bin>").into(),
+            assets: vec![("photo.bin".into(), photo)],
+            ..Draw::default()
+        };
+        a.with(&there, |canvas| canvas.start_round("Draw", None, None));
+        a.with(&there, |canvas| canvas.draw(draw));
+        let done = format!("Round {n} is done");
+        a.with(&there, |canvas| canvas.finish(None, Some(done)));
+    }
+    println!("30 rounds of 8 MB:");
+    let ((package, packed), packing) = timed("packed", || a.pack(&there, &b, None));
+    println!(
+        "    {} bytes, {} rounds without how they looked",
+        package.len(),
+        packed.without_look
+    );
+    // Twenty-four pictures fit: the round that began with the first of them
+    // has only how it ended.
+    assert_eq!(packed.without_look, 7);
+    let (here, _) = timed("taken in", || b.takes(&package));
+    let back = |n| {
+        b.store
+            .with(&here, |canvas| canvas.bring_back(n, None, None))
+    };
+    assert!(back(6).is_err());
+    assert!(back(7).is_ok());
+    let said = b.with(&here, |canvas| Ok(canvas.round(1)?.summary.clone()));
+    assert_eq!(said.as_deref(), Some("Round 1 is done"));
+    // The package itself is in memory here.
+    assert!(packing < 460_000_000, "{packing}");
+}
+
 #[test]
-#[ignore = "writes a gigabyte"]
+#[ignore = "writes two gigabytes"]
 fn two_hundred_megabytes_go_and_come() {
     goes(24, 8_000_000);
     goes(1_900, 100_000);
+    a_history_goes();
 }
