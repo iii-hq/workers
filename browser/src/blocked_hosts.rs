@@ -3,8 +3,8 @@
 //!
 //! Chromium refuses the names, addresses and ports itself, for pages, frames,
 //! scripts and sockets alike (`--host-resolver-rules`). A tab with a proxy
-//! leaves names to the proxy, so the same patterns and every bare IP address
-//! skip the proxy and meet those rules.
+//! leaves names to the proxy, so what the same patterns cover skips the proxy
+//! and meets those rules.
 //!
 //! The rules see what a page asks for, not where a name leads: a name nobody
 //! listed that points at a private address gets through, except to a port
@@ -109,12 +109,39 @@ pub fn resolver_rules(cfg: &WorkerConfig) -> Option<String> {
     Some(rules.join(", "))
 }
 
-/// The bypass list of a tab with a proxy, from the settings its browser was
-/// launched with, since what skips the proxy meets that launch's rules: the caller's, then the blocked
-/// patterns and every bare IP address. Chromium lets the last match count, so
-/// a caller cannot send a blocked address through the proxy. IPv6 patterns
-/// are left out: that list takes no wildcards in them, and `::/0` (which
-/// covers IPv4 addresses too) already holds them all.
+/// A blocked pattern as a bypass list has it. IPv6 hosts have their brackets
+/// there, and the last colon would start a port, so in a range `?`, which is
+/// any character or none, stands for each colon. That can only take in more,
+/// and the resolver rules still tell what is blocked.
+fn bypass_rule(pattern: &str) -> String {
+    if !is_ipv6(pattern) {
+        pattern.to_string()
+    } else if pattern.contains(['*', '?']) {
+        format!("[{}]", pattern.replace(':', "?"))
+    } else {
+        format!("[{pattern}]")
+    }
+}
+
+/// Why a tab cannot have a proxy in a browser launched with these settings.
+/// An exception is a host some pattern covers, so it would skip the proxy with
+/// the pattern, and the rules then let it out directly: the site would see
+/// this machine's own address. A bypass list has no way to name exceptions.
+pub fn check_tab_proxy(launched: &WorkerConfig) -> Result<(), String> {
+    if launched.blocked_hosts.is_empty() || launched.allowed_hosts.is_empty() {
+        return Ok(());
+    }
+    Err(
+        "a tab cannot have a proxy while allowed_hosts names exceptions to blocked_hosts: they \
+         would go past the proxy and show this machine's own address"
+            .to_string(),
+    )
+}
+
+/// The bypass list of a tab with a proxy, in a browser launched with these
+/// settings: the caller's, then the blocked patterns, whose hosts so meet the
+/// resolver rules. Chromium lets the last match count, so a caller cannot send
+/// a blocked address through the proxy.
 pub fn proxy_bypass(cfg: &WorkerConfig, caller: Option<&str>) -> Option<String> {
     if cfg.blocked_hosts.is_empty() {
         return caller.map(str::to_string);
@@ -123,8 +150,7 @@ pub fn proxy_bypass(cfg: &WorkerConfig, caller: Option<&str>) -> Option<String> 
         caller
             .map(str::to_string)
             .into_iter()
-            .chain(patterns(cfg).into_iter().filter(|p| !is_ipv6(p)))
-            .chain(["::/0".to_string()])
+            .chain(patterns(cfg).iter().map(|pattern| bypass_rule(pattern)))
             .collect::<Vec<_>>()
             .join(";"),
     )
@@ -323,8 +349,21 @@ mod tests {
     fn a_callers_bypass_never_has_the_last_word() {
         assert_eq!(
             proxy_bypass(&cfg(), Some("<-loopback>")).unwrap(),
-            "<-loopback>;*:3113;*.inside.example;*.inside.example.;127.*;::/0"
+            "<-loopback>;*:3113;*.inside.example;*.inside.example.;127.*;[fd???*]"
         );
+    }
+
+    #[test]
+    fn a_tab_has_no_proxy_beside_exceptions() {
+        let mut cfg = cfg();
+        assert!(check_tab_proxy(&cfg).unwrap_err().contains("allowed_hosts"));
+        cfg.allowed_hosts.clear();
+        assert_eq!(check_tab_proxy(&cfg), Ok(()));
+        let unset = WorkerConfig {
+            allowed_hosts: vec!["auth.inside.example".into()],
+            ..WorkerConfig::default()
+        };
+        assert_eq!(check_tab_proxy(&unset), Ok(()));
     }
 
     #[test]
@@ -378,11 +417,18 @@ mod tests {
             added,
             ["localhost.", "*.internal.", "a.example.:80", "203.0.113.7."]
         );
+        // Every IPv6 pattern is in the bypass list too, as Chromium reads it there.
         let bypass = proxy_bypass(&cfg, None).unwrap();
-        assert!(
-            !bypass.contains("fd??") && !bypass.contains("2002"),
-            "{bypass}"
-        );
+        for rule in [
+            "[::]",
+            "[::1]",
+            "[??ffff?*]",
+            "[???*]",
+            "[64?ff9b?*]",
+            "[feb??*]",
+        ] {
+            assert!(bypass.split(';').any(|own| own == rule), "{rule}: {bypass}");
+        }
     }
 
     #[test]

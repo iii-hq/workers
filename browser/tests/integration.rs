@@ -4557,7 +4557,7 @@ async fn no_tab_reaches_a_blocked_host() {
 
 /// A tab with a proxy leaves names to the proxy. A blocked name, port or
 /// address must not reach it, whatever `proxy_bypass` the caller gives; every
-/// other name still does.
+/// other name and address still does, and none goes out directly.
 #[tokio::test]
 async fn a_blocked_host_never_reaches_a_tabs_proxy() {
     let (proxy, seen) = recording_socks5_proxy("via-proxy");
@@ -4578,6 +4578,8 @@ async fn a_blocked_host_never_reaches_a_tabs_proxy() {
         ("http://console.inside.test./", None, false),
         ("http://100.64.0.1:3113/", Some("<-loopback>"), false),
         ("http://[fd00::1]/", None, false),
+        ("http://203.0.113.5/", None, true),
+        ("http://[2001:db8::5]/", None, true),
     ] {
         let mut payload = json!({ "incognito": true, "proxy": proxy, "url": url });
         if let Some(bypass) = bypass {
@@ -4596,12 +4598,18 @@ async fn a_blocked_host_never_reaches_a_tabs_proxy() {
         .expect("call timed out")
         .expect("start failed");
         assert_eq!(tab["error"].is_null(), loads, "{url}: {tab}");
+        // Sent out directly, an address that answers nobody only takes long.
+        assert!(!loads || tab["timed_out"] == false, "{url}: {tab}");
     }
     client.shutdown_async().await;
     let seen = seen.lock().unwrap().clone();
-    assert!(!seen.is_empty());
+    let open = ["outside.test:80 ", "203.0.113.5:80 ", "2001:db8::5:80 "];
+    for host in open {
+        assert!(seen.iter().any(|line| line.starts_with(host)), "{seen:?}");
+    }
     assert!(
-        seen.iter().all(|line| line.starts_with("outside.test:80 ")),
+        seen.iter()
+            .all(|line| open.iter().any(|host| line.starts_with(host))),
         "{seen:?}"
     );
 }
@@ -5121,4 +5129,40 @@ async fn a_running_browser_keeps_the_blocked_hosts_it_was_started_with() {
     assert!(through.lock().unwrap().is_empty(), "{through:?}");
     assert!(reached.lock().unwrap().is_empty(), "{reached:?}");
     client.shutdown_async().await;
+}
+
+/// An exception to `blocked_hosts` would go past a tab's proxy and show the
+/// site this machine's own address, so such a tab is refused.
+#[tokio::test]
+async fn a_tab_has_no_proxy_beside_exceptions_to_blocked_hosts() {
+    let (proxy, seen) = recording_socks5_proxy("via-proxy");
+    let (service, reached) = serve_recording();
+    let host = service.strip_prefix("http://").expect("http url");
+    let seed = format!(
+        "browser:\n  allowed_proxies: ['{proxy}']\n  blocked_hosts: ['127.*']\n  allowed_hosts: ['{host}']\n"
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let mut payload = json!({
+        "incognito": true, "proxy": proxy, "proxy_bypass": "<-loopback>",
+        "url": format!("{service}/exposed")
+    });
+    // Before a browser runs, and beside one that does.
+    for _ in 0..2 {
+        let refused = ask(&client, "browser::sessions::start", payload.clone()).await;
+        let refused = refused.expect_err("a proxy beside exceptions");
+        assert!(refused.contains("allowed_hosts"), "{refused}");
+        assert!(reached.lock().unwrap().is_empty(), "{reached:?}");
+        let blank = ask(&client, "browser::sessions::start", json!({})).await;
+        blank.expect("a tab without a proxy");
+    }
+    // Without a proxy the exception holds.
+    payload = json!({ "url": format!("{service}/open") });
+    assert_eq!(tab_error(&client, payload).await, None);
+    client.shutdown_async().await;
+    assert!(seen.lock().unwrap().is_empty(), "{seen:?}");
 }

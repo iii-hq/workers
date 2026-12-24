@@ -2031,6 +2031,12 @@ pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a browser launched with these settings can give a tab a proxy.
+fn check_tab_proxy(launched: &WorkerConfig) -> Result<(), String> {
+    proxy_engine_check(launched.engine)?;
+    crate::blocked_hosts::check_tab_proxy(launched)
+}
+
 /// What `Sessions::open` takes to make a tab.
 #[derive(Debug, Default, Clone)]
 pub struct OpenRequest {
@@ -2444,18 +2450,23 @@ impl Sessions {
             return Ok(session);
         }
         // Refuse a proxy the engine cannot honour before making room puts
-        // another tab to sleep (or closes an idle incognito one): the engine
+        // another tab to sleep (or closes an idle incognito one): the browser
         // that runs, or the configured one that would launch.
         if tab.proxy.is_some() {
-            let running = self.browser.lock().await.as_ref().map(|b| b.engine);
-            proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
+            let running = self
+                .browser
+                .lock()
+                .await
+                .as_ref()
+                .map(|browser| browser.launched.clone());
+            check_tab_proxy(&running.unwrap_or_else(|| self.config.load_full()))?;
         }
         self.make_room(&tab.id).await?;
         let shared = self.ensure_browser(headful).await?;
         // Again for the browser that actually launched (the config may have
         // changed in between).
         if tab.proxy.is_some() {
-            proxy_engine_check(shared.engine)?;
+            check_tab_proxy(&shared.launched)?;
         }
         let cfg = self.config.load_full();
         let origin_gate_enabled = origin_gate_configured(&cfg);
