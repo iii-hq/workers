@@ -459,13 +459,13 @@ async fn a_list_of_addresses_too_long_to_read_is_no_proof() {
     let c = &s.repo.checkout;
     let one = sha(&s, "Add one");
     git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
-    let ours = format!(
-        "ssh://{}@github.com/ada/hello-iii.git",
-        "u".repeat(64 << 10)
-    );
+    // As many bytes a line as end what is read right after one: nothing in it looks wrong.
+    let (max, line) = (iii_cloud::bounded::READ.max_out, 64 << 10);
+    let user = "u".repeat(line - 1 - "ssh://@github.com/ada/hello-iii.git".len());
+    let ours = format!("ssh://{user}@github.com/ada/hello-iii.git");
     let mut config = std::fs::read_to_string(c.join(".git/config")).unwrap();
     config.push_str("[remote \"origin\"]\n");
-    for _ in 0..(8 << 20) / ours.len() + 1 {
+    for _ in 0..max / line {
         config.push_str(&format!("\tpushurl = {ours}\n"));
     }
     config.push_str("\tpushurl = git@github.com:ada/somewhere-else.git\n");
@@ -552,6 +552,10 @@ async fn nothing_is_pushed_to_another_repository_than_the_projects() {
     let origin = |url: &str| git(c, &["remote", "set-url", "origin", url]);
     origin("git@work:ada/hello-iii.git");
     refused("an origin unread", "`origin` is another place").await;
+    git(c, &["remote", "remove", "origin"]);
+    refused("no origin", "`origin` is no remote").await;
+    std::fs::write(c.join(".git/config"), "[not a config").unwrap();
+    refused("git that fails", "pushes to can't be read").await;
 }
 
 /// The project's own repository, however its address is written.
@@ -572,6 +576,9 @@ async fn an_address_of_the_projects_repository_is_known_in_each_way_it_is_writte
         let out = promote(&s.h.ctx, up_to(&one)).await.unwrap();
         assert_eq!((out.number, out.created), (43, true), "{own}");
         assert_eq!(at_origin(&s, &out.head), one, "{own}");
+        // With no address of its own for a push.
+        git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
+        promote(&s.h.ctx, up_to(&one)).await.unwrap();
     }
 }
 

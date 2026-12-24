@@ -292,12 +292,9 @@ async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) ->
     let by = |call: &Option<iii_sdk::InvocationCtx>| call.clone();
     let told = |told: Result<(), CloudError>| told.map_or_else(|e| e.code, |()| "ok".into());
     let ask = waiting(w);
-    // As it is kept when nothing here ran its environment.
     w.h.ctx.store.update(|s| {
         s.secrets[0].environment_id = env.into();
-        let target = s.secrets[0].target.as_mut().unwrap();
-        target.env.id = env.into();
-        target.workspace = PathBuf::new();
+        s.secrets[0].target.as_mut().unwrap().env.id = env.into();
     });
     let answer = |environment_id: Option<&str>| ProvideRequest {
         request_id: ask.clone(),
@@ -310,11 +307,11 @@ async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) ->
     let mut out = vec![];
     let named = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(Some(env)))).await;
     out.push(told(named.map(|_| ())));
-    if out[0] == "ok" {
-        w.h.ctx
-            .store
-            .update(|s| s.secrets[0].state = SecretState::Waiting);
-    }
+    // As it is kept when nothing here ran its environment.
+    w.h.ctx.store.update(|s| {
+        s.secrets[0].state = SecretState::Waiting;
+        s.secrets[0].target.as_mut().unwrap().workspace = PathBuf::new();
+    });
     let unnamed = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(None))).await;
     out.push(told(unnamed.map(|_| ())));
     let new = iii_sdk::scope(by(&call), w.give(env, "ADDED", VALUE)).await;
@@ -324,7 +321,7 @@ async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) ->
     out
 }
 
-/// Before there was a choice of environment, a queue or the code of an agent reached the one in use alone.
+/// Before there was a choice of environment, a queue or the code of an agent could name the one in use alone.
 #[tokio::test]
 async fn only_the_person_sets_a_value_in_an_environment_that_isnt_in_use() {
     let w = world().await;
