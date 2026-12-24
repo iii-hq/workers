@@ -470,6 +470,12 @@ const isLater = (v: Verify | null): boolean => !!v && (v.backAt ?? v.seen?.to ??
 /** Whether the problem is there again and no agent was told: a person has to. */
 export const isBack = (h: Hand): boolean =>
   h.verify?.state === 'came_back' ? !isOpen(h) || isLater(h.verify) : h.state === 'done' && h.result === 'came_back'
+/**
+ * Whether what came back is the problem itself, by the worker's words for it: they say so too of a worker that wasn't
+ * ready, and there nobody saw the problem again.
+ */
+export const isItself = (v: Verify): boolean =>
+  /^(The log said the same|It restarted) |requests (had )?failed\.$/.test(v.note ?? '')
 /** Since when it is there again, as far as it is said. */
 export const backSince = (h: Hand): number | null => h.verify?.backAt ?? h.verify?.seen?.to ?? h.since
 
@@ -572,7 +578,11 @@ export function factsOf(v: Verify | null, now: number): string {
   /** Its queue was counted from the beginning too: only then nobody used it, where none came by either way. */
   const all = !!q && q.from - from < 2 * MINUTE
   const nobody = all && !q.out && !q.failed && !q.waiting
-  const when = r && v.seen.to - r.to > 20 * MINUTE ? ` in the first ${lasting(r.to - v.since)}` : ' since'
+  // Counted up to 10 minutes before the look, as a rule. "Since" of any longer would be of a time nobody counted.
+  const when =
+    r && v.seen.to - r.to > 10 * MINUTE
+      ? ` in the first ${lasting(r.to - v.since).replace(/^1 (?=\w+$)/, '')}`
+      : ' since'
   return [
     !r
       ? `The requests ${yet ? 'aren’t counted yet' : 'weren’t counted'}.`

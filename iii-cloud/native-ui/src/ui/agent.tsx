@@ -60,6 +60,7 @@ import {
   type Free,
   factsOf,
   type Hand,
+  isItself,
   isOpen,
   type Measure,
   type Moment,
@@ -878,7 +879,7 @@ export function Saw(props: { of: Verify }) {
         )}
       </Show>
       {/* Since then another version may serve, or it stopped by itself: never that it is there. */}
-      <Show when={v().backAt}>
+      <Show when={isItself(v()) && v().backAt}>
         {(at) => <Dated words="It was there again at" at={at()} style={hourOf(at())} testTag="back-at" />}
       </Show>
       <Text tone="secondary" visible={!!factsOf(v(), now())} testTag="facts">

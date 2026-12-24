@@ -24,6 +24,7 @@ import {
   type Hand,
   headlineOf,
   inTurn,
+  isItself,
   isOpen,
   type Numbered,
   proofOf,
@@ -181,6 +182,12 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
       </Column>
     </Row>
   )
+  /** Of what came back when that was, and only of the problem itself: anything else its own page says. */
+  const at = () => {
+    const v = h().verify
+    if (!/back$/.test(stageOf(h()))) return h().since
+    return v && !isItself(v) ? null : backSince(h())
+  }
   const State = () => (
     <Column gap={2} align={room() === 'desk' ? 'start' : 'end'}>
       <Text role="smallStrong" tone={lookOf(h())[1] === 'danger' ? 'danger' : 'default'} maxLines={1}>
@@ -192,7 +199,7 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
         fallback={
           <Dated
             words={stageOf(h()) === 'not_seen' ? 'At work' : ''}
-            at={/back$/.test(stageOf(h())) ? backSince(h()) : h().since}
+            at={at()}
             style="relative"
             line={room() !== 'desk'}
           />

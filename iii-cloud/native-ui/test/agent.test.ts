@@ -102,7 +102,8 @@ describe('what it is at', () => {
     expect([head.props?.wrap, said.map((x) => x.props?.weight ?? 0)]).toEqual([true, [0, 0]])
   })
   it('says when it came back, whose agent it is, and what was answered last', async () => {
-    const back = verify('came_back', { came_back_at: iso(at(0, 15, 11)) })
+    const note = 'It restarted once, 7 minutes after the change.'
+    const back = verify('came_back', { came_back_at: iso(at(0, 15, 11)), note })
     const answered = { question_id: 'q', at: iso(at(0, 15, 2)), answers: [{ picked: ['2 GiB'] }] }
     await agent(watching({ own: false, started_by: 'Leo', verify: back, answered }))
     // Since then another version may serve: it is told as what was, at its time, also where no graph is drawn.
@@ -1143,6 +1144,19 @@ describe('every hand-off', () => {
       expect([times().includes(at(0, 15, 8)), times().includes(ended)]).toEqual([true, false])
       if (env === PHONE) host.dispose()
     }
+  })
+  it('says no hour at which the problem was there again, where its worker only wasn’t ready', async () => {
+    const note = 'tracker was not ready 4 minutes after the change.'
+    for (const env of [PHONE, DESK]) {
+      await list(() => [cameBack({}, { note })], { env })
+      const row = host.find(`line:${ID}`)
+      const times = host.findAll({ type: 'Timestamp' } as never, { within: row.id }).map((n) => n.props?.at)
+      expect(read(host, `line:${ID}`)).toContain('Came back')
+      expect(times).not.toContain(at(0, 15, 8))
+      host.dispose()
+    }
+    await agent(cameBack({}, { note }))
+    expect([there('back-at'), read(host, 'proof')]).toEqual([false, [note]])
   })
   it('shows another person’s with nothing to act on it', async () => {
     await list(() => [asking({ own: false })])

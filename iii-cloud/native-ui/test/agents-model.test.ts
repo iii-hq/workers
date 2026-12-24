@@ -13,6 +13,7 @@ import {
   type Hand,
   headlineOf,
   inTurn,
+  isItself,
   placeIn,
   proofOf,
   readFeed,
@@ -202,7 +203,10 @@ describe('what was seen since', () => {
     })
     expect(facts(late())).toBe('120 requests in the first 28 minutes, 0 failed.')
     expect(facts(late({ counted: 0 }))).toBe('No request in the first 28 minutes.')
-    expect(facts(late({ to: iso(LIVE + 109 * MINUTE) }))).toBe('120 requests since, 0 failed.')
+    expect(facts(late({ to: iso(LIVE + 60 * MINUTE) }))).toBe('120 requests in the first hour, 0 failed.')
+    // The look ended 119 minutes and 6 seconds after it went live. A count is 10 minutes behind that, and no more.
+    expect(facts(late({ to: iso(LIVE + 109 * MINUTE) }))).toBe('120 requests in the first 1 h 49 min, 0 failed.')
+    expect(facts(late({ to: iso(LIVE + 109 * MINUTE + 6000) }))).toBe('120 requests since, 0 failed.')
     expect(facts(late({ to: null }))).toBe('120 requests since, 0 failed.')
   })
   it('doesn’t say again what came back, where that is that requests failed', () => {
@@ -317,6 +321,8 @@ describe('what was seen since', () => {
       /requests had failed/.test(String(v.note)) && !(h.verify?.seen?.requests?.before || h.verify?.seen?.whole)
     expect([!!proofOf(h, now), !!factsOf(h.verify, now)]).toEqual([state !== 'NotSeen', !!h.verify?.seen && !once])
     expect(said).not.toMatch(/there again|Before the problem, \./)
+    // A worker that wasn't ready is no sign of the problem itself: then no hour is said at which it was there again.
+    if (state === 'CameBack') expect(isItself(h.verify as Verify)).toBe(!/ not ready |was down/.test(String(v.note)))
   })
   it('says the ordinary ones like this', () => {
     const says = (name: string, nth = 0) => {
