@@ -31,6 +31,14 @@ pub const DEFAULT_TRANSCRIBE_MODEL: &str = "scribe_v3";
 pub const DEFAULT_SPEAK_MODEL: &str = "eleven_multilingual_v2";
 /// George, one of the premade voices every account has.
 pub const DEFAULT_VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
+
+/// The language of a tag, as ElevenLabs takes it: it refuses `pt-BR` with an
+/// HTTP 400 and takes `pt`.
+pub(crate) fn language_code(tag: Option<&str>) -> Option<String> {
+    tag.and_then(|tag| tag.trim().split(['-', '_']).next())
+        .map(str::to_ascii_lowercase)
+        .filter(|code| !code.is_empty())
+}
 /// Scribe accepts files up to 5 GB; the bus does not, and a transcript of
 /// this much audio takes minutes.
 const MAX_AUDIO_BYTES: usize = 100 * 1024 * 1024;
@@ -69,7 +77,8 @@ pub struct TranscribeRequest {
     /// MIME type of the audio; `audio/wav` when omitted.
     #[serde(default)]
     pub mime: Option<String>,
-    /// ISO 639-1 or 639-3 language code; detected when omitted.
+    /// ISO 639-1 or 639-3 language code, or a BCP-47 tag, of which the
+    /// language goes out (`pt-BR` as `pt`); detected when omitted.
     #[serde(default)]
     pub language: Option<String>,
     /// Accepted for the shared contract; Scribe takes no prompt.
@@ -114,8 +123,9 @@ pub struct SpeakRequest {
     /// `mp3` (default), `wav`, `pcm16`, `opus` (Ogg with the opus codec; `ogg` is an alias).
     #[serde(default)]
     pub format: Option<String>,
-    /// ISO 639-1 language to enforce; ignored by models that pick it from
-    /// the text.
+    /// ISO 639-1 language to enforce, or a BCP-47 tag, of which the language
+    /// goes out (`pt-BR` as `pt`); ignored by models that pick it from the
+    /// text.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace.
@@ -579,7 +589,7 @@ pub async fn transcribe(
         .text("timestamps_granularity", "word")
         .text("diarize", "false")
         .text("tag_audio_events", "false");
-    if let Some(language) = req.language.filter(|l| !l.trim().is_empty()) {
+    if let Some(language) = language_code(req.language.as_deref()) {
         form = form.text("language_code", language);
     }
     let wire = write_down(http, &resolved, form).await?;

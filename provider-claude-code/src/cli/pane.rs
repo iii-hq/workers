@@ -130,6 +130,16 @@ impl Pane {
         screen_text(parser.screen())
     }
 
+    /// Whether Claude Code reads its input now: it turns bracketed paste on
+    /// as it takes the terminal over. Before that, what is typed only echoes
+    /// and its Enter sends nothing, whatever the screen shows: a session that
+    /// is continued draws its last screen, prompt included, first.
+    pub fn reads_input(&self) -> bool {
+        self.parser
+            .lock()
+            .is_ok_and(|parser| parser.screen().bracketed_paste())
+    }
+
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
         let mut writer = self
             .writer
@@ -1082,11 +1092,162 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
         .any(|w| !w.is_empty() && shown.contains(&w))
 }
 
-/// Whether the permission dialog `dialog` asks about the call of `tool`
+/// Whether the permission dialog `dialog` may ask about the call of `tool`
 /// with `input`: it names the tool ([`dialog_names_tool`]), or it shows this
-/// very MCP call ([`dialog_shows_call`]).
+/// very call ([`dialog_shows_call`]), and it is not surely another's
+/// ([`dialog_is_anothers`]).
 pub fn dialog_asks(dialog: &str, tool: &str, input: &Value) -> bool {
-    dialog_names_tool(dialog, tool) || dialog_shows_call(dialog, tool, input)
+    (dialog_names_tool(dialog, tool) || dialog_shows_call(dialog, tool, input))
+        && !dialog_is_anothers(dialog, tool, input)
+}
+
+/// Whether `dialog` shows the call of `tool` with `input`, all of it: a Bash
+/// command, or an MCP call ([`shows_mcp_call`]). Another tool's dialog does
+/// not show enough to tell it.
+pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
+    if tool != "Bash" {
+        return shows_mcp_call(dialog, tool, input);
+    }
+    let (Some(shown), Some(command)) = (shown_command(dialog), input["command"].as_str()) else {
+        return false;
+    };
+    !command.trim().is_empty() && solid(&shown) == solid(command)
+}
+
+/// Whether the permission dialog `dialog` surely asks about another call than
+/// that of `tool` with `input`: one of another kind, or one that shows
+/// another command, file or address. Claude Code asks for several calls at
+/// once (its sub-agents') and shows one dialog at a time, so a dialog that
+/// names a tool is not always about the call that waits. In doubt, false.
+pub fn dialog_is_anothers(dialog: &str, tool: &str, input: &Value) -> bool {
+    let Some(asked) = Kind::of_tool(tool) else {
+        return false;
+    };
+    let mut lines = dialog.lines();
+    let Some(shown) = Kind::of_header(lines.next().unwrap_or_default()) else {
+        return false;
+    };
+    // What the terminal may draw otherwise (a space, a character with no
+    // width) tells no two calls apart.
+    let told = |key: &str| input[key].as_str().map(ascii).unwrap_or_default();
+    // Something the terminal left out ("[+40 chars] …/src/a.ts").
+    let cut = |text: &str, key: &str| {
+        let dots = |s: &str| s.matches('…').count();
+        dots(text) > dots(input[key].as_str().unwrap_or_default())
+    };
+    if shown != asked {
+        // Claude Code draws a `sed -i` as the edit it makes.
+        return !(asked == Kind::Bash && shown == Kind::File && told("command").contains("sed"));
+    }
+    match asked {
+        Kind::Bash => {
+            let command = told("command");
+            // An escape sequence is not drawn as it is written.
+            let plain = |c: char| !c.is_control() || c.is_whitespace();
+            !command.is_empty()
+                && input["command"]
+                    .as_str()
+                    .is_some_and(|c| c.chars().all(plain))
+                && shown_command(dialog)
+                    .is_some_and(|shown| !cut(&shown, "command") && ascii(&shown) != command)
+        }
+        Kind::File => {
+            let path = told("file_path").replace('\\', "/");
+            let title: String = lines.take_while(|l| !is_dashes(l)).collect();
+            // From the folder Claude Code works in, or from the home folder.
+            let drawn = ascii(&title).replace('\\', "/");
+            let from = drawn.trim_start_matches("../").trim_start_matches("~/");
+            let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_string();
+            let same = if ["/../", "/./", "//"].iter().any(|dots| path.contains(dots)) {
+                name(&path) == name(from)
+            } else {
+                path == from || path.ends_with(&format!("/{from}"))
+            };
+            !name(&path).is_empty() && !name(from).is_empty() && !cut(&title, "file_path") && !same
+        }
+        Kind::Fetch => {
+            let url = told("url");
+            let drawn = ascii(
+                dialog
+                    .split('╌')
+                    .find(|part| part.contains("url:"))
+                    .unwrap_or(""),
+            );
+            let its = format!("url:{url}");
+            !url.is_empty()
+                && !cut(dialog, "url")
+                && !drawn.is_empty()
+                && !drawn.ends_with(&its)
+                && !drawn.contains(&format!("{its}prompt:"))
+        }
+        // Its title, its server's name and its arguments are the server's to
+        // word: not known by this ([`shows_mcp_call`]) is not another's.
+        Kind::Mcp => false,
+    }
+}
+
+/// What a permission dialog is about, as its first line says (2.1.358).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Bash,
+    File,
+    Fetch,
+    Mcp,
+}
+
+impl Kind {
+    /// The kind `line`, a dialog's first, names: "Bash command", or "Bash
+    /// command · from the general-purpose agent".
+    fn of_header(line: &str) -> Option<Self> {
+        match line.split(" · ").next().unwrap_or(line).trim() {
+            "Bash command" => Some(Self::Bash),
+            "Edit file" | "Create file" | "Overwrite file" => Some(Self::File),
+            "Fetch" => Some(Self::Fetch),
+            "Tool use" => Some(Self::Mcp),
+            _ => None,
+        }
+    }
+
+    fn of_tool(tool: &str) -> Option<Self> {
+        match tool {
+            "Bash" => Some(Self::Bash),
+            "Edit" | "MultiEdit" | "Write" => Some(Self::File),
+            "WebFetch" => Some(Self::Fetch),
+            _ => tool.starts_with("mcp__").then_some(Self::Mcp),
+        }
+    }
+}
+
+/// The command a "Bash command" dialog shows, whole: between two `╌` rules,
+/// as it is when it takes one row, else each row after a `│`. None when the
+/// dialog is not all there (a command longer than the screen).
+fn shown_command(dialog: &str) -> Option<String> {
+    let lines: Vec<&str> = dialog.lines().map(str::trim).collect();
+    (Kind::of_header(lines.first()?) == Some(Kind::Bash)).then_some(())?;
+    let mut parts = lines.split(|l| is_dashes(l));
+    let (_, body, rest) = (parts.next()?, parts.next()?, parts.next()?);
+    // A rule more is one the command itself draws.
+    if parts.next().is_some() || rest.is_empty() {
+        return None;
+    }
+    let rows: Option<Vec<&str>> = body.iter().map(|l| l.strip_prefix('│')).collect();
+    Some(rows.unwrap_or_else(|| body.to_vec()).join("\n"))
+}
+
+/// Whether `line` is a `╌` rule, which parts what a dialog is about from its
+/// title and its question.
+fn is_dashes(line: &str) -> bool {
+    line.chars().count() >= 8 && line.chars().all(|c| c == '╌')
+}
+
+/// `s` without its spaces and line breaks: the terminal wraps.
+fn solid(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The ASCII characters of `s` that show.
+fn ascii(s: &str) -> String {
+    s.chars().filter(char::is_ascii_graphic).collect()
 }
 
 /// Whether `dialog` shows the MCP call of `tool` with `input`: the same
@@ -1099,7 +1260,7 @@ pub fn dialog_asks(dialog: &str, tool: &str, input: &Value) -> bool {
 /// rules without any); a text of several lines, or a long one, is drawn as
 /// it is under its key, each row after a `│`. One with a list or an object
 /// is never known.
-pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
+fn shows_mcp_call(dialog: &str, tool: &str, input: &Value) -> bool {
     static KEY: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^([\w$][\w.$-]*):(?:\s|$)").unwrap());
     let server = tool
@@ -1110,9 +1271,7 @@ pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
         return false;
     };
     let lines: Vec<&str> = dialog.lines().map(str::trim).collect();
-    let parts: Vec<&[&str]> = lines
-        .split(|l| l.chars().count() >= 8 && l.chars().all(|c| c == '╌'))
-        .collect();
+    let parts: Vec<&[&str]> = lines.split(|l| is_dashes(l)).collect();
     let named = parts[0]
         .iter()
         .find(|l| l.contains("(MCP)"))
@@ -1149,9 +1308,6 @@ pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
 /// Whether `rows` (beside a key, then under it) show `value`, the spaces and
 /// the line breaks aside: the terminal wraps.
 fn shows_value(rows: &[&str], value: &Value) -> bool {
-    fn solid(s: &str) -> String {
-        s.chars().filter(|c| !c.is_whitespace()).collect()
-    }
     match value {
         Value::String(text) if rows[0].trim().is_empty() => {
             let drawn: Option<String> = rows[1..]
@@ -2213,6 +2369,136 @@ pub(crate) mod tests {
             "mcp__claude-artifacts__read_all_comments",
             &json!({})
         ));
+    }
+
+    // Prevents: one command's dialog taken for another's, by its tool alone:
+    // Claude Code shows one dialog at a time while its sub-agents ask for
+    // several calls (drawn as 2.1.358 does, 200 columns).
+    #[test]
+    fn a_dialog_of_claude_codes_own_tools_is_known_by_what_it_shows() {
+        let dialog = |title: &str, body: &str| {
+            let screen = format!(
+                "● Working…\n{{frame}}\n {title}\n{{dashes}}\n{body}\n{{dashes}}\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel"
+            );
+            permission_dialog(&drawn(&screen)).expect("a permission dialog")
+        };
+        let bash = |command: &str| json!({ "command": command, "description": "Run it" });
+        // (may ask about it, shows it, surely another's)
+        let of = |dialog: &str, tool: &str, input: &Value| {
+            (
+                dialog_asks(dialog, tool, input),
+                dialog_shows_call(dialog, tool, input),
+                dialog_is_anothers(dialog, tool, input),
+            )
+        };
+        const ITS: (bool, bool, bool) = (true, true, false);
+        const MAY: (bool, bool, bool) = (true, false, false);
+        const NOT: (bool, bool, bool) = (false, false, true);
+
+        let title = "Bash command · from the general-purpose agent\n Delete the build folder";
+        let one = dialog(title, " rm -rf build");
+        assert_eq!(of(&one, "Bash", &bash("rm -rf build")), ITS);
+        assert_eq!(of(&one, "Bash", &bash("rm -rf dist")), NOT);
+        assert_eq!(of(&one, "Bash", &bash("npm test")), NOT);
+        // One sign apart, as `rm -rf ~/tmp/x` and `rm -rf /tmp/x` are.
+        assert_eq!(of(&one, "Bash", &bash("rm -rf ./build")), NOT);
+        // What the terminal does not draw as written, or no command: not told.
+        assert_eq!(of(&one, "Bash", &bash("rm -rf \u{1b}[1mbuild")), MAY);
+        assert_eq!(of(&one, "Bash", &json!({})), MAY);
+        // Of another kind, whatever its words are.
+        let git = dialog("Bash command\n Edit it", " git commit -m 'edit, fetch'");
+        for (tool, input) in [
+            ("Edit", json!({ "file_path": "/w/a.ts" })),
+            ("WebFetch", json!({ "url": "https://acme.dev" })),
+            ("mcp__tracker__commit", json!({})),
+        ] {
+            assert_eq!(of(&git, tool, &input), NOT, "{tool}");
+        }
+        // A tool whose dialog is not known: by its name only.
+        assert!(!dialog_is_anothers(&one, "Read", &json!({})));
+
+        // Wrapped, of several lines, with letters the terminal may not draw.
+        let wrapped = dialog(
+            "Bash command\n List the last commits",
+            " │ for f in $(git log); do git show \"$f\" | head -n 5 >>\n │  build/list.txt",
+        );
+        let list = "for f in $(git log); do git show \"$f\" | head -n 5 >> build/list.txt";
+        assert_eq!(of(&wrapped, "Bash", &bash(list)), ITS);
+        let cat = "cat > a.txt <<'EOF'\nIt’s café 👩\u{200d}🚀\n\n  done\nEOF";
+        let rows = |text: &str| {
+            text.lines()
+                .map(|l| format!(" │ {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let title = "Bash command\n │ Write a file\n │ and stop";
+        assert_eq!(of(&dialog(title, &rows(cat)), "Bash", &bash(cat)), ITS);
+        let drawn_so = rows(&cat.replace("\u{200d}🚀", ""));
+        assert_eq!(of(&dialog(title, &drawn_so), "Bash", &bash(cat)), MAY);
+
+        // A command that draws such a rule itself.
+        let rule = format!("echo\n{}\nls", "╌".repeat(9));
+        let ruled = dialog("Bash command", &rows(&rule));
+        assert_eq!(of(&ruled, "Bash", &bash(&rule)), ITS);
+        // Not all of it shows: its top is off the screen, or a part is left
+        // out.
+        let cut = one.lines().skip(3).collect::<Vec<_>>().join("\n");
+        assert!(!dialog_is_anothers(&cut, "Bash", &bash("npm test")));
+        let dots = dialog("Bash command", " │ [+40 chars] …/deploy.sh");
+        let deploy = bash("./scripts/deploy.sh");
+        assert!(!dialog_is_anothers(&dots, "Bash", &deploy));
+
+        // Files and addresses: another's is known, its own only may be.
+        let edit = dialog(
+            "Edit file\n src/billing.ts",
+            " 5 -const A = 3;\n 5 +const A = 5;",
+        );
+        let file = |path: &str| json!({ "file_path": path });
+        assert_eq!(of(&edit, "Edit", &file("/w/src/billing.ts")), MAY);
+        assert_eq!(of(&edit, "Edit", &file("/w/src/retry.ts")), NOT);
+        // The same name in another folder, and a name inside another's.
+        assert_eq!(of(&edit, "Edit", &file("/w/test/billing.ts")), NOT);
+        assert_eq!(of(&edit, "Edit", &file("/w/src/g.ts")), NOT);
+        assert_eq!(of(&edit, "Edit", &file("/w/lib/../src/billing.ts")), MAY);
+        let outside = dialog("Edit file\n ../acme-api/src/retry.ts", " 1 +a");
+        assert_eq!(of(&outside, "Edit", &file("/acme-api/src/retry.ts")), MAY);
+        assert_eq!(of(&edit, "Bash", &bash("npm test")), NOT);
+        assert!(!dialog_is_anothers(
+            &edit,
+            "Bash",
+            &bash("sed -i s/3/5/ src/billing.ts")
+        ));
+        // An edit of a file that is not there creates it.
+        let create = dialog("Create file\n src/new.ts", "  1 export {};");
+        assert_eq!(of(&create, "Write", &file("/w/src/new.ts")), MAY);
+        assert!(!dialog_is_anothers(&create, "Edit", &file("/w/src/new.ts")));
+        assert_eq!(of(&create, "Write", &file("/w/src/old.ts")), NOT);
+        let long = dialog("Edit file\n │ [+40 chars] …/for/a/while/a-f", " 1 +a");
+        assert!(!dialog_is_anothers(&long, "Edit", &file("/w/a-file.ts")));
+        let fetch = dialog(
+            "Fetch\n Claude wants to fetch content from docs.acme.dev",
+            " url: https://docs.acme.dev/webhooks\n prompt: How?",
+        );
+        let url = |url: &str| json!({ "url": url, "prompt": "How?" });
+        assert_eq!(
+            of(&fetch, "WebFetch", &url("https://docs.acme.dev/webhooks")),
+            MAY
+        );
+        assert_eq!(
+            of(&fetch, "WebFetch", &url("https://docs.acme.dev/retries")),
+            NOT
+        );
+        // The start of the address it shows.
+        assert_eq!(
+            of(&fetch, "WebFetch", &url("https://docs.acme.dev/web")),
+            NOT
+        );
+        // An MCP tool's words are its server's: never surely another's.
+        let named = permission_dialog(READ_ALL).unwrap();
+        for tool in ["mcp__claude-artifacts__read_all_comments", "mcp__x__y"] {
+            assert!(!dialog_is_anothers(&named, tool, &json!({})), "{tool}");
+        }
+        assert_eq!(of(&named, "Bash", &bash("read all comments")), NOT);
     }
 
     // Prevents: a question of Claude Code's that a card could ask sending

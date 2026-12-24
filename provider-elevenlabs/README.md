@@ -131,7 +131,8 @@ the live list.
   refuses unknown settings or an out-of-range speed with `provider/invalid_input`
   before estimating the audio size or contacting ElevenLabs.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
-  only sent to models that accept one.
+  only sent to models that accept one. A tag with a region is taken too, and
+  goes out without it (`pt-BR` as `pt`), as ElevenLabs refuses the region.
 - Errors carry stable prefixes: `provider/not_configured`,
   `provider/auth_expired`, `provider/permission_denied` (the key lacks the
   permission for this), `provider/plan_denied` (the key is fine; the account's

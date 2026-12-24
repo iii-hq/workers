@@ -1,9 +1,11 @@
 //! `browser::handoff` and `browser::handoff::confirm` — pause a session for
 //! a step only a human can do (CAPTCHA, 2FA, payment). The handoff call
-//! parks until a human confirms in-page or a confirm call resolves it, or
-//! the timeout elapses. The in-page continue control reports itself through
-//! a CDP binding (`Runtime.addBinding` + `Runtime.bindingCalled`), so the
-//! parked call wakes on the click instead of re-reading the page.
+//! parks until a human confirms it or the timeout elapses. A headless tab is
+//! seen only through a viewer, which shows the request beside the page and
+//! answers with a confirm call. A tab with a window of its own also gets an
+//! in-page banner, whose button reports itself through a CDP binding
+//! (`Runtime.addBinding` + `Runtime.bindingCalled`), so the parked call wakes
+//! on the click instead of re-reading the page.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,12 +14,27 @@ use serde::{Deserialize, Serialize};
 /// calls with its handoff id; each call arrives as `Runtime.bindingCalled`.
 pub const BINDING: &str = "__iiiHandoffDone";
 
+/// The words on the confirm button when the caller names none.
+pub const DEFAULT_CONFIRM_LABEL: &str = "Continue";
+
+/// The words for the confirm button: the caller's, or the default for none.
+pub fn confirm_label(asked: Option<&str>) -> &str {
+    match asked.map(str::trim) {
+        Some(label) if !label.is_empty() => label,
+        _ => DEFAULT_CONFIRM_LABEL,
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HandoffInput {
     pub session_id: String,
-    /// What the human must do before the call continues. Shown in the
-    /// in-page banner and the handoff-requested event.
+    /// What the human must do before the call continues. Shown beside the
+    /// live view, and in the page of a tab that has its own window.
     pub instructions: String,
+    /// The words on the button that confirms, e.g. `I'm signed in`. Defaults
+    /// to `Continue`.
+    #[serde(default)]
+    pub confirm_label: Option<String>,
     /// Give up after this many ms and return `via: "timeout"` (clamped to
     /// `max_timeout_ms`); set generously, a human is slow.
     #[serde(default)]
@@ -36,10 +53,24 @@ pub struct HandoffOutput {
     pub url: String,
 }
 
+/// A handoff still waiting for its human, as `browser::sessions::list` shows
+/// it: a viewer that opens after the request reads it here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct WaitingHandoff {
+    /// Pass this to `browser::handoff::confirm`.
+    pub handoff_id: String,
+    /// What the human must do.
+    pub instructions: String,
+    /// The words on the button that confirms.
+    pub confirm_label: String,
+    /// When it was requested.
+    pub timestamp: i64,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HandoffConfirmInput {
-    /// Confirm a specific handoff by id. Omit to confirm the one pending
-    /// handoff for `session_id`.
+    /// Confirm a specific handoff by id. Omit to confirm the oldest
+    /// pending handoff of `session_id`.
     #[serde(default)]
     pub handoff_id: Option<String>,
     #[serde(default)]
@@ -54,12 +85,12 @@ pub struct HandoffConfirmOutput {
     pub handoff_id: Option<String>,
 }
 
-/// JS that mounts the in-page continue banner; its button reports the click
-/// through the [`BINDING`] function. Idempotent per handoff id. `{:?}`
-/// renders the id, the binding name, and the instructions as valid
-/// double-quoted JS string literals, so no manual escaping is needed and
-/// injection through the text is not possible.
-pub fn banner_script(handoff_id: &str, instructions: &str) -> String {
+/// JS that mounts the in-page banner; its button reports the click through
+/// the [`BINDING`] function. Idempotent per handoff id. `{:?}` renders the
+/// id, the binding name, and the texts as valid double-quoted JS string
+/// literals, so no manual escaping is needed and injection through a text is
+/// not possible.
+pub fn banner_script(handoff_id: &str, instructions: &str, confirm_label: &str) -> String {
     format!(
         r#"(() => {{
   const id = {handoff_id:?};
@@ -76,7 +107,7 @@ pub fn banner_script(handoff_id: &str, instructions: &str) -> String {
   msg.style.flex = '1';
   msg.textContent = 'Action needed: ' + {instructions:?};
   const btn = document.createElement('button');
-  btn.textContent = 'Continue';
+  btn.textContent = {confirm_label:?};
   btn.style.cssText = 'background:#10b981;color:#04231a;border:0;border-radius:6px;'
     + 'padding:8px 16px;font-weight:600;cursor:pointer';
   btn.addEventListener('click', () => {{
@@ -91,7 +122,7 @@ pub fn banner_script(handoff_id: &str, instructions: &str) -> String {
     )
 }
 
-/// Whether a `Runtime.bindingCalled` event is the continue click for this
+/// Whether a `Runtime.bindingCalled` event is the banner's click for this
 /// handoff (another handoff on the same page carries another id).
 pub fn is_in_page_confirm(binding: &str, payload: &str, handoff_id: &str) -> bool {
     binding == BINDING && payload == handoff_id
@@ -110,13 +141,21 @@ mod tests {
 
     #[test]
     fn banner_renders_instructions_as_a_quoted_literal() {
-        let js = banner_script("h1", "click \"here\" now");
+        let js = banner_script("h1", "click \"here\" now", "I'm \"in\"");
         // {:?} escapes the embedded quotes so the JS literal stays valid.
         assert!(js.contains(r#"\"here\""#), "{js}");
+        assert!(js.contains(r#"btn.textContent = "I'm \"in\"";"#), "{js}");
         assert!(js.contains("iii-handoff-"));
         // The click reports itself through the binding, with the handoff id.
         assert!(js.contains(&format!("window[{BINDING:?}]")), "{js}");
         assert!(js.contains("done(id)"), "{js}");
+    }
+
+    #[test]
+    fn a_button_always_has_words() {
+        assert_eq!(confirm_label(Some(" I'm signed in ")), "I'm signed in");
+        assert_eq!(confirm_label(Some("  ")), DEFAULT_CONFIRM_LABEL);
+        assert_eq!(confirm_label(None), DEFAULT_CONFIRM_LABEL);
     }
 
     #[test]

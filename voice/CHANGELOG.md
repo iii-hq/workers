@@ -13,6 +13,43 @@
   did not say which side a yes is for, so a service with a yes to read the
   answers got what the person said once it was chosen to listen, also in the
   middle of a call. With `agreed_for` it does not. `agreed` alone works as before.
+- **`voice::call::start` says what to do when nobody would read aloud.** The
+  refusal `voice_unavailable` has a `problem` beside its `message`, as the events
+  of a call and of a dictation have: `key_missing`, `worker_missing`,
+  `worker_away`, `program_missing`, `reading_off`, `voice_gone` or
+  `service_failed`, with the service and the ways out. `code` and `message` are as
+  before.
+- **A call says which answer was not read aloud.** The event has `entry_id`, the
+  message in the side chat, beside `error` and `problem`. An app had to guess it
+  when two answers came in a row. An `error` about anything else has none.
+- **`worker_away`: a worker that does not answer now.** When the worker of a
+  service, or llm-router, is not there, Voice asks Compose what became of it. For
+  one that is starting or restarts the way out is to try again. For one that
+  failed or was stopped it is `install`: Compose does not bring it back by itself,
+  and adding it again starts it. `worker_missing` stays for one that was never
+  added. Where nobody can tell there are both, to try again first. A model that
+  nobody on the engine serves was `service_failed`.
+- **The options know a worker that restarts from one that stopped.** In
+  `voice::choices::list` the need of the first has `installed: true` and says that
+  it is starting; that of the second has `stopped: true` and says that adding it
+  again starts it. Both said "Adds provider-elevenlabs to the engine", and asked
+  for a key that was there. Compose is asked only when some worker is not there.
+  `voice::choices::set` and `voice::voices::sample` refuse with `worker_away`.
+- **Nobody waits for a Compose that is busy.** It does not say how its workers are
+  while it starts, adds or updates one. After 0.4 s Voice goes by what it said
+  last, or takes the whole project as starting when it has not said anything yet,
+  and `voice::on-choice` says `options` if Compose then tells something else.
+- **A worker that is starting is waited for five minutes.** Then the options say
+  that it does not answer, without `installed`, `voice::on-choice` says `options`,
+  and `worker_away` offers to try again and to add it again.
+- **What went wrong names the service that failed.** With no service in the
+  settings llm-router picks one. When that one does not answer, it is the one that
+  is named, and none is when llm-router does not say who it was. To find it out
+  takes no longer than what is left of the limit of the call.
+- **`voice::on-choice` says `options` when the worker of a service leaves, when it
+  is back and when it gives up starting.** The router says nothing of a provider
+  that it knew before, so a screen that was read during a restart stayed as it
+  was. Only on an engine that Compose started.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
