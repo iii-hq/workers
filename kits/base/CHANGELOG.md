@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- **`babysit`**, a new skill: say "babysit this" with a link or a description, and the chat is told when that thing
+  needs it, until it is done. The agent finds the worker that watches such a thing by its functions
+  (`<worker>::<thing>::watch` and `on-event`), observes the event before it starts the watch, says when it stops,
+  observes again after each notification, checks that the watch still runs, and ends it when the job is done. An event
+  without a watch, such as new mail, is observed with filters and an end. When no worker here can watch the thing, it
+  names the one to install and asks; it does not check in a loop instead.
+
 ## 0.1.2
 
 - **Default speaks of observers, not wakes.** `agents/default.md` now says an observer with no `target` notifies the
