@@ -526,6 +526,16 @@ const unsureCopies = new Map<
  */
 const composerRefills = new Map<string, Set<() => void>>()
 
+/**
+ * At once: a key pressed before the composer is replaced would save the old
+ * one's text over what was just put back.
+ */
+function refillComposers(conversationId: string): void {
+  flushSync(() => {
+    for (const refill of composerRefills.get(conversationId) ?? []) refill()
+  })
+}
+
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
   conversation,
@@ -1238,15 +1248,23 @@ export function ChatView({
   const [composerGeneration, setComposerGeneration] = useState(0)
   const composerGenerationRef = useRef(composerGeneration)
   composerGenerationRef.current = composerGeneration
-  // The composer a returned message came back in takes the caret only from
-  // the one it replaces: whoever writes elsewhere goes on writing there.
-  const [refilled, setRefilled] = useState({ generation: 0, hadCaret: false })
+  // The composer a returned message came back in takes the caret from the one
+  // it replaces, or from this chat's own buttons (Stop): whoever writes
+  // elsewhere goes on writing there.
+  const [refilled, setRefilled] = useState({
+    generation: 0,
+    fromBox: false,
+    fromButton: false,
+  })
   useEffect(() => {
     const refill = () => {
-      const caret = document.activeElement?.closest('.composer-editor')
+      const held = viewRef.current?.contains(document.activeElement)
+        ? document.activeElement
+        : null
       setRefilled({
         generation: composerGenerationRef.current + 1,
-        hadCaret: Boolean(caret && viewRef.current?.contains(caret)),
+        fromBox: Boolean(held?.closest('.composer-editor')),
+        fromButton: Boolean(held?.closest('button')),
       })
       setComposerGeneration((generation) => generation + 1)
     }
@@ -2666,13 +2684,7 @@ export function ChatView({
         attachments: shiftOffsets(payload.attachments, -lead),
       }
       putBack(conversation.id, [copy])
-      // At once: a key pressed before the composer is replaced would save
-      // the old one's text over what was just put back.
-      flushSync(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      refillComposers(conversation.id)
       return copy
     },
     [conversationsCtx, putBack, conversation.id],
@@ -3833,7 +3845,7 @@ export function ChatView({
         if (back.length === 0) return
         if (restored.length > 0) {
           putBack(conversationId, restored)
-          setComposerGeneration((generation) => generation + 1)
+          refillComposers(conversationId)
         }
         onAppendMessage(
           conversationId,
@@ -5454,7 +5466,8 @@ export function ChatView({
                 autoFocus={
                   (composerGeneration > 0 &&
                   refilled.generation === composerGeneration
-                    ? refilled.hadCaret
+                    ? refilled.fromBox ||
+                      (refilled.fromButton && focusComposerOnOpen)
                     : side
                       ? side.autoFocus === true
                       : focusComposerOnOpen) && !harnessBlocked

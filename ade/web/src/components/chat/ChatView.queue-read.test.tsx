@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { LexicalEditor } from 'lexical'
+import { $getRoot, $getSelection, type LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -64,6 +64,8 @@ const abortRun = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // Lexical measures the caret; jsdom has no layout.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   mocks.draft = ''
   PLUMS = { id: `e_idem_${++count}`, text: 'And the plums' }
@@ -86,52 +88,56 @@ beforeEach(() => {
 })
 
 const noop = () => {}
-async function open(draft = '') {
+/** The chat, once per view on screen. */
+async function open(draft = '', views = ['a']) {
   mocks.draft = draft
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          conversation={{
-            id: 's-1',
-            title: 'Chat',
-            model: 'openai::gpt-6-astra',
-            started: true,
-            hydrated: true,
-            status: 'working',
-            messages: [],
-            createdAt: 1,
-            updatedAt: 2,
-          }}
-          backend={
-            {
-              id: 'mock',
-              queueMessage,
-              hasMessage: async () => undefined,
-              listQueued,
-              removeQueued,
-              abortRun,
-              onQueuedMessage: (_id: string, listener: () => void) => {
-                ring = listener
+        {views.map((view) => (
+          <ChatView
+            key={view}
+            conversation={{
+              id: 's-1',
+              title: 'Chat',
+              model: 'openai::gpt-6-astra',
+              started: true,
+              hydrated: true,
+              status: 'working',
+              messages: [],
+              createdAt: 1,
+              updatedAt: 2,
+            }}
+            backend={
+              {
+                id: 'mock',
+                queueMessage,
+                hasMessage: async () => undefined,
+                listQueued,
+                removeQueued,
+                abortRun,
+                onQueuedMessage: (_id: string, listener: () => void) => {
+                  ring = listener
+                  return noop
+                },
+              } as unknown as ChatBackend
+            }
+            modelOptions={[{ id: 'openai::gpt-6-astra', label: 'Astra' }]}
+            catalogLoading={false}
+            commands={{
+              register: (rows) => {
+                if (rows.some((row) => row.id === 'stop')) commands = rows
                 return noop
               },
-            } as unknown as ChatBackend
-          }
-          modelOptions={[{ id: 'openai::gpt-6-astra', label: 'Astra' }]}
-          catalogLoading={false}
-          commands={{
-            register: (rows) => {
-              if (rows.some((row) => row.id === 'stop')) commands = rows
-              return noop
-            },
-          }}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={(_id, message) => said.push(message)}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-        />
+            }}
+            onUpdateModel={noop}
+            onUpdateThinkingLevel={noop}
+            onUpdateWorkingDir={noop}
+            onAppendMessage={(_id, message) => said.push(message)}
+            onPatchMessage={noop}
+            onCompactConversation={noop}
+          />
+        ))}
       </TooltipProvider>,
     ),
   )
@@ -239,6 +245,86 @@ it('Stop does not wait for a queue that never answers', async () => {
   expect(abortRun).not.toHaveBeenCalled()
   await pass(2_000)
   expect(abortRun).toHaveBeenCalledOnce()
+})
+
+const typeOn = async (text: string) => {
+  const { __lexicalEditor } = host.querySelector(
+    '[contenteditable="true"]',
+  ) as unknown as { __lexicalEditor: LexicalEditor }
+  await act(async () =>
+    __lexicalEditor.update(() => {
+      $getRoot().getLastChild()?.selectEnd()
+      $getSelection()?.insertText(text)
+    }),
+  )
+  await pass()
+}
+
+it.each([
+  ['the chat is opened again before the queue answers', ['a'], ['b']],
+  ['the chat is open twice', ['a', 'b'], ['b']],
+])(
+  'a message Stop takes back shows in every box of the chat: %s',
+  async (_when, before, after) => {
+    let taken: (removed: boolean) => void = () => {}
+    removeQueued.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        taken = resolve
+      }),
+    )
+    await open('', before)
+    for (const _ of before) await read([PLUMS])
+    await stop()
+    if (before.length === 1) await open('', after)
+    await act(async () => taken(true))
+    await pass()
+    // Only the other view is left, and somebody writes on in it.
+    if (before.length > 1) await open(mocks.draft, after)
+    await typeOn('!')
+    expect(mocks.draft).toBe('And the plums!')
+  },
+)
+
+it('after a click on Stop the caret goes back to the box', async () => {
+  // A desktop, where a new composer takes the caret.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: /hover|pointer/.test(query),
+    addEventListener: noop,
+    removeEventListener: noop,
+  }))
+  await open()
+  await read([PLUMS])
+  host.querySelector<HTMLElement>('[aria-label="stop generating"]')?.focus()
+  await stop()
+  expect(host.textContent).toContain(PLUMS.text)
+  expect(document.activeElement).toBe(
+    host.querySelector('[contenteditable="true"]'),
+  )
+})
+
+it('a message Stop takes back leaves the caret where somebody is writing', async () => {
+  // A desktop, where a new composer takes the caret.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: /hover|pointer/.test(query),
+    addEventListener: noop,
+    removeEventListener: noop,
+  }))
+  await open()
+  await read([PLUMS])
+  let taken: (removed: boolean) => void = () => {}
+  removeQueued.mockReturnValue(
+    new Promise<boolean>((resolve) => {
+      taken = resolve
+    }),
+  )
+  await stop()
+  const elsewhere = document.body.appendChild(document.createElement('input'))
+  elsewhere.focus()
+  await act(async () => taken(true))
+  await pass()
+  expect(host.textContent).toContain(PLUMS.text)
+  expect(document.activeElement).toBe(elsewhere)
+  elsewhere.remove()
 })
 
 it.each([
