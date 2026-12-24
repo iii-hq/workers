@@ -9,13 +9,16 @@
 //! root, a side chat's to its conversation. A second key ([`UNLINKED_KEY`])
 //! remembers what the person took off, so nothing automatic brings it back.
 //!
+//! A pull request the chat's agents open is linked by itself ([`created`]).
 //! How an item stands is asked of the worker it belongs to ([`refresh`]).
 //!
 //! `harness::link-card` stays what it is: the one kanban card a run works on.
 
+pub mod created;
 mod item;
 mod recognise;
 pub mod refresh;
+mod shell;
 
 #[cfg(test)]
 mod tests;

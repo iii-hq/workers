@@ -1335,6 +1335,32 @@ A link nobody asked for, with `source` `created` or `branch`, leaves them out an
 says so in `skipped`; a person (`manual`) or an agent (`agent`, also when
 `source` is left out) linking the item brings it back.
 
+**Linked by themselves.** A pull or merge request that the chat's agent, or a
+sub-agent of it, opens is linked with `source: "created"` right after the call:
+
+- a result of `github::pr::create`, or of `gitlab::mr::create`,
+  `bitbucket::pr::create`, `forgejo::pr::create` or `gitea::pr::create` of a
+  worker that has one: its `url`, its `output` or its text;
+- a shell command that ran `gh pr create` or `glab mr create` (or `new`):
+  through `shell::exec` or `github::exec`, in a background job once
+  `shell::status` answers that it ended (the chat that asked gets it), and in
+  the chats of other harnesses (`agent::execute`, `claude-code::Bash`,
+  `pi::bash`).
+
+For a shell the command has to run, not stand in quotes, a comment or a heredoc,
+and the address has a line of its own. A pull request that was there before
+is left out: one the command names too, one `gh` says already exists, or one
+that a command such as `gh pr view` may have shown after the create command
+failed (`create; view`, but not `create && view`). One case is not told apart:
+the create command failed, its errors were thrown away, and something else, such
+as `cat`, printed the address of the pull request the branch had. With
+more addresses than create commands, or a command beside it that lists pull
+requests, none is linked. Neither is one a script or an alias opened, one whose
+address went to a file or a variable, or one opened by a command inside double
+quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see
+[NOTICE](NOTICE)). It reads the results in the transcript, so no call or turn
+waits for it. `harness::context-items` calls the same ones `created`.
+
 `harness::link-card` is something else: the one kanban card a run works on.
 
 ## Extending a session's profile (`harness::agent::extend`)
@@ -1657,7 +1683,8 @@ reads.
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
 count), `pull_requests` (GitHub PR URLs in user and assistant text and in
-function results, `source: created` for `github::pr::create`; `state` and
+function results, `source: created` for those a call of the conversation opened,
+by the rule [linked items](#what-a-chat-is-linked-to-harnesslink) have; `state` and
 `checks` read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
 (http(s) URLs in user and assistant text, `source: "text"`, with a `count` and
@@ -3083,8 +3110,9 @@ also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
 (`{ expression }`, the pending-call sweep), `session::on-deleted`,
-`configuration::on-updated`, `compose::on-operation-progress` (terminal events)
-and `ade::ui::asset` for its console UI.
+`session::on-message-added` (results of the functions that can open a pull
+request), `configuration::on-updated`, `compose::on-operation-progress`
+(terminal events) and `ade::ui::asset` for its console UI.
 
 See the spec at
 [`tech-specs/2026-06-agentic/harness.md`](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/harness.md)

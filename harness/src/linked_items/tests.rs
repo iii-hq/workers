@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
+mod creating;
 mod refreshing;
 
 // ── addresses ──
@@ -564,6 +565,13 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                     "session::get" => store
                         .get(id)
                         .map_or(Value::Null, |session| json!({ "meta": session })),
+                    "session::get-message" => {
+                        let entry = data["entry_id"].as_str().unwrap_or_default();
+                        store.get(id).map_or(
+                            Value::Null,
+                            |session| json!({ "entry": session["entries"][entry] }),
+                        )
+                    }
                     "session::list" => {
                         json!({ "sessions": store.values().collect::<Vec<_>>() })
                     }

@@ -16,6 +16,12 @@
   opens the chat's context and the last reading is older than two minutes. Only
   what changed is stored. Any worker can offer that function. An item takes a
   `stack` `{ id, size, position? }`, also from `harness::link`.
+- **A pull request the agent opens is linked by itself.** From
+  `github::pr::create` and its like on other services, and from `gh pr create`
+  or `glab mr create` in a shell, of iii's agents, their sub-agents and other
+  harnesses. It has `source: "created"`; one that was unlinked stays unlinked,
+  and one that was only listed, viewed or mentioned is never linked.
+  `harness::context-items` calls the same ones `created`.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

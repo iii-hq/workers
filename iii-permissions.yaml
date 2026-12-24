@@ -288,6 +288,9 @@ rules:
   # discovery: iii delivers to them, agents never call them.
   - '!harness::on-engine-change'
   - '!harness::on-compose-operation'
+  # The harness's observer of what calls answered, which links the pull
+  # requests they opened: iii delivers to it, agents link with harness::link.
+  - '!harness::links::on-function-result'
   # Chat projects (chat-projects phase 1): the apps and the console create,
   # change, delete and assign projects, save folders and change the Chat
   # settings on the person's behalf; agents only read the projects
