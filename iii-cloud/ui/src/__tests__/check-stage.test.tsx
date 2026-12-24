@@ -3646,6 +3646,34 @@ describe('the review fixes', () => {
     expect(liveText() ?? '').toBe('')
   })
 
+  it('what is said follows the title when a check passes with nothing seen running (D-220)', async () => {
+    const done = B('deploy-passed')
+    const { run, ...rest } = done.check!
+    const at = (check: Partial<NonNullable<Status['check']>>) => ({ ...done, check: { ...rest, ...check } }) as Status
+    let current = at({
+      id: 'k1',
+      commit: 'a'.repeat(40),
+      ready: false,
+      deployable: false,
+      run: { ...run!, status: 'running' },
+    })
+    const h = fakeHost(() => current)
+    const next = async (s: Status) => {
+      current = s
+      await act(async () => void (await hubOf(h.host).refresh(false)))
+      await flush()
+      return liveText()
+    }
+    await act(async () => root.render(<Live key={++mounts} host={h.host} go={vi.fn()} />))
+    await flush()
+    const ended = at({ id: 'k1', commit: 'a'.repeat(40), ready: false, deployable: false, run })
+    expect(await next(ended)).toBe('The check ended with problems.')
+    // The agent's check of its fix takes the run it already has: the plan's answer first, then the whole.
+    const plan = at({ id: 'k2', ready: false, deployable: true, run: null })
+    expect(await next(plan)).toBe(`iii cloud's plan accepts ${rest.commit.slice(0, 7)}.`)
+    expect(await next(at({ id: 'k2', run: { ...run!, reused: true } }))).toBe(`${rest.commit.slice(0, 7)} passed.`)
+  })
+
   it('a refused Check again (same check and run, none was running) says nothing', async () => {
     const h = fakeHost(B('deploy-passed'))
     await act(async () => root.render(<Live key={++mounts} host={h.host} go={vi.fn()} />))

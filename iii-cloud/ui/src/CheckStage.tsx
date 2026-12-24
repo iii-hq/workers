@@ -1469,28 +1469,39 @@ export function CheckStage(props: CheckStageProps) {
   // ends on the same check and run (the worker updates them in place), so a run seen running ends loudly; only a
   // refused "Check again" (same ids, the shown run was not running) says nothing, for nothing ran.
   const wasRunning = useRef<{ check?: string; run?: string; going: boolean } | null>(null)
+  // What was said last. Once something was, it follows the title: a check whose run is reused, or the agent's own, ends
+  // with nothing seen running, and the page would go on saying the one before it (D-220).
+  const told = useRef<string | null>(null)
   useEffect(() => {
     if (running) {
       wasRunning.current ??= { check: c?.id, run: run?.id, going: run?.status === 'running' }
       return
     }
     const began = wasRunning.current
-    if (!began || !c) return
-    wasRunning.current = null
-    if (!began.going && began.check === c.id && began.run === run?.id) return
+    wasRunning.current = c ? null : began
+    if (!c || (began ? !began.going && began.check === c.id && began.run === run?.id : !told.current)) return
     const e = run?.status === 'failed' ? run.error : null
-    announce(
-      c.ready
-        ? `${sha7(c.commit)} passed.`
-        : e?.code === 'RUN_CANCELLED'
-          ? 'You stopped the local run.'
-          : e
-            ? `The check stopped at ${stageLabel(e.stage)}.`
-            : 'The check ended with problems.',
-    )
+    const words = c.ready
+      ? `${sha7(c.commit)} passed.`
+      : e?.code === 'RUN_CANCELLED'
+        ? 'You stopped the local run.'
+        : e
+          ? `The check stopped at ${stageLabel(e.stage)}.`
+          : deployableCheck(c) && !blockingCount(s, envId)
+            ? `iii cloud's plan accepts ${sha7(c.commit)}.`
+            : 'The check ended with problems.'
+    if (!began && told.current === words) return
+    told.current = words
+    announce(words)
   })
   // What was said belongs to this environment's check: another one's screen starts with nothing said.
-  useEffect(() => () => clearAnnouncement(), [envId])
+  useEffect(
+    () => () => {
+      told.current = null
+      clearAnnouncement()
+    },
+    [envId],
+  )
 
   if (!c && !running) {
     // Nothing checked yet: the same row as the checked screen's, "Do it for me" beside the (locked) Deploy.
