@@ -198,12 +198,12 @@ pub const OBSCURA_INSTALL_DESC: &str = "Download the pinned Obscura release (abo
      `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when \
      the pinned version is already installed, unless force=true.";
 pub const HANDOFF_ID: &str = "browser::handoff";
-pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page \
-     continue banner and block until the human clicks it, a browser::handoff::confirm call \
-     resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
+pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): ask \
+     for it beside the tab's live view and block until the human presses the button there, a \
+     browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
      expected page state after it returns.";
 pub const HANDOFF_CONFIRM_ID: &str = "browser::handoff::confirm";
-pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a \
+pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the oldest pending handoff of a \
      session_id. The console calls this when the human confirms outside the page.";
 pub const CONSOLE_READ_ID: &str = "browser::console::read";
 pub const CONSOLE_READ_DESC: &str = "Read the session's captured console: console.* calls, uncaught exceptions, and \
@@ -751,7 +751,8 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
-                let out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
+                let sx = &sx;
+                let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
                     async move {
                         let (headless, console_entries) = match &live {
@@ -793,10 +794,16 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
                             console_entries,
+                            handoffs: Vec::new(),
                         }
                     }
                 }))
                 .await;
+                // Read last: a slow tab holds the answer up, and what waits
+                // for a human must be as of the answer.
+                for tab in &mut out {
+                    tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                }
                 Ok::<_, Error>(sessions::ListOutput { sessions: out })
             }
         })
@@ -2146,6 +2153,42 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// Mounts the banner in a tab that has its own window and returns once its
+/// button is clicked. Never returns otherwise: a headless tab gets no banner
+/// (its viewer shows the request beside the page, where it covers nothing),
+/// and a page that rejects the binding or the injection leaves the confirm
+/// call to resolve the handoff.
+async fn in_page_confirm(session: &Session, waiting: &handoff::WaitingHandoff) {
+    if !session.headless {
+        // Listen first, then expose the binding, then mount the banner, so
+        // no click can land before the listener.
+        let clicks = session
+            .page
+            .event_listener::<cdp_rt::EventBindingCalled>()
+            .await;
+        let _ = session
+            .page
+            .execute(cdp_rt::AddBindingParams::new(handoff::BINDING))
+            .await;
+        let _ = session
+            .page
+            .evaluate(handoff::banner_script(
+                &waiting.handoff_id,
+                &waiting.instructions,
+                &waiting.confirm_label,
+            ))
+            .await;
+        if let Ok(mut clicks) = clicks {
+            while let Some(event) = futures::StreamExt::next(&mut clicks).await {
+                if handoff::is_in_page_confirm(&event.name, &event.payload, &waiting.handoff_id) {
+                    return;
+                }
+            }
+        }
+    }
+    std::future::pending().await
+}
+
 fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -2158,27 +2201,15 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
-                let (handoff_id, mut confirm_rx) = sx.register_handoff(&req.session_id);
-                // The continue control reports its click through a CDP
-                // binding: listen first, then expose the binding, then mount
-                // the banner, so no click can land before the listener.
-                // Best-effort: on a page that rejects the binding or the
-                // injection the confirm-call path still resolves the same
-                // handoff.
-                let mut clicks = session
-                    .page
-                    .event_listener::<cdp_rt::EventBindingCalled>()
-                    .await
-                    .ok();
-                let _ = session
-                    .page
-                    .execute(cdp_rt::AddBindingParams::new(handoff::BINDING))
-                    .await;
-                let _ = session
-                    .page
-                    .evaluate(handoff::banner_script(&handoff_id, &req.instructions))
-                    .await;
-
+                let (waiting, mut confirm_rx) = sx.register_handoff(
+                    &req.session_id,
+                    &req.instructions,
+                    handoff::confirm_label(req.confirm_label.as_deref()),
+                );
+                let handoff_id = waiting.handoff_id.clone();
+                // Told before anything is asked of the page: a page that is
+                // loading, or that never answers, must not keep the request
+                // from the human.
                 sx.emitter
                     .emit(
                         EventKind::HandoffRequested,
@@ -2186,44 +2217,29 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         &HandoffRequestedEvent {
                             session_id: req.session_id.clone(),
                             handoff_id: handoff_id.clone(),
-                            instructions: req.instructions.clone(),
-                            timestamp: now_ms(),
+                            instructions: waiting.instructions.clone(),
+                            confirm_label: waiting.confirm_label.clone(),
+                            timestamp: waiting.timestamp,
                         },
                     )
                     .await;
 
                 // Park until: a confirm call fires the oneshot, the human
-                // clicks the in-page control (the binding event), or the
+                // clicks the in-page button (the binding event), or the
                 // timeout fires. Nothing re-reads the page meanwhile.
-                let deadline = tokio::time::Instant::now() + wait;
-                let via = loop {
-                    let click = async {
-                        match clicks.as_mut() {
-                            Some(events) => futures::StreamExt::next(events).await,
-                            None => std::future::pending().await,
-                        }
-                    };
-                    tokio::select! {
-                        // Ok = a confirm call fired the sender; Err = the
-                        // sender was dropped (session stopped mid-handoff).
-                        res = &mut confirm_rx => break if res.is_ok() { "confirm_call" } else { "cancelled" },
-                        _ = tokio::time::sleep_until(deadline) => break "timeout",
-                        // A closed stream (page gone) disables this branch;
-                        // the confirm channel or the timeout ends the wait.
-                        Some(event) = click => {
-                            if handoff::is_in_page_confirm(&event.name, &event.payload, &handoff_id) {
-                                break "in_page";
-                            }
-                        }
-                    }
+                let mut via = tokio::select! {
+                    // Ok = a confirm call fired the sender; Err = the
+                    // sender was dropped (session stopped mid-handoff).
+                    res = &mut confirm_rx => if res.is_ok() { "confirm_call" } else { "cancelled" },
+                    _ = tokio::time::sleep(wait) => "timeout",
+                    _ = in_page_confirm(&session, &waiting) => "in_page",
                 };
-                drop(clicks);
 
                 sx.drop_handoff(&handoff_id);
-                let _ = session
-                    .page
-                    .evaluate(handoff::remove_script(&handoff_id))
-                    .await;
+                // A confirm that came as the wait ended was told it counts.
+                if via != "confirm_call" && confirm_rx.try_recv().is_ok() {
+                    via = "confirm_call";
+                }
                 sx.emitter
                     .emit(
                         EventKind::HandoffResolved,
@@ -2236,6 +2252,14 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         },
                     )
                     .await;
+                if !session.headless {
+                    // Best-effort and short: the answer is already in.
+                    let _ = timeout(
+                        Duration::from_secs(2),
+                        session.page.evaluate(handoff::remove_script(&handoff_id)),
+                    )
+                    .await;
+                }
                 session.touch();
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 Ok::<_, Error>(handoff::HandoffOutput {

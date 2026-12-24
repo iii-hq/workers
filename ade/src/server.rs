@@ -78,6 +78,8 @@ pub struct AppState {
     /// address, and by the `/ws` proxy to find the secrets worker's manager
     /// token. `None` in unit tests, which do not mount `/probe`.
     pub iii: Option<Arc<IIIClient>>,
+    /// The iii Cloud account behind `/cloud/*`; `None` leaves them unmounted.
+    pub cloud: Option<Arc<crate::cloud::Cloud>>,
 }
 
 impl AppState {
@@ -92,7 +94,14 @@ impl AppState {
             namespace,
             ui,
             iii,
+            cloud: None,
         }
+    }
+
+    /// The same state with the iii Cloud routes on.
+    pub fn with_cloud(mut self, cloud: Arc<crate::cloud::Cloud>) -> Self {
+        self.cloud = Some(cloud);
+        self
     }
 }
 
@@ -133,6 +142,10 @@ pub fn router(state: AppState) -> Router {
             // stories worker's built story pages), pulled through
             // `<worker>::ui-file { path }` and framed by the console only.
             .route("/ui-files/{worker}/{*path}", get(ui_files::ui_file_handler));
+    }
+
+    if state.cloud.is_some() {
+        router = router.merge(crate::cloud::routes());
     }
 
     if state.ui.is_some() {

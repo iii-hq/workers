@@ -457,10 +457,14 @@ impl Sealed {
 
     /// A context of its own for a page.
     pub(super) async fn open_context(&self) -> Result<String, String> {
+        // With a pipe, the browser exits when the worker goes. But on macOS,
+        // full Chromium (seen in 149 to 160) stays if a page is open in a
+        // context with `disposeOnDetach`. Without a pipe a killed worker
+        // leaves its browser anyway, and this at least closes the page.
         let context = self
             .call(
                 "Target.createBrowserContext",
-                json!({ "disposeOnDetach": true }),
+                json!({ "disposeOnDetach": cfg!(not(unix)) }),
             )
             .await
             .map_err(|e| format!("failed: Chromium opened no context for the page: {e}"))?;

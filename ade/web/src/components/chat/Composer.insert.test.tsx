@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { insertIntoComposer } from '@/lib/composer-insert'
+import type { Attachment } from '@/types/chat'
+import { Composer } from './Composer'
+
+/** Text another page puts into a draft that holds only a file. */
+
+const plan: Attachment = {
+  id: 'a1',
+  name: 'plan.txt',
+  type: 'text/plain',
+  size: 1,
+}
+
+let root: Root
+const onSubmit = vi.fn()
+const onAttachmentsChange = vi.fn()
+const onTextChange = vi.fn()
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  for (const spy of [onSubmit, onAttachmentsChange, onTextChange]) {
+    spy.mockReset()
+  }
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+const render = (props: Partial<React.ComponentProps<typeof Composer>> = {}) =>
+  act(async () =>
+    root.render(
+      <Composer
+        model="openai::gpt-6-astra"
+        modelOptions={[]}
+        permissionMode="manual"
+        thinkingLevel="default"
+        onModelChange={vi.fn()}
+        onThinkingLevelChange={vi.fn()}
+        onPermissionModeChange={vi.fn()}
+        onSubmit={onSubmit}
+        onTextChange={onTextChange}
+        onAttachmentsChange={onAttachmentsChange}
+        {...props}
+      />,
+    ),
+  )
+const editor = () =>
+  document.querySelector<HTMLElement>('[contenteditable="true"]')?.textContent
+const later = () => new Promise((resolve) => setTimeout(resolve, 20))
+const insert = (text: string, options?: { submit?: boolean }) =>
+  act(async () => {
+    insertIntoComposer(text, options)
+    await later()
+  })
+const answer = (text: string) => ({ text, attachments: [] })
+
+it('keeps the file when a page inserts text', async () => {
+  await render({ initialAttachments: [plan] })
+  await insert('look at `ade::status`')
+  expect(editor()).toContain('plan.txt')
+  expect(editor()).toContain('look at `ade::status`')
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('knows of text inserted before anybody was in the editor', async () => {
+  await render()
+  await insert('look at this')
+  expect(onTextChange).toHaveBeenLastCalledWith('look at this')
+})
+
+it('sends an answer once, on its own, and leaves the file in the draft', async () => {
+  await render({ initialAttachments: [plan] })
+  await insert('Tree: Pear', { submit: true })
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('Tree: Pear'))
+  expect(editor()).toContain('plan.txt')
+  expect(editor()).not.toContain('Tree: Pear')
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+})
+
+it.each(['', '- ', 'half a thought'])(
+  'sends an answer once and leaves the draft %j as it is',
+  async (initialText) => {
+    await render({ initialText })
+    const before = editor()
+    await insert('Tree: Pear', { submit: true })
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('Tree: Pear'))
+    expect(editor()).toBe(before)
+  },
+)
+
+it('sends two answers in a row, and not what a page put in between', async () => {
+  await render()
+  await act(async () => {
+    insertIntoComposer('one', { submit: true })
+    insertIntoComposer('look at this')
+    insertIntoComposer('two', { submit: true })
+    await later()
+  })
+  expect(onSubmit.mock.calls).toEqual([[answer('one')], [answer('two')]])
+  expect(editor()).toBe('look at this')
+})
+
+it('answers wait for a chat that cannot send yet, in order', async () => {
+  await render({ submitBlocked: true })
+  await insert('one', { submit: true })
+  await insert('two', { submit: true })
+  expect(editor()).toBe('one')
+  expect(onSubmit).not.toHaveBeenCalled()
+  await render()
+  expect(onSubmit.mock.calls).toEqual([[answer('one')], [answer('two')]])
+  await render({ submitBlocked: true })
+  await render()
+  expect(onSubmit).toHaveBeenCalledTimes(2)
+})
+
+it('a waiting answer goes out as it was given', async () => {
+  await render({ submitBlocked: true })
+  await insert('* a\n1. b\n1. c', { submit: true })
+  await render()
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
+})

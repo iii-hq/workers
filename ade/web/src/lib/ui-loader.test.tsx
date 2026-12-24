@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as decisionHost from '@/components/chat/decision/host'
@@ -335,8 +336,7 @@ describe('host.panels.open in the isolated #/worker shell', () => {
     }
   }
 
-  // The loader tests run under node: `window` exists only as this stub, the
-  // two members `panels.open` reads.
+  // Only the two members of `window` that `panels.open` reads.
   function stubWindow(hash: string) {
     const open = vi.fn()
     vi.stubGlobal('window', { location: { hash }, open })
@@ -924,6 +924,122 @@ describe('host.pages.needs and host.machine', () => {
   })
 })
 
+describe('worker pages at startup', () => {
+  const hinted = () =>
+    Array.from(
+      document.head.querySelectorAll<HTMLLinkElement>(
+        'link[rel="modulepreload"]',
+      ),
+      (link) => link.href.replace('http://console.test/base/ui/', ''),
+    )
+  const page = (id: string, by: string): UiModule => ({
+    default(host) {
+      host.pages.register({ id, title: by, render: () => null })
+    },
+  })
+
+  it('downloads scripts side by side and still sets them up one by one, in order', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const pending = new Map<string, ReturnType<typeof deferred<UiModule>>>()
+    const importModule = vi.fn((url: string) => {
+      const module = deferred<UiModule>()
+      pending.set(new URL(url).pathname.replace('/base/ui/', ''), module)
+      return module.promise
+    })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'a/page.js', kind: 'script', hash: '1' },
+        { path: 'a/styles.css', kind: 'style', hash: '2' },
+        { path: 'b/heavy.js', kind: 'module', hash: '3' },
+        { path: 'b/page.js', kind: 'script', hash: '4' },
+        { path: 'c/page.js', kind: 'script', hash: '5' },
+      ],
+    })
+
+    await vi.waitFor(() => expect(pending.has('a/page.js')).toBe(true))
+    // A module waits for the page that wants it: no hint.
+    expect(hinted()).toEqual([
+      'a/page.js?v=1',
+      'b/page.js?v=4',
+      'c/page.js?v=5',
+    ])
+    // Asked for after the sheets, so the first page paints with its own.
+    expect(
+      Array.from(document.head.querySelectorAll('link'), (link) => link.rel),
+    ).toEqual(['stylesheet', ...Array(3).fill('modulepreload')])
+    // None runs before the one ahead of it is set up.
+    expect(importModule).toHaveBeenCalledTimes(1)
+
+    pending.get('a/page.js')?.resolve(page('shared', 'a'))
+    await vi.waitFor(() => expect(pending.has('b/page.js')).toBe(true))
+    expect(getExtPage('shared')?.path).toBe('a/page.js')
+    expect(importModule).toHaveBeenCalledTimes(2)
+
+    pending.get('b/page.js')?.resolve(page('shared', 'b'))
+    await vi.waitFor(() => expect(pending.has('c/page.js')).toBe(true))
+    pending.get('c/page.js')?.resolve(page('other', 'c'))
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    // The later path still overrides the earlier one.
+    expect(getExtPage('shared')?.path).toBe('b/page.js')
+    expect(hinted()).toEqual([])
+    harness.stop()
+  })
+
+  it('leaves the browser connections for what is not a worker script', async () => {
+    const first = deferred<UiModule>()
+    const harness = createHarness({ importModule: () => first.promise })
+    harness.emit({
+      op: 'sync',
+      assets: Array.from({ length: 9 }, (_, i) => ({
+        path: `w${i}/page.js`,
+        kind: 'script' as const,
+        hash: '1',
+      })),
+    })
+    await vi.waitFor(() => expect(hinted()).toHaveLength(4))
+
+    // The next one goes out when one is in, or has failed.
+    const links = document.head.querySelectorAll('link[rel="modulepreload"]')
+    links[1]?.dispatchEvent(new Event('load'))
+    links[0]?.dispatchEvent(new Event('error'))
+    expect(hinted().slice(4)).toEqual(['w4/page.js?v=1', 'w5/page.js?v=1'])
+
+    first.resolve(page('p', 'p'))
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(hinted()).toEqual([])
+    harness.stop()
+  })
+
+  it('hints only what a reconnect changed', async () => {
+    const second = deferred<UiModule>()
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(page('a', 'a'))
+      .mockResolvedValueOnce(page('b', 'b'))
+      .mockImplementationOnce(() => second.promise)
+    const harness = createHarness({ importModule })
+    const sync = (hash: string) =>
+      harness.emit({
+        op: 'sync',
+        assets: [
+          { path: 'a/page.js', kind: 'script', hash: '1' },
+          { path: 'b/page.js', kind: 'script', hash },
+        ],
+      })
+    sync('1')
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+
+    sync('2')
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(3))
+    expect(hinted()).toEqual(['b/page.js?v=2'])
+    second.resolve(page('b', 'b'))
+    await vi.waitFor(() => expect(hinted()).toEqual([]))
+    harness.stop()
+  })
+})
+
 describe('module assets (ade::ui::asset kind module)', () => {
   const base = 'http://console.test/base/ui'
   // Lets queued `delete`/`sync` pushes apply; neither has a visible effect.
@@ -989,15 +1105,15 @@ describe('module assets (ade::ui::asset kind module)', () => {
     harness.stop()
   })
 
-  it('downloads every script of a sync at once and sets them up in order (A16)', async () => {
+  it('goes on to the next script when one does not download (A16)', async () => {
     const setUp: string[] = []
-    const downloads = new Map<string, ReturnType<typeof deferred<UiModule>>>()
     const importModule = vi.fn((url: string) => {
       const name = new URL(url).pathname.split('/')[3]
-      const download = deferred<UiModule>()
-      downloads.set(name, download)
-      return download.promise
+      return name === 'b'
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve<UiModule>({ default: () => void setUp.push(name) })
     })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const harness = createHarness({ importModule })
     harness.emit({
       op: 'sync',
@@ -1007,17 +1123,6 @@ describe('module assets (ade::ui::asset kind module)', () => {
         hash: '1',
       })),
     })
-    await vi.waitFor(() =>
-      expect([...downloads.keys()]).toEqual(['a', 'b', 'c']),
-    )
-    // The last to be set up arrives first, and one of them fails.
-    const module = (name: string): UiModule => ({
-      default: () => void setUp.push(name),
-    })
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    downloads.get('c')?.resolve(module('c'))
-    downloads.get('b')?.reject(new Error('offline'))
-    downloads.get('a')?.resolve(module('a'))
     await vi.waitFor(() => expect(setUp).toEqual(['a', 'c']))
     expect(error).toHaveBeenCalledOnce()
     expect(importModule).toHaveBeenCalledTimes(3)
@@ -1049,6 +1154,9 @@ describe('module assets (ade::ui::asset kind module)', () => {
     })
     await settle()
     expect(asked).toEqual(['c'])
+    // Nor is another worker's asked for ahead of its turn.
+    const hints = [...document.head.querySelectorAll('link')].map((l) => l.href)
+    expect(hints).toEqual([`${base}/c/page.js?v=1`])
     mine.resolve({})
     await vi.waitFor(() => expect(setUp).toEqual(['c', 'a', 'b']))
     harness.stop()

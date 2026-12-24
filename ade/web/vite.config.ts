@@ -128,6 +128,14 @@ export default defineConfig({
         target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
         changeOrigin: true,
       },
+      // iii Cloud (sign-in, computers, a computer's relayed engine socket)
+      // lives on the ADE worker, which holds the session. Its routes check
+      // that Origin matches Host, so the Host stays the page's own.
+      '/cloud': {
+        target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
+        ws: true,
+        changeOrigin: false,
+      },
     },
   },
 })

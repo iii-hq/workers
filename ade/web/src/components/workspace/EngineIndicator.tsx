@@ -6,6 +6,13 @@ import {
   Laptop,
 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
+import { useHomeAddress } from '@/components/engine/EngineHost'
+import {
+  EngineGlyph,
+  EngineList,
+  useEngineChoices,
+} from '@/components/engine/EngineList'
+import { engineUi } from '@/components/engine/engine-ui'
 import { Button } from '@/components/shadcn/button'
 import {
   Popover,
@@ -17,8 +24,12 @@ import {
 } from '@/components/shadcn/popover'
 import { IconButton } from '@/components/ui/IconButton'
 import { NeedsCount } from '@/components/workspace/NeedsCount'
+import { Pressable } from '@/components/ui/Pressable'
 import { getDefaultBackend } from '@/lib/backend'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { bootEngineId } from '@/lib/engine-storage'
+import { switchEngine } from '@/lib/engine-switch'
+import { engineKind } from '@/lib/engines'
 import {
   type EngineConnectionInfo,
   getIiiClient,
@@ -142,7 +153,7 @@ function EngineFact({
           title={value ?? undefined}
           className={cn(
             'min-w-0 flex-1 truncate text-xs',
-            value ? 'font-mono text-foreground' : 'text-muted-foreground',
+            value ? 'text-foreground tabular-nums' : 'text-muted-foreground',
           )}
         >
           {value ? (shown ?? value) : placeholder}
@@ -218,7 +229,8 @@ function OtherMachines({
  *
  * With a worker that knows the machine (`host.machine.describe`), the name
  * the person gave it stands where the address was, and the popover says
- * where they are, the way to their other machines and the address.
+ * where they are, the way to their other machines, the address and the
+ * engines to switch to.
  */
 export function EngineIndicator({
   enabled = getDefaultBackend().id === 'real',
@@ -231,6 +243,11 @@ export function EngineIndicator({
   const [state, setState] = useState<IIIConnectionState | 'failed' | 'unknown'>(
     'unknown',
   )
+  const [open, setOpen] = useState(false)
+  const homeAddress = useHomeAddress(enabled)
+  const choices = useEngineChoices(homeAddress)
+  const currentId = bootEngineId()
+  const current = choices.find((c) => c.id === currentId)
 
   useEffect(() => {
     if (!enabled) return
@@ -266,8 +283,11 @@ export function EngineIndicator({
 
   if (!enabled) return null
 
-  const address = info ? engineAddress(info) : null
+  const address = info
+    ? engineAddress(info)
+    : (current?.saved?.url ?? homeAddress ?? null)
   const label = address ? engineHostLabel(address) : 'engine'
+  const kind = address ? engineKind(address) : (current?.kind ?? 'local')
   const status = connectionStatusLabel(state)
   const namespace = info?.namespace ?? 'default'
   const dot = (
@@ -279,27 +299,55 @@ export function EngineIndicator({
 
   if (variant === 'row') {
     // A footnote, not a control: the dot, the state, then where.
+    const saved = current?.saved ? `${current.name}, ` : ''
+    const where = machine
+      ? `${machine.name}: ${label}`
+      : `Engine: ${saved}${label}`
     return (
-      <div
-        role="status"
+      <Pressable
         className={cn(
-          'flex min-w-0 items-center gap-2 font-sans text-sm text-ink-faint',
+          'flex min-h-9 min-w-0 items-center gap-2 rounded-md font-inter text-sm text-ink-faint',
           className,
         )}
-        aria-label={`${machine ? machine.name : 'Engine'}: ${label}, ${status}`}
+        aria-label={`${where}, ${status}. Switch engine`}
+        onClick={engineUi.openList}
       >
         {dot}
         <span className="shrink-0 text-ink">{status}</span>
         <span className="min-w-0 truncate tabular-nums">
-          {machine?.name ?? label}
+          {machine?.name ??
+            (current?.saved ? `${current.name} · ${label}` : label)}
         </span>
-      </div>
+        <span className="ml-auto shrink-0 text-ink">Switch</span>
+      </Pressable>
     )
   }
 
+  const switcher = (
+    <div className="-mx-1 flex flex-col gap-1 border-t border-border pt-2">
+      <p className="px-2 text-xs text-ink-faint">Switch engine</p>
+      <EngineList
+        choices={choices}
+        currentId={currentId}
+        onSwitch={(choice) => {
+          setOpen(false)
+          void switchEngine(choice)
+        }}
+        onRemove={(choice) => {
+          setOpen(false)
+          engineUi.askRemove(choice)
+        }}
+        onAdd={() => {
+          setOpen(false)
+          engineUi.openAdd()
+        }}
+      />
+    </div>
+  )
+
   if (machine)
     return (
-      <Popover>
+      <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           aria-label={`This machine: ${machine.name}, ${status}`}
           render={
@@ -363,24 +411,26 @@ export function EngineIndicator({
                 />
               ) : null}
             </dl>
+            {switcher}
           </div>
         </PopoverContent>
       </Popover>
     )
 
-  const display = address ? engineDisplay(address) : null
-  const where = display?.local
-    ? `the iii engine on this machine${display.port ? `, port ${display.port}` : ''}`
-    : `the iii engine at ${label}`
+  const display = current?.saved
+    ? { ...engineDisplay(current.saved.url), name: current.name }
+    : address
+      ? engineDisplay(address)
+      : null
   const summary =
     state === 'connected'
-      ? `Chats, workers and functions on this page run on ${where}.`
+      ? 'This page’s chats and workers run here.'
       : state === 'failed'
-        ? `The ADE can't reach ${where}. Check that the engine is running; it keeps retrying.`
-        : `Connecting to ${where}.`
+        ? 'Unable to reach this engine. Check that it’s running.'
+        : null
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         aria-label={`Engine: ${label}, ${status}`}
         render={
@@ -392,7 +442,8 @@ export function EngineIndicator({
         }
       >
         {dot}
-        <span className="ml-1 min-w-0 truncate font-inter text-xs font-normal tabular-nums">
+        <EngineGlyph kind={kind} className="ml-0.5 text-ink-faint" />
+        <span className="min-w-0 truncate font-inter text-xs font-normal tabular-nums">
           {display ? display.name : 'Engine'}
           {display?.port ? (
             <span className="text-muted-foreground"> · {display.port}</span>
@@ -406,6 +457,7 @@ export function EngineIndicator({
         <PopoverHeader>
           <div className="flex items-center gap-2">
             {dot}
+            <EngineGlyph kind={kind} className="text-ink-faint" />
             <PopoverTitle>
               {display ? display.name : 'Engine'}
               <span className="font-normal text-muted-foreground">
@@ -414,7 +466,7 @@ export function EngineIndicator({
               </span>
             </PopoverTitle>
           </div>
-          <PopoverDescription>{summary}</PopoverDescription>
+          {summary ? <PopoverDescription>{summary}</PopoverDescription> : null}
         </PopoverHeader>
         <dl className="-mx-1 flex flex-col border-t border-border pt-1.5 font-inter">
           <EngineFact
@@ -436,6 +488,7 @@ export function EngineIndicator({
             placeholder="…"
           />
         </dl>
+        {switcher}
       </PopoverContent>
     </Popover>
   )

@@ -44,7 +44,10 @@ import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
-import { AddProviderPanel } from './AddProviderPanel'
+import {
+  AddProviderPanel,
+  type AddProviderPanelProps,
+} from './AddProviderPanel'
 import { AccountTag, ConnectionIcon, ModelIdentityMeta } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import {
@@ -77,6 +80,7 @@ interface ModelLibraryDialogProps {
   initialView?: LibraryView
   /** The search the library opens with (⌘K hands over what was typed). */
   initialQuery?: string
+  registryWorkers?: AddProviderPanelProps['registryWorkers']
 }
 
 interface ProviderColumn {
@@ -142,11 +146,22 @@ export function ModelLibraryDialog({
   disabled,
   initialView,
   initialQuery,
+  registryWorkers,
 }: ModelLibraryDialogProps) {
   const [view, setView] = useState<LibraryView>({ kind: 'library' })
   const [dragId, setDragId] = useState<ModelId | null>(null)
   const [overSlot, setOverSlot] = useState<number | null>(null)
   const [query, setQuery] = useState('')
+  // Clearing a query unmounts its panel. Keep a deliberate lookup until close.
+  const [manualRows, setManualRows] =
+    useState<AddProviderPanelProps['registryWorkers']>()
+  useEffect(() => {
+    if (!open) setManualRows(undefined)
+  }, [open])
+  const discovery = {
+    registryWorkers: manualRows ?? registryWorkers,
+    onManualResult: setManualRows,
+  }
   // Registry providers matching the search (`null` while it loads), so
   // "No match" waits for them.
   const [registryMatches, setRegistryMatches] = useState<number | null>(null)
@@ -700,6 +715,7 @@ export function ModelLibraryDialog({
                 {searching ? (
                   <AddProviderPanel
                     query={query}
+                    {...discovery}
                     providers={providers}
                     onMatchCount={setRegistryMatches}
                     onBusyChange={setAddBusy}
@@ -768,6 +784,7 @@ export function ModelLibraryDialog({
                 />
               ) : (
                 <AddProviderPanel
+                  {...discovery}
                   disabled={disabled}
                   onBusyChange={setAddBusy}
                   onConfigureProvider={(id) =>

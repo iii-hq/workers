@@ -48,7 +48,7 @@ pub(super) fn list(grant: &Grant) -> Value {
     let mut tools = vec![
         tool(
             "search",
-            "Find reads by capability or worker name. Returns exact function ids and input fields.",
+            "Find reads by capability or worker name. Returns exact function ids and input fields. A `note` says why a list may be short.",
             json!({"query":string,"namespace":string,"offset":{"type":"integer","minimum":0}}),
             &[],
         ),
@@ -165,6 +165,53 @@ pub(super) async fn status<B: Bus>(bus: &B, policy: &Policy) -> Value {
     }
 }
 
+const SEARCH_FAILED: &str = "The search failed or timed out, and no name matched. That does not \
+    mean that no function fits. Search again, or list a worker's functions with `namespace`.";
+
+/// What became of ranking a query by capability, which only the directory
+/// does. Without it a search still matches names, so its answer is short for
+/// a reason the client has to know: a short list reads as "does not exist".
+#[derive(Debug, PartialEq)]
+enum Ranking {
+    NotAsked,
+    /// Something this client may read was ranked.
+    Found,
+    /// Nothing this client may read was ranked. Whether the directory found
+    /// nothing or only functions outside the grant is the same answer: the
+    /// difference would tell which functions exist.
+    Nothing,
+    Failed,
+}
+
+impl Ranking {
+    /// Why an answer may be short, empty when nothing is known to be missing.
+    /// `undescribed` functions of the grant matched and have no description now.
+    fn note(&self, undescribed: usize) -> String {
+        let mut notes = Vec::new();
+        match self {
+            Self::NotAsked | Self::Found => {}
+            Self::Failed => notes.push(
+                "Searching by capability failed, so only names were matched. Search again for the \
+                 rest."
+                    .to_owned(),
+            ),
+            Self::Nothing => notes.push(
+                "Nothing you can call was found by capability; only names were matched. That does \
+                 not mean that no function fits: try other words, or list a worker's functions \
+                 with `namespace`."
+                    .to_owned(),
+            ),
+        }
+        if undescribed > 0 {
+            notes.push(format!(
+                "{undescribed} more matched but cannot be described now: not running, or changed \
+                 since this server was set up."
+            ));
+        }
+        notes.join(" ")
+    }
+}
+
 struct Reader<'a, B> {
     bus: &'a B,
     policy: &'a Policy,
@@ -261,14 +308,18 @@ impl<B: Bus> Reader<'_, B> {
         let ns = args["namespace"].as_str();
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
         let mut ids = Vec::new();
+        let mut ranking = Ranking::NotAsked;
         let mut seen = HashSet::new();
+        // Whether this client may read `id` here, taking it into the answer.
         let mut add = |id: &str| {
-            if let Some(worker) = self.grant.owner(self.policy, id)
-                && ns.is_none_or(|n| n == worker)
-                && seen.insert(id.to_owned())
-            {
+            let offered = self
+                .grant
+                .owner(self.policy, id)
+                .is_some_and(|worker| ns.is_none_or(|n| n == worker));
+            if offered && seen.insert(id.to_owned()) {
                 ids.push(id.to_owned());
             }
+            offered
         };
         if !q.is_empty() {
             add(&q);
@@ -277,7 +328,7 @@ impl<B: Bus> Reader<'_, B> {
             for (phrase, preferred) in &self.policy.hints {
                 if !phrase.is_empty() && q.contains(&phrase.to_lowercase()) {
                     for id in preferred {
-                        add(id)
+                        add(id);
                     }
                 }
             }
@@ -291,22 +342,35 @@ impl<B: Bus> Reader<'_, B> {
                 .call(search, payload, Some(15000))
                 .await
                 .unwrap_or(Value::Null);
+            ranking = match result["workers"].as_array() {
+                None => Ranking::Failed,
+                Some(_) => Ranking::Nothing,
+            };
             for group in result["workers"].as_array().into_iter().flatten() {
                 for row in group["functions"].as_array().into_iter().flatten() {
-                    if let Some(id) = row["function_id"].as_str() {
-                        add(id)
+                    if row["function_id"].as_str().is_some_and(&mut add) {
+                        ranking = Ranking::Found;
                     }
                 }
             }
         }
         for (id, worker) in &self.policy.reads {
             if q.is_empty() || ns.is_some() || id.contains(&q) || q.contains(worker) {
-                add(id)
+                add(id);
             }
+        }
+        // With a namespace everything this client may read of that worker is
+        // listed by now, whatever became of the ranking.
+        if ns.is_some() {
+            ranking = Ranking::NotAsked;
+        }
+        if ids.is_empty() && ranking == Ranking::Failed {
+            return Err(SEARCH_FAILED.into());
         }
         let page = ids.iter().skip(offset).take(10).collect::<Vec<_>>();
         let next = (offset.saturating_add(10) < ids.len()).then(|| offset + 10);
         let mut items = Vec::new();
+        let matched = page.len();
         if !page.is_empty() {
             let info = self.read(INFO, json!({"function_ids":page})).await?;
             let rows = info["functions"].as_array().ok_or(CLOSED)?;
@@ -326,7 +390,12 @@ impl<B: Bus> Reader<'_, B> {
                 }
             }
         }
-        Ok(json!({"items":items,"next_offset":next}))
+        let note = ranking.note(matched - items.len());
+        let mut answer = json!({"items":items,"next_offset":next});
+        if !note.is_empty() {
+            answer["note"] = note.into();
+        }
+        Ok(answer)
     }
 
     async fn skills(&self, args: &Value) -> Reply {

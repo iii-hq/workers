@@ -178,7 +178,10 @@ describe('EngineIndicator', () => {
     })
     expect(host.textContent).toContain('127.0.0.1:49134')
     expect(host.textContent).toContain('Connecting…')
-    expect(host.querySelector('button')).toBeNull()
+    // The row opens the engines dialog: the phone's way to switch.
+    expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
+      /Switch engine$/,
+    )
   })
 
   it('says the name of the machine a worker describes, and the way to the others', async () => {
@@ -205,6 +208,9 @@ describe('EngineIndicator', () => {
       const popover = document.querySelector('[data-slot="popover-content"]')
       expect(popover?.textContent).toContain('You are here.')
       expect(popover?.textContent).toContain('127.0.0.1:49134')
+      // The engines are here too: the one in use is ticked, another can be added.
+      expect(popover?.querySelector('[data-engine-row="home"]')).not.toBeNull()
+      expect(popover?.querySelector('[data-engine-add]')).not.toBeNull()
       const link = popover?.querySelector('a')
       expect(link?.href).toBe(others.href)
       expect(link?.textContent).toContain('2 other machines')

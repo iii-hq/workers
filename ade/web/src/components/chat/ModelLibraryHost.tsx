@@ -75,6 +75,9 @@ export function ModelLibraryHost() {
       thinkingLevel="default"
       onPinnedChange={savePinned}
       initialView={initialView}
+      registryWorkers={
+        request?.view === 'library' ? request.registryWorkers : undefined
+      }
       initialQuery={request?.view === 'library' ? request.query : undefined}
     />
   )

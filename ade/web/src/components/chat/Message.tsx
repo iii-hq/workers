@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Check,
   Copy,
@@ -1087,6 +1088,7 @@ function ReplyFooter({
   turnDurationMs: number | null
   changedFiles: ChangedFile[]
 }) {
+  useDateTimeFormat()
   const sideChat = useContext(AskInSideChatContext)
   const sideReplies = useContext(SideChatRepliesContext)
   const fork = sideChat?.fork

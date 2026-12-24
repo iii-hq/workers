@@ -81,3 +81,6 @@ export interface WorkerLive<T> {
 }
 /** `fetch` once, re-fetch on every observed call; without observers, re-read on tab focus. */
 export declare function useWorkerLive<T>(options: WorkerLiveOptions<T>): WorkerLive<T>
+
+/** Subscribe to the console's date and clock choices. Older hosts return System. */
+export declare function useDateTimeFormat(): import('./format.mjs').DateTimePreferences

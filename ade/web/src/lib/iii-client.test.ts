@@ -149,7 +149,10 @@ describe('namespaced browser connection', () => {
     expect(calls).toEqual([
       {
         url: 'ws://console.test/ws',
-        options: { namespace: 'project-a' },
+        options: {
+          namespace: 'project-a',
+          reconnectionConfig: { maxDelayMs: 5_000 },
+        },
       },
     ])
   })
@@ -178,7 +181,14 @@ describe('namespaced browser connection', () => {
 
     await getIiiClient()
 
-    expect(calls).toEqual([{ options: { namespace: 'project-a' } }])
+    expect(calls).toEqual([
+      {
+        options: {
+          namespace: 'project-a',
+          reconnectionConfig: { maxDelayMs: 5_000 },
+        },
+      },
+    ])
   })
 
   it('inherits project calls and routes engine control-plane calls to default', async () => {
@@ -514,7 +524,14 @@ describe('namespaced browser connection', () => {
     await getIiiClient()
 
     expect(namespaceAttempts).toBe(2)
-    expect(calls).toEqual([{ options: { namespace: 'project-a' } }])
+    expect(calls).toEqual([
+      {
+        options: {
+          namespace: 'project-a',
+          reconnectionConfig: { maxDelayMs: 5_000 },
+        },
+      },
+    ])
   })
 })
 

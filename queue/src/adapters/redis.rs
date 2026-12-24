@@ -41,6 +41,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::adapter::{QueueAdapter, QueueMessage, TopicInfo};
+use crate::config::broker_address;
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 
@@ -79,10 +80,13 @@ impl RedisAdapter {
             anyhow::anyhow!(
                 "Redis connection timed out after {:?}. Please ensure Redis is running at: {}",
                 DEFAULT_REDIS_CONNECTION_TIMEOUT,
-                redis_url
+                broker_address(&redis_url)
             )
         })?
-        .map_err(|e| anyhow::anyhow!("Failed to connect to Redis at {}: {}", redis_url, e))?;
+        .map_err(|e| {
+            let address = broker_address(&redis_url);
+            anyhow::anyhow!("Failed to connect to Redis at {address}: {e}")
+        })?;
 
         Ok(Self {
             publisher: Arc::new(Mutex::new(manager)),
@@ -416,6 +420,27 @@ impl QueueAdapter for RedisAdapter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_failed_connect_has_no_user_and_no_password_in_its_error() {
+        struct Nobody;
+        #[async_trait]
+        impl Invoker for Nobody {
+            async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
+                Ok(None)
+            }
+        }
+        // Port 1: nothing listens.
+        let url = "redis://user:made-up@127.0.0.1:1".to_string();
+        let connect = RedisAdapter::new(url, Arc::new(Nobody)).await;
+        let error = connect.err().unwrap().to_string();
+        assert!(error.contains("Redis"), "{error}");
+        assert!(error.contains("127.0.0.1:1"), "{error}");
+        assert!(
+            !error.contains("made-up") && !error.contains("user"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn resolve_redis_url_defaults_when_absent() {

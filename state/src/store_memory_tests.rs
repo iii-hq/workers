@@ -481,7 +481,8 @@ async fn update_reuses_old_tree_unless_a_snapshot_still_owns_it() {
             "key".into(),
             vec![UpdateOp::increment("count", 1)],
         )
-        .await;
+        .await
+        .unwrap();
     assert!(result.errors.is_empty());
     assert_eq!(
         result.old_value.as_ref().unwrap()["payload"]
@@ -500,7 +501,8 @@ async fn update_reuses_old_tree_unless_a_snapshot_still_owns_it() {
             "key".into(),
             vec![UpdateOp::increment("count", 1)],
         )
-        .await;
+        .await
+        .unwrap();
     assert!(result.errors.is_empty());
     assert_eq!(snapshot[0].0["count"], 1);
     assert_eq!(result.old_value.as_ref().unwrap()["count"], 1);

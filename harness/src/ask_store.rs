@@ -2011,6 +2011,20 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
         .count())
 }
 
+/// Whether a card the worker of `namespace` opened in the session waits for
+/// the person (or its answer is on its way to that worker).
+pub(crate) async fn waits_on_worker(
+    deps: &Deps,
+    session_id: &str,
+    namespace: &str,
+) -> Result<bool, HarnessError> {
+    Ok(all(deps).await?.iter().any(|entry| {
+        entry.session_id == session_id
+            && entry.deliver_to.as_deref() == Some(namespace)
+            && (entry.is_open() || entry.state == AskState::Answering)
+    }))
+}
+
 /// The person's answer to each settled card of the session, by question id.
 pub async fn answer_texts(
     deps: &Deps,

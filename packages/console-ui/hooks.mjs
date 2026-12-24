@@ -4,7 +4,8 @@
  * Console's single React copy). Bundleable: `@iii-dev/console-ui/hooks`.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { getDateTimeFormat, subscribeDateTimeFormat } from './date-time.mjs'
 import { copyText, errorMessage } from './format.mjs'
 
 /**
@@ -284,4 +285,8 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
   }, [live, refresh])
 
   return { data, loading, error, live, connected, at, refresh }
+}
+
+export function useDateTimeFormat() {
+  return useSyncExternalStore(subscribeDateTimeFormat, getDateTimeFormat, getDateTimeFormat)
 }

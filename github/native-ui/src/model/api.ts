@@ -223,6 +223,9 @@ const told = (o: Json): Told => ({
 
 export interface Pending extends Told {
   viewer: Person
+  /** Where the page after this one begins, null when this is the last. */
+  next: string | null
+  /** Open and in no page so far. */
   leftOut: number
   /** `problem`: why one of them could not be read. */
   repos: { repo: string; prs: number; issues: number; items: Card[]; problem: Problem | null }[]
@@ -234,6 +237,7 @@ export function pending(v: unknown): Pending | null {
   return {
     ...told(o),
     viewer: person(o.viewer) ?? GHOST,
+    next: str(o.next),
     leftOut: num(o.left_out),
     repos: list(o.repos, (r) =>
       str(r.repo)
@@ -247,6 +251,39 @@ export function pending(v: unknown): Pending | null {
         : null,
     ),
     order: list(o.order, ref),
+  }
+}
+
+/** Of what was there, what comes after `now` ends: it stands until that page is read again. */
+export function before(was: Pending, now: Pending): Pending {
+  const end = now.next ? Date.parse(now.next) : 0
+  const after = (c: Card) => (c.updated ?? 0) <= end
+  const repos = was.repos.map((r) => ({ ...r, items: r.items.filter(after) }))
+  const kept = new Set(repos.flatMap((r) => r.items).map(keyOf))
+  const { next, leftOut, late, problems } = now
+  return { ...was, next, leftOut, late, problems, repos, order: was.order.filter((r) => kept.has(keyOf(r))) }
+}
+
+/** The page `after` under what was there: each thing once, as the first page has it. */
+export function joined(p: Pending, after: Pending): Pending {
+  const there = new Set(p.repos.flatMap((r) => r.items).map(keyOf))
+  const repos = p.repos.map((r) => ({ ...r }))
+  for (const more of after.repos) {
+    const items = more.items.filter((c) => !there.has(keyOf(c)))
+    const known = repos.find((r) => r.repo === more.repo)
+    if (known) known.items = [...known.items, ...items]
+    else if (items.length) repos.push({ ...more, items })
+  }
+  // One where nothing waits comes after those where something does.
+  const busy = repos.filter((r) => r.items.length)
+  return {
+    ...p,
+    next: after.next,
+    leftOut: after.leftOut,
+    late: p.late ?? after.late,
+    problems: [...p.problems, ...after.problems.filter((x) => !p.problems.some((y) => y.message === x.message))],
+    repos: [...busy, ...repos.filter((r) => !r.items.length)],
+    order: [...p.order, ...after.order.filter((r) => !there.has(keyOf(r)))],
   }
 }
 
