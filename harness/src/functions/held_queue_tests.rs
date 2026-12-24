@@ -128,18 +128,20 @@ async fn resume_gives_them_to_the_turn_that_runs() {
     assert_eq!(stack.drain("s").await, 2);
 }
 
-// Prevents: a Resume that failed leaving messages that wait for a turn
-// nobody starts, and that no client shows as held.
+// Prevents: a Resume that failed writing the messages into the chat with no
+// answer, or leaving them released with no turn to read them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_resume_that_cannot_start_a_turn_holds_them_again() {
+async fn a_resume_that_cannot_start_a_turn_leaves_them_held() {
     let stack = restarted(TurnStatus::Completed).await;
     stack.data.lock().unwrap().down = Some("harness::turn");
 
-    let refused = resumed(&stack).await;
+    assert!(resumed(&stack).await.is_err());
 
-    assert!(refused.is_err());
-    let left = held(&stack).await.len() + transcript(&stack).len();
-    assert_eq!(left, 2, "each is held or in the transcript");
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    let written = transcript(&stack);
+    assert!(!written.iter().any(|id| id.starts_with("e_idem_")));
+    stack.data.lock().unwrap().down = None;
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
 }
 
 // Prevents: the person's correction read before what it corrects, and an

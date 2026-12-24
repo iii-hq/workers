@@ -77,7 +77,10 @@ async fn resume_starts_the_first_and_the_next_follows() {
 // other harness has not come back yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_without_the_other_harness_changes_nothing() {
-    let stack = restarted().await.with_registry(&[]).await;
+    let stack = restarted()
+        .await
+        .with_registry(&["acp-fake::harness::describe"])
+        .await;
     let session_id = "s1".into();
 
     let refused = resume(&stack.deps, ResumeQueuedRequest { session_id })

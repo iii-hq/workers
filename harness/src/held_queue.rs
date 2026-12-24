@@ -212,29 +212,46 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
             HarnessError::InvalidRequest(format!("session {session_id} has no turn to go on from"))
         })?;
     drop_delivered(deps, session_id).await?;
-    let released = release(deps, session_id).await?;
-    let resumed = released.len();
+    if !any(deps, session_id).await {
+        return Ok(0);
+    }
     // A finished turn that still promises one seeds it, and that one reads
     // the queue.
-    if resumed == 0 || !turn.status.is_terminal() || turn.continues {
-        return Ok(resumed);
-    }
-    let seeded = seed_new(
-        deps,
-        &cfg,
-        session_id,
-        turn.options.clone(),
-        Some(&turn),
-        Opening {
+    let mut seeded = None;
+    if turn.status.is_terminal() && !turn.continues {
+        // Before the release: a turn that cannot start writes the queue to
+        // the transcript, unanswered. Its first step waits for the session
+        // lock, so it still finds what is released below.
+        let opening = Opening {
             written_at: Some(deps.cancels.later_than(asked_at, turn.stopped_at)),
             ..Default::default()
-        },
-        &TurnLineage::continuing(&turn),
-    )
-    .await;
-    if let Err(error) = seeded {
-        hold_again(deps, released).await;
-        return Err(error);
+        };
+        let lineage = TurnLineage::continuing(&turn);
+        let options = turn.options.clone();
+        let started = seed_new(
+            deps,
+            &cfg,
+            session_id,
+            options,
+            Some(&turn),
+            opening,
+            &lineage,
+        );
+        seeded = Some(started.await?.turn_id);
     }
-    Ok(resumed)
+    let released = release(deps, session_id).await;
+    // It would run with nothing new to answer.
+    if let (Err(error), Some(turn_id)) = (&released, seeded)
+        && let Ok(Some(mut started)) =
+            crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await
+        && started.turn_id == turn_id
+    {
+        Box::pin(crate::turn_loop::fail_unenqueued_turn(
+            deps,
+            &mut started,
+            error,
+        ))
+        .await;
+    }
+    released.map(|rows| rows.len())
 }
