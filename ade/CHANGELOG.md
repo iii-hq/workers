@@ -70,6 +70,10 @@
 
 ### Fixed
 
+- **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
+  counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
+  and "Show older chats" does where the list is too short to scroll. A project whose chats are all
+  older says "No recent conversations" until they are read.
 - **Search finds a chat however old it is.** The palette asked session-manager, which reads every
   conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
   loaded: "No results" for a chat that is there. An older chat now shows with its matched line and

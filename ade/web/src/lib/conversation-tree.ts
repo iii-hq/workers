@@ -6,7 +6,7 @@
  * `harness/src/subagent.rs`). `use-conversations` surfaces that as
  * `Conversation.parentId`; here we fold the flat list into a tree.
  *
- * Robustness: a child whose parent isn't loaded (off the 200-row page or
+ * Robustness: a child whose parent isn't loaded (past the pages read or
  * deleted) becomes a root so nothing ever disappears, and a parent cycle
  * (A→B→A) drops the involved nodes to roots rather than looping.
  */
