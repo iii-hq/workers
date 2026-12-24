@@ -25,7 +25,7 @@ const FUNCTIONS: [&str; 4] = [
 ];
 
 /// A key in every kind of field: text, one of a set, a list, a number, a flag,
-/// and in place of the whole input.
+/// as a field's name, and in place of the whole input.
 fn calls() -> Vec<(&'static str, Value)> {
     let [list, get, create, delete] = FUNCTIONS;
     vec![
@@ -36,6 +36,7 @@ fn calls() -> Vec<(&'static str, Value)> {
         (create, json!({ "store_as": "A", "key_type": PASTED })),
         (create, json!({ "store_as": "A", "tags": PASTED })),
         (create, json!({ "store_as": "A", "expiry_seconds": PASTED })),
+        (create, json!({ "store_as": "A", PASTED: true })),
         (list, json!({ "all": PASTED })),
         (get, json!(PASTED)),
     ]

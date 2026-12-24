@@ -108,6 +108,7 @@ impl Key {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListInput {
     /// Every key the credential may read. Without it, a user's API access token lists only
     /// that user's keys, and an OAuth client only the tailnet's OAuth clients.
@@ -122,6 +123,7 @@ pub struct ListOutput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct KeyInput {
     /// Key id from keys::list.
     pub key_id: String,
@@ -137,6 +139,7 @@ pub enum KeyType {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateInput {
     /// Secret name to store the new value under (`secret://<store_as>`); must not exist yet.
     pub store_as: String,
@@ -200,15 +203,20 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
 }
 
-/// The input, without quoting it back: serde's own message repeats a value it
-/// cannot use, and an error's text goes into the call's trace.
-fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+/// The input, without quoting it back: serde's own message repeats a value or a
+/// field it cannot use, and an error's text goes into the call's trace.
+fn parse<T: DeserializeOwned>(mut input: Value) -> Result<T, String> {
+    // Names with a leading `_` are the engine's, such as `_caller_worker_id`, which it adds
+    // to a call. Every other unknown field is refused.
+    if let Some(fields) = input.as_object_mut() {
+        fields.retain(|name, _| !name.starts_with('_'));
+    }
     serde_json::from_value(input).map_err(|error| {
         let text = error.to_string();
         if text.starts_with("missing field `") {
             format!("invalid_request: {text}")
         } else {
-            "invalid_request: the input does not match the function's request schema".to_string()
+            "invalid_request: a field is unknown, or its value does not fit the function's request schema".to_string()
         }
     })
 }
@@ -405,6 +413,26 @@ pub async fn delete(api: &Api, input: KeyInput) -> Result<DeleteOutput, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_field_is_refused_but_for_the_engines_own() {
+        // Dropped silently, `expirySeconds` would give a key of 90 days, and
+        // `consumer` one that nobody else can ever read.
+        fn check<T: DeserializeOwned>(known: Value, misspelled: &str) {
+            let mut input = known;
+            input["_caller_worker_id"] = json!("w1");
+            input["_added_later"] = json!(1);
+            assert!(parse::<T>(input.clone()).is_ok(), "{input}");
+            input[misspelled] = json!(1);
+            let error = parse::<T>(input).err().expect("refused");
+            assert!(error.starts_with("invalid_request:"), "{error}");
+            assert!(!error.contains(misspelled), "{error}");
+        }
+        check::<CreateInput>(json!({ "store_as": "A" }), "expirySeconds");
+        check::<CreateInput>(json!({ "store_as": "A" }), "consumer");
+        check::<ListInput>(json!({}), "All");
+        check::<KeyInput>(json!({ "key_id": "k1" }), "keyid");
+    }
 
     #[test]
     fn a_new_value_never_prints() {
