@@ -573,7 +573,7 @@ describe('the deployment', () => {
     })
   })
 
-  it('live: dev is serving it, took how long, the address with Open and Copy, and Go to dev', async () => {
+  it('live: dev is serving it, took how long, the address with Open and Copy', async () => {
     await board('deploy-follow-live')
     expect(title()).toBe('dev is serving 9c04e7f')
     expect(el.querySelector('.iii-cloud-nx-meta')?.textContent).toMatch(
@@ -594,8 +594,35 @@ describe('the deployment', () => {
     )
     // The stages say Deployments, never Deploys.
     expect(text()).not.toMatch(/\bDeploys?\b(?! \w{7} to)/)
-    await click(btn('Go to dev'))
-    expect(path()).toBe('Home / registry · dev')
+    // The person is in dev already: no button to go there (D-193).
+    expect(btn('Go to dev')).toBeNull()
+  })
+
+  it('live: one worker is "its worker", and what was read before it went live is not said beside it (D-193)', async () => {
+    const b = boards['deploy-follow-live']
+    const read = (over: object) =>
+      cloudAnswers({
+        ...b.cloud,
+        [apiPath('/machines', DEV.id)]: {
+          ...(b.cloud[apiPath('/machines', DEV.id)] as object),
+          groups: [{ name: 'app', workers: ['web'], replicas: { min: 1, max: 1, current: 1 } }],
+        },
+        [apiPath('/health', DEV.id)]: {
+          ...(b.cloud[apiPath('/health', DEV.id)] as object),
+          workers: [{ group: 'app', worker: 'web', ready: false, restarts: 0, crashloop: false, ...over }],
+        },
+      })
+    await mount(b.status, ctx(b.context), read({}))
+    await flush()
+    expect(region('Where the deploy is')?.textContent).toContain('#6 is live: its worker is up')
+    expect(text()).toContain('1 of 1 up')
+    expect(text()).not.toContain('0 of 1 up')
+    // One that restarts since then is not up, and the headline does not say it is.
+    await mount(b.status, ctx(b.context, 2), read({ restarts: 3, crashloop: true }))
+    await flush()
+    expect(region('Where the deploy is')?.textContent).toContain('#6 is live')
+    expect(text()).not.toContain('its worker is up')
+    expect(text()).toContain('0 of 1 up')
   })
 
   it('failed on the cloud: the cause in one sentence, the explanation, the log lines, the way out', async () => {

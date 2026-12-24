@@ -545,9 +545,9 @@ describe('the hand-over between places, end to end', () => {
     expect(path()).toBe('Home / registry · dev')
   })
 
-  it('the Deploy screen: Go to <env> returns to the environment', async () => {
+  it('the Deploy screen: its tab returns to the environment', async () => {
     await board('deploy-follow-live')
-    await click(btn('Go to dev'))
+    await click(tab('Overview'))
     expect(path()).toBe('Home / registry · dev')
   })
 
