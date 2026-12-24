@@ -81,6 +81,14 @@ binary also accepts the standard `--url`, `--manifest`, and `--config` flags;
 provider configuration comes from `llm-router`, so `--config` is ignored with
 a warning.
 
+## Session ID
+
+Command Code [requires a session ID](https://commandcode.ai/docs/provider) on
+chat requests. The provider sends one in `CommandCode-Session-Id`, derived from
+the call's `session_id`, so every turn of a conversation carries the same value
+and the original id is not sent. A call without a `session_id` counts as a
+conversation of its own.
+
 ## Models and accounting
 
 `GET /models` is the source of truth. The worker maps the model id, display
