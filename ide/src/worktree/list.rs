@@ -96,7 +96,10 @@ pub async fn drop_branch(repo: At<'_>, branch: &str, commit: &str) -> Result<boo
 pub fn real(path: &Path) -> PathBuf {
     for dir in path.ancestors() {
         if let (Ok(found), Ok(rest)) = (dir.canonicalize(), path.strip_prefix(dir)) {
-            return found.join(rest);
+            // Joined with nothing it would end in a `/`: equal as a path, but
+            // not as the text a name is made of.
+            let whole = rest.as_os_str().is_empty();
+            return if whole { found } else { found.join(rest) };
         }
     }
     path.to_path_buf()

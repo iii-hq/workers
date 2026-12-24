@@ -29,7 +29,7 @@ pub struct SweepRequest {
     pub in_use: Vec<String>,
     /// Only worktrees last used longer ago than this many days go.
     pub unused_days: NonZeroU32,
-    /// Only say what would happen. Remotes can be fetched for that.
+    /// Only say what would happen.
     #[serde(default)]
     pub dry_run: bool,
 }

@@ -26,7 +26,7 @@ pub const REMOVE_FN_ID: &str = "shell::worktree::remove";
 pub struct RemoveRequest {
     /// The worktree's own folder.
     pub path: String,
-    /// Only say what would happen. Remotes can be fetched for that.
+    /// Only say what would happen.
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -164,7 +164,9 @@ pub(super) async fn take_away(
         return Ok(Fate::Stays(format!("it {why}")));
     }
     if !order.dry_run {
-        // The folder is gone by now: this takes git's entry away.
+        // The folder is gone by now, unless a server made it again: empty, or
+        // git refuses. This takes git's entry away.
+        let _ = std::fs::remove_dir(&folder);
         let out = git(repo, &["worktree", "remove", "--", &path], QUICK).await?;
         if !out.ok() {
             let detail = out.stderr.trim();
@@ -216,8 +218,11 @@ async fn delete_unless(
     order: &Order<'_>,
     aside: &Aside,
 ) -> Result<Vec<String>, FsError> {
-    let mut lost = last_look(repo, wt, &marked.admin, &aside.place).await?;
-    lost.extend(running(&real(&wt.path), &aside.place, order).await);
+    // Programs first: nobody new finds the folder, but one that is in it could
+    // write something after the files were looked at, and end.
+    let running = running(&real(&wt.path), &aside.place, order).await;
+    let mut lost: Vec<String> = running.into_iter().collect();
+    lost.extend(last_look(repo, wt, &marked.admin, &aside.place).await?);
     if lost.is_empty() {
         aside.delete().await?;
     }

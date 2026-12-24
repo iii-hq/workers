@@ -7,92 +7,76 @@ use tokio::sync::OnceCell;
 
 use super::base::{FETCH_LIMIT, default_branch, exists};
 use super::clone_dir::is_hex;
-use super::git::{At, LOOK_LIMIT, QUICK, git, hold};
+use super::git::{At, LOOK_LIMIT, QUICK, git};
 use crate::fs::error::FsError;
 
-/// The remotes of one repository whose branches are known here as they are
-/// there now. One that was deleted there stays here until somebody prunes it,
-/// and then what only it had is gone. Fetched once, and only when a commit is
-/// not on the default branch.
+/// The commits a repository's remote-tracking branches are at and a remote
+/// has a branch at too, right now. A branch that was deleted there stays here
+/// until somebody prunes it, and then what only it had is gone. The remotes
+/// are asked once, and only when a commit is not on the default branch.
 #[derive(Default)]
-pub struct Remotes(OnceCell<Vec<String>>);
+pub struct Remotes(OnceCell<BTreeSet<String>>);
 
 impl Remotes {
-    async fn fresh(&self, repo: At<'_>) -> Result<&[String], FsError> {
-        let fresh = self.0.get_or_try_init(|| fetched(repo)).await?;
-        Ok(fresh)
+    async fn commits(&self, repo: At<'_>) -> Result<&BTreeSet<String>, FsError> {
+        self.0.get_or_try_init(|| on_remotes(repo)).await
     }
 }
 
-/// Fetches and prunes every remote. One that fails is left out, and so is one
-/// with other settings than `git clone` makes, where old branches can stay.
-async fn fetched(repo: At<'_>) -> Result<Vec<String>, FsError> {
-    let _one_at_a_time = hold(repo.dir).await;
-    let mut fresh = Vec::new();
+/// Asks and does not fetch: that would change the person's branches and run
+/// their hooks. One that moved on there is at another commit, and does not
+/// count until the person fetches it. Nor does a remote that does not answer.
+async fn on_remotes(repo: At<'_>) -> Result<BTreeSet<String>, FsError> {
+    let args = ["for-each-ref", "--format=%(objectname)", "refs/remotes"];
+    let here = git(repo, &args, QUICK).await?;
+    let here: BTreeSet<&str> = here.all()?.lines().collect();
+    let mut both = BTreeSet::new();
+    if here.is_empty() {
+        return Ok(both);
+    }
     let remotes = git(repo, &["remote"], QUICK).await?;
     for remote in remotes.all()?.lines() {
-        let key = format!("remote.{remote}.fetch");
-        let every_branch = format!("refs/heads/*:refs/remotes/{remote}/*");
-        let set = git(repo, &["config", "--get-all", &key], QUICK).await?;
-        let mut set = set.stdout.lines();
-        if set.clone().any(|spec| spec.starts_with('^'))
-            || !set.any(|spec| spec.trim_start_matches('+') == every_branch)
-        {
-            continue;
-        }
-        let args = [
-            "fetch",
-            "--quiet",
-            "--prune",
-            "--no-prune-tags",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--",
-            remote,
-        ];
-        if git(repo, &args, FETCH_LIMIT).await?.ok() {
-            fresh.push(remote.to_string());
-        }
+        let args = ["ls-remote", "--heads", "--quiet", "--", remote];
+        let there = git(repo, &args, FETCH_LIMIT).await?;
+        // `<commit> TAB <branch>`
+        let there = there.all().unwrap_or_default().lines();
+        let there = there.filter_map(|line| line.split('\t').next());
+        both.extend(there.filter(|c| here.contains(c)).map(str::to_string));
     }
-    Ok(fresh)
+    Ok(both)
 }
 
 /// How many commits of `tip` neither the default branch nor a branch of a
-/// remote has. 0 as well when the default branch, here or on a remote, has
+/// remote has. 0 as well when the default branch, here or as last fetched, has
 /// all their changes: a squash-merged pull request.
 pub async fn only_here(repo: At<'_>, tip: &str, remotes: &Remotes) -> Result<u64, FsError> {
-    let count = missing(repo, tip, &[]).await?;
+    let mut elsewhere = default_refs(repo).await?;
+    let count = missing(repo, tip, &elsewhere).await?;
     if count == 0 {
         return Ok(0);
     }
-    let fresh = remotes.fresh(repo).await?;
-    if fresh.is_empty() {
+    for default in &elsewhere {
+        if merged(repo, default, tip).await? {
+            return Ok(0);
+        }
+    }
+    let commits = remotes.commits(repo).await?;
+    if commits.is_empty() {
         return Ok(count);
     }
-    let fresh: Vec<String> = fresh.iter().map(|r| format!("--remotes={r}")).collect();
-    missing(repo, tip, &fresh).await
+    elsewhere.extend(commits.iter().cloned());
+    missing(repo, tip, &elsewhere).await
 }
 
-/// How many commits of `tip` are on none of `elsewhere`, nor on the default
-/// branch.
+/// How many commits of `tip` are on none of `elsewhere`.
 async fn missing(repo: At<'_>, tip: &str, elsewhere: &[String]) -> Result<u64, FsError> {
-    let defaults = default_refs(repo).await?;
     let mut args = vec!["rev-list", "--count", tip, "--not"];
-    args.extend(elsewhere.iter().chain(&defaults).map(String::as_str));
+    args.extend(elsewhere.iter().map(String::as_str));
     // In a bare repository `refs/heads/main` is a file as well.
     args.push("--");
     let out = git(repo, &args, LOOK_LIMIT).await?;
     let count = out.line().and_then(|count| count.parse().ok());
-    let count: u64 = count.ok_or_else(|| out.failure())?;
-    if count > 0 {
-        for default in &defaults {
-            if merged(repo, default, tip).await? {
-                return Ok(0);
-            }
-        }
-    }
-    Ok(count)
+    count.ok_or_else(|| out.failure())
 }
 
 /// A commit made while no branch was checked out, and left again: only the
@@ -172,11 +156,23 @@ pub async fn stash(
             None => {
                 let base = parents.split(' ').next().unwrap_or_default();
                 let contains = format!("--contains={base}");
-                let remotes = remotes.fresh(repo).await?.iter();
-                let remotes: Vec<String> = remotes.map(|r| format!("refs/remotes/{r}")).collect();
-                let mut args = vec!["for-each-ref", "--count=1", &contains, "refs/heads"];
-                args.extend(remotes.iter().map(String::as_str));
-                git(repo, &args, LOOK_LIMIT).await?.all()?.is_empty()
+                let format = "--format=%(refname) %(objectname)";
+                let args = [
+                    "for-each-ref",
+                    &contains,
+                    format,
+                    "refs/heads",
+                    "refs/remotes",
+                ];
+                let there = git(repo, &args, LOOK_LIMIT).await?;
+                let commits = remotes.commits(repo).await?;
+                let holds = |line: &str| match line.split_once(' ') {
+                    Some((name, commit)) => {
+                        name.starts_with("refs/heads/") || commits.contains(commit)
+                    }
+                    None => false,
+                };
+                !there.all()?.lines().any(holds)
             }
         };
         if from_here {
@@ -186,7 +182,7 @@ pub async fn stash(
     Ok(None)
 }
 
-/// The default branch here and on every remote, as full refs. The local one
+/// The default branch here and, as last fetched, on every remote, as full refs. The local one
 /// can be far behind the one a pull request was merged into.
 async fn default_refs(repo: At<'_>) -> Result<Vec<String>, FsError> {
     let Some(name) = default_branch(repo).await? else {

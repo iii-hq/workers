@@ -98,7 +98,8 @@ async fn a_stash_on_a_commit_no_branch_has_keeps_a_detached_one() {
     edit();
     sh(&folder, &["stash", "push", "-q"]);
     sh(&folder, &["switch", "-q", "--detach", "origin/main"]);
-    stays(&folder, "it has a stash made on it, \"WIP on (no branch): ").await;
+    // The commit itself, which only the log knows now, is named first.
+    stays(&folder, "has a stash made on it, \"WIP on (no branch): ").await;
     sh(&folder, &["stash", "drop", "-q"]);
     // The commit itself is a reason too, until a branch has it.
     sh(&r.repo, &["branch", "rescued", &lone]);

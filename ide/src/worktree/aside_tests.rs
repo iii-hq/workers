@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::super::create::create;
 use super::super::elsewhere::Remotes;
 use super::super::list::listed;
@@ -101,7 +103,20 @@ fn die(r: &Repos, folder: &Path) -> PathBuf {
     assert!(gone(folder) && aside.place.join("base.txt").exists());
     // Git takes it for gone, and must not forget it.
     sh(&r.repo, &["worktree", "prune"]);
+    // Not only closed: a program another test starts right now has the file
+    // open as well until it runs.
+    aside.lock.unlock().unwrap();
     aside.place
+}
+
+#[test]
+fn a_folder_has_the_same_name_aside_whether_it_is_there_or_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a");
+    fs::create_dir(&folder).unwrap();
+    let there = place_of(&real(&folder));
+    fs::remove_dir(&folder).unwrap();
+    assert_eq!(place_of(&real(&folder)), there);
 }
 
 #[tokio::test]
@@ -135,10 +150,108 @@ async fn one_that_was_left_aside_comes_back() {
     assert_eq!(goes(&folder).await.branch.as_deref(), Some("a"));
     let folder = made(&r, "c").await;
     let place = die(&r, &folder);
+    // Whose folder a server that still runs has made again since.
+    fs::create_dir(&folder).unwrap();
+    made(&r, "d").await;
+    is_back(&r, &folder);
+    die(&r, &folder);
     delete(&place).unwrap();
     fs::create_dir(&place).unwrap();
     assert_eq!(goes(&folder).await.branch.as_deref(), Some("c"));
     assert!(gone(&place));
+}
+
+/// Without anybody asking for something in that repository.
+#[tokio::test]
+async fn the_next_start_brings_everything_back() {
+    let r = repos();
+    let (a, b) = (made(&r, "a").await, made(&r, "b").await);
+    let left = || fs::read_dir(notes()).unwrap().count();
+    die(&r, &a);
+    die(&r, &b);
+    assert_eq!(left(), 2);
+    bring_all_back();
+    is_back(&r, &a);
+    is_back(&r, &b);
+    assert_eq!(left(), 0);
+
+    // The disk with the repository and the folder is not connected at first.
+    let place = die(&r, &a);
+    let git = r.repo.join(".git");
+    let (no_place, no_git) = (r.repo.with_file_name("away"), r.repo.join("no-git"));
+    fs::rename(&place, &no_place).unwrap();
+    fs::rename(&git, &no_git).unwrap();
+    bring_all_back();
+    assert_eq!((gone(&a), left()), (true, 1));
+    fs::rename(&no_place, &place).unwrap();
+    fs::rename(&no_git, &git).unwrap();
+    bring_all_back();
+    is_back(&r, &a);
+    assert_eq!(left(), 0);
+}
+
+/// Another worker that starts, or has something to do in that repository, sees
+/// the lock of the first and leaves its folder where it is.
+#[tokio::test]
+async fn nobody_brings_back_what_is_being_removed() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let marked = mark::of(&r.repo.join(".git"), &folder).unwrap();
+    let first = Aside::put(&folder, &marked.admin).unwrap();
+    assert_eq!(bring_back(&folder, &marked.admin).unwrap(), Back::Busy);
+    bring_all_back();
+    made(&r, "b").await;
+    assert!(gone(&folder) && first.place.join("base.txt").exists());
+
+    // Nor when the one who asked is gone, while the folder is being deleted.
+    for n in 0..500 {
+        write(&first.place.join(format!("{}/{n}", n % 50)), "x");
+    }
+    let asked = tokio::time::timeout(Duration::ZERO, first.delete()).await;
+    drop((asked, first));
+    let ended = async {
+        while bring_back(&folder, &marked.admin).unwrap() == Back::Busy {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let limit = Duration::from_secs(30);
+    tokio::time::timeout(limit, ended).await.unwrap();
+    assert!(gone(&folder) && gone(&place_of(&folder)));
+    goes(&folder).await;
+}
+
+/// A program changes a file git has just looked at, and ends: git's status
+/// says nothing of it. A filter for the next file makes that the same every
+/// time.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_program_that_ends_during_the_last_look_is_seen() {
+    let r = repos();
+    commit(&r.remote, "a.txt", "a");
+    let folder = made(&r, "a").await;
+    let looked = r.repo.with_file_name("looked");
+    let done = r.repo.with_file_name("done");
+    let (looked, done) = (looked.display(), done.display());
+    let attributes = r.repo.join(".git/info/attributes");
+    write(&attributes, "base.txt filter=wait\n");
+    let clean = format!("touch '{looked}'; while [ ! -e '{done}' ]; do sleep 0.02; done; cat");
+    sh(&r.repo, &["config", "filter.wait.clean", &clean]);
+    // The same content with another time: git has to read it.
+    write(&folder.join("base.txt"), "base");
+    let edit = format!(
+        "while [ ! -e '{looked}' ]; do sleep 0.02; done; printf edited > a.txt; touch '{done}'"
+    );
+    let mut program = std::process::Command::new("sh")
+        .args(["-c", &edit])
+        .current_dir(&folder)
+        .spawn()
+        .unwrap();
+    let found = delete_after(&r, &folder, || {}).await;
+    program.wait().unwrap();
+    let seen = |why: &String| why.starts_with("has a process running in it, ");
+    assert!(found.iter().any(seen), "{found:?}");
+    is_back(&r, &folder);
+    assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "edited");
 }
 
 #[tokio::test]

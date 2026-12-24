@@ -1,22 +1,51 @@
 use std::fs;
 
+use super::super::remove::remove;
 use super::super::testing::*;
 
-/// Here `origin/a` still has the commit, until somebody prunes.
+/// Here `origin/a` still has the commit, until somebody prunes. That is the
+/// person's to do: nothing of theirs changes, and none of their hooks runs.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_branch_deleted_on_the_remote_holds_nothing_any_more() {
+    use std::os::unix::fs::PermissionsExt;
     let r = repos();
     let folder = made(&r, "a").await;
     commit(&folder, "a.txt", "never merged");
     sh(&folder, &["push", "-q", "origin", "a"]);
     sh(&r.remote, &["branch", "-q", "-D", "a"]);
-    sh(&r.repo, &["rev-parse", "--verify", "origin/a"]);
+    commit(&r.remote, "new.txt", "new on the remote");
+    let hook = r.repo.join(".git/hooks/reference-transaction");
+    let ran = r.repo.with_file_name("ran");
+    write(&hook, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let refs = ["for-each-ref"];
+    let before = sh(&r.repo, &refs);
+    assert!(before.contains("refs/remotes/origin/a"), "{before}");
+
+    let dry = remove(take(&folder, true), cfg(), None).await;
+    assert_eq!(dry.unwrap_err().code, "S224");
     stays(&folder, "it has a commit that is neither on a remote").await;
-    assert_eq!(branches(&r.repo), "a\nmain");
+    assert_eq!(sh(&r.repo, &refs), before);
+    assert!(!ran.exists());
+}
+
+/// The remote has the commit all the same, but not where it was.
+#[tokio::test]
+async fn a_branch_that_moved_on_there_counts_after_the_next_fetch() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "a.txt", "a");
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    sh(&r.remote, &["switch", "-q", "a"]);
+    commit(&r.remote, "b.txt", "somebody else's");
+    stays(&folder, "it has a commit that is neither on a remote").await;
+    sh(&r.repo, &["fetch", "-q"]);
+    goes(&folder).await;
 }
 
 #[tokio::test]
-async fn a_remote_that_cannot_be_asked_holds_nothing_either() {
+async fn a_remote_that_does_not_answer_holds_nothing_either() {
     let r = repos();
     let (new, pushed) = (made(&r, "new").await, made(&r, "pushed").await);
     commit(&pushed, "a.txt", "pushed");
@@ -26,15 +55,7 @@ async fn a_remote_that_cannot_be_asked_holds_nothing_either() {
     stays(&pushed, "it has a commit that is neither on a remote").await;
     // What the default branch has, it has without a network as well.
     goes(&new).await;
-
-    // Asked again, but told to look at one branch only: the others here can
-    // be as old as they like.
     sh(&r.repo, &["remote", "set-url", "origin", &url]);
-    let one = "+refs/heads/main:refs/remotes/origin/main";
-    sh(&r.repo, &["config", "remote.origin.fetch", one]);
-    stays(&pushed, "it has a commit that is neither on a remote").await;
-    let every = "+refs/heads/*:refs/remotes/origin/*";
-    sh(&r.repo, &["config", "remote.origin.fetch", every]);
     goes(&pushed).await;
 }
 

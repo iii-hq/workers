@@ -24,6 +24,7 @@ mod sweep;
 #[cfg(test)]
 mod testing;
 
+pub use aside::bring_all_back;
 // The binary names only some of these; the library's tests use the rest.
 #[allow(unused_imports)]
 pub use create::{CREATE_FN_ID, CreateRequest, CreateResponse, create};

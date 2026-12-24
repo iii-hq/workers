@@ -9,16 +9,16 @@
   and only a worktree with this worker's own mark is ever removed, with its
   branch. `remove` takes one and refuses with the new code `S224` when
   something would be lost: uncommitted, untracked or hidden changes, commits
-  neither a remote (fetched and pruned first) nor the default branch has,
-  ignored files that are nowhere else (`node_modules`, tagged caches and
-  copies of the main checkout's files go), a stash made on its branch, a job,
-  terminal or other program (Linux, macOS) still running in it, a lock, a
-  worktree or submodule inside, an unfinished rebase, merge or bisect. The
-  folder is renamed and looked at once more before it is deleted, and gets its
-  name back when anything came up or the worker died. `sweep` does that for
-  all of a repository's worktrees unused for `unused_days`, except those in
-  the required list `in_use`. `dry_run` only says what would happen. The
-  checks follow T3 Code's (MIT).
+  neither a remote (asked, not fetched) nor the default branch has, ignored
+  files that are nowhere else (`node_modules`, tagged caches and copies of the
+  main checkout's files go), a stash made on its branch, a job, terminal or
+  other program (Linux, macOS) still running in it, a lock, a worktree or
+  submodule inside, an unfinished rebase, merge or bisect. The folder is
+  renamed and looked at once more before it is deleted, and gets its name back
+  when anything came up, or at the worker's next start when it died. `sweep`
+  does that for all of a repository's worktrees unused for `unused_days`,
+  except those in the required list `in_use`. `dry_run` only says what would
+  happen. The checks follow T3 Code's (MIT).
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to

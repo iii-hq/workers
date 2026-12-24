@@ -479,6 +479,8 @@ async fn main() -> Result<()> {
     pty::register(&iii, pty_manager.clone());
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
+    // Nobody waits for it: a disk that is not there can take long to say so.
+    tokio::task::spawn_blocking(worktree::bring_all_back);
     register_worktree(&iii, &state, &pty_manager);
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
@@ -753,12 +755,12 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
             "Console-only: remove the git worktree at `path`, one that this worker's \
              shell::worktree::create made, with the branch it made for it. Only when nothing gets \
              lost: S224 names uncommitted or untracked files, commits that neither a remote \
-             (fetched first when it matters) nor the default branch has, a stash made on its \
-             branch, a lock, a worktree or submodule inside, an unfinished rebase, merge or \
-             bisect, a program still running in it, or ignored files that are nowhere \
-             else. `node_modules`, folders tagged as a cache and copies of the main checkout's \
-             ignored files go. There is no force. `dry_run: true` gives the same answer and \
-             removes nothing. Returns { path, branch? }; `branch` is the one that went too.",
+             (asked when it matters, nothing is fetched) nor the default branch has, a stash made \
+             on its branch, a lock, a worktree or submodule inside, an unfinished rebase, merge \
+             or bisect, a program still running in it, or ignored files that are nowhere else. \
+             `node_modules`, folders tagged as a cache and copies of the main checkout's ignored \
+             files go. There is no force. `dry_run: true` gives the same answer and removes \
+             nothing. Returns { path, branch? }; `branch` is the one that went too.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
