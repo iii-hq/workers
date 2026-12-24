@@ -26,12 +26,13 @@ pub async fn handle(
     caller: &dyn FunctionCaller,
     origin: &Origin,
 ) -> Value {
-    // Raw callers could already send any offset, including a non-numeric cursor.
-    // Drop it before serde checks the page-reading type.
+    // Raw callers could already send any `offset` or `fresh`, a non-numeric
+    // cursor included. Drop both before serde checks the page-reading types.
     if let Some(fields) = payload.as_object_mut()
         && fields.get("format").is_none_or(Value::is_null)
     {
         fields.remove("offset");
+        fields.remove("fresh");
     }
     let mut parsed: FetchPayload = match serde_json::from_value(payload) {
         Ok(p) => p,

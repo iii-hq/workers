@@ -1130,19 +1130,37 @@ async fn without_a_reader_fresh_changes_nothing_and_nothing_is_added() {
 }
 
 #[tokio::test]
-async fn without_a_reader_fresh_of_any_type_is_ignored_as_stock_ignores_it() {
+async fn page_reading_refuses_a_fresh_that_is_not_a_boolean() {
     let server = site().await;
     let url = format!("{}/page", server.uri());
-    let reader = Reader::answering(|| panic!("no page reader is configured"));
-    for fresh in [json!("yes"), json!(1), json!(null), json!({ "a": 1 })] {
+    let reader = Reader::answering(|| panic!("a refused request reaches no reader"));
+    for cfg in [WebConfig::default(), with_reader()] {
+        for fresh in [json!("true"), json!(1), json!({ "a": 1 })] {
+            let out = fetch(
+                json!({ "url": url, "format": "markdown", "fresh": fresh }),
+                &cfg,
+                &reader,
+            )
+            .await;
+            assert_eq!(out["error"], "invalid_payload", "{fresh}: {out}");
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn raw_fetches_ignore_fresh_before_decoding_it() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let reader = Reader::answering(|| panic!("a raw fetch reaches no reader"));
+    for fresh in [json!(true), json!("true"), json!(1), json!({ "a": 1 })] {
         let out = fetch(
-            json!({ "url": url, "format": "markdown", "fresh": fresh }),
-            &WebConfig::default(),
+            json!({ "url": url, "fresh": fresh }),
+            &with_reader(),
             &reader,
         )
         .await;
         assert_eq!(out["ok"], true, "{fresh}: {out}");
-        assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
     }
 }
 
@@ -1303,16 +1321,8 @@ async fn an_account_that_does_not_fit_beside_the_body_is_left_out() {
 }
 
 #[test]
-fn the_request_schema_says_fresh_takes_any_value() {
+fn the_request_schema_says_fresh_is_a_boolean() {
     let schema = web::schemas::request_schema();
     let fresh = &schema["properties"]["fresh"];
-    assert!(fresh.is_object(), "{schema}");
-    assert!(fresh.get("type").is_none(), "{fresh}");
-    assert!(
-        fresh["description"]
-            .as_str()
-            .unwrap()
-            .contains("Only `true`"),
-        "{fresh}"
-    );
+    assert_eq!(fresh["type"], json!(["boolean", "null"]), "{fresh}");
 }

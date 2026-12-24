@@ -111,7 +111,7 @@ default:
 | `timeout_ms` | `default_timeout_ms` | clamped DOWN to `max_timeout_ms` |
 | `max_bytes` | `max_response_bytes` (`default_response_bytes` in `format` mode) | over-cap body is truncated, not errored; with `offset`, the size of the window instead |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
-| `fresh` | — | any value; only `true`, in page-reading mode with a `page_reader` and on a first window (no `offset`, or 0), asks it to read the link again rather than answer from what it kept. Any other value, a later window, or no page reader: ignored |
+| `fresh` | — | Ignored without `format`. In page-reading mode a boolean: `true`, on a first window (no `offset`, or 0), asks a configured `page_reader` to read the link again rather than answer from what it kept. Without a reader it changes nothing |
 | `offset` | — | Ignored without `format`. In page-reading mode, start at this UTF-8 byte offset. The answer holds up to `max_bytes` from there, and at least one whole character (the page itself is read up to the ceiling) and `next_offset` while the text goes on; pass it as `offset` to read on. HTML that is converted (`markdown`, `text`, the content options) is downloaded and converted up to `web.max_transform_bytes`, an image is cut at `max_bytes` as without `offset`, a base64 body is not windowed, and `links` and `media` come with the window at `offset` 0 only. |
 
 ### Response

@@ -289,7 +289,7 @@ pub async fn read(
     }
     // Only a first window reads again: a later one keeps to the text the
     // first came from.
-    if p.fresh == Some(Value::Bool(true)) && p.offset.is_none_or(|at| at == 0) {
+    if p.fresh == Some(true) && p.offset.is_none_or(|at| at == 0) {
         payload["fresh"] = json!(true);
     }
 

@@ -116,12 +116,12 @@ pub struct FetchPayload {
     /// `next_offset` to pass back as `offset`. Ignored without `format`.
     #[serde(default)]
     pub offset: Option<u64>,
-    /// Any value. Only `true`, on a first window (no `offset`, or 0) with a
-    /// `page_reader`, does anything: it asks the reader to read the link again
-    /// rather than answer from what it kept. Any other value, or the key left
-    /// out, is ignored, as a `web` without page readers ignores the key.
+    /// Page-reading mode: `true`, on a first window (no `offset`, or 0), asks
+    /// a configured `page_reader` to read the link again rather than answer
+    /// from what it kept. Without a reader it changes nothing. Ignored without
+    /// `format`.
     #[serde(default)]
-    pub fresh: Option<serde_json::Value>,
+    pub fresh: Option<bool>,
 }
 
 impl FetchPayload {
