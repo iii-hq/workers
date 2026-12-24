@@ -715,6 +715,7 @@ mod tests {
                 chat: Some(SECRET.into()),
                 profile: Some(SECRET.into()),
                 model: Some(SECRET.into()),
+                harness: Some(SECRET.into()),
             },
         };
         let agent = serde_json::to_value(target_of_others(agent)).unwrap();

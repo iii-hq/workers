@@ -13,6 +13,9 @@ pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
 pub const HARNESS_RELEASE_FN: &str = "harness::schedules::release";
 const HARNESS_SEND_FN: &str = "harness::send";
 const HARNESS_STATUS_FN: &str = "harness::status";
+const HARNESSES_FN: &str = "harness::harnesses::list";
+/// The harness's refusal of a send that names another harness than the chat's.
+const HARNESS_MISMATCH: &str = "harness_mismatch";
 pub const FUNCTION_INFO_FN: &str = "engine::functions::info";
 
 /// What the engine answers for a call whose worker went away before its own
@@ -66,6 +69,23 @@ pub async fn target_is_there(bus: &dyn Bus, definition: &Definition, patience: D
                 tokio::time::sleep(LOOK_EVERY).await;
             }
         }
+        if let Work::Agent { agent } = &definition.target
+            && let Some(harness) = agent.other_harness()
+        {
+            // Its worker comes back by itself, after the harness's own.
+            loop {
+                let call = Outgoing::new(HARNESSES_FN, json!({}), STATUS_TIMEOUT);
+                let listed = bus.call(call).await.unwrap_or_default();
+                let rows = listed["harnesses"].as_array();
+                if rows.is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["id"] == harness && row["state"] == "ready")
+                }) {
+                    break;
+                }
+                tokio::time::sleep(LOOK_EVERY).await;
+            }
+        }
     };
     let _ = tokio::time::timeout(patience, all_there).await;
 }
@@ -93,14 +113,21 @@ pub struct Firing<'a> {
 }
 
 /// The chat of a schedule that starts an agent: the one it names, or its own.
+/// A chat stays in the harness it began in, so the schedule has one of its own
+/// in each harness it was given.
 pub fn chat_of(definition: &Definition) -> Option<String> {
     match &definition.target {
-        Work::Agent { agent } => Some(
-            agent
-                .session_id
-                .clone()
-                .unwrap_or_else(|| format!("cron-{}", definition.id)),
-        ),
+        Work::Agent { agent } => {
+            Some(
+                agent
+                    .session_id
+                    .clone()
+                    .unwrap_or_else(|| match agent.other_harness() {
+                        Some(harness) => format!("cron-{}-{harness}", definition.id),
+                        None => format!("cron-{}", definition.id),
+                    }),
+            )
+        }
         Work::Function(_) => None,
     }
 }
@@ -213,11 +240,21 @@ impl Firing<'_> {
             request["session"] = json!({
                 "title": self.definition.name,
                 "kind": "automation",
-                "metadata": { "cron_schedule": self.definition.id },
+                "metadata": {
+                    "cron_schedule": self.definition.id,
+                    // The harness adds the worker, from the engine's word.
+                    "started_by": { "name": self.definition.name, "id": self.definition.id },
+                },
             });
-            // As a person's own chat: what it may do is the approval gate's
-            // to say, and what it must ask for waits for a person.
-            request["options"] = json!({ "functions": { "allow": ["*"] } });
+            if let Some(harness) = agent.other_harness() {
+                // Its agent works under that harness's own permissions, as in
+                // a chat a person starts there.
+                request["harness"] = json!(harness);
+            } else {
+                // As a person's own chat: what it may do is the approval gate's
+                // to say, and what it must ask for waits for a person.
+                request["options"] = json!({ "functions": { "allow": ["*"] } });
+            }
             // A chat takes a profile when it is made, and only then.
             if let Some(profile) = &agent.profile
                 && status(bus, &session_id, within(STATUS_TIMEOUT))
@@ -227,14 +264,29 @@ impl Firing<'_> {
                 request["options"]["agent"] = json!(profile);
             }
         }
-        let patience = within(SEND_TIMEOUT);
+        let mut patience = within(SEND_TIMEOUT);
         // The engine counts in milliseconds.
         if patience.as_millis() == 0 {
             return Outcome::Failed(no_answer(self.timeout()));
         }
-        let sent = bus
-            .call(Outgoing::new(HARNESS_SEND_FN, request, patience).traced(self.run_id))
+        let mut sent = bus
+            .call(Outgoing::new(HARNESS_SEND_FN, request.clone(), patience).traced(self.run_id))
             .await;
+        if agent.other_harness().is_some() && sent.as_ref().is_err_and(moved_elsewhere) {
+            // Somebody moved the schedule's chat to another harness: it goes on
+            // there, with that harness's model. Nothing was sent yet.
+            if let Some(request) = request.as_object_mut() {
+                request.remove("harness");
+                request.remove("model");
+            }
+            patience = within(SEND_TIMEOUT);
+            if patience.as_millis() == 0 {
+                return Outcome::Failed(no_answer(self.timeout()));
+            }
+            sent = bus
+                .call(Outgoing::new(HARNESS_SEND_FN, request, patience).traced(self.run_id))
+                .await;
+        }
         if let Err(error) = sent {
             let out_of_time = patience < SEND_TIMEOUT;
             let waited = if out_of_time {
@@ -285,11 +337,21 @@ fn ended(status: &Value) -> Option<Outcome> {
             let why = status["result_error"]
                 .as_str()
                 .or_else(|| status["failure"]["message"].as_str())
+                // What another harness says of a turn that failed.
+                .or_else(|| status["stop_reason"].as_str())
                 .or_else(|| status["failure"]["code"].as_str())
                 .unwrap_or("the agent's turn failed");
             Some(Outcome::Failed(why.to_string()))
         }
         _ => None,
+    }
+}
+
+/// Whether the harness refused a send because the chat runs in another one now.
+fn moved_elsewhere(error: &Error) -> bool {
+    match error {
+        Error::Remote { message, .. } => message.contains(HARNESS_MISMATCH),
+        _ => false,
     }
 }
 
@@ -381,6 +443,10 @@ mod tests {
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
         calls: Mutex<Vec<Outgoing>>,
+        /// The harness the chat was moved to: a send that names one is refused.
+        moved: bool,
+        /// How many times `claude-code` is listed as not ready.
+        absent: Mutex<usize>,
         /// How long each answer takes.
         slow: Duration,
     }
@@ -391,6 +457,8 @@ mod tests {
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
                 calls: Mutex::default(),
+                moved: false,
+                absent: Mutex::default(),
                 slow: Duration::ZERO,
             }
         }
@@ -415,6 +483,23 @@ mod tests {
                     statuses.pop_front();
                 }
                 Ok(next)
+            } else if call.function_id == HARNESSES_FN {
+                let mut absent = self.absent.lock().unwrap();
+                let there = *absent == 0;
+                *absent = absent.saturating_sub(1);
+                let state = if there { "ready" } else { "install" };
+                Ok(json!({ "harnesses": [
+                    { "id": "iii", "state": "ready" },
+                    { "id": "claude-code", "state": state },
+                ] }))
+            } else if self.moved && call.payload.get("harness").is_some() {
+                Err(Error::Remote {
+                    code: "invocation_failed".to_string(),
+                    message:
+                        r#"harness/rejected: {"code":"harness_mismatch","harness":"acp-codex"}"#
+                            .to_string(),
+                    stacktrace: None,
+                })
             } else {
                 self.sends.clone().map_err(|message| Error::Remote {
                     code: "INVALID_REQUEST".to_string(),
@@ -447,6 +532,7 @@ mod tests {
                     session_id: session_id.map(str::to_string),
                     profile: profile.map(str::to_string),
                     model: Some("acme/small".to_string()),
+                    harness: None,
                 },
             }),
             ..Wanted::default()
@@ -485,7 +571,10 @@ mod tests {
                 "session": {
                     "title": "Morning check",
                     "kind": "automation",
-                    "metadata": { "cron_schedule": "s1" },
+                    "metadata": {
+                        "cron_schedule": "s1",
+                        "started_by": { "name": "Morning check", "id": "s1" },
+                    },
                 },
                 "options": { "functions": { "allow": ["*"] }, "agent": "ops" },
             })
@@ -496,6 +585,95 @@ mod tests {
         assert_eq!(
             harness.sent()["options"],
             json!({ "functions": { "allow": ["*"] } })
+        );
+    }
+
+    fn in_claude_code(model: Option<&str>) -> Definition {
+        let mut schedule = schedule(None, None);
+        let Work::Agent { agent } = &mut schedule.target else {
+            unreachable!()
+        };
+        agent.harness = Some("claude-code".to_string());
+        agent.model = model.map(str::to_string);
+        schedule
+    }
+
+    /// Prevents: every later run failing once somebody picks another harness
+    /// for the schedule's chat.
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_moved_to_another_harness_goes_on_there() {
+        let harness = Harness {
+            moved: true,
+            ..Harness::with(&[json!({ "status": "completed" })])
+        };
+        let outcome = run(&harness, &in_claude_code(Some("haiku"))).await;
+        assert_eq!(outcome, Outcome::Ok);
+        let calls = harness.calls.lock().unwrap();
+        let sent: Vec<&Value> = calls
+            .iter()
+            .filter(|call| call.function_id == HARNESS_SEND_FN)
+            .map(|call| &call.payload)
+            .collect();
+        assert_eq!(sent.len(), 2, "the refused one, then the one that counts");
+        assert_eq!(sent[1]["session_id"], "cron-s1-claude-code");
+        assert_eq!(sent[1]["message"], "Look at the failed runs");
+        assert!(sent[1].get("harness").is_none() && sent[1].get("model").is_none());
+    }
+
+    /// Prevents: the run that makes up for a missed one failing after a
+    /// restart because the other harness's worker is not back yet.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_run_waits_for_the_harness_of_its_agent() {
+        let looks = |harness: &Harness| {
+            let calls = harness.calls.lock().unwrap();
+            let looked = calls.iter().filter(|call| call.function_id == HARNESSES_FN);
+            looked.count()
+        };
+        let late = |absent| Harness {
+            absent: Mutex::new(absent),
+            ..Harness::with(&[])
+        };
+        let harness = late(3);
+        target_is_there(&harness, &in_claude_code(None), Duration::from_secs(60)).await;
+        assert_eq!(looks(&harness), 4);
+        // One that never comes takes no longer than the patience.
+        let started = tokio::time::Instant::now();
+        target_is_there(
+            &late(usize::MAX),
+            &in_claude_code(None),
+            Duration::from_secs(60),
+        )
+        .await;
+        assert_eq!(started.elapsed().as_secs(), 60);
+        // iii's own agent needs no other worker.
+        let harness = late(3);
+        target_is_there(&harness, &schedule(None, None), Duration::from_secs(60)).await;
+        assert_eq!(looks(&harness), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_of_another_harness_gets_a_chat_there() {
+        let harness = Harness::with(&[
+            json!({ "status": "running" }),
+            json!({ "status": "completed" }),
+        ]);
+        let schedule = in_claude_code(None);
+        assert_eq!(run(&harness, &schedule).await, Outcome::Ok);
+        assert_eq!(
+            harness.sent(),
+            json!({
+                "session_id": "cron-s1-claude-code",
+                "message": "Look at the failed runs",
+                "harness": "claude-code",
+                "session": {
+                    "title": "Morning check",
+                    "kind": "automation",
+                    "metadata": {
+                        "cron_schedule": "s1",
+                        "started_by": { "name": "Morning check", "id": "s1" },
+                    },
+                },
+            })
         );
     }
 
@@ -525,6 +703,10 @@ mod tests {
             (
                 json!({ "status": "failed", "failure": { "code": "rate_limited" } }),
                 "rate_limited",
+            ),
+            (
+                json!({ "status": "failed", "result_error": null, "stop_reason": "Codex stopped" }),
+                "Codex stopped",
             ),
             (
                 json!({ "status": "running" }),

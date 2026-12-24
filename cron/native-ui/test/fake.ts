@@ -75,7 +75,7 @@ function check(fields: Json, whole: boolean): void {
   }
   if (typeof agent.prompt !== 'string' || !agent.prompt.trim())
     throw new HostError('INVALID_TARGET', 'target.agent.prompt must say what the agent should do')
-  if (!agent.session_id && !agent.model && !agent.profile)
+  if (!agent.session_id && !agent.model && !agent.profile && !agent.harness)
     throw new HostError('INVALID_TARGET', 'a new chat needs target.agent.model, or a profile that names one')
 }
 

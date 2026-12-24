@@ -164,7 +164,7 @@ iii call cron::schedules::create --json '{
 | `name` | required | Up to 120 characters. |
 | `expression` | required | As for `cron::on-tick`. |
 | `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
-| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. |
+| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, harness?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. `harness`, an id of `harness::harnesses::list` such as `claude-code`, runs that chat [in another harness](#an-agent-of-another-harness). |
 | `enabled` | `true` | |
 | `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
@@ -344,6 +344,37 @@ by the caller the engine names (iii 0.26 does). Elsewhere an agent cannot save
 one, and a run of one saved before is `failed` with that reason. Schedules
 without an `authority` run in any namespace.
 
+### An agent of another harness
+
+`target.agent.harness` starts Claude Code, Codex or any other harness the
+engine lists, instead of iii's own agent:
+
+```bash
+iii call cron::schedules::create --json '{
+  "name": "Morning triage",
+  "expression": "0 0 8 * * Mon-Fri",
+  "timezone": "America/Sao_Paulo",
+  "target": { "agent": { "prompt": "Sort the new issues", "harness": "claude-code" } }
+}'
+```
+
+- `model` is one of `harness::harnesses::models { harness }`; without it the
+  harness takes its default. `profile` is refused: profiles are iii's own.
+- The agent has the permissions of a chat a person starts in that harness, and
+  no more: what it must ask for waits in its chat for a person.
+- The schedule has a chat of its own in each harness it was given: `cron-<id>`
+  in iii, `cron-<id>-<harness>` in another. Somebody who moves that chat to
+  another harness moves the schedule's runs with it: they go on there, on that
+  harness's model. With `session_id` the chat is there already, and `harness` is
+  refused.
+- Whether the harness is there is seen when it fires. One that is not makes the
+  run `failed`, and says so. A run that makes up for a missed one waits a minute
+  for it first.
+
+A chat a schedule makes says so, in any harness: `metadata.started_by` is
+`{ kind: "schedule", worker: "cron", name, id }`, the schedule's name when the
+chat was made and its id, with a harness worker that records it.
+
 ### Reading the schedules
 
 Three functions, for a screen that shows what runs and when. They change
@@ -358,7 +389,7 @@ schedules, durable? }`, the next to fire first:
 | `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
 | `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
 | `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`, also in `get`, in each clash of `preview` and in `cron::runs::list`. `session_id` is the chat's, or the one of the agent that chose the target. |
-| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
+| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, harness? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
 | `enabled` | `false` while it is paused, or its worker is away: none of its fires run. |
