@@ -622,7 +622,7 @@
                 "type": "null"
               }
             ],
-            "description": "What the folder has and it does not serve: for production, and for an environment that follows the folder's branch. Null for the others, while nothing is live, and when the commit it serves is not in the folder and can't be fetched."
+            "description": "What the folder has and it does not serve: for production, for an environment that follows the folder's branch, and, of what an agent has ready for one, the commits that go. Null for the others, while nothing is live, and when the commit it serves is not in the folder and can't be fetched."
           },
           "production": {
             "type": "boolean"
@@ -944,7 +944,7 @@
             "type": "boolean"
           },
           "handoff_id": {
-            "description": "The hand-off whose agent is before it: of another fix, or of a check, which is not in the list of fixes.",
+            "description": "The hand-off whose agent is before it: of another fix, or of a check, which is not in the list of fixes before it is ready.",
             "type": "string"
           },
           "position": {

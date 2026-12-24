@@ -561,7 +561,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         return Ok(answer);
     }
     // A fix that is ready is over, and waits for the person's press: this request is not a word to it.
+    // What the person publishes goes on where it was left.
     let ready = crate::kept::begins_over(ctx, &sel.env.id).await;
+    let ready =
+        ready.filter(|h| request.kind != HandoffKind::Ready || !crate::fix::asked_here(ctx, h));
     let gone = match &ready {
         Some(h) => crate::kept::is_over(ctx, h).await,
         None => false,
@@ -790,10 +793,16 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         leave: press,
         ..empty
     };
+    let over = ready.as_ref();
+    let over = over.and_then(|h| {
+        ctx.store
+            .read(|s| Some(crate::kept::check(s, h)?.commit.clone()))
+    });
+    let mut handoff = handoff;
+    crate::fix::follow_the_check(ctx, &mut handoff, over);
     // A follow-up goes into the chat the previous hand-off used, when it is still
     // there: the console's composer would only keep the text as a draft while
     // that chat streams.
-    let mut handoff = handoff;
     let mut delivered_to = None;
     // A live ask about the same thing never gets here (`asking` answered it); one about something
     // else is set aside, in words, so the agent does not read this as its answer. An old chat that
@@ -915,7 +924,8 @@ async fn fix_of_the_page(
 /// The fix of this environment keeps its place while it waits for the person's answer, and until its
 /// agent ends the turn that made it ready.
 async fn kept_by_a_fix(ctx: &Ctx, env: &str, kind: HandoffKind) -> Res<Option<HandoffResponse>> {
-    let fix = |h: &&Handoff| h.environment_id == env && h.fix.is_some();
+    let fix =
+        |h: &&Handoff| h.environment_id == env && h.fix.is_some() && !crate::fix::of_a_check(h);
     let Some(h) = ctx.store.read(|s| s.handoffs.iter().find(fix).cloned()) else {
         return Ok(None);
     };
@@ -1476,6 +1486,7 @@ pub(crate) fn authorize_fix(
             x.check_id = check_id;
             x.deployment_id = deployment_id;
             x.agent.problem_ids = scope;
+            crate::fix::follow_the_check(ctx, &mut x, None);
         }
         None => {
             if let Some(c) = context {
@@ -3007,7 +3018,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 let nothing = lacks.as_ref().is_some_and(|l| l.unchanged);
                 crate::kept::settled(ctx, id, nothing);
                 let sent = match &lacks {
-                    Some(l) if !l.told => {
+                    // The page says itself what else a check lacks.
+                    Some(l) if !l.told && !crate::fix::of_a_check(&handoff) => {
                         let notice = Some(Notice::Lacks(&l.commit));
                         let line = std::slice::from_ref(&l.line);
                         send_continue(ctx, &handoff, &session, line, &secrets, notice).await
@@ -3611,7 +3623,8 @@ async fn send_continue(
     };
     // A fix with a target has nobody at its page to open the pull request.
     let production = handoff.env.as_ref().is_none_or(|e| e.production);
-    let opens = handoff.fix.as_ref().is_some_and(|f| f.said_no.is_none());
+    let opens = handoff.fix.as_ref().is_some_and(|f| f.said_no.is_none())
+        && !crate::fix::of_a_check(handoff);
     let until = match opens && production {
         // What it says is all there is to do.
         _ if problems.iter().any(|(code, _)| code == NOTHING_CHANGED) => "",

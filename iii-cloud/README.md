@@ -166,6 +166,11 @@ and the machine's approvals are what hold the agent's terminal. `iii-cloud::proj
 (`fixes`), and in `cause` whether the agent saw the cause or only took a guess at it: the first turn answers that, and a
 later check corrects it (`cause_found`).
 
+What the person asks of a check on the page (`kind: ready`, with no `target`) is among `fixes` too, from the first check
+its agent gets ready on: `about: unpublished`, in any environment, so that it waits for them wherever they are.
+It leaves when it goes live, when what it has is live in another commit (`stopped`, `why: already_live`), and when a newer
+check of the person's is not ready (`failed`, `why: not_ready`). `not_live` of that environment says the commits that go.
+
 One agent works on an environment at a time. A fix asked for while it works waits for it to end, and one asked for while
 it waits for the person's answer waits for that too. Nothing is written in the chat that waits: it would read as the
 answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer is missing. There and in

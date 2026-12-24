@@ -272,8 +272,9 @@ pub struct LinkedEnvironment {
     pub current: Option<LiveDeployment>,
     /// Its newest deployment, when that is not `current`.
     pub latest: Option<NewestDeployment>,
-    /// What the folder has and it does not serve: for production, and for an environment that
-    /// follows the folder's branch. Null for the others, while nothing is live, and when the
+    /// What the folder has and it does not serve: for production, for an environment that follows
+    /// the folder's branch, and, of what an agent has ready for one, the commits that go. Null for
+    /// the others, while nothing is live, and when the
     /// commit it serves is not in the folder and can't be fetched.
     pub not_live: Option<NotLive>,
 }
@@ -484,7 +485,7 @@ pub enum FileIs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitsFor {
     /// The hand-off whose agent is before it: of another fix, or of a check, which is not in the list
-    /// of fixes.
+    /// of fixes before it is ready.
     pub handoff_id: String,
     /// Its place, from 1: the first begins when that agent ends.
     pub position: u32,
@@ -1492,7 +1493,7 @@ pub struct Handoff {
     /// The chat the page opened for this hand-off (`handoff::bind`): the session it is, once it exists.
     #[serde(default)]
     pub bound_session: Option<String>,
-    /// For one asked with a `target`: its own project and what it fixes.
+    /// For one asked with a `target`, or on a check: its own project and what it fixes.
     #[serde(default)]
     pub fix: Option<Box<Fix>>,
     /// Only read, from a state an earlier version wrote, where one fix waited behind each agent: it

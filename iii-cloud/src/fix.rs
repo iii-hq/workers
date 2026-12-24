@@ -532,6 +532,95 @@ fn is_about(
             })
 }
 
+/// The record of a fix that the page made, with nothing said of it yet.
+fn followed(h: &Handoff, mut project: Project) -> Fix {
+    project.workspace = Some(Workspace {
+        mode: WorkspaceMode::Worktree,
+        path: h.workspace_path.clone(),
+        branch: h.branch.clone(),
+        from_head: None,
+        source: None,
+        source_sha: None,
+    });
+    Fix {
+        project,
+        project_id: None,
+        deployment_number: None,
+        incident_id: None,
+        errors_since: None,
+        worker: None,
+        evidence: vec![],
+        study: None,
+        cause_found: None,
+        pull: None,
+        opened: None,
+        ready_in_turn: false,
+        told_lacks: None,
+        said_no: None,
+        over: None,
+        landed: None,
+        up: None,
+        told_changes: None,
+        asked_again: None,
+        also: vec![],
+    }
+}
+
+/// What the person asked of a check, with no `target`: once it is ready it waits for them as any fix does,
+/// whatever the page shows by then. The page itself follows it as it always did.
+pub(crate) fn of_a_check(h: &Handoff) -> bool {
+    h.kind == HandoffKind::Ready && h.check_id.is_some()
+}
+
+/// Whether the fix that is ready is of a check: `begins_over` gives a copy that has the check it is ready by.
+pub(crate) fn asked_here(ctx: &Ctx, h: &Handoff) -> bool {
+    let own = |s: &crate::store::State| s.handoffs.iter().any(|x| x.id == h.id && of_a_check(x));
+    ctx.store.read(own)
+}
+
+/// Its record, of the project the page shows now. `over`: the commit of the ready fix it begins over.
+pub(crate) fn follow_the_check(ctx: &Ctx, h: &mut Handoff, over: Option<String>) {
+    if h.fix.is_some() || !of_a_check(h) || h.workspace_path.is_empty() {
+        return;
+    }
+    let project = ctx.store.read(|s| {
+        let of = |p: &&Project| {
+            let mut all = p.environment.iter().map(|e| &e.id);
+            all.any(|id| *id == h.environment_id)
+                || p.environments.iter().any(|e| e.id == h.environment_id)
+        };
+        s.project.as_ref().filter(of).cloned()
+    });
+    if let Some(project) = project {
+        let fix = followed(h, project);
+        h.fix = Some(Box::new(Fix { over, ..fix }));
+    }
+}
+
+/// The person checked the environment again since, and what they have now can't go: this waits for nobody
+/// any more. A check of what it was asked to fix says nothing new, nor does one that ran nothing yet.
+async fn checked_since(ctx: &Ctx, h: &Handoff, ready: &Check) -> bool {
+    let newest = ctx.store.read(|s| {
+        let theirs = s.check.iter().chain(&s.checks).filter(|c| {
+            let newer = c.checked_at > ready.checked_at;
+            c.environment_id == h.environment_id && c.handoff_id.is_none() && newer
+        });
+        theirs
+            .max_by(|a, b| a.checked_at.cmp(&b.checked_at))
+            .cloned()
+    });
+    let failed = |c: &Check| {
+        c.run
+            .as_ref()
+            .is_some_and(|r| r.status == RunStatus::Failed)
+    };
+    let Some(c) = newest.filter(|c| !c.deployable || failed(c)) else {
+        return false;
+    };
+    let before = ["merge-base", "--is-ancestor", &c.commit, &ready.commit];
+    c.commit == ready.commit || git(Path::new(&h.workspace_path), &before).await.is_err()
+}
+
 /// Its turn goes, or is about to.
 pub(crate) fn at_work(h: &Handoff) -> bool {
     matches!(
@@ -671,36 +760,12 @@ async fn join(
             && let Some(project) = sel.project.as_deref()
         {
             guard(Path::new(&h.workspace_path), project).await;
-            let mut project = project.clone();
-            project.workspace = Some(Workspace {
-                mode: WorkspaceMode::Worktree,
-                path: h.workspace_path.clone(),
-                branch: h.branch.clone(),
-                from_head: None,
-                source: None,
-                source_sha: None,
-            });
             let fix = Fix {
-                project,
                 project_id: target.project_id.clone(),
-                deployment_number: None,
                 incident_id: request.incident_id.clone(),
                 errors_since: request.errors_since.clone(),
                 worker: request.worker.clone(),
-                evidence: vec![],
-                study: None,
-                cause_found: None,
-                pull: None,
-                opened: None,
-                ready_in_turn: false,
-                told_lacks: None,
-                said_no: None,
-                over: None,
-                landed: None,
-                up: None,
-                told_changes: None,
-                asked_again: None,
-                also: vec![],
+                ..followed(&h, project.clone())
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
@@ -1584,7 +1649,8 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     })
 }
 
-/// Every fix in hand, for `project::status`.
+/// Every fix in hand, for `project::status`. One asked for on a check is told from when it was ready: until
+/// then nobody but the page waits for it.
 pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
     let mut out = vec![];
     let (kept, handoffs) = ctx
@@ -1597,6 +1663,11 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
         };
         let Some(fix) = &h.fix else { continue };
         let kept = at < kept_ready;
+        let its = |c: &Check| c.ready && c.handoff_id.as_ref() == Some(&h.id);
+        let was_ready = |s: &crate::store::State| own_checks(s, &h).any(its);
+        if !kept && of_a_check(&h) && !ctx.store.read(was_ready) {
+            continue;
+        }
         let check = ctx.store.read(|s| {
             let check = match kept {
                 true => crate::kept::check(s, &h),
@@ -1608,6 +1679,13 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             true => (FixState::Ready, None),
             false => state_of(&h, fix, check.as_ref()),
         };
+        if state == FixState::Ready
+            && h.kind == HandoffKind::Ready
+            && let Some(c) = &check
+            && checked_since(ctx, &h, c).await
+        {
+            (state, why) = (FixState::Failed, Some("not_ready"));
+        }
         let mut files = 0;
         let mut fixed_by = None;
         let settled = h.agent.state == AgentPhase::Done || state == FixState::Ready;
