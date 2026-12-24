@@ -492,14 +492,17 @@ I/O is synchronous and never crosses an `.await` while the guard is held.
 2. else `router::models::budget(provider, id)`:
    - `Ok(Some(model))` → `from_router` (`"router"`), carrying the model's
      `thinking_budgets`.
-   - `Ok(None)` (unknown) or `Err` (router down/absent) → fall through.
+   - `Ok(None)` (unknown) or `Err` (router down/absent) → the budget the
+     router last gave this worker for the model (`adapters/cache.rs`), still
+     `"router"`; none → fall through.
 3. fallback: if `allow_fallback_limits` (default true), `fallback_model()`
    (8192/1024, `"fallback"`, logged with the reason). Else
    `ContextError::ModelUnresolved` → `context/model_unresolved: could not
    resolve model limits (...)`.
 
 A dead router and an unknown model are deliberately indistinguishable to the
-caller — both yield the same detectable `fallback`. Inline limits never carry
+caller — for a model without a last known budget both yield the same
+detectable `fallback`. Inline limits never carry
 `thinking_budgets`, so inline callers can't accidentally pay a thinking tax.
 
 ## 12. Error model

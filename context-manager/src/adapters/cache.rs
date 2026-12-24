@@ -9,6 +9,11 @@
 //! an estimate reserve); an unknown model (`Ok(None)`) is held briefly so a
 //! just-reconciled catalog is picked up quickly; errors are never cached —
 //! an absent router must not linger after it comes up.
+//!
+//! While the router cannot answer for a model it answered for before (it is
+//! away, or a provider has not declared its catalog again yet), the model's
+//! last known budget stands in until the router has one again. The guessed
+//! 8k window would prune and summarise a healthy conversation for good.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -28,6 +33,9 @@ const ROUTER_MODELS_ON_CHANGED_FN: &str = "router::models::on-changed";
 const HIT_TTL_MS: i64 = 60_000;
 const NEGATIVE_TTL_MS: i64 = 5_000;
 
+/// A model as callers name it: its provider, when they name one, and its id.
+type ModelKey = (Option<String>, String);
+
 struct CacheEntry {
     budget: Option<ModelBudget>,
     stored_at_ms: i64,
@@ -36,7 +44,10 @@ struct CacheEntry {
 pub struct CachingModelResolver {
     inner: Arc<dyn ModelResolver>,
     clock: Arc<dyn Clock>,
-    entries: RwLock<HashMap<(Option<String>, String), CacheEntry>>,
+    entries: RwLock<HashMap<ModelKey, CacheEntry>>,
+    /// The last budget the router gave each model. Never flushed: it is read
+    /// only when the router has none.
+    last_known: RwLock<HashMap<ModelKey, ModelBudget>>,
 }
 
 impl CachingModelResolver {
@@ -45,6 +56,7 @@ impl CachingModelResolver {
             inner,
             clock,
             entries: RwLock::new(HashMap::new()),
+            last_known: RwLock::new(HashMap::new()),
         }
     }
 
@@ -56,7 +68,30 @@ impl CachingModelResolver {
             .clear();
     }
 
-    fn fresh(&self, key: &(Option<String>, String)) -> Option<Option<ModelBudget>> {
+    /// The budget to use while the router has none for `key`.
+    fn last_known(&self, key: &ModelKey, reason: &str) -> Option<ModelBudget> {
+        let budget = self
+            .last_known
+            .read()
+            .expect("model-budget cache lock poisoned")
+            .get(key)
+            .cloned()?;
+        tracing::warn!(model = %key.1, %reason, "using the model's last known limits");
+        Some(budget)
+    }
+
+    /// [`Self::last_known`] for a model the router's catalog does not name.
+    /// An id without its provider is also unnamed when two providers list
+    /// it; the turn may then run on the other one, with other limits.
+    fn last_known_missing(&self, key: &ModelKey) -> Option<ModelBudget> {
+        let (provider, id) = key;
+        if provider.is_none() && !id.contains("::") {
+            return None;
+        }
+        self.last_known(key, "the router's catalog has no such model")
+    }
+
+    fn fresh(&self, key: &ModelKey) -> Option<Option<ModelBudget>> {
         let entries = self
             .entries
             .read()
@@ -81,22 +116,36 @@ impl ModelResolver for CachingModelResolver {
     ) -> Result<Option<ModelBudget>, String> {
         let key = (provider.map(str::to_string), id.to_string());
         if let Some(budget) = self.fresh(&key) {
-            return Ok(budget);
+            return Ok(budget.or_else(|| self.last_known_missing(&key)));
         }
         // The lock is never held across this await; concurrent misses may
         // duplicate one resolve, which is harmless and self-heals on store.
-        let budget = self.inner.get_model_budget(provider, id).await?;
+        let budget = match self.inner.get_model_budget(provider, id).await {
+            Ok(budget) => budget,
+            Err(error) => {
+                return match self.last_known(&key, &error) {
+                    Some(budget) => Ok(Some(budget)),
+                    None => Err(error),
+                };
+            }
+        };
+        if let Some(budget) = &budget {
+            self.last_known
+                .write()
+                .expect("model-budget cache lock poisoned")
+                .insert(key.clone(), budget.clone());
+        }
         self.entries
             .write()
             .expect("model-budget cache lock poisoned")
             .insert(
-                key,
+                key.clone(),
                 CacheEntry {
                     budget: budget.clone(),
                     stored_at_ms: self.clock.now_ms(),
                 },
             );
-        Ok(budget)
+        Ok(budget.or_else(|| self.last_known_missing(&key)))
     }
 
     /// Never cached: the count is of this request.
@@ -161,6 +210,7 @@ pub fn observe_models_changed_flush(iii: &IIIClient, cache: Arc<CachingModelReso
 mod tests {
     use super::*;
     use crate::types::Model;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
     struct FakeClock(AtomicI64);
@@ -172,7 +222,7 @@ mod tests {
 
     struct CountingResolver {
         calls: AtomicUsize,
-        response: Result<Option<ModelBudget>, String>,
+        response: Mutex<Result<Option<ModelBudget>, String>>,
     }
 
     #[async_trait]
@@ -183,7 +233,7 @@ mod tests {
             _id: &str,
         ) -> Result<Option<ModelBudget>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.response.clone()
+            self.response.lock().unwrap().clone()
         }
 
         async fn count_prompt_tokens(
@@ -219,7 +269,7 @@ mod tests {
     ) -> (Arc<CountingResolver>, Arc<FakeClock>, CachingModelResolver) {
         let inner = Arc::new(CountingResolver {
             calls: AtomicUsize::new(0),
-            response,
+            response: Mutex::new(response),
         });
         let clock = Arc::new(FakeClock(AtomicI64::new(0)));
         let cache = CachingModelResolver::new(inner.clone(), clock.clone());
@@ -296,6 +346,50 @@ mod tests {
         assert!(cache.get_model_budget(Some("p"), "m").await.is_err());
         assert!(cache.get_model_budget(Some("p"), "m").await.is_err());
         assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
+    }
+
+    // Prevents: a conversation pruned and summarised down to the guessed 8k
+    // window because the router was away, or a provider's catalog was not
+    // back yet, for a moment.
+    #[tokio::test]
+    async fn a_model_known_before_keeps_its_limits_while_the_router_has_none() {
+        for gone in [Err("router unreachable".to_string()), Ok(None)] {
+            let (inner, clock, cache) = harness(Ok(Some(budget())));
+            cache.get_model_budget(Some("p"), "m").await.unwrap();
+            *inner.response.lock().unwrap() = gone.clone();
+            cache.flush();
+            // Twice: the second answer comes from the short negative entry.
+            for _ in 0..2 {
+                let kept = cache.get_model_budget(Some("p"), "m").await.unwrap();
+                assert_eq!(
+                    kept.map(|b| b.model.context_window),
+                    Some(100_000),
+                    "{gone:?}"
+                );
+            }
+
+            // Back with other limits: they count as soon as the router has them.
+            let mut changed = budget();
+            changed.model.context_window = 50_000;
+            *inner.response.lock().unwrap() = Ok(Some(changed));
+            clock.0.store(NEGATIVE_TTL_MS + 1, Ordering::SeqCst);
+            let now = cache.get_model_budget(Some("p"), "m").await.unwrap();
+            assert_eq!(now.map(|b| b.model.context_window), Some(50_000));
+        }
+    }
+
+    // Prevents: a turn that names no provider keeping the limits of the one it
+    // ran on before, once a second provider lists the same id.
+    #[tokio::test]
+    async fn an_id_without_its_provider_is_not_remembered_when_the_catalog_lacks_it() {
+        let (inner, _clock, cache) = harness(Ok(Some(budget())));
+        cache.get_model_budget(None, "m").await.unwrap();
+        cache.flush();
+        *inner.response.lock().unwrap() = Ok(None);
+        assert!(cache.get_model_budget(None, "m").await.unwrap().is_none());
+        *inner.response.lock().unwrap() = Err("router unreachable".into());
+        cache.flush();
+        assert!(cache.get_model_budget(None, "m").await.unwrap().is_some());
     }
 
     #[tokio::test]

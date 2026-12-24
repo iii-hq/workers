@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A model keeps its limits while the router cannot name them.** When the
+  router was away, or a provider had not declared its catalog again yet, a
+  model's window was taken for 8,192 tokens: a healthy conversation was cut
+  and summarised for good, or refused as `context/overflow`. The limits the
+  router gave for that model since this worker started now stand in until it
+  answers again.
+
 ## 1.4.0
 
 ### Added
