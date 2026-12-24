@@ -182,7 +182,13 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
                   line={props.line}
                 />
                 {/* A hand-off begun on the computer and given production from the phone is one of these too: nobody is blamed. */}
-                <Small visible={!!l().stranger}>{l().stranger ?? ''}</Small>
+                <Small
+                  visible={!!l().stranger}
+                  weight={props.line ? 1 : undefined}
+                  maxLines={props.line ? 1 : undefined}
+                >
+                  {l().stranger ?? ''}
+                </Small>
                 <Text role="small" visible={!!l().stranger && f().now && f().hand.mine}>
                   Not you? Stop it.
                 </Text>

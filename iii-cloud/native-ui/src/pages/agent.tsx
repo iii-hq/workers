@@ -13,6 +13,7 @@ import {
   EmptyState,
   For,
   type Hue,
+  iii,
   type JSX,
   type JsonObject,
   onMount,
@@ -115,6 +116,7 @@ export function AgentPage(props: { params: JsonObject }) {
     const found = deployments().value?.find((x) => x.id === d)
     return found ? `#${found.number}` : null
   }
+  const free = createMemo(() => mayNow(h(), world))
   return (
     <Show
       when={h()}
@@ -145,8 +147,10 @@ export function AgentPage(props: { params: JsonObject }) {
           actions={
             <Show when={room() === 'desk' && world.env(hand().environmentId)}>
               {(e) => (
-                <Row gap={14} align="center">
-                  <Loose of={mayNow(hand(), world)} line />
+                <Row gap={14} align="center" width={free() ? besideName(free()?.let?.stranger) : undefined}>
+                  <Column weight={1} align="end" visible={!!free()}>
+                    <Loose of={free()} line />
+                  </Column>
                   <Reins of={hand()} env={e()} world={world} numbered={numbered} small />
                 </Row>
               )}
@@ -660,9 +664,14 @@ function Got(props: {
   )
 }
 
+/**
+ * What stands in a desk's bar is as wide as this and no wider, and in it the words have what Stop leaves: a bar gives
+ * its things all they ask for, and the last of them goes off the screen. Longer words take from the page's name.
+ */
+const besideName = (stranger: string | null | undefined): number => iii.env.width - (stranger ? 224 : 480)
 /** That it may act on production, beside its Stop; that it could is with what it did. */
-const mayNow = (h: Hand, world: World) => {
-  const one = freeOne(h, world.free())
+const mayNow = (h: Hand | undefined, world: World) => {
+  const one = h && freeOne(h, world.free())
   return one?.now ? one : null
 }
 
