@@ -828,6 +828,55 @@ async fn the_engine_says_who_and_a_screen_is_the_only_one_that_gives_production(
     assert_eq!(s.handoff(&id).live.reach, Some(Reach::Look));
 }
 
+/// J4. This machine's own workers ask for what is the person's, each in its name: the control plane for a press on
+/// another screen, the gate and Claude Code for whether a fix may do this. An agent that calls as they do does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn this_machines_workers_ask_for_the_person_and_the_harness_calls_its_hooks() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let s = setup().await;
+    let iii = engine.client("iii-cloud").await;
+    register(&iii, &s);
+    let (seen, _dir) = who(&engine, &iii).await;
+    for (name, hosts) in [
+        ("control-plane", "control-plane::attention::respond"),
+        ("approval-gate", "approval::evaluate"),
+        ("provider-claude-code", "provider::claude-code::chat"),
+    ] {
+        let worker = engine.client(name).await;
+        worker.register_function(
+            hosts,
+            RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(Value::Null) }),
+        );
+        engine.function(&worker, hosts).await;
+        call(&worker, "test::who", json!({})).await.unwrap();
+        let its = Caller::Other(Some(name.into()));
+        assert_eq!(next(&seen).await, (its, "yes".into()));
+        marked(&worker, "a-chat", "test::who", json!({}))
+            .await
+            .unwrap();
+        let agent = Caller::Agent(Some("a-chat".into()));
+        assert_eq!(next(&seen).await, (agent, "PERSON_ONLY".into()));
+        worker.shutdown_async().await;
+    }
+
+    // The harness calls for an agent, and says so. Its hooks it calls by itself, before each step of any chat.
+    let harness = engine.client("harness").await;
+    let step = json!({"point": "pre_generate", "session_id": "a-chat", "turn_id": "t1", "step": 0, "depth": 0,
+        "own_namespace": "default", "messages": []});
+    for hook in ["iii-cloud::on-pre-generate", "iii-cloud::on-first-step"] {
+        engine.function(&harness, hook).await;
+        let answer = call(&harness, hook, step.clone()).await;
+        assert_eq!(code(answer), "yes", "{hook}");
+    }
+    call(&harness, "test::who", json!({})).await.unwrap();
+    assert_eq!(
+        next(&seen).await,
+        (Caller::Relay("harness".into()), "PERSON_ONLY".into())
+    );
+}
+
 /// The engine calls an observer's target in its own name: who made the observer is asked of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_observer_is_whoever_made_it_on_a_real_engine() {

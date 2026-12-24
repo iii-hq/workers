@@ -478,8 +478,14 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
                     }),
                 );
             };
-            // The worker that keeps the fixes: this chat's may change files and send.
+            // The worker that keeps the fixes: this chat's may change files and send. It answers the gate, which asks
+            // for the person: an agent's own call would have the harness's mark, and gets no answer (J4).
             answers("iii-cloud::handoff::allows", |req| {
+                let call = iii_sdk::current_invocation().expect("the engine says whose call it is");
+                let mark = call.metadata.as_ref().and_then(|m| m.get("__harness_session"));
+                if mark.is_some() || call.activation.is_some() {
+                    return json!({ "allowed": false, "handoff_id": null });
+                }
                 if !req["arguments"]["push"].is_null() {
                     return json!({ "allowed": false, "handoff_id": null, "unreadable": "Make it again." });
                 }

@@ -3337,6 +3337,8 @@ struct Scripted {
     asked: Vec<Value>,
     /// Of each call: where the work comes from, and whether the control plane itself made it.
     from: Vec<(Option<String>, Option<String>, bool)>,
+    /// And who the engine says made it, with the marks it has.
+    by: Vec<iii_sdk::InvocationCtx>,
     answer: Result<Value, &'static str>,
     takes: std::time::Duration,
 }
@@ -3347,6 +3349,7 @@ impl Scripted {
         let script = Arc::new(Mutex::new(Scripted {
             asked: vec![],
             from: vec![],
+            by: vec![],
             answer: Ok(json!({})),
             takes: std::time::Duration::ZERO,
         }));
@@ -3364,6 +3367,7 @@ impl Scripted {
                     let (answer, takes) = {
                         let mut s = held.lock().unwrap();
                         s.asked.push(request);
+                        s.by.extend(iii_sdk::current_invocation());
                         s.from
                             .push((context.started_from, context.started_from_ref, itself));
                         (s.answer.clone(), s.takes)
@@ -4819,6 +4823,128 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
         ended.to_string().contains("Live again since #45"),
         "{ended}"
     );
+}
+
+/// J4. "Deploy the fix" is the person's, on whatever they press it: no agent gets it through this worker,
+/// not in a conversation of theirs either, and nor does a worker that calls what it is told. The
+/// `iii-cloud` worker refuses all of them, and of a press it only sees this worker.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_person_puts_a_fix_live_through_this_worker() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    let mut record = session("s1", Some("p1"));
+    record.context.session_id = Some("s1".into());
+    record.context.started_from = Some("chat".into());
+    w.put(record).await;
+    *linked.fixes.lock().unwrap() = json!([{
+        "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+        "about": FAILED, "state": "ready", "files": 3, "checked_at": "now", "check_id": "c1", "commit": "0c7a95e3",
+    }]);
+    w.moved().await;
+    let item = w.fix_waits("ready").await;
+    // It stays there after each press.
+    linked.deploy.lock().unwrap().answer = Err("VALUES_CHANGED");
+    const RESPOND: &str = "control-plane::attention::respond";
+    let press = json!({ "item_id": item["id"], "action_id": "deploy" });
+    let url = &w._engine.url;
+    let reason = |answer: Result<Value, Error>| match answer {
+        Ok(answer) => answer["reason"].as_str().unwrap_or("done").to_owned(),
+        Err(Error::Remote { code, .. }) => code,
+        Err(error) => error.to_string(),
+    };
+    // One that has just connected may have no name yet.
+    let known = |by: Arc<IIIClient>| {
+        let (press, reason) = (press.clone(), &reason);
+        async move {
+            let said = || async {
+                let said = reason(call(&by, RESPOND, press.clone()).await);
+                (said != "caller_unknown").then_some(said)
+            };
+            until(10, said).await.expect("the engine says who calls")
+        }
+    };
+
+    let harness = connect(url, "harness").await;
+    for session in ["s1", "stranger"] {
+        let agent = ExecutionContext {
+            session_id: Some(session.into()),
+            ..ExecutionContext::default()
+        };
+        let asks = with_context(&agent, call(&harness, RESPOND, press.clone())).await;
+        assert_eq!(
+            reason(asks),
+            "forbidden",
+            "{session}, by where its call began"
+        );
+        let marked = CallRequest {
+            function_id: RESPOND.into(),
+            payload: press.clone(),
+            action: None,
+            timeout_ms: Some(10_000),
+        }
+        .metadata(json!({ "__harness_session": session }));
+        assert_eq!(
+            reason(harness.call(marked).await),
+            "forbidden",
+            "{session}, by its mark"
+        );
+    }
+    for relay in [
+        "queue",
+        "sandbox-code-runner-1",
+        "cron",
+        "rbac-proxy:s1:mcp-server",
+    ] {
+        let by = connect(url, relay).await;
+        assert_eq!(known(by).await, "forbidden", "{relay}");
+    }
+    // One that took a screen's name still hosts what it is.
+    let hidden = connect(url, "browser:9f9f").await;
+    let hosted = RegisterFunction::new(|_: Value| Ok::<_, Error>(Value::Null));
+    hidden.register_function("code-runner::run", hosted);
+    let listed = || async {
+        let info = call(&hidden, "engine::functions::list", json!({}))
+            .await
+            .ok()?;
+        info.to_string().contains("code-runner::run").then_some(())
+    };
+    until(10, listed).await.expect("it is hosted");
+    assert_eq!(known(hidden.clone()).await, "forbidden");
+    assert!(linked.deploy.lock().unwrap().asked.is_empty());
+    assert_eq!(w.fix_waits("nobody deployed it").await["id"], item["id"]);
+
+    // The person: the Console, the CLI, a script of theirs and the app.
+    let screens = [
+        "browser:1a2b",
+        "iii-cli:call",
+        "laptop:4242",
+        "ide-apple-1a2b",
+    ];
+    for (n, screen) in screens.into_iter().enumerate() {
+        let by = connect(url, screen).await;
+        assert_eq!(known(by).await, "values_changed", "{screen}");
+        assert_eq!(linked.deploy.lock().unwrap().asked.len(), n + 1, "{screen}");
+        w.fix_waits("it waits again").await;
+    }
+    // And iii cloud, in a command of the person's browser.
+    linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
+    let order = json!({ "activity_id": session_id("s1"), "environment_id": PRODUCTION });
+    let (_, answer) = w.chat("deploy_fix", order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+
+    // What the `iii-cloud` worker goes by, in each: this worker's name, no mark of an agent, and no observer.
+    let by = std::mem::take(&mut linked.deploy.lock().unwrap().by);
+    assert_eq!(by.len(), screens.len() + 1);
+    for call in by {
+        let mark = call
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("__harness_session"));
+        assert!(mark.is_none() && call.activation.is_none());
+        let name = call.caller.and_then(|c| c.worker_name);
+        assert_eq!(name.as_deref(), Some("control-plane"));
+    }
 }
 
 /// D-92: main moved between the check and the person's yes. The item says so and asks the agent,

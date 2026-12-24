@@ -119,14 +119,62 @@ pub fn current_in(ctx: &Ctx) -> Authority {
     authority
 }
 
+/// Workers that call whatever function somebody else names, in their own name:
+/// an agent that asks one to call for it leaves no mark on the call. The list
+/// is the `iii-cloud` worker's (`power::RELAYS`), which refuses them too: a
+/// test keeps the two the same. `*` ends a name that goes on.
+const RELAYS: [&str; 12] = [
+    "queue",
+    "iii-queue",
+    "sandbox-code-runner*",
+    "code-runner",
+    "fp",
+    "harness",
+    "mcp-server",
+    "bridge",
+    "mesh*",
+    "http",
+    "workflow",
+    "cron",
+];
+
+/// A name may say through what it came (`rbac-proxy:<session>:<name>`).
+fn is_relay(name: &str) -> bool {
+    name.split(':').any(|part| {
+        RELAYS.iter().any(|relay| match relay.strip_suffix('*') {
+            Some(start) => part.starts_with(start),
+            None => part == *relay,
+        })
+    })
+}
+
+/// A function that only a relay hosts, whatever name its connection has now.
+fn is_a_relays(function: &str) -> bool {
+    const HOSTED: [&str; 4] = [
+        "engine::queue::",
+        "iii::queue::",
+        "iii::durable::",
+        "bridge.",
+    ];
+    HOSTED.iter().any(|start| function.starts_with(start))
+        || function
+            .split_once("::")
+            .is_some_and(|(worker, _)| is_relay(worker))
+}
+
 /// The person, at this machine, for what nothing may do in their name: neither
 /// an agent (a conversation of theirs, which [`current_in`] takes for them,
-/// included), nor iii cloud, nor a channel's worker, nor what an observer set
-/// off. `why` says so to whoever is refused. While the engine does not say who
-/// calls, nobody is the person, and they hear to try again.
+/// included), nor a worker that calls what an agent names, nor iii cloud, nor
+/// a channel's worker, nor what an observer set off. `why` says so to whoever
+/// is refused. While the engine does not say who calls, nobody is the person,
+/// and they hear to try again.
 pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
-    let observed = iii_sdk::current_invocation().is_some_and(|i| i.activation.is_some());
-    if current().origin != Origin::Local || observed {
+    let invocation = iii_sdk::current_invocation();
+    let observed = invocation.as_ref().is_some_and(|i| i.activation.is_some());
+    let relayed = invocation
+        .and_then(|i| i.caller?.worker_name)
+        .is_some_and(|name| is_relay(&name));
+    if current().origin != Origin::Local || observed || relayed {
         return Err(remote("forbidden", why));
     }
     let registers = caller_functions(&ctx.iii).await.map_err(|error| {
@@ -139,6 +187,7 @@ pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
     let not_the_person = registers.iter().any(|function| {
         function["function_id"] == IIICLOUD_REFERENCE
             || !function["metadata"][CHANNEL_METADATA_KEY].is_null()
+            || function["function_id"].as_str().is_some_and(is_a_relays)
     });
     if not_the_person {
         return Err(remote("forbidden", why));
@@ -400,6 +449,38 @@ mod tests {
         for agent in ["s-cron", "s-none", "s-unknown"] {
             assert_eq!(acts_as(agent), "agent", "{agent}");
         }
+    }
+
+    /// The `iii-cloud` worker refuses these too: one that is only in its list
+    /// would be a way around it through this worker.
+    #[test]
+    fn the_relays_are_the_ones_of_the_iii_cloud_worker() {
+        let theirs = include_str!("../../iii-cloud/src/power.rs");
+        let list = theirs
+            .split_once("const RELAYS: [&str; ")
+            .and_then(|(_, rest)| rest.split_once("];"))
+            .unwrap()
+            .0;
+        let mut names: Vec<&str> = list
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//"))
+            .map(|line| line.trim_end_matches(',').trim_matches('"'))
+            .filter(|name| !name.is_empty())
+            .map(|name| if name == "CRON" { "cron" } else { name })
+            .collect();
+        let mut ours = RELAYS.to_vec();
+        (names.sort_unstable(), ours.sort_unstable());
+        assert_eq!(names, ours);
+        for relay in ["queue", "sandbox-code-runner-7", "rbac-proxy:s1:harness"] {
+            assert!(is_relay(relay), "{relay}");
+        }
+        for person in ["browser:1a2b", "iii-cli:call", "laptop:4242", "ide-apple-1"] {
+            assert!(!is_relay(person), "{person}");
+        }
+        assert!(is_a_relays("engine::queue::enqueue"));
+        assert!(!is_a_relays("console-1::queue::on-change"));
     }
 
     #[test]

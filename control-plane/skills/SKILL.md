@@ -54,7 +54,9 @@ Answer in the language the person wrote in, whatever language you read in.
   `depth: 1` (its state, what it waits for and what it started), and
   `activities::result` for its last answer once it has ended. Read its messages
   only when they ask what was said in it.
-- Approve, deny or answer an item: `control-plane::attention::respond`.
+- Approve, deny or answer an item: `control-plane::attention::respond`. Two
+  answers are the person's alone, and refused to you: "Deploy the fix" and "Ask
+  to check it again". Say where they press it: in Activity, or in iii cloud.
 - Stop, pause, resume or restart work, start new work
   (`{action: "start", target: {project_id}, args: {kind, input}}`; with
   `args.when: {expression, timezone}` it runs on a schedule instead of now,
