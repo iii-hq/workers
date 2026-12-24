@@ -1744,7 +1744,7 @@ async fn a_relay_state_set_during_delivery_survives_the_close() {
 #[tokio::test]
 async fn a_withdrawal_keeps_its_reason() {
     let (deps, db, server) = fixture().await;
-    for question in ["q1", "q2", "q3"] {
+    for question in ["q1", "q2", "q3", "q4"] {
         accept_with(
             &deps,
             "s",
@@ -1790,6 +1790,17 @@ async fn a_withdrawal_keeps_its_reason() {
     assert_eq!(
         newer.withdraw.and_then(|w| w.reason),
         Some(WithdrawReason::Other)
+    );
+    // A held message nobody answered in time (held-messages §1.3).
+    let expired = withdraw(
+        &deps,
+        req(json!({"session_id": "s", "question_id": "q4", "reason": "expired"})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&expired).unwrap()["withdraw"],
+        json!({"reason": "expired"})
     );
     // No reason: the entry is what it always was.
     let plain = withdraw(&deps, req(json!({"session_id": "s", "question_id": "q3"})))
