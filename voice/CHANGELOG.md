@@ -8,6 +8,11 @@
   person who takes back their yes to who listens. What they were saying goes to
   nobody and is not in `turns`. Without it the last words are written as before,
   by the service that was listening.
+- **`voice::call::start` takes `agreed_for`: a yes for each side of the call.**
+  `{ "listening": [...], "reading": [...] }`, the ids of `agreed`. The one list
+  did not say which side a yes is for, so a service with a yes to read the
+  answers got what the person said once it was chosen to listen, also in the
+  middle of a call. With `agreed_for` it does not. `agreed` alone works as before.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`

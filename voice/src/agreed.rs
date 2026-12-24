@@ -9,6 +9,8 @@
 use std::sync::Arc;
 
 use iii_sdk::IIIClient;
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use crate::address::{self, Server};
 use crate::choices::{bare, owner_of};
@@ -36,6 +38,44 @@ impl Agreed {
     pub fn to(&self, id: &str) -> bool {
         let same = |it: &String| it.trim().eq_ignore_ascii_case(id);
         self.0.as_ref().is_none_or(|ids| ids.iter().any(same))
+    }
+}
+
+/// A yes for each side of a call, as its app sends it.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AgreedFor {
+    /// Who may get what the person says. `[]`: nobody.
+    pub listening: Vec<String>,
+    /// Who may get the text of the answers. `[]`: nobody.
+    pub reading: Vec<String>,
+}
+
+/// The yeses of a call, which has two sides. Another may be chosen for each of
+/// them while it goes on, and a yes to get the text of the answers is none to
+/// get what the person says.
+#[derive(Debug, Clone, Default)]
+pub struct BySide {
+    pub listening: Agreed,
+    pub reading: Agreed,
+}
+
+impl BySide {
+    /// `each` counts alone. Without it, `one` list is for both sides: an app of
+    /// before does not say which of them a yes in it is for.
+    pub fn of(one: Option<Vec<String>>, each: Option<AgreedFor>) -> Self {
+        match each {
+            Some(each) => Self {
+                listening: Some(each.listening).into(),
+                reading: Some(each.reading).into(),
+            },
+            None => {
+                let both = Agreed::from(one);
+                Self {
+                    listening: both.clone(),
+                    reading: both,
+                }
+            }
+        }
     }
 }
 
@@ -146,5 +186,47 @@ mod tests {
         assert!(!agreed(&[]).to("elevenlabs"));
         assert!(agreed(&[]).is_told());
         assert!(Agreed::default().to("elevenlabs") && !Agreed::default().is_told());
+    }
+
+    #[test]
+    fn a_yes_for_one_side_is_none_for_the_other() {
+        let ids = |id: &str| vec![id.to_string()];
+        let each = || AgreedFor {
+            listening: ids("elevenlabs"),
+            reading: ids("sarvam"),
+        };
+        // What an older worker goes by does not widen it.
+        for one in [None, Some(vec!["elevenlabs".into(), "sarvam".into()])] {
+            let agreed = BySide::of(one, Some(each()));
+            assert!(agreed.listening.to("elevenlabs") && !agreed.listening.to("sarvam"));
+            assert!(agreed.reading.to("sarvam") && !agreed.reading.to("elevenlabs"));
+        }
+        let nobody = AgreedFor {
+            listening: Vec::new(),
+            ..each()
+        };
+        let agreed = BySide::of(Some(ids("elevenlabs")), Some(nobody));
+        assert!(agreed.listening.is_told() && !agreed.listening.to("elevenlabs"));
+
+        // An app of before: one list for both, or none and nobody is refused.
+        let agreed = BySide::of(Some(ids("sarvam")), None);
+        for side in [agreed.listening, agreed.reading] {
+            assert!(side.to("sarvam") && !side.to("elevenlabs"));
+        }
+        let agreed = BySide::of(None, None);
+        assert!(!agreed.listening.is_told() && !agreed.reading.is_told());
+    }
+
+    #[test]
+    fn a_side_that_is_left_out_is_no_yes_and_no_nobody_asks() {
+        for each in [
+            serde_json::json!({ "listening": ["elevenlabs"] }),
+            serde_json::json!({ "reading": [] }),
+            serde_json::json!({}),
+            serde_json::json!(["elevenlabs"]),
+        ] {
+            let read = serde_json::from_value::<AgreedFor>(each.clone());
+            assert!(read.is_err(), "{each}");
+        }
     }
 }
