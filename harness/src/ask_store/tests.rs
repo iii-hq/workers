@@ -156,6 +156,10 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         json!({"values": db.rows.values().collect::<Vec<_>>()})
                     }
                     "state::list" | "harness::state::list" => json!([]),
+                    "state::set" if scope == SCOPE => {
+                        db.rows.insert(key, data["value"].clone());
+                        json!({})
+                    }
                     "state::set" => {
                         record_message(&mut db, data);
                         db.state.insert((scope, key), data["value"].clone());
@@ -645,13 +649,49 @@ async fn a_question_without_an_entry_is_only_the_chats_own_and_unsettled() {
     };
     for (req, why) in [
         (ask("other", Some("t")), "ask entry not found"),
-        (ask("s", Some("elsewhere")), "already answered"),
         (ask("s", Some("t")), "already answered"),
         (ask("s", None), "send the `turn_id` of its card"),
     ] {
         let error = answer(&deps, req).await.unwrap_err().to_string();
         assert!(error.contains(why), "{error}");
     }
+    // Unsettled, so that only the turn can refuse it.
+    db.lock().unwrap().rows.clear();
+    let wrong_turn = answer(&deps, ask("s", Some("elsewhere"))).await;
+    let error = wrong_turn.unwrap_err().to_string();
+    assert!(error.contains("ask entry not found"), "{error}");
+    assert!(db.lock().unwrap().sends.is_empty());
+    server.abort();
+}
+
+// Prevents: a dismissal that is being recorded while the card's first answer
+// looks for one, and an agent that gets the answer all the same.
+#[tokio::test]
+async fn a_dismissal_under_way_is_seen_by_the_first_answer() {
+    let (deps, db, server) = fixture().await;
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), vec![asked_before_entries("q")]);
+    let req = AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    // The lock its writer holds.
+    let writing = deps.locks.guard("s").await;
+    let answering = tokio::spawn({
+        let deps = deps.clone();
+        async move { answer(&deps, req).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(all(&deps).await.unwrap().is_empty(), "nothing is reserved");
+    db.lock().unwrap().rows.insert(
+        "s".into(),
+        json!([{"question_id":"q","outcome":"dismissed","settled_at":1}]),
+    );
+    drop(writing);
+    let error = answering.await.unwrap().unwrap_err().to_string();
+    assert!(error.contains("already answered"), "{error}");
     assert!(db.lock().unwrap().sends.is_empty());
     server.abort();
 }
@@ -699,17 +739,27 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
             ],
         );
     };
-    for sent in [
-        "Builds: Allow-list",
-        "Builds: (skipped)",
-        EARLIER_DISMISS_TEXT,
-        dismiss_text(&request(json!({})).questions).as_str(),
+    for (sent, outcome) in [
+        ("Builds: Allow-list", "answered"),
+        ("Builds: (skipped)", "answered"),
+        (EARLIER_DISMISS_TEXT, "dismissed"),
+        (
+            dismiss_text(&request(json!({})).questions).as_str(),
+            "dismissed",
+        ),
     ] {
         with(sent);
+        db.lock().unwrap().rows.clear();
         let error = answer(&deps, req()).await.unwrap_err().to_string();
         assert!(error.contains("already answered"), "{sent}: {error}");
         assert!(all(&deps).await.unwrap().is_empty());
+        // Kept, or the card would go on offering itself.
+        let kept = crate::ask_settlement::list(&deps, "s").await.unwrap();
+        assert_eq!(kept.len(), 1, "{sent}");
+        assert_eq!(json!(kept[0])["question_id"], "q", "{sent}");
+        assert_eq!(json!(kept[0])["outcome"], outcome, "{sent}");
     }
+    db.lock().unwrap().rows.clear();
     // One the harness delivered, whose entry is lost with the state store.
     let delivered = user_row(
         &crate::ids::idem_user_entry_id("ask:s/q"),
@@ -723,8 +773,20 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
         .insert("s".into(), vec![asked_before_entries("q"), delivered]);
     let error = answer(&deps, req()).await.unwrap_err().to_string();
     assert!(error.contains("already answered"), "{error}");
-    // Something else the person said is no answer.
+    // Something else the person said is no answer, nor is what another card
+    // sent, though this one could have sent the same words.
     with("What is the weather?");
+    let of_another = user_row(
+        &crate::ids::idem_user_entry_id("ask:s/other"),
+        "Builds: Allow-list",
+        3,
+        None,
+    );
+    {
+        let mut db = db.lock().unwrap();
+        db.rows.clear();
+        db.transcripts.get_mut("s").unwrap().push(of_another);
+    }
     assert_eq!(
         answer(&deps, req()).await.unwrap().state,
         AskState::Answered

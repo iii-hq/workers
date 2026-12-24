@@ -687,12 +687,28 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
 pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessError> {
     loop {
         let stored = find(deps, &req.session_id, &req.question_id).await?;
+        // A settlement is written under this lock. Held from the look for one
+        // to the reservation, so a dismissal is seen here or finds the entry;
+        // let go before the delivery, which takes it itself.
+        let guard = match &stored {
+            Some(_) => None,
+            None => Some(deps.locks.guard(&req.session_id).await),
+        };
         let before = match &stored {
             Some(entry) => entry.clone(),
-            None => recorded(deps, &req).await?,
+            None => match recorded(deps, &req).await? {
+                Recorded::Open(entry) => *entry,
+                Recorded::Sent(outcome) => {
+                    drop(guard);
+                    keep_settlement(deps, &req, outcome).await;
+                    return Err(invalid("already answered"));
+                }
+            },
         };
         let next = reserve(&before, req.clone())?;
-        if cas(deps, stored.as_ref(), &next).await? {
+        let reserved = cas(deps, stored.as_ref(), &next).await?;
+        drop(guard);
+        if reserved {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
             // A question without an entry was never on the Needs-you index.
@@ -704,15 +720,40 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
     }
 }
 
+/// A question asked before entries were stored, as the conversation shows it.
+enum Recorded {
+    Open(Box<Entry>),
+    /// A later message is what its card sent, and no settlement says so.
+    Sent(crate::ask_settlement::AskOutcome),
+}
+
+/// Record what the conversation showed of a question's card, so that every
+/// client closes it instead of offering it again. A write that fails is only
+/// logged: the next answer finds the same.
+async fn keep_settlement(
+    deps: &Deps,
+    req: &AnswerRequest,
+    outcome: crate::ask_settlement::AskOutcome,
+) {
+    let settlement = crate::ask_settlement::AskSettlement {
+        question_id: req.question_id.clone(),
+        outcome,
+        settled_at: AgentMessage::now_ms(),
+    };
+    if let Err(error) = crate::ask_settlement::settle(deps, &req.session_id, settlement).await {
+        tracing::warn!(session_id = %req.session_id, question_id = %req.question_id, %error, "an earlier answer was found in the conversation; its settlement is not kept");
+    }
+}
+
 /// The entry of a question asked before entries were stored, from the result
 /// its turn recorded in the conversation. Nothing is written here: the
 /// reservation of its answer is the first write, so of two answers one wins,
-/// as for any other question. Refused when it was answered: a settlement
-/// names it, or a later message is what its card sent. Refused too while
-/// nothing can take the answer, which would otherwise be reserved with no way
-/// back: the harness the conversation moved to is gone, or iii has no turn of
-/// it whose model an answer goes on with.
-async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessError> {
+/// as for any other question. The caller holds the session lock. Refused when
+/// a settlement names it, and while nothing can take the answer, which would
+/// otherwise be reserved with no way back: the harness the conversation moved
+/// to is gone, or iii has no turn of it whose model an answer goes on with.
+async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Recorded, HarnessError> {
+    use crate::ask_settlement::AskOutcome;
     let missing = || invalid("ask entry not found");
     let turn_id = req.turn_id.as_deref().ok_or_else(|| {
         invalid(
@@ -737,10 +778,15 @@ async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessErro
         .iter()
         .filter_map(|row| message_after(row, entry.asked_at))
         .any(|(text, _)| text == EARLIER_DISMISS_TEXT);
-    if later.iter().any(|row| answers_card(&entry, row))
-        || (unnamed && dismissed_unnamed(deps, &entry, &settled).await?)
-    {
-        return Err(invalid("already answered"));
+    if let Some(sent) = later.iter().find(|row| answers_card(&entry, row)) {
+        return Ok(Recorded::Sent(if dismisses(&entry, sent) {
+            AskOutcome::Dismissed
+        } else {
+            AskOutcome::Answered
+        }));
+    }
+    if unnamed && dismissed_unnamed(deps, &entry, &settled).await? {
+        return Ok(Recorded::Sent(AskOutcome::Dismissed));
     }
     let (route, _) =
         crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await?;
@@ -756,7 +802,14 @@ async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessErro
              write to the agent in the chat instead",
         ));
     }
-    Ok(entry)
+    Ok(Recorded::Open(Box::new(entry)))
+}
+
+/// Whether `row`, which the card of `entry` sent, dismisses it.
+fn dismisses(entry: &Entry, row: &crate::clients::session::LoadedEntry) -> bool {
+    matches!(&row.message, Some(AgentMessage::User(user))
+        if crate::types::content::ContentBlock::join_text(&user.content).trim()
+            == dismiss_text(&entry.questions))
 }
 
 /// Whether `row` is what the card of `entry` sent: its answer delivered by the
