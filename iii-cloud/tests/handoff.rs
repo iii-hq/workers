@@ -2112,6 +2112,11 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         sent["message"],
         format!("{}\nPlease open the pull request.", out.marker)
     );
+    // A button's sentence is this worker's note in the chat, without the lines around it (D-207).
+    assert_eq!(
+        sent["options"]["worker_note"],
+        "iii cloud told your agent: Please open the pull request."
+    );
     assert_eq!(
         (sent["model"].as_str(), sent["provider"].as_str()),
         (Some("claude-x"), Some("anthropic"))
@@ -4625,6 +4630,10 @@ async fn a_second_scoped_request_joins_the_scope_and_delivers_only_the_new_item(
         "{}",
         new[0]
     );
+    assert_eq!(
+        sends(&h).pop().unwrap()["options"]["worker_note"],
+        "iii cloud told your agent: Fix this too: Second thing (worker-compose.yaml:7)."
+    );
     assert!(
         !new[0].contains("A_CODE") && !new[0].contains("p1"),
         "{}",
@@ -5945,7 +5954,9 @@ async fn a_question_in_a_live_journey_goes_to_its_chat_and_a_fix_there_takes_in_
     .unwrap();
     assert_eq!((out.id.as_str(), out.reused), (created.id.as_str(), true));
     assert_eq!(h.ctx.store.read(|s| s.handoffs.len()), 1);
-    assert!(read_only(&sends(&h).pop().unwrap()));
+    let asked = sends(&h).pop().unwrap();
+    assert!(read_only(&asked));
+    assert_eq!(asked["options"]["worker_note"], Value::Null, "their words");
     // Another environment's page: its words never reach this chat.
     let wrong =
         iii_cloud::minichat::send(&h.ctx, says(&h, "Fix it", Some("another-handoff"), None)).await;
@@ -6227,6 +6238,10 @@ async fn a_scoped_fix_starts_its_chat_from_the_worker_and_a_draft_stays_a_draft(
     let sent = sends(&h).pop().unwrap();
     assert!(sent.get("session_id").is_none());
     assert_eq!(sent["options"]["functions"]["allow"], json!(["*"]));
+    assert_eq!(
+        sent["options"]["worker_note"],
+        "iii cloud told your agent: Fix the healthcheck and tell me what you changed."
+    );
     let message = sent["message"].as_str().unwrap();
     assert!(message.starts_with(&out.marker), "{message}");
     assert!(message.contains("iii-cloud context: Check · "), "{message}");

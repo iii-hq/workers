@@ -577,8 +577,8 @@ export function MergeConflict({ host, status, error }: { host: Host; status: Sta
       undefined,
       undefined,
       open
-        ? 'Finish the merge in the worktree (commit it), then check again.'
-        : `Merge ${status.project?.checkout.branch ?? 'your branch'} into the worktree and resolve the conflicts${files.length ? ` in ${files.join(', ')}` : ''}, then check again.`,
+        ? "Finish the merge in the agent's copy (commit it), then check again."
+        : `Merge ${status.project?.checkout.branch ?? 'the branch'} into the agent's copy and resolve the conflicts${files.length ? ` in ${files.join(', ')}` : ''}, then check again.`,
     )
   return (
     <>

@@ -441,9 +441,9 @@ async fn join_active(
             })
             .collect();
         format!(
-            "{} · continue\nThe person also wants you to fix:\n{}\nOnly these, and what you already have; leave every other problem as it is.",
+            "{} · continue\nFix this too: {}\nThe person asked for it. Only this, and what you already have; leave every other problem as it is.",
             active.marker,
-            lines.join("\n")
+            lines.join(", ")
         )
     });
     let text = crate::run::redact(&text, &env_values(ctx));
@@ -1676,6 +1676,9 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
     if !h.workspace_path.is_empty() {
         request["options"]["metadata"] = json!({ "fs_scope": { "root": h.workspace_path } });
     }
+    if let Some(says) = noted(ctx, &h.id, message) {
+        request["options"]["worker_note"] = json!(says);
+    }
     let out = ctx.plat.call("harness::send", request).await.ok()?;
     out.get("session_id")
         .and_then(Value::as_str)
@@ -1817,7 +1820,7 @@ pub(crate) async fn deliver(
         key: handoff_id.to_string(),
         functions: function_policy(intent),
         output: None,
-        says: None,
+        says: noted(ctx, handoff_id, message),
     };
     deliver_turn(ctx, session, folder, &turn).await.is_some()
 }
@@ -1825,9 +1828,20 @@ pub(crate) async fn deliver(
 /// What the person typed of a message this worker sends: nothing of one it wrote by itself. The harness
 /// reads the language of the chat from it alone.
 pub(crate) fn typed(ctx: &Ctx, key: &str, message: &str) -> String {
-    if crate::leave::wrote(ctx, key, message) {
-        return String::new();
+    match crate::leave::wrote(ctx, key, message) {
+        true => String::new(),
+        false => words(message),
     }
+}
+
+/// The note a button's message is in the chat, as this worker's: nobody typed it (D-207). None: it has the
+/// person's words, which are theirs.
+fn noted(ctx: &Ctx, key: &str, message: &str) -> Option<String> {
+    crate::leave::wrote(ctx, key, message).then(|| told(&words(message), 0))
+}
+
+/// `message` without the lines that this worker puts around what is said in it.
+fn words(message: &str) -> String {
     let own = [SET_ASIDE, crate::fix::STUDY_TEXT, crate::fix::FIX_TEXT];
     let theirs = own
         .iter()

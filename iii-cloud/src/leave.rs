@@ -293,7 +293,7 @@ pub async fn check_again(
     };
     let mode = (before.agent.intent != Intent::Fix).then_some(Intent::Fix);
     let words = format!(
-        "I tried to deploy this, and it was refused: {} Bring it up to date and check it again.",
+        "This was sent to deploy, and it was refused: {} Bring it up to date and check it again.",
         request.why.trim()
     );
     let message = format!(
