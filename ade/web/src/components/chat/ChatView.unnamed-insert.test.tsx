@@ -232,7 +232,7 @@ it('unnamed text that joins a send still waiting stops it, and both texts stay',
   await settle()
   expect(stream).not.toHaveBeenCalled()
   act(() => {
-    page.chat.compose({ text: 'Delete the old ones' })
+    page.chat.compose({ text: 'Delete the old ones', submit: true })
   })
   await settle()
   await open('second', 'idle')

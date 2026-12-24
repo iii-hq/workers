@@ -98,8 +98,6 @@ export type Launch =
   | { kind: 'asks'; check?: string }
   | { kind: 'waiting'; check?: string }
   | { kind: 'started' }
-  /** An automatic hand-off's message is in a chat and waits there: the person sends it. */
-  | { kind: 'unsent' }
   | { kind: 'error'; retry: () => void }
   /** The worker refused the hand-off itself: its answer is shown, and no chat is opened. */
   | { kind: 'refused'; error: WorkerError }
@@ -112,7 +110,6 @@ let launch: Launch = null
 const LAUNCH_SAYS: Partial<Record<NonNullable<Launch>['kind'], string>> = {
   sent: "Sent to your agent's chat.",
   waiting: 'Sent to your agent. Waiting for it to pick this up.',
-  unsent: 'The message to your agent waits in the chat. Send it there.',
 }
 
 export function setLaunch(next: Launch) {
