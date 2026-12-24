@@ -1171,6 +1171,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         s.project = Some(project.clone());
         s.candidate = None;
         s.project_deleted = false;
+        s.note_compose_file(&env.id, env.manifest.as_deref());
         s.environment_deleted = false;
         // The checks stay across folders: the environment's latest is its check again.
         s.check = s

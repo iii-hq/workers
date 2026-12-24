@@ -445,6 +445,7 @@ async fn read_environment(
                 e.manifest = fresh.manifest.clone();
             }
         }
+        s.note_compose_file(&fresh.id, fresh.manifest.as_deref());
         // Only the selected environment's record: a secret request's may be another.
         if let Some(p) = s
             .project

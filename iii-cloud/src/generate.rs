@@ -15,7 +15,7 @@ use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
 use crate::local::Manifest;
 use crate::place::{self, Place, owner};
-use crate::types::{CloudOutcome, LocalOutcome, Method, SecretState};
+use crate::types::{CloudOutcome, LocalOutcome, Method, SecretRequest, SecretState};
 
 const BYTES: u32 = 32;
 
@@ -207,7 +207,8 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
         return Err(CloudError::new(code, why));
     }
     crate::secret::mark_values_saved(ctx, &place.environment);
-    let run = place::run_here(ctx, &place.environment, compose_folder.as_deref()).await;
+    let folder = compose_folder.as_deref();
+    let run = place::run_here(ctx, &place.environment, manifest, folder).await;
     settle(ctx, &place, name, run.as_deref(), manifest).await;
     Ok(SecretGenerated {
         name: name.to_string(),
@@ -252,7 +253,8 @@ fn lacks(run: &Path, manifest: Option<&str>, name: &str) -> bool {
 }
 
 /// The name has its value in iii cloud: whoever waited for it is answered, and it is no longer one an agent filled.
-/// The run here never gets it, so a request it still needs a value from stays open for that part.
+/// The run here never gets it, so a request it still needs a value from stays open for that part: the run it was
+/// asked for in, else the one that is here.
 async fn settle(
     ctx: &Arc<Ctx>,
     place: &Place,
@@ -260,21 +262,40 @@ async fn settle(
     run: Option<&Path>,
     manifest: Option<&str>,
 ) {
-    let open_here = run.is_some_and(|run| lacks(run, manifest, name));
+    let waits = |r: &SecretRequest| {
+        r.environment_id == place.environment
+            && r.name == name
+            && matches!(r.state, SecretState::Waiting | SecretState::Failed)
+    };
+    let asked = ctx.store.read(|s| {
+        let open = s.secrets.iter().filter(|r| waits(r)).cloned();
+        open.collect::<Vec<_>>()
+    });
+    let mut open_here = Vec::new();
+    for r in asked {
+        let own = r.target.map(|t| t.workspace).filter(|w| w.is_dir());
+        let own = match own {
+            Some(own) if place::runs_another(ctx, &place.environment, manifest, &own).await => None,
+            own => own,
+        };
+        if own
+            .as_deref()
+            .or(run)
+            .is_some_and(|run| lacks(run, manifest, name))
+        {
+            open_here.push(r.id);
+        }
+    }
     let answered = ctx.store.update(|s| {
         if let Some(marks) = s.auto_filled.get_mut(&place.environment) {
             marks.remove(name);
         }
-        let open = s.secrets.iter_mut().filter(|r| {
-            r.environment_id == place.environment
-                && r.name == name
-                && matches!(r.state, SecretState::Waiting | SecretState::Failed)
-        });
+        let open = s.secrets.iter_mut().filter(|r| waits(r));
         open.map(|r| {
             r.cloud = Some(CloudOutcome::Set);
             r.local_skipped = None;
             r.error = None;
-            if open_here {
+            if open_here.contains(&r.id) {
                 r.state = SecretState::Waiting;
                 r.local = None;
             } else {

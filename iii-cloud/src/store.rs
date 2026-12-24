@@ -112,6 +112,9 @@ pub struct State {
     /// `auto::fill`), per environment id. iii cloud's plan says which names are set, so a check
     /// made before it is not the plan a deploy would get (`values_changed_since`).
     pub values_saved_at: std::collections::BTreeMap<String, String>,
+    /// The compose file of each environment, as iii cloud said it last (empty: none), by environment id. The `.env`
+    /// of what runs here is next to it, so two projects of one repository may each have their own.
+    pub compose_files: std::collections::BTreeMap<String, String>,
     /// The warning codes the person skipped for now (`problem::skip`), per
     /// environment id.
     pub skipped_problems: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -367,6 +370,11 @@ impl State {
             .retain(|r| !(r.path == recent.path && r.cloud_project_id == recent.cloud_project_id));
         self.recent_projects.insert(0, recent);
         self.recent_projects.truncate(MAX_RECENT_PROJECTS);
+    }
+
+    pub fn note_compose_file(&mut self, environment: &str, manifest: Option<&str>) {
+        let manifest = manifest.unwrap_or_default().to_string();
+        self.compose_files.insert(environment.to_string(), manifest);
     }
 
     /// A deployment made in the console: a manual one this worker did not make

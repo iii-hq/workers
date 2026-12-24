@@ -1197,7 +1197,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
         .await;
         for (i, outcome) in done {
             let item = &request.items[i];
-            let (_, written) = match outcome {
+            let (value, written) = match outcome {
                 Ok(v) => v,
                 Err(e) => {
                     results[i] = Some(result(item, Err(e)));
@@ -1226,7 +1226,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
                 r.error = Some(failed("LOCAL_NOT_SAVED", local.message, None));
             } else if r.ok
                 && written.skipped == Some(LocalSkip::NoRunHere)
-                && !sel.workspace.as_os_str().is_empty()
+                && stays_as_it_is(&chosen, &manifest, item.name(), &value)
             {
                 let why =
                     "The folder here is on another environment now, so its .env keeps what it has.";
@@ -1272,6 +1272,15 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     Ok(ValuesSaved {
         environment_id: sel.env.id.clone(),
         results: results.into_iter().flatten().collect(),
+    })
+}
+
+/// The project has a `.env` here that a run takes the value from, and it wasn't written.
+fn stays_as_it_is(chosen: &Chosen, manifest: &str, name: &str, value: &str) -> bool {
+    chosen.compose_dir().is_some_and(|dir| {
+        place::env_file(dir, Some(manifest)).exists()
+            && Manifest::load(dir, Some(manifest))
+                .is_some_and(|m| crate::secret::run_takes(&m, name, value))
     })
 }
 
