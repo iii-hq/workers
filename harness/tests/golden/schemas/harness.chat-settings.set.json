@@ -114,6 +114,18 @@
             ],
             "default": "harness",
             "description": "Who names a new conversation after its first turn (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
+          },
+          "worktrees": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/WorktreesConfig"
+              }
+            ],
+            "default": {
+              "from_remote": true,
+              "new_chats": false
+            },
+            "description": "Whether new chats get a git worktree of their own, for the projects that inherit it. Always in the answer: clients hide its controls on a harness whose answer has no `worktrees`."
           }
         },
         "required": [
@@ -178,6 +190,22 @@
             "type": "string"
           }
         ]
+      },
+      "WorktreesConfig": {
+        "description": "[`ChatEntry::worktrees`]. Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "from_remote": {
+            "default": true,
+            "description": "The base branch is fetched first, so that the worktree starts from the remote's newest commit. On by default.",
+            "type": "boolean"
+          },
+          "new_chats": {
+            "default": false,
+            "description": "A new chat in a git repository gets a worktree and a branch of its own. Off by default. A project's `worktree` overrides it.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
       }
     },
     "properties": {

@@ -1437,8 +1437,8 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1480,6 +1480,15 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `worktree` is `{ mode: "inherit" }` (the default: the Chat settings'
+`worktrees.new_chats`), `{ mode: "on" }` or `{ mode: "off" }`: whether a new
+chat in the project gets a git worktree of its own. `base` names the branch
+it starts from (the repository's default branch when absent), and
+`from_remote: false` skips fetching it first. Its `scripts` are at most 50
+`{ id, name, command, icon?, on_worktree_create?, wait?, on_done? }`, written
+as a whole list; one of them can run in each new worktree (`wait` holds the
+agent until it ends) and one when the chat is done. The harness stores both
+and runs neither.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1546,7 +1555,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, worktrees: { new_chats, from_remote } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1568,6 +1577,11 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`worktrees` is `{ new_chats, from_remote }`: whether new chats get a git
+worktree of their own in the projects that inherit it (`false` until someone
+turns it on), and whether its base branch is fetched first (`true`). It is
+stored in `harness-chat` and always in the answer, like `claude_code`.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

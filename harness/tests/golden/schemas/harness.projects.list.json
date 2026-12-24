@@ -93,6 +93,14 @@
             "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
             "type": "string"
           },
+          "scripts": {
+            "description": "The project's scripts: `{id, name, command, icon?, on_worktree_create?, wait?, on_done?}`.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
           "skip_permissions": {
             "additionalProperties": true,
             "default": {
@@ -104,6 +112,14 @@
           "updated_at_ms": {
             "format": "int64",
             "type": "integer"
+          },
+          "worktree": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "Whether a new chat in the project gets a git worktree of its own: `{mode: \"inherit\" | \"on\" | \"off\", base?, from_remote?}`. It starts from `base` (absent: the repository's default branch), fetched first unless `from_remote` is false.",
+            "type": "object"
           }
         },
         "required": [
