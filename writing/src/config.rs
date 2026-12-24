@@ -19,7 +19,9 @@ const FALLBACK_MODELS: [&str; 8] = [
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
+// A misspelled `fallback_models` must not quietly mean the standard list, which
+// can hold providers the person left out.
+#[serde(default, deny_unknown_fields)]
 pub struct WritingConfig {
     /// The model that writes, as `provider::model`; without the provider it is
     /// read like an entry of `fallback_models`. Empty picks the first
@@ -116,5 +118,13 @@ mod tests {
             defaults
         );
         assert!(WritingConfig::from_json(&json!({ "thinking": "loud" })).is_err());
+    }
+
+    #[test]
+    fn a_misspelled_setting_is_refused_by_name() {
+        let error = WritingConfig::from_json(&json!({ "fallback_model": [] })).unwrap_err();
+        assert!(error.contains("`fallback_model`"), "{error}");
+        // The engine refuses it as well, before it is saved.
+        assert_eq!(WritingConfig::json_schema()["additionalProperties"], false);
     }
 }

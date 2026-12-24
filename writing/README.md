@@ -56,7 +56,7 @@ The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Ant
 
 ## Configuration
 
-The settings are the worker's entry in the `configuration` worker. The ADE has no form for them yet: change them with `configuration::set`, or in the entry's YAML file under `./config`. A change applies to the next call.
+The settings are the worker's entry in the `configuration` worker. The ADE has no form for them yet: change them with `configuration::set`, or in the entry's YAML file under `./config`. A change applies to the next call. A field that doesn't exist is refused, so that a misspelled one can't leave a default in place.
 
 | Field | Default | Meaning |
 |---|---|---|
