@@ -236,6 +236,8 @@ pub struct Call {
     ear: Mutex<Option<Ear>>,
     /// Of all the sessions that hear them in it.
     taken_back: TakenBack,
+    /// Listening was turned off in the middle of it.
+    off: AtomicBool,
     line: Line,
     notes: mpsc::UnboundedSender<Note>,
     observers: Vec<ObserverHandle>,
@@ -371,13 +373,15 @@ impl Call {
     }
 
     /// Nobody is to listen any more, by the settings: they were turned off, or
-    /// the service was taken out. Then what is held goes to nobody either.
+    /// the service was taken out. Then what is held goes to nobody either. It
+    /// stays so for this call when another is chosen: what it said is dropped,
+    /// and it must not seem to hear.
     async fn turned_off(&self, sessions: &Sessions) -> bool {
-        let off = sessions.config().await.stt.backend == SttBackend::Off;
-        if off {
+        if sessions.config().await.stt.backend == SttBackend::Off {
+            self.off.store(true, Ordering::SeqCst);
             self.take_back();
         }
-        off
+        self.off.load(Ordering::SeqCst)
     }
 
     /// Whether `agreed` has no yes to who hears the person now.
@@ -514,6 +518,7 @@ impl Calls {
                 session: session.clone(),
             })),
             taken_back: session.lock().await.taken_back.clone(),
+            off: AtomicBool::new(false),
             line: Line::default(),
             notes: notes.clone(),
             observers: observe(&state.iii, &start.session_id),
@@ -2374,6 +2379,7 @@ mod tests {
             session_id: format!("side chat of {id}"),
             ear: Mutex::new(ear.map(|session| Ear { session })),
             taken_back,
+            off: AtomicBool::new(false),
             line: Line::default(),
             notes,
             observers: Vec::new(),

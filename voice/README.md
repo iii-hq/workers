@@ -156,7 +156,8 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   ends when the app closes a sentence, with `done` or, muted, an empty chunk.
 - **Turned off, or taken out with `voice::choices::remove`**, who listens hears
   no more of a call: `push` is refused with `listening_off`, and the sentence that
-  was being said goes to nobody. A dictation goes on to its end.
+  was being said goes to nobody. It stays so until the call ends: once another is
+  chosen, start a new one. A dictation goes on to its end.
 - **A yes taken back in the middle** ends the call or the dictation:
   `voice::call::stop` or `voice::dictation::stop`, with `discard: true`. Without
   it the last sentence still goes to who listens, to be written.

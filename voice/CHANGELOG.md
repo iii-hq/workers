@@ -60,8 +60,9 @@
   by a service that the new one has no yes to.** With `agreed` in the new `start`,
   that sentence is dropped.
 - **A call doesn't go on with a service that was taken out, or with listening
-  turned off.** The next `voice::call::push` is refused with `listening_off`, as
-  the one that closes a sentence was, and what was being said goes to nobody.
+  turned off.** From then on each `voice::call::push` is refused with
+  `listening_off`, as the one that closes a sentence was, and what was being said
+  goes to nobody.
 - **A dictation stopped with `discard` sends nothing after it.** A chunk of sound
   still on its way in could close the sentence and have it written all the same.
 - **A yes can be given to a server with a long address.** The refusal of a call with

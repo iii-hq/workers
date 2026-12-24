@@ -722,12 +722,20 @@ async fn nobody_hears_the_rest_once_listening_is_turned_off() {
         let mut talk = talk_between(Some(&hears), "http://127.0.0.1:9/v1", yes.clone()).await;
         let (harness, microphone) = (&talk.harness, &mut talk.microphone);
         microphone.says(harness, 0.0).await;
-        harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("off");
-        let changed = json!({ "id": "voice" });
-        harness.call("voice::on-config-change", changed).await;
+        let listens = async |backend: &str| {
+            harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!(backend);
+            let changed = json!({ "id": "voice" });
+            harness.call("voice::on-config-change", changed).await;
+        };
+        listens("off").await;
         if goes_on {
             // The silence that closes the sentence, and the end of a muted one.
-            for (samples, done) in [(16_000, false), (16_000, false), (0, false), (0, true)] {
+            let chunks = [(16_000, false), (16_000, false), (0, true), (16_000, false)];
+            for (at, (samples, done)) in chunks.into_iter().enumerate() {
+                if at == 3 {
+                    // On again: this call dropped what it heard, and says so.
+                    listens("openai").await;
+                }
                 let refused = microphone.pushes(harness, &vec![0; samples], done).await;
                 let refused = refused["error"]["message"].as_str().unwrap();
                 assert!(refused.contains("listening_off"), "{refused}");
