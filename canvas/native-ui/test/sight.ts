@@ -39,6 +39,8 @@ export class Sight {
   camera: Camera = { x: 0, y: 0, zoom: 0 }
   /** Every place the script asked for. */
   readonly asked: CanvasView[] = []
+  /** How large another surface has things at first, as when a fold is closed. */
+  begins = 0
   /** At how many moments the place that is written about was out of sight. */
   lost = 0
   private node = 0
@@ -117,7 +119,15 @@ export class Sight {
         const first = this.asks(node).pop() ?? { all: true }
         this.go('by' in first ? { all: true } : first)
         if ('by' in first) this.go(first)
-      } else for (const view of this.asks(node)) this.go(this.asked[this.asked.push(view) - 1])
+        this.begins = this.camera.zoom
+      } else
+        for (const view of this.asks(node)) {
+          // A line that is let go of once it is there moves nothing.
+          const last = this.asked[this.asked.length - 1]
+          const isLetGo = 'by' in view && view.by === 1 && last && 'h' in last && last.h === 1
+          if (!isLetGo) this.asked.push(view)
+          this.go(view)
+        }
       this.layOut(this.height)
       this.camera = hold(this.camera, this.world, this.free)
       const region = regionOf(this.camera, this.free)

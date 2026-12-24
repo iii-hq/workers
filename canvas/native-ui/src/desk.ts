@@ -31,6 +31,8 @@ import {
   firstLook,
   inSight,
   inView,
+  isLineOf,
+  lineAt,
   mapCovers,
   nameZoom,
   type Region,
@@ -57,8 +59,8 @@ const MOST_PINS = 390
 const OFF_MIDDLE = 48
 /** Of a wide page: its bar, and the rounds under the surface. */
 const [BAR, ROUNDS] = [56, 85]
-/** Of what one writes with over the surface: what is between it and the edge, and both margins with as much to the place it is about. */
-const [EDGE, OVER] = [12, 2 * 12 + 16]
+/** Of what one writes with over the surface: its margins, and as much to the place it is about. */
+const OVER = 2 * 12 + 16
 /** No keyboard comes that isn't there by then. */
 const NO_KEYS = 1_500
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
@@ -278,14 +280,12 @@ export function useDesk(id: string, params: JsonObject) {
     return page && past() === null ? { board: playing() as string, src: page } : null
   })
 
-  /** From an end of the surface to a place, in dp. */
-  const fromEnd = (x: number, end: 'start' | 'end'): number => {
+  /** What is about the place at x, over the surface at one of its ends, would lie on it. */
+  const isUnder = (x: number, end: 'start' | 'end'): boolean => {
     const { w, zoom } = region()
     const at = (x - region().x) * zoom
-    return end === 'end' ? w * zoom - at : at
+    return (end === 'end' ? w * zoom - at : at) < overWidth() + OVER
   }
-  /** What is about the place at x, over the surface at one of its ends, would lie on it. */
-  const isUnder = (x: number, end: 'start' | 'end'): boolean => fromEnd(x, end) < overWidth() + OVER
   /**
    * With the panel put away, or on a phone that lies down, one writes over the surface, which keeps its size and its
    * place then: where the panel would be, or at the other end when what is written about is there. It goes to that one
@@ -300,15 +300,6 @@ export function useDesk(id: string, params: JsonObject) {
     const { x } = placeOf(at, of)
     return isUnder(x, now) && !isUnder(x, other) ? other : now
   }, null)
-
-  /** How tall what one writes with is, from the lower edge of the surface: at the most, since no script is told. */
-  let tall = Number.POSITIVE_INFINITY
-  /** What one writes with lies on that place of the world. */
-  const isCovered = (x: number, y: number): boolean => {
-    const [end, now] = [over(), region()]
-    if (!end || fromEnd(x, end) >= overWidth() + EDGE) return false
-    return (now.y + now.h - y) * now.zoom + under() < tall
-  }
 
   /** The small map, unless it would lie on the screen that is picked, or on the only one in view. */
   const map = createMemo(() => {
@@ -325,15 +316,41 @@ export function useDesk(id: string, params: JsonObject) {
   const spot = createMemo(() => writing()?.spot ?? null)
   /** What was asked for the size the surface had, until something else is. */
   let fitted: { to: (box: Size) => CanvasView; box: Size; view: CanvasView; bare: boolean } | null = null
+  /** The zoom that another surface goes on with, until it has it. */
+  let goesOn: number | null = null
   const setView = (to: CanvasView) => {
     fitted = null
+    goesOn = null
     ask(to)
   }
   /** Goes to what `to` says for the surface's size, also when that turns out to be another. */
-  const fit = (to: (box: Size) => CanvasView) => {
-    const box = room()
+  const fit = (to: (box: Size) => CanvasView, box = room()) => {
     fitted = { to, box, view: to(box), bare: isBare() }
+    goesOn = null
     ask(fitted.view)
+  }
+  /**
+   * Another surface takes the place of the one there was, as when a fold is closed. It knows nothing of that one: it
+   * would go to what was asked for last, or a step from all of it. What was gone to is gone to again, for its size.
+   * Where the person went on from there, what was in the middle stays in the middle, and as large.
+   */
+  const carryOn = () => {
+    const [was, now] = [view(), region()]
+    if (!now.w) return
+    const { x, y, w, h, zoom } = now
+    if (was && !isLineOf(was) && restsAt(was, now, boards())) return fitted ? fit(fitted.to, newRoom()) : undefined
+    const wide = newRoom().w / zoom
+    setView(lineAt(x + w / 2, y + h / 2, wide))
+    goesOn = zoom
+  }
+  /**
+   * Once a line of the world is there, no view holds it: a surface that gets wider would make it larger, and what one
+   * sees is as large as it was.
+   */
+  const letGo = (now: Region) => {
+    const at = view()
+    if (!at || !isLineOf(at) || !(goesOn || restsAt(at, now, []))) return
+    setView({ by: (goesOn ?? now.zoom) / now.zoom })
   }
   /** The surface has all of the page by now, for the line one writes in. */
   let isLined = false
@@ -354,13 +371,14 @@ export function useDesk(id: string, params: JsonObject) {
       if (!was.w || isFirst) return toSpot(at)
       // The keyboard came, or a narrower window. Where the person moves it meanwhile, it stays.
       const to = size.w < had.w - 1 || size.h < had.h - 1 ? keepSpot(at, size.h) : null
-      return to ? setView(to) : undefined
+      return to ? setView(to) : letGo(now)
     }
-    if (!fitted) return
+    if (!fitted) return letGo(now)
     const box = room()
     if (Math.abs(box.w - fitted.box.w) < 1 && Math.abs(box.h - fitted.box.h) < 1) return
-    // Once the person moved it, it stays where they left it.
-    if (!restsAt(fitted.view, now, boards())) fitted = null
+    // Once the person moved it, it stays where they left it. A larger surface may have all of it in sight again by itself.
+    const isMoved = 'all' in fitted.view && was.w > 0 && !restsAt(fitted.view, was, boards())
+    if (isMoved || !restsAt(fitted.view, now, boards())) fitted = null
     // The panel that comes or goes makes what is seen smaller or larger, and never something else.
     else if (fitted.bare !== isBare() && 'all' in fitted.view !== 'all' in fitted.to(box))
       fitted = { ...fitted, box, bare: isBare() }
@@ -382,15 +400,15 @@ export function useDesk(id: string, params: JsonObject) {
       ? (OFF_MIDDLE * wide) / (iii.env.width || 390)
       : Math.min(of.h + 48, w ? (wide * h) / w : Number.POSITIVE_INFINITY) / 2 - 24
     const middle = of.y + Math.max(end, Math.min(y * of.h, of.h - end))
-    setView({ x: of.x - 16, y: middle - 0.5, w: wide, h: 1, pad: 0 })
+    setView(lineAt(of.x + of.w / 2, middle, wide))
   }
+  const room = (): Size => (region().w ? sizeOf(region()) : newRoom())
   /** The surface's size before the host says it: the window less the bar and what stands around the surface. */
-  const room = (): Size => {
+  const newRoom = (): Size => {
     const { width, height, windowClass } = iii.env
-    if (region().w) return sizeOf(region())
     if (windowClass !== 'wide')
       return { w: width || 390, h: Math.max(320, (height || 800) - (isPutAway() ? BAR + ZOOM_ROOM.bottom : 300)) }
-    return { w: (width || 1200) - sideTakes(), h: (height || 844) - bars() }
+    return { w: (width || 1200) - (isBare() ? 0 : sideTakes()), h: (height || 844) - bars() }
   }
   /** The keyboard is open before one writes: it came with the words to find, or on the page before this one. */
   const isTaken = (now: Region) => keysAreOpen(sizeOf(now).h + bars())
@@ -633,9 +651,6 @@ export function useDesk(id: string, params: JsonObject) {
     startNote()
   }
   const press = (of: string | null, x: number, y: number) => {
-    const on = board(of)
-    // A host may let a tap on what one writes with go through it. On no screen it says the place in the world.
-    if (on ? isCovered(on.x + x * on.w, on.y + y * on.h) : isCovered(x, y)) return
     if (playing() && playing() !== of) setPlaying(null)
     if (aiming() && stage() !== 'past') {
       if (of) write({ board: of, x: round3(x), y: round3(y) })
@@ -767,6 +782,7 @@ export function useDesk(id: string, params: JsonObject) {
     live,
     view,
     setView,
+    carryOn,
     region,
     rested,
     all,
@@ -800,10 +816,6 @@ export function useDesk(id: string, params: JsonObject) {
     isBare,
     isLine,
     over,
-    /** What one writes with over the surface says how tall it is. */
-    stands: (most: number) => {
-      tall = most
-    },
     canWatch,
     watching: () => turn() !== null,
     watch,

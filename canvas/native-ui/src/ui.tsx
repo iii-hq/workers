@@ -89,7 +89,7 @@ export const Told = (props: {
     testTag="told"
     padding={[1, 12]}
     tone={props.asks ? 'attention' : undefined}
-    a11yLabel={`${props.words}. Show it`}
+    a11yLabel={`${props.words}${/[.?!…]$/.test(props.words) ? '' : '.'} Show it`}
     onPress={() => {
       putAway(false)
       props.onPress?.()
@@ -188,17 +188,38 @@ export function Under(props: {
 }
 
 /** As tall as what is in it, or `height`: then it scrolls, and what is of another begins at its top. */
-export const Upto = (props: { height: number | undefined; of?: string; testTag?: string; children: JSX.Element }) => (
-  <Show when={props.height} fallback={<Column>{props.children}</Column>}>
+export const Upto = (props: {
+  height: number | undefined
+  of?: string
+  testTag?: string
+  padding?: [number, number, number, number]
+  /** Over a surface: it keeps every touch (`keepsTouch`). */
+  over?: boolean
+  children: JSX.Element
+}) => (
+  <Show
+    when={props.height || (props.over && keepsTouch())}
+    fallback={<Column padding={props.padding}>{props.children}</Column>}
+  >
     <Show when={props.of ?? 'all'} keyed>
       {(_of) => (
-        <Scroll testTag={props.testTag} height={props.height}>
+        <Scroll
+          testTag={props.testTag}
+          height={props.height ? props.height + (props.padding?.[0] ?? 0) + (props.padding?.[2] ?? 0) : undefined}
+          padding={props.padding}
+        >
           {props.children}
         </Scroll>
       )}
     </Show>
   </Show>
 )
+/**
+ * On Android a finger goes through a card to the surface under it wherever nothing in the card listens: a drag there
+ * moved the canvas. A Scroll listens, also with nothing to scroll, and no screen reader takes it for a button. The
+ * other hosts keep what is on a card to the card.
+ */
+const keepsTouch = (): boolean => iii.env.platform === 'android'
 
 /** The pictures `work` says, the ones there before when they are the same: a picture drawn again blinks. */
 export const pictured = (work: () => Picture[]): Accessor<Picture[]> =>

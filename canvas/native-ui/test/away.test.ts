@@ -5,7 +5,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, calm, changed, DESKTOP, FOLD, PHONE, words } from './fake'
-import { boxes, heights, type Node, width } from './letters'
+import { boxes, endless, heights, type Node, width } from './letters'
 import { type Region, Sight } from './sight'
 import { checkout, only, type Stage, type World } from './world'
 
@@ -110,7 +110,7 @@ describe('put away, the line over the canvas', () => {
     if (!says) return
     expect(host.prop('told', 'tone') === 'attention').toBe(asks)
     // It is a button, and says so.
-    expect(host.prop('told', 'a11yLabel')).toBe(`${says}. Show it`)
+    expect(host.prop('told', 'a11yLabel')).toBe(`${says}${/[?.!…]$/.test(says) ? '' : '.'} Show it`)
     await press('told')
     expect(['side', 'strip', 'told'].map(has)).toEqual([true, true, false])
     expect(host.storage.has('side')).toBe(false)
@@ -229,12 +229,9 @@ describe('put away, one writes over the canvas', () => {
     await host.press('surface', ...sight.nearest(0.1, 0.5))
     await settle()
     expect(align()).toBe('bottomEnd')
-    // A tap that a host lets through what one writes with moves nothing.
     const spot = () => sight.pin()?.at
     const was = spot()
-    await host.press('surface', ...sight.nearest(0.95, 0.9))
-    expect(spot()).toEqual(was)
-    // One beside it does, and what one writes with stays where it is.
+    // The note goes to a place beside it, and what one writes with stays where it is.
     await host.press('surface', ...sight.nearest(0.45, 0.4))
     expect(spot()).not.toEqual(was)
     expect(align()).toBe('bottomEnd')
@@ -287,67 +284,81 @@ describe('put away, one writes over the canvas', () => {
   })
   const LYING: Env = { windowClass: 'wide', width: 796, height: 350, platform: 'android' }
   const LONG = 'Before the total, or only once one knows what it costs? '.repeat(12)
-  const COVERS = [...LETTERS, ['a phone that lies down', 1, LYING], ['a phone that lies down', 2, LYING]] as const
-  describe.each(
-    COVERS,
-  )('and only what it covers takes no tap, on %s, with letters %i times the usual', (_, times, env) => {
-    it.each([
-      ['a note', null, 'Smaller'],
-      ['a note of many words', null, 'Say how long it takes, and what it costs. '.repeat(6)],
-      ['an answer', LONG, 'After it'],
-    ])('%s', async (_, question, words) => {
-      const w = question ? asking() : at('draft')
-      if (question) Object.assign(w.canvases[0].rounds[3].notes[1], { question })
-      await open(env, w, { storage: AWAY, letters: times })
-      await sight.fill()
-      if (question) {
-        await press('told')
-        await press('answer-it')
-        await press('put-away')
-      } else {
-        await host.shortcut('n')
-        await host.press('surface', ...sight.spot(20, 200))
-      }
-      await settle()
-      await sight.fill()
-      await host.type('words', words)
-      const [end, wide] = [host.prop('stage', 'contentAlign'), Number(host.prop('over', 'width'))]
-      const spot = () => sight.pin()?.at
-      const was = spot()
-      const tall = (letters: number) => heights(host.tree() as Node, env.width, env.height, letters).get('over') ?? 0
-      const across = (x: number) => (end === 'bottomEnd' ? env.width - x : x)
-      // All of it, its corners too, with letters of any size.
-      for (const x of [14, wide / 2, wide - 14])
-        for (const up of [14, tall(times) / 2, tall(times) - 14]) {
-          await host.press('surface', ...sight.spot(across(x), up))
-          expect([x, up, spot()]).toEqual([x, up, was])
-        }
-      // Over it the note goes to the place, and what one writes with to the other end.
-      const most = tall(env.platform === 'macos' ? 1 : 2)
-      expect(most + 48 + 20).toBeLessThan(env.height - 56)
-      await host.press('surface', ...sight.spot(across(wide / 2), most + 48))
-      // A field of more lines than it has grows with the words, and what it covers with it.
-      if (words.length > 200 && env !== LYING) return expect(spot()).toEqual(was)
-      expect(spot()).not.toEqual(was)
-      expect(has('words')).toBe(true)
-      await settle()
-      expect(host.prop('stage', 'contentAlign')).not.toBe(end)
+  /** What of it a finger goes through on Android: all that isn't in something that listens. */
+  const holes = (node: Node): string[] => {
+    const { testTag, visible, padding, gap, height } = node.props ?? {}
+    // It has some, or as much as what is in it.
+    if (height === 0) return [`${node.type} ${testTag ?? ''}, 0 dp tall`]
+    if (visible === false || ['Scroll', 'Button', 'TextField'].includes(node.type)) return []
+    const all = Object.values(node.slots ?? {}).flat()
+    const wide = [padding ?? (node.type === 'Card' ? 14 : 0)].flat().map(Number)
+    const between = all.length > 1 ? Number(gap ?? (node.type === 'Card' ? 8 : 0)) : 0
+    const own = !all.length || Math.max(...wide, between) > 1 ? [`${node.type} ${testTag ?? ''}`] : []
+    return [...own, ...all.flatMap(holes)]
+  }
+  const ASKED: [string, string | null][] = [
+    ['a note', null],
+    ['an answer', 'Before the total?'],
+    ['an answer to a long question', LONG],
+  ]
+  const TOUCH = [...WIDE.slice(0, 2), ['a phone that lies down', LYING]] as [string, Env][]
+  const write = async (question: string | null, env: Env) => {
+    const w = question ? asking() : at('draft')
+    if (question) Object.assign(w.canvases[0].rounds[3].notes[1], { question })
+    await open(env, w, { storage: AWAY })
+    if (question) {
+      await press('told')
+      await press('answer-it')
+      if (!has('over')) await press('put-away')
+    } else {
+      await host.shortcut('n')
+      await host.press('surface', ...sight.nearest(0.05, 0.5))
+    }
+    await settle()
+  }
+  describe.each(TOUCH)('and a drag on it moves nothing under it, on %s', (_, env) => {
+    it.each(ASKED)('%s', async (_, question) => {
+      await write(question, env)
+      const [card] = Object.values((host.find('over') as unknown as Node).slots ?? {}).flat() as Node[]
+      expect([card.type, ...holes(card)]).toEqual(['Card'])
+      host.dispose()
+      // An iPad keeps it to the card by itself, and a Scroll would take all the height there is.
+      await write(question, { ...env, platform: 'ipados' })
+      expect(endless(host.find('over') as unknown as Node)).toEqual([])
     })
   })
-  it('and leaves the screen chosen where none is under it', async () => {
-    const w = at('draft')
-    await open(FOLD, w, { storage: AWAY })
-    await press('zoom-all')
-    await host.open('surface', w.canvases[0].drafts[0].id)
+  it.each(
+    LETTERS,
+  )('and the next place may be right over it, on %s, with letters %i times the usual', async (_, times, env) => {
+    await open(env, at('draft'), { storage: AWAY, letters: times })
+    await sight.fill()
+    await host.shortcut('n')
+    await host.press('surface', ...sight.spot(20, 200))
     await settle()
-    expect(has('over')).toBe(true)
-    const selected = host.prop('surface', 'selected')
-    expect(selected).toBeTruthy()
-    const x = host.prop('stage', 'contentAlign') === 'bottomEnd' ? FOLD.width - 40 : 40
-    const [on, ...place] = sight.spot(x, 20)
-    expect(on).toBe(null)
-    await host.press('surface', on, ...place)
-    expect(host.prop('surface', 'selected')).toEqual(selected)
+    await sight.fill()
+    const was = sight.pin()?.at
+    const tall = heights(host.tree() as Node, env.width, env.height, times).get('over') ?? 0
+    expect(host.prop('stage', 'contentAlign')).toBe('bottomEnd')
+    await host.press('surface', ...sight.spot(env.width - 100, tall + 14))
+    expect(sight.pin()?.at).not.toEqual(was)
+    await settle()
+    expect(host.prop('stage', 'contentAlign')).toBe('bottomStart')
+  })
+  it.each([
+    ['beside the panel', {}],
+    ['alone', AWAY],
+  ])('and words begun wait at their place when another one is tapped, %s', async (_, storage) => {
+    await open(FOLD, at('draft'), { storage })
+    await press('zoom-all')
+    await host.shortcut('n')
+    await host.press('surface', 'pay', 0.5, 0.5)
+    await host.type('words', 'Smaller')
+    await host.press('surface', 'addr', 0.5, 0.5)
+    await settle()
+    expect([host.prop('words', 'value'), host.prop('surface', 'selected')]).toEqual(['', 'addr'])
+    await host.press('surface', 'pay', 0.5, 0.5)
+    await settle()
+    expect([host.prop('words', 'value'), host.prop('surface', 'selected')]).toEqual(['Smaller', 'pay'])
   })
   it('in a line on a phone that lies down, and the panel stays away after it', async () => {
     const lying: Env = { windowClass: 'wide', width: 851, height: 393 }

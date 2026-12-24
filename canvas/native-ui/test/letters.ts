@@ -75,13 +75,16 @@ const shownKeys = (keys: string) =>
     .map((key) => key[0].toUpperCase() + key.slice(1))
     .join('+')
 
-/** What scrolls downwards and has neither a height nor a weight: on an iPhone it takes all the height there is. */
-export function endless(node: Node): string[] {
-  const { axis, testTag } = node.props ?? {}
-  if (node.type !== 'Scroll' || axis === 'horizontal') return kids(node).flatMap(endless)
-  return weight(node) || Number(node.props?.height) > 0
+/** It scrolls downwards, and has neither a height nor a weight. */
+const isLoose = (node: Node): boolean =>
+  node.type === 'Scroll' && node.props?.axis !== 'horizontal' && !weight(node) && !(Number(node.props?.height) > 0)
+/** On an iPhone what is loose takes all the height there is. On Android, `hugs`, what one writes with is made of such. */
+export function endless(node: Node, hugs = false): string[] {
+  if (hugs && node.props?.testTag === 'over') return []
+  if (isLoose(node)) return [`a Scroll with no end: ${node.props?.testTag ?? kids(node)[0]?.type}`]
+  return node.type === 'Scroll' && node.props?.axis !== 'horizontal'
     ? []
-    : [`a Scroll with no end: ${testTag ?? kids(node)[0]?.type}`]
+    : kids(node).flatMap((one) => endless(one, hugs))
 }
 
 /** How wide it is when nothing holds it back. */
@@ -271,7 +274,7 @@ export function boxes(page: Node, room: number, height: number, times: number): 
       if (tag) found.set(String(tag), [Math.round(w), Math.round(h)])
       // What was left for a button, when that is less than it is tall.
       if (one.type === 'Button' && has < tall(one, room)) found.set(`cut ${tag}`, [Math.round(w), Math.round(has)])
-      if (one.type !== 'Scroll') walk(one, w, h)
+      if (one.type !== 'Scroll' || isLoose(one)) walk(one, w, h)
     }
   }
   walk(page, room, height)

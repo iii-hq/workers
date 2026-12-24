@@ -118,7 +118,7 @@ describe.each(TOUCH)('beside a canvas on %s', (_, env, seen) => {
     isWhole(env, seen, asks)
     // Where it scrolls no line of the usual size is seen in half.
     if (asks.length > 800) {
-      const shown = Number(host.prop('low-asked', 'height'))
+      const shown = Number(host.prop('low-asked', 'height')) - 10
       expect([shown % 20, shown >= 40]).toEqual([0, true])
     }
     await host.press('add')
