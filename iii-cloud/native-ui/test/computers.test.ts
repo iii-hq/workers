@@ -246,7 +246,10 @@ describe('a new computer', () => {
     await host.press('make')
     await host.tick(300)
     expect(read(host, 'failed')[0]).toBe('No answer about other. It may have gone through.')
-    expect([host.prop('make', 'text'), host.prop('make', 'enabled')]).toEqual(['No answer yet. Looking.', false])
+    expect([host.prop('make', 'text'), host.prop('make', 'enabled')]).toEqual([
+      'No answer yet. Looking for up to 3 minutes.',
+      false,
+    ])
     w.cloud.refused = {}
     await host.tick(lasts())
     expect(read(host, 'failed')[0]).toBe('other isn’t made: it didn’t go through.')

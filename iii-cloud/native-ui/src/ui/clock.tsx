@@ -7,7 +7,6 @@
  */
 
 import {
-  type Accessor,
   Box,
   Button,
   Chart,
@@ -27,17 +26,18 @@ import {
   Timeline,
   Timestamp,
   type Tone,
+  untrack,
 } from '@iii-dev/native-ui'
 import type { Bars, Deployment } from '../model/api'
 import { badStretches, indexAt, startOf } from '../model/day'
 import { failedHeard, requestsHeard } from '../model/heard'
-import { APART, type Label, numbersOver, numberText, rangeText, stretchAt } from '../model/over'
-import { reuse, sameList } from '../model/same'
+import { APART, type Label, type Labels, numbersOver, rangeText, stretchAt } from '../model/over'
+import { reuse } from '../model/same'
 import { fraction } from '../model/versions'
 import { grouped, many } from '../model/words'
 import { along, left } from './along'
 import { Ink } from './ink'
-import { Small } from './parts'
+import { Each, Small } from './parts'
 import { DRAWN, Release, type ReleaseState, WORD } from './release'
 
 /** The stretch of time a page's charts share. */
@@ -65,7 +65,7 @@ export function AtMoment(props: {
         {along([
           <Spacer weight={Math.max(NONE, place().before)} />,
           <Show when={props.wide} fallback={props.children}>
-            <Column weight={place().own ? undefined : place().wide} align="center">
+            <Column weight={place().wide || undefined} align="center">
               {props.children}
             </Column>
           </Show>,
@@ -264,113 +264,91 @@ const ALL: Span = { from: 0, to: 1 }
 export function Over(props: { marks: readonly Mark[]; width: number; onPress?: (m: Mark) => void }) {
   // What says the same is the same, and stays by its id: with each minute that goes by nothing here is drawn again.
   const marks = createMemo<readonly Mark[]>((had) => reuse(had, props.marks), [])
-  const byId = createMemo(() => new Map(marks().map((m) => [m.id, m])))
-  // One that is leaving is as it was.
-  const markOf = (id: string) => createMemo<Mark>((had) => byId().get(id) ?? had, byId().get(id) as Mark)
-  const ids = createMemo<readonly string[]>(() => marks().map((m) => m.id), [], { equals: sameList })
-  const line = createMemo<{ labels: (Label & { id: string })[]; after: number }>(
-    (had) => {
-      const { labels, after } = numbersOver(marks(), props.width, !!props.onPress)
-      return reuse(had, { labels: labels.map((l) => ({ id: l.of.map((i) => marks()[i].id).join(' '), ...l })), after })
-    },
-    { labels: [], after: 0 },
-  )
-  const labelOf = (key: string) => line().labels.find((l) => l.id === key)
-  const keys = createMemo<readonly string[]>(() => line().labels.map((l) => l.id), [], { equals: sameList })
+  const line = createMemo<Labels<Mark>>((had) => reuse(had, numbersOver(marks(), props.width)), {
+    labels: [],
+    after: 0,
+  })
   return (
     // As tall as what is in it: the number and the "i" are text, and grow with their person's.
     <Box width={-1} contentAlign="bottomStart" testTag="marks">
       <Box
         width={-1}
         contentAlign="bottomStart"
-        a11yLabel={`${many(ids().length, 'version')} at ${ids().length === 1 ? 'its' : 'their'} time`}
+        a11yLabel={`${many(marks().length, 'version')} at ${marks().length === 1 ? 'its' : 'their'} time`}
       >
-        <For each={ids()}>
-          {(id) => {
-            const m = markOf(id)
-            return (
-              <AtMoment at={m().at} span={ALL} wide={STEM} chart={props.width}>
-                <Show when={m().state !== 'coming' && m().state} fallback={<Release state="coming" label={null} />}>
-                  {(state) => <Ink of={DRAWN[state() as 'live']} tone={markTone(state())} label={null} />}
-                </Show>
-              </AtMoment>
-            )
-          }}
-        </For>
+        <Each of={marks()} id={(m) => m.id} first={MOST}>
+          {(m) => (
+            <AtMoment at={m().at} span={ALL} wide={STEM} chart={props.width}>
+              <Show when={m().state !== 'coming' && m().state} fallback={<Release state="coming" label={null} />}>
+                {(state) => <Ink of={DRAWN[state() as 'live']} tone={markTone(state())} label={null} />}
+              </Show>
+            </AtMoment>
+          )}
+        </Each>
       </Box>
       <Row width={-1} align="start">
         {along([
-          <For each={along(keys())}>
-            {(key) => {
-              const at = createMemo<Label>((had) => labelOf(key) ?? had, labelOf(key) as Label)
-              return (
-                <>
-                  {along([
-                    <Spacer weight={Math.max(NONE, at().before)} />,
-                    <Numbers of={key.split(' ').map(markOf)} at={at()} onPress={props.onPress} />,
-                  ])}
-                </>
-              )
-            }}
-          </For>,
+          <Each of={along(line().labels)} id={(l) => l.of.map((m) => m.id).join()} first={MOST}>
+            {(l) => (
+              <>
+                {along([<Spacer weight={Math.max(NONE, l().before)} />, <Numbers at={l()} onPress={props.onPress} />])}
+              </>
+            )}
+          </Each>,
           <Spacer weight={Math.max(NONE, line().after)} />,
         ])}
       </Row>
     </Box>
   )
 }
+/** All of them at once. */
+const MOST = 99
 
 /** Over its "i" too: two lines with nothing in them, as tall as that in any size of text. */
 const DOWN = '\n\u00a0\n\u00a0'
 const heardAs = (m: Mark): string => m.heard ?? `#${m.number} ${WORD[m.state]}`
 
 /** One number, or two side by side, each its own; of more the first and the last, and a press asks which. */
-function Numbers(props: { of: readonly Accessor<Mark>[]; at: Label; onPress?: (m: Mark) => void }) {
-  let more: NodeRef | null = null
-  const all = () => props.of.map((m) => m())
-  const pads = (before: number, after: number): [number, number, number, number] =>
-    left() === 'start' ? [0, after, 0, before] : [0, before, 0, after]
-  const ask = async () => {
-    const newest = all().reverse()
-    const i = await iii.ui.actionMenu(more, {
-      title: rangeText(newest.map((m) => m.number)),
-      actions: newest.map((m) => ({ label: heardAs(m) })),
-    })
+function Numbers(props: { at: Label<Mark>; onPress?: (m: Mark) => void }) {
+  let node: NodeRef | null = null
+  // Which ones they are is its id: these stay as many.
+  const few = untrack(() => props.at.of.length < 3)
+  const texts = few ? untrack(() => props.at.of.map((_, i) => i)) : [0]
+  const press = async (of: readonly Mark[]) => {
+    const newest = [...of].reverse()
+    const i = few
+      ? 0
+      : await iii.ui.actionMenu(node, {
+          title: rangeText(newest.map((m) => m.number)),
+          actions: newest.map((m) => ({ label: heardAs(m) })),
+        })
     if (newest[i]) props.onPress?.(newest[i])
   }
-  if (props.of.length < 3)
-    return (
-      <>
-        {along(
-          props.of.map((m, i) => (
-            <Text
-              role="codeSmall"
-              testTag={`mark:${m().number}`}
-              a11yLabel={heardAs(m())}
-              tone={markTone(m().state)}
-              padding={pads(i ? APART : props.at.left, i === props.of.length - 1 ? props.at.right : 0)}
-              onPress={props.onPress && (() => props.onPress?.(m()))}
-            >
-              {`${numberText(m().number)}${DOWN}`}
-            </Text>
-          )),
-        )}
-      </>
-    )
   return (
-    <Text
-      ref={(n: NodeRef) => {
-        more = n
-      }}
-      role="codeSmall"
-      testTag="marks-more"
-      a11yLabel={all().map(heardAs).join(', ')}
-      tone={all().some((m) => m.state === 'live') ? 'default' : 'muted'}
-      padding={pads(props.at.left, props.at.right)}
-      onPress={props.onPress && (() => void ask())}
-    >
-      {`${rangeText(all().map((m) => m.number))}${DOWN}`}
-    </Text>
+    <>
+      {along(
+        texts.map((i) => {
+          const of = () => (few ? [props.at.of[i]] : props.at.of)
+          const before = () => (i ? APART : props.at.left)
+          const after = () => (i === texts.length - 1 ? props.at.right : 0)
+          return (
+            <Text
+              ref={(n: NodeRef) => {
+                node = n
+              }}
+              role="codeSmall"
+              testTag={few ? `mark:${of()[0].number}` : 'marks-more'}
+              a11yLabel={of().map(heardAs).join(', ')}
+              tone={few ? markTone(of()[0].state) : of().some((m) => m.state === 'live') ? 'default' : 'muted'}
+              padding={left() === 'start' ? [0, after(), 0, before()] : [0, before(), 0, after()]}
+              onPress={props.onPress && (() => void press(of()))}
+            >
+              {`${rangeText(of().map((m) => m.number))}${DOWN}`}
+            </Text>
+          )
+        }),
+      )}
+    </>
   )
 }
 

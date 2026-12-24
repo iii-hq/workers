@@ -246,15 +246,15 @@ describe('what was seen since', () => {
     if (!row.startsWith('  ')) return []
     const [about, ...weighs] = row
       .trim()
-      .replace(/ Next: \d+\.$/, '')
+      .replace(/ \(next look: \d+\)$/, '')
       .split(/ (?=\[\w+\] )/)
     const m = about.match(
-      /^(\w+)(?: ([\d.]+) to ([\d.]+))?(?:, (\d+) of (\d+) requests failed(?: \(before: (\d+) of (\d+)\))?)?(?:, (\d+) left (\S+), (\d+) failed)?(, all of the log)?(?:\. (.+))?$/,
+      /^(\w+)(?: ([\d.]+) to ([\d.]+))?(?:, (\d+) of (\d+) requests failed(?: \(before: (\d+) of (\d+)\))?)?(?:, (\d+) went through (\S+), (\d+) failed)?(, all of the log)?(?:\. (.+))?$/,
     )
     if (!m) throw new Error(`not read: ${row}`)
     const [, state, from, to, failed, counted, had, before, out, name, tries, whole, note] = m
     const when = (min: string) => LIVE + Number(min) * MINUTE
-    const next = / Next: (\d+)\.$/.exec(row)?.[1]
+    const next = / \(next look: (\d+)\)$/.exec(row)?.[1]
     const v = verify(state.replace(/(?<=.)(?=[A-Z])/, '_').toLowerCase(), {
       note: note ?? null,
       doubts: weighs.map((w) => ({ kind: 'any', text: w.replace(/^\[\w+\] /, '') })),

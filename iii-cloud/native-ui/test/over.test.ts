@@ -13,14 +13,14 @@ const WIDTHS = [280, 326, 358, 412, 560, 700]
 
 describe('the numbers over a chart', () => {
   /** Where each label stands, worked out by its row. */
-  const put = (marks: { number: number; at: number }[], width: number, pressed = false) => {
-    const { labels, after } = numbersOver(marks, width, pressed)
+  const put = (marks: { number: number; at: number }[], width: number) => {
+    const { labels, after } = numbersOver(marks, width)
     let x = 0
     const out = labels.map((l) => {
       const from = x + l.before + l.left
-      const to = from + wideOf(l.of.map((i) => marks[i].number))
+      const to = from + wideOf(l.of.map((m) => m.number))
       x = to + l.right
-      return { of: l.of, from, to, pressed: [from - l.left, x] }
+      return { of: l.of.map((m) => marks.indexOf(m)), from, to, pressed: [from - l.left, x] }
     })
     expect(x + after).toBeCloseTo(width)
     return out
@@ -30,28 +30,27 @@ describe('the numbers over a chart', () => {
 
   it.each(WIDTHS)('never touch, and each is over its own: %s dp wide', (width) => {
     for (const hours of [3, 6, 24])
-      for (const pressed of [false, true])
-        for (const far of [0, 3, 14, 40, 130])
-          for (const n of [1, 2, 3, 5, 9]) {
-            const marks = ago(hours, ...Array.from({ length: n }, (_, i) => (n - 1 - i) * far + 9))
-            if (marks[0].at < 0) continue
-            const all = put(marks, width, pressed)
-            const says = `${hours} h, ${n} of them ${far} min apart`
-            expect(
-              all.flatMap((l) => l.of),
-              says,
-            ).toEqual(marks.map((_, i) => i))
-            all.forEach((l, i) => {
-              expect(l.from, says).toBeGreaterThanOrEqual(0)
-              expect(l.to, says).toBeLessThanOrEqual(width + 0.001)
-              if (i) expect(l.from - all[i - 1].to, says).toBeGreaterThanOrEqual(5 - 0.001)
-              // In the middle over its own, but for the ends of the chart, where it stays inside.
-              const own = ((marks[l.of[0]].at + marks[l.of[l.of.length - 1]].at) / 2) * width
-              const inside = l.from > 0.001 && l.to < width - 0.001
-              if (inside) expect((l.from + l.to) / 2, says).toBeCloseTo(own)
-              else expect(l.from <= own && own <= l.to, says).toBe(true)
-            })
-          }
+      for (const far of [0, 3, 14, 40, 130])
+        for (const n of [1, 2, 3, 5, 9]) {
+          const marks = ago(hours, ...Array.from({ length: n }, (_, i) => (n - 1 - i) * far + 9))
+          if (marks[0].at < 0) continue
+          const all = put(marks, width)
+          const says = `${hours} h, ${n} of them ${far} min apart`
+          expect(
+            all.flatMap((l) => l.of),
+            says,
+          ).toEqual(marks.map((_, i) => i))
+          all.forEach((l, i) => {
+            expect(l.from, says).toBeGreaterThanOrEqual(0)
+            expect(l.to, says).toBeLessThanOrEqual(width + 0.001)
+            if (i) expect(l.from - all[i - 1].to, says).toBeGreaterThanOrEqual(5 - 0.001)
+            // In the middle over its own, but for the ends of the chart, where it stays inside.
+            const own = ((marks[l.of[0]].at + marks[l.of[l.of.length - 1]].at) / 2) * width
+            const inside = l.from > 0.001 && l.to < width - 0.001
+            if (inside) expect((l.from + l.to) / 2, says).toBeCloseTo(own)
+            else expect(l.from <= own && own <= l.to, says).toBe(true)
+          })
+        }
   })
   it('are said together only where they would touch', () => {
     // The picture this began with: 14 minutes apart in six hours on a phone.
@@ -59,10 +58,10 @@ describe('the numbers over a chart', () => {
     expect(put(three, 358).map((l) => l.of)).toEqual([[0], [1, 2]])
     expect(put(three, 700).map((l) => l.of)).toEqual([[0], [1], [2]])
     expect(put(ago(24, 85, 29, 15), 358).map((l) => l.of)).toEqual([[0, 1, 2]])
-    expect(rangeText([58, 56, 57])).toBe('#56 to #58')
+    expect([rangeText([58, 56, 57]), rangeText([58])]).toEqual(['#56 to #58', '#58'])
   })
   it('have a finger’s room at their sides, and never each other’s', () => {
-    const [a, b] = put(ago(6, 100, 60), 358, true)
+    const [a, b] = put(ago(6, 100, 60), 358)
     expect([a.from - a.pressed[0], b.pressed[1] - b.to]).toEqual([12, 12])
     expect(a.pressed[1]).toBeLessThanOrEqual(b.pressed[0] + 0.001)
   })
@@ -72,7 +71,8 @@ describe('a thing at its time', () => {
   it.each(WIDTHS)('has its middle there, and at the ends stays inside: %s dp wide', (width) => {
     for (const [wide, chart] of [[1], [2], [6], [10], [10, width], [10, width * 0.9]])
       for (let at = 0; at <= 1; at += 0.004) {
-        const { before, own, wide: part, after } = stretchAt(at, wide, chart)
+        const { before, wide: part, after } = stretchAt(at, wide, chart)
+        const own = !part
         const left = own ? width - wide : width
         const from = (left * before) / (before + part + after)
         const room = own ? wide : (left * part) / (before + part + after)

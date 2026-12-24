@@ -125,7 +125,7 @@ describe('giving a value', () => {
     await give()
     expect(said()).toEqual([
       `${NAME} didn’t get its value: Your role in the team doesn’t allow it`,
-      `No answer about ${NAME}’s value. It may have gone through.`,
+      `No answer about ${NAME}. It may have gone through.`,
     ])
   })
 

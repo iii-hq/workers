@@ -61,20 +61,25 @@ export function madeBy(
 }
 /** What a new version is known by: it came after that one, with this commit or as the way back to that version. Of sent code nobody can say which it is. */
 interface Made {
-  after: number
+  after?: number
   sha?: string | null
-  back?: string | null
+  back?: string
+}
+/** Where, and what tells it: all that this device keeps to look for it by. */
+interface Found extends Made {
+  env: Place
+  types?: readonly string[]
+  named?: string
+  before?: readonly string[] | null
 }
 const madeOf = async (
   env: Place,
-  { after, sha, back }: Made,
+  { after = 0, sha = null, back }: Made,
   says: (theirs: Deployment) => string,
 ): Promise<Deployment | Meanwhile | false | null> =>
   sha || back
     ? madeBy(
-        (await newestOf(env)).filter(
-          (d) => d.number > after && (back ? d.rollbackOf === back : isSame(d.sha, sha ?? null)),
-        ),
+        (await newestOf(env)).filter((d) => d.number > after && (back ? d.rollbackOf === back : isSame(d.sha, sha))),
         says,
       )
     : null
@@ -85,21 +90,15 @@ export const comes = (env: Env, after: number, sha: string | null) => ({
     madeOf(env, { after, sha }, (d) => `${called(env)} got that commit meanwhile, as #${d.number}`),
   find: () => findIn(env, { after, sha }),
 })
-/** Where, and what tells it: all that this device keeps to look for it by. */
-const findIn = ({ id, teamId, projectId }: Place, by: object): Find =>
+const findIn = ({ id, teamId, projectId }: Place, by: Omit<Found, 'env'>): Find =>
   ({ env: { id, teamId, projectId }, ...by }) as unknown as Find
-/** How what was asked before this script started again is looked for. */
-export const lookFor = (raw: Find, on: string): (() => Promise<unknown>) => {
-  const o = obj(raw)
-  const env = obj(o?.env) as unknown as Place
+/** How what was asked before this script started again is looked for. What can't be read says nothing. */
+export const lookFor = (find: Find, on: string) => async (): Promise<unknown> => {
+  const { env, types, named, before, ...by } = find as unknown as Found
   const says = `Somebody else did it${on && ` on ${on}`} meanwhile`
-  const [types, before] = [list(o?.types).flatMap((x) => str(x) ?? []), o?.before]
-  if (types.length) {
-    const ids = Array.isArray(before) ? new Set(before.flatMap((x) => str(x) ?? [])) : null
-    return () => traceOf(env, types, str(o?.named) ?? '', ids).left(says)
-  }
-  const by = { after: num(o?.after) ?? 0, sha: str(o?.sha), back: str(o?.back) }
-  return () => madeOf(env, by, (d) => `${says}, as #${d.number}`)
+  return types
+    ? traceOf(env, types, named, before && new Set(before)).left(says)
+    : madeOf(env, by, (d) => `${says}, as #${d.number}`)
 }
 
 /**
@@ -108,7 +107,7 @@ export const lookFor = (raw: Find, on: string): (() => Promise<unknown>) => {
  * two may change at once whose it was: an entry that wasn't there before it was
  * asked for. `types`: each whole, or the word before its dot.
  */
-export function traceOf(env: Place, types: readonly string[], named = '', before: ReadonlySet<string> | null = null) {
+export function traceOf(env: Place, types: readonly string[], named = '', before?: ReadonlySet<string> | null) {
   const path = `/teams/${env.teamId}/projects/${env.projectId}/activity`
   // A name is a whole word of it: `MAPS_KEY` is no `MAPS`.
   const isOf = (a: Act) =>

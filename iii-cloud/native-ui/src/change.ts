@@ -10,7 +10,7 @@ import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
 import { list, num, obj, str } from './model/api'
 import { isHere, isNo, isSilent, lasts, Meanwhile } from './model/became'
 import { sameList } from './model/same'
-import { DAY, MINUTE, many, SECOND, why } from './model/words'
+import { capital, DAY, MINUTE, many, SECOND, why } from './model/words'
 import { again, answered, ask, FN, inFront, toast } from './store'
 
 // ── One at a time ───────────────────────────────────────────────────────────
@@ -96,18 +96,15 @@ export type Find = JsonObject
  * anything made of that: where its name alone doesn't tell it from another
  * (`blind`), the same press may be another change, and waits.
  */
-interface Rec {
+interface Rec extends Wait {
   what: string
   /** null: nothing proves that the same press is the same change. */
   key: string | null
-  by: string
-  about: string
   on: string | null
   /** What waits for it. */
   lock: string | null
   find: Find | null
   sent: number
-  until: number
   /** It didn't go through: only its key counts, until then. */
   over: number | null
 }
@@ -132,48 +129,25 @@ let begins: Promise<void> | null = null
 export function resume(lookFor: (find: Find, on: string) => () => Promise<unknown>): void {
   begins ??= soon(
     iii.storage.get(KEPT).then((raw) => {
-      for (const r of list(raw).flatMap((x) => readRec(x) ?? [])) goOn(r, r.find && lookFor(r.find, r.on ?? ''))
+      for (const r of list(raw).map(obj)) if (isRec(r)) goOn(r, r.find && lookFor(r.find, r.on ?? ''))
       if (list(raw).length > kept.size) void save()
     }),
   ).then(() => void setBegun(true))
 }
-function readRec(raw: unknown): Rec | null {
-  const o = obj(raw)
-  const [what, key, by, about, sent, until] = [
-    str(o?.what),
-    str(o?.key),
-    str(o?.by),
-    str(o?.about),
-    num(o?.sent),
-    num(o?.until),
-  ]
-  if (!o || !what || !by || !about || sent === null || until === null) return null
-  return {
-    what,
-    key,
-    by,
-    about,
-    sent,
-    until,
-    on: str(o.on),
-    lock: str(o.lock),
-    find: obj(o.find) as Find | null,
-    over: num(o.over),
-  }
-}
+const isRec = (r: Partial<Rec> | null): r is Rec =>
+  !!(r && str(r.what) && str(r.by) && str(r.about) && num(r.sent) && num(r.until))
 function goOn(r: Rec, look: (() => Promise<unknown>) | null): void {
   const at = Date.now()
-  if (open.has(r.what) || at - r.sent > DAY || (r.over !== null && at > r.over)) return
+  if (open.has(r.what) || at - r.sent > DAY || at > (r.over ?? at)) return
   kept.set(r.what, r)
   const it: Open = { key: r.key ?? '', tries: 1, by: {}, look: look ?? (async () => null), until: r.over ?? undefined }
   open.set(r.what, it)
-  if (r.over !== null) return
+  if (r.over) return
   // By a clock that went back it would be looked for all that time too.
   const until = Math.min(look ? Math.max(r.until, at + 30 * SECOND) : r.until, at + (r.until - r.sent))
-  if (r.lock) wait(r.lock, { by: r.by, about: r.about, until })
-  const not = `${r.about.charAt(0).toUpperCase()}${r.about.slice(1)}`
-  const c = { key: r.by, on: r.on ?? undefined, about: r.about, not, read: () => again() }
-  void follow<unknown>({ ...c, alone: r.lock ?? undefined }, it, [r.what], until, until, -1)
+  if (r.lock) wait(r.lock, { ...r, until })
+  const { by: key, about, on, lock: alone } = r
+  void follow<unknown>({ key, about, on, alone, not: capital(about), read: again }, it, [r.what], until, until, -1)
 }
 const wait = (lock: string, w: Wait) => setLooking((all) => new Map(all).set(lock, w))
 
@@ -347,14 +321,18 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
 /** For so long who pressed a button looks at what it does. */
 const STAYS = 5 * SECOND
 /** What is said of a place by who may look at another one. */
-export const named = (on: string | undefined, text: string): string =>
+export const named = (on: string | null | undefined, text: string): string =>
   !on || text.includes(on) ? text : `${on}: ${text}`
 /** On a page a reason is a sentence among others; in passing it stands alone, and ends without a dot. */
 export const ended = (text: string): string => text.replace(/\.?$/, '.')
 
 /** Reads until it is known what became of it, and says it. `sure`: from then on what shows nowhere wasn't done. */
 async function follow<T>(
-  c: Pick<Change<T>, 'key' | 'alone' | 'on' | 'about' | 'not' | 'either' | 'read'> & Partial<Pick<Change<T>, 'done'>>,
+  c: Omit<Change<T>, 'send' | 'done' | 'alone' | 'on'> & {
+    done?: Change<T>['done']
+    alone?: string | null
+    on?: string | null
+  },
   it: Open,
   [what, as = what]: readonly [string, string?],
   sure: number,

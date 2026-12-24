@@ -1,6 +1,6 @@
 /** A page that breaks as soon as something is on its way: what became of that is told all the same (leaving.test.ts). */
 import { Button, Column, defineApp, Page, Text } from '@iii-dev/native-ui'
-import { change, isBusy } from '../src/change'
+import { change, isBusy, resume } from '../src/change'
 import { HoldButton } from '../src/ui/parts'
 
 const breaks = (when: boolean) => {
@@ -16,6 +16,8 @@ const act = (what: string) =>
     done: () => `${what} is done`,
     see: 'it',
   })
+// As every page of the app does; until then all is busy.
+resume(() => async () => null)
 defineApp({
   pages: {
     root: () => (
