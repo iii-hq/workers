@@ -379,7 +379,10 @@ fn origin_with(turn_id: &str, annotations: &serde_json::Map<String, Value>) -> V
 }
 
 /// `origin_with` for the assistant entry of a generate step, also naming the
-/// Harness build that ran it (`build`, see build.rs) and fingerprinting the
+/// folder the step works in (`root`, null without one: a reader places the
+/// relative paths of the reply by it, also after the conversation has moved on
+/// to another folder), the Harness build that ran it (`build`, see build.rs)
+/// and fingerprinting the
 /// request it sent (`req`): sha256 hex of the compact JSON (object keys sorted)
 /// of the system prompt, the tools and the messages exactly as handed to the
 /// router, plus the message count (not `thinking_level`, `response_format`,
@@ -391,11 +394,13 @@ fn origin_with(turn_id: &str, annotations: &serde_json::Map<String, Value>) -> V
 fn generate_origin(
     turn_id: &str,
     annotations: &serde_json::Map<String, Value>,
+    root: Option<&str>,
     system_prompt: Option<&str>,
     tools: &[AgentFunction],
     messages: &[Value],
 ) -> Value {
     let mut origin = origin_with(turn_id, annotations);
+    origin["root"] = json!(root);
     origin["build"] = json!(env!("GIT_SHA"));
     origin["req"] = json!({
         "system_sha": json_sha(&system_prompt),
@@ -1646,6 +1651,7 @@ async fn generate_step(
     let assistant_origin = generate_origin(
         &record.turn_id,
         &gen_annotations,
+        record.options.filesystem_root(),
         gen_system_prompt.as_deref(),
         &tools,
         &sent_messages,
@@ -1720,6 +1726,7 @@ async fn generate_step(
         session_id: record.session_id.clone(),
         entry_id: assistant_id.clone(),
         turn_id: record.turn_id.clone(),
+        root: record.options.filesystem_root().map(str::to_string),
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
     // stable prefix, it goes out as sections plus the prefix digest so
@@ -6989,12 +6996,16 @@ struct SessionStreamSink {
     session_id: String,
     entry_id: String,
     turn_id: String,
+    /// The step's folder. An update's event carries the origin sent with it,
+    /// not the stored one, so a reader would lose it while the reply is written.
+    root: Option<String>,
 }
 
 #[async_trait]
 impl StreamSink for SessionStreamSink {
     async fn on_update(&self, message: &AssistantMessage) {
-        let origin = origin(&self.turn_id);
+        let mut origin = origin(&self.turn_id);
+        origin["root"] = json!(self.root);
         if let Err(e) = self
             .session
             .update_message(
@@ -7022,6 +7033,7 @@ impl Clone for SessionStreamSink {
             session_id: self.session_id.clone(),
             entry_id: self.entry_id.clone(),
             turn_id: self.turn_id.clone(),
+            root: self.root.clone(),
         }
     }
 }
@@ -7148,7 +7160,7 @@ mod tests {
         let annotations = serde_json::Map::new();
         let origin =
             |system: &str, tools: &[super::AgentFunction], messages: &[serde_json::Value]| {
-                super::generate_origin("t1", &annotations, Some(system), tools, messages)
+                super::generate_origin("t1", &annotations, None, Some(system), tools, messages)
             };
 
         let base = origin("be brief", &tools, &messages);
@@ -7183,6 +7195,17 @@ mod tests {
     }
 
     #[test]
+    fn an_assistant_step_names_the_folder_it_works_in() {
+        let mut annotations = serde_json::Map::new();
+        annotations.insert("root".into(), "/forged".into());
+        let origin =
+            |root: Option<&str>| super::generate_origin("t1", &annotations, root, None, &[], &[]);
+        assert_eq!(origin(Some("/work/app"))["root"], "/work/app");
+        // No folder is said as such: an entry without `root` is from before it.
+        assert_eq!(origin(None).get("root"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
     fn the_request_fingerprint_ignores_key_order_and_resists_hook_annotations() {
         let forward = serde_json::json!({ "a": 1, "b": { "c": 2, "d": 3 } });
         let reversed: serde_json::Value =
@@ -7193,7 +7216,7 @@ mod tests {
         annotations.insert("build".into(), "forged".into());
         annotations.insert("req".into(), "forged".into());
         annotations.insert("memory".into(), "bank".into());
-        let origin = super::generate_origin("t1", &annotations, None, &[], &[forward]);
+        let origin = super::generate_origin("t1", &annotations, None, None, &[], &[forward]);
         assert_eq!(origin["build"], env!("GIT_SHA"));
         assert!(origin["req"].is_object());
         assert_eq!(origin["memory"], "bank");
@@ -7204,7 +7227,8 @@ mod tests {
         // The integration runner pins the same vectors when it checks a stamped
         // entry against the request the router received.
         let messages = [serde_json::json!({ "role": "user", "content": "hi" })];
-        let origin = super::generate_origin("t1", &serde_json::Map::new(), None, &[], &messages);
+        let origin =
+            super::generate_origin("t1", &serde_json::Map::new(), None, None, &[], &messages);
         assert_eq!(
             origin["req"],
             serde_json::json!({

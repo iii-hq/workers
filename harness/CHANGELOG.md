@@ -4,6 +4,8 @@
 
 ### Added
 
+- The `origin` of a reply's entries names the folder its step worked in (`root`), so a relative
+  path in it still leads to the right file after the conversation moved to another folder.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

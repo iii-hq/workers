@@ -926,6 +926,31 @@ describe('entrySegments', () => {
     expect((call as FunctionCallMessage).description).toBeUndefined()
   })
 
+  it('keeps the folder a step worked in, on its text and its calls', () => {
+    const roots = (origin?: Record<string, unknown>) =>
+      entrySegments({
+        ...assistantItem('e-a', [
+          { type: 'text', text: 'See `src/a.ts`.' },
+          { type: 'thinking', text: 'hm' },
+          {
+            type: 'function_call',
+            id: 'fc-1',
+            function_id: 'shell::exec',
+            arguments: {},
+          },
+        ]),
+        ...(origin ? { origin } : {}),
+      }).map((segment) => segment.root)
+    const all = (root: unknown) => [root, root, root]
+    expect(roots({ turn_id: 't1', root: '/work/app' })).toEqual(
+      all('/work/app'),
+    )
+    expect(roots({ turn_id: 't1', root: null })).toEqual(all(null))
+    expect(roots({ turn_id: 't1' })).toEqual(all(undefined))
+    expect(roots({ root: 7 })).toEqual(all(undefined))
+    expect(roots()).toEqual(all(undefined))
+  })
+
   it('reads the bank of each recalled memory from the hook annotations', () => {
     const item = {
       ...assistantItem('e-a', [{ type: 'text', text: 'hi' }]),
