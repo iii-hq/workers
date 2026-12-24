@@ -1813,7 +1813,11 @@ export function ChatView({
   // rows in the strip, this tab's drafts with what they carry. Read through a
   // ref so the Stop handler sees the strip as it is at the click.
   const stopPullBackRef = useRef<
-    (QueuedRow & { draft?: UserMessage; attachments?: Attachment[] })[]
+    (QueuedRow & {
+      draft?: UserMessage
+      attachments?: Attachment[]
+      canHold?: boolean
+    })[]
   >([])
   stopPullBackRef.current = useMemo(() => {
     const seen = new Set<string>(queuedDrafts.map((d) => d.id))
@@ -1829,12 +1833,13 @@ export function ChatView({
           text: d.content,
           draft: d,
           attachments: d.attachments,
+          canHold: true,
         })),
       ...serverQueued
         .filter(
           (row) => !row.held && isPersonQueuedRow(row) && !seen.has(row.id),
         )
-        .map((row) => ({ id: row.id, text: row.text })),
+        .map(({ id, text, canHold }) => ({ id, text, canHold })),
     ]
   }, [
     queuedDrafts,
@@ -3923,28 +3928,33 @@ export function ChatView({
       setStopping(false)
       setStopRequested(false)
     }
-    if (stopAndHold) {
-      beginStop(conversation.id)
-      stopAndHold(sessionId, openSends(conversation.id))
-        .catch(notStopped)
-        .finally(() => endStop(conversation.id))
-      return
+    const stopServer = async () => {
+      if (stopAndHold) {
+        beginStop(conversation.id)
+        await stopAndHold(sessionId, openSends(conversation.id)).catch(
+          notStopped,
+        )
+      } else void backend.abortRun?.(sessionId).catch(notStopped)
+      endStop(conversation.id)
     }
-    const stopServer = () =>
-      void backend.abortRun?.(sessionId).catch(notStopped)
     // Stop means stop: what the person queued is not sent on its own after
     // it, so it comes back to the composer (`stop-queued`). It has to leave
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
-    // the chat as a message nothing will answer.
+    // the chat as a message nothing will answer. What `stopAndHold` holds
+    // stays: that leaves the messages of a client that shows no held ones.
+    // It does not wait for a queue nobody has read.
     const removeQueued = backend.removeQueued
-    const queued = stopPullBackRef.current
-    const listQueued = queueKnownRef.current ? undefined : backend.listQueued
+    const queued = stopPullBackRef.current.filter(
+      (row) => !stopAndHold || !row.canHold,
+    )
+    const listQueued =
+      stopAndHold || queueKnownRef.current ? undefined : backend.listQueued
     if (
       !removeQueued ||
       !conversationsCtx ||
       (queued.length === 0 && !listQueued)
     ) {
-      stopServer()
+      void stopServer()
       return
     }
     const conversationId = conversation.id
@@ -4074,10 +4084,7 @@ export function ChatView({
           )
         }
       })
-      .finally(() => {
-        stopServer()
-        endStop(conversationId)
-      })
+      .finally(() => void stopServer())
     // And the draft as it is then: with what was typed meanwhile, and without
     // what had gone to the agent after all.
     const saveAsItIs = async () => {

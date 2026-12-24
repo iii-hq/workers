@@ -210,6 +210,10 @@ pub(crate) async fn deliver_first(
 ) -> Result<(), HarnessError> {
     drop_delivered(deps, session_id).await?;
     let released = release(deps, session_id, at).await?;
+    // The new message is the one that Stop was for.
+    if held_by_a_stop(deps, session_id, at).await? {
+        return Ok(());
+    }
     let written = write(deps, session_id, &released).await;
     if written.is_err() {
         hold_again(deps, released).await;
@@ -319,8 +323,18 @@ fn stopped_since(deps: &Deps, session_id: &str, at: i64) -> bool {
     deps.cancels.stopped_since(session_id, Some(at)).is_some()
 }
 
-/// [`ext_turn::resume_locked`], unless a Stop comes meanwhile. It notes itself
+/// After a release that the person asked for at `at`: whether they stopped the
+/// session since, and what was released is held again. The Stop notes itself
 /// before it holds the queue, so one of the two sees the other.
+async fn held_by_a_stop(deps: &Deps, session_id: &str, at: i64) -> Result<bool, HarnessError> {
+    let stopped = stopped_since(deps, session_id, at);
+    if stopped {
+        hold_session(deps, session_id).await?;
+    }
+    Ok(stopped)
+}
+
+/// [`ext_turn::resume_locked`], unless a Stop comes meanwhile.
 async fn resume_foreign(
     deps: &Deps,
     record: ext_turn::ExtTurnRecord,
@@ -328,9 +342,7 @@ async fn resume_foreign(
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
     let resumed = ext_turn::resume_locked(deps, record, at).await?;
-    if stopped_since(deps, &session_id, at) {
-        hold_session(deps, &session_id).await?;
-    }
+    held_by_a_stop(deps, &session_id, at).await?;
     Ok(resumed)
 }
 
@@ -372,6 +384,9 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
         // not over by then reads the queue once more when it ends.
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
         released = release(deps, session_id, at).await?;
+        if held_by_a_stop(deps, session_id, asked_at).await? {
+            return Ok(released.len());
+        }
         if matches!(last_turn(deps, session_id).await, Ok(turn) if goes_on(&turn)) {
             return Ok(released.len());
         }
@@ -411,7 +426,7 @@ async fn answer(
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, at).await?);
-    if released.is_empty() || goes_on(&last) {
+    if held_by_a_stop(deps, session_id, asked_at).await? || released.is_empty() || goes_on(&last) {
         return Ok(released.len());
     }
     // Promised before anything is written, as a turn that ends does: should

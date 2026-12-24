@@ -57,6 +57,7 @@ type Row = {
   text: string
   held?: true
   plain?: boolean
+  canHold?: boolean
   channel?: string
 }
 
@@ -601,7 +602,10 @@ describe('Stop with a harness that holds the queue', () => {
 
   it('leaves everything in place, paused, and takes nothing out', async () => {
     const own = await queueDraft('And the plums')
-    queue = [own, { id: `e_idem_pears-${count}`, text: 'The pears' }]
+    queue = [
+      own,
+      { id: `e_idem_pears-${count}`, text: 'The pears', canHold: true },
+    ]
     await act(async () => ring())
     await pass()
     stopAndHold.mockImplementation(async () => holdAll())
@@ -617,9 +621,41 @@ describe('Stop with a harness that holds the queue', () => {
     expect(mocks.draft).toBe('')
   })
 
+  it('takes back first what a client queued that shows no held messages', async () => {
+    const own = await queueDraft('And the plums')
+    const id = `e_idem_pears-${count}`
+    queue = [own, { id, text: 'The pears' }]
+    await act(async () => ring())
+    await pass()
+    mocks.draft = ''
+    let answer = (_removed: boolean) => {}
+    removeQueued.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    stopAndHold.mockImplementation(async () => holdAll())
+    await pressStop()
+    // Not stopped before it is out: the turn's end would send it.
+    expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', id)
+    expect(stopAndHold).not.toHaveBeenCalled()
+    queue = [own]
+    await act(async () => answer(true))
+    await pass()
+    expect(stopAndHold).toHaveBeenCalledExactlyOnceWith('s-1', [])
+    expect(mocks.draft).toBe('The pears')
+    await show('idle')
+    expect(rows()).toEqual(['And the plums'])
+    expect(resume()).toBeDefined()
+    expect(words('user')).toEqual([])
+  })
+
   it('shows nothing as sent while the call is out', async () => {
     const own = await queueDraft('And the plums')
-    queue = [own, { id: `e_idem_pears-${count}`, text: 'The pears' }]
+    queue = [
+      own,
+      { id: `e_idem_pears-${count}`, text: 'The pears', canHold: true },
+    ]
     await act(async () => ring())
     await pass()
     let answer = noop

@@ -517,3 +517,31 @@ async fn an_answer_to_a_card_leaves_them_held() {
         assert!(held(&stack).await.is_empty(), "{after:?}");
     }
 }
+
+// Prevents: a Stop right after Resume (or after a new message) finding the
+// queue still held, and the release that follows it writing the messages into
+// the chat of a stopped turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_release_leaves_them_held() {
+    for (after, writes) in [
+        (TurnStatus::Running, false),
+        (TurnStatus::Completed, false),
+        (TurnStatus::Completed, true),
+    ] {
+        let stack = restarted(after).await;
+        let clock = stack.deps.cancels.clone();
+        let stop: Meanwhile = Box::new(move |_| clock.note_stop("s", clock.tick(None)));
+        stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
+
+        if writes {
+            write(&stack, "third", "k3").await;
+        } else {
+            resumed(&stack).await.unwrap();
+        }
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?} {writes}");
+        let written = transcript(&stack);
+        assert!(!written.contains(&"e_idem_k1".to_string()), "{written:?}");
+    }
+}

@@ -211,6 +211,8 @@ export interface HarnessQueuedMessage {
   /** Held since a restart or a Stop: goes on with `harness::resume_queued` or the
    *  person's next message. Absent from older harnesses. */
   held?: boolean
+  /** Its send asked to be held: a Stop leaves it in the queue. */
+  hold_on_restart?: boolean
   queued_at: number
 }
 

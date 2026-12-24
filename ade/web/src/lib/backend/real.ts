@@ -595,6 +595,7 @@ async function realListQueued(
     channel: row.channel,
     origin: row.origin,
     held: row.held,
+    canHold: row.hold_on_restart,
     plain:
       row.message.content?.length === 1 &&
       typeof row.message.content[0].text === 'string',
