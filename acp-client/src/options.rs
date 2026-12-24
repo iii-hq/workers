@@ -125,6 +125,11 @@ pub struct ChatRecord {
 pub struct OptionsGet {
     /// The chat's session id; without it, the settings' defaults.
     pub session_id: Option<String>,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -134,11 +139,21 @@ pub struct OptionsSet {
     pub id: String,
     /// One of the option's values; true or false for a switch.
     pub value: OptionValue,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OptionsReset {
     pub session_id: String,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// What a call for a chat that left this agent's harness is refused with.
@@ -178,15 +193,35 @@ fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
     row
 }
 
+/// The options a chat has in `model`, at what each is there where nobody picked
+/// it, as far as that is known; without a model, those of the agent's last list.
+fn options_in(cache: Option<&AgentCache>, model: Option<&str>) -> Vec<AgentOption> {
+    let Some(cache) = cache else {
+        return Vec::new();
+    };
+    let Some(model) = model else {
+        return cache.chat_options();
+    };
+    let mut options = cache.in_model(model).chat_options();
+    for option in &mut options {
+        option.current = match option.permission {
+            true => cache.reset_value(model, &option.id, true),
+            false => cache.default_of(model, &option.id),
+        };
+    }
+    options
+}
+
 /// What the options functions answer and `on-changed` carries: the
 /// options with the chat's values, else the defaults.
 fn view(
     entry: &AgentEntry,
     cache: Option<&AgentCache>,
+    model: Option<&str>,
     record: &ChatRecord,
     auto_allow: AutoAllow,
 ) -> Value {
-    let options = cache.map(AgentCache::chat_options).unwrap_or_default();
+    let options = options_in(cache, model);
     let mode = cache.and_then(AgentCache::mode_id);
     let options: Vec<Value> = (options.into_iter())
         .map(|option| {
@@ -200,7 +235,7 @@ fn view(
             option_view(option, value)
         })
         .collect();
-    json!({
+    let mut view = json!({
         "rev": record.rev,
         "options": options,
         "chosen": !record.values.is_empty() || !record.picks.is_empty(),
@@ -209,7 +244,11 @@ fn view(
         // any request alone, so it never shows that level as asking for each.
         "auto_allow": auto_allow != AutoAllow::Off,
         "auto_allow_level": auto_allow.to_json(),
-    })
+    });
+    if let Some(model) = model {
+        view["model"] = json!(model);
+    }
+    view
 }
 
 /// Refuses a value `option` does not offer.
@@ -240,16 +279,22 @@ impl Manager {
             }
             None => ChatRecord::default(),
         };
-        Ok(view(&entry, cache.as_ref(), &record, self.auto_allow()))
+        let model = req.model.as_deref();
+        Ok(view(
+            &entry,
+            cache.as_ref(),
+            model,
+            &record,
+            self.auto_allow(),
+        ))
     }
 
     /// Answers once the pick is stored. Needs neither the agent nor the session.
     pub async fn options_set(&self, key: &str, req: OptionsSet) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        let options = cache.as_ref().map(AgentCache::chat_options);
-        let option = options
-            .iter()
-            .flatten()
+        let model = req.model.as_deref();
+        let options = options_in(cache.as_ref(), model);
+        let option = (options.iter())
             .find(|o| o.id == req.id)
             .ok_or_else(|| format!("{} has no option \"{}\".", entry.name, req.id))?;
         check(&entry.name, option, &req.value)?;
@@ -265,7 +310,14 @@ impl Manager {
                 }
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        self.changed(&entry, cache.as_ref(), &record);
+        Ok(view(
+            &entry,
+            cache.as_ref(),
+            model,
+            &record,
+            self.auto_allow(),
+        ))
     }
 
     /// Back to the settings' defaults: `auto_allow` decides again. The row
@@ -280,7 +332,15 @@ impl Manager {
                 record.ignored.clear();
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        self.changed(&entry, cache.as_ref(), &record);
+        let model = req.model.as_deref();
+        Ok(view(
+            &entry,
+            cache.as_ref(),
+            model,
+            &record,
+            self.auto_allow(),
+        ))
     }
 
     /// The level this chat follows: the settings', or `Off` once a mode was
@@ -577,19 +637,17 @@ impl Manager {
         Err(format!("Could not save the chat's options: {e}"))
     }
 
-    /// The view of `record`, also told to `on-changed` for the windows that observe it.
+    /// Tells `on-changed`, which windows observe, the view of `record`.
     pub(crate) fn changed(
         &self,
         entry: &AgentEntry,
         cache: Option<&AgentCache>,
         record: &ChatRecord,
-    ) -> Value {
-        let view = view(entry, cache, record, self.auto_allow());
-        let mut payload = view.clone();
+    ) {
+        let mut payload = view(entry, cache, None, record, self.auto_allow());
         payload["session_id"] = json!(record.session_id);
         let id = format!("{}::harness::options::on-changed", entry.harness_id());
         let host = self.host().clone();
         tokio::spawn(async move { host.emit(&id, payload).await });
-        view
     }
 }

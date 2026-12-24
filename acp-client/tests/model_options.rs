@@ -259,6 +259,49 @@ async fn a_named_effort_and_default_need_no_list() {
     assert!(notices(&s).is_empty(), "{:?}", notices(&s));
 }
 
+// Prevents: an option of the model just picked refused, or not shown, because
+// the agent's last session was in a model without it.
+#[tokio::test]
+async fn an_option_can_be_picked_in_a_model_the_agent_is_not_in() {
+    let mut script = script();
+    let mut small = options("small", "low", &["low"]);
+    small.as_array_mut().unwrap().retain(|o| o["id"] != "fast");
+    script["answers"]["session/set_config_option"] = json!({"result": {"configOptions": small}});
+    let s = boot(script, json!({}), fast_run()).await;
+    let turn = json!({"model": "small"});
+    assert_eq!(run(&s, "t1", turn).await["status"], "completed");
+
+    let get = |payload: Value| s.host.invoke(GET, payload);
+    let fast = |view: &Value| {
+        let rows = view["options"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == "fast").cloned()
+    };
+    // The agent's last list, as before.
+    let last = get(json!({"session_id": "s1"})).await.unwrap();
+    assert_eq!((fast(&last), last.get("model")), (None, None));
+    let pick = json!({"session_id": "s1", "id": "fast", "value": true});
+    let refused = s.host.invoke(SET, pick.clone()).await.unwrap_err();
+    assert_eq!(refused, "Fake has no option \"fast\".");
+
+    let big = json!({"session_id": "s1", "model": "big"});
+    let view = get(big.clone()).await.unwrap();
+    assert_eq!(view["model"], "big");
+    assert_eq!(fast(&view).unwrap()["value"], false);
+    let in_big = |mut payload: Value| {
+        payload["model"] = json!("big");
+        payload
+    };
+    let view = s.host.invoke(SET, in_big(pick.clone())).await.unwrap();
+    assert_eq!(fast(&view).unwrap()["value"], true);
+    assert_eq!(fast(&get(big).await.unwrap()).unwrap()["value"], true);
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({"fast": true}));
+    // One that model lacks is refused as ever.
+    let mut small = pick;
+    small["model"] = json!("small");
+    assert!(s.host.invoke(SET, small).await.is_err());
+}
+
 #[tokio::test]
 async fn a_row_learns_its_options_with_the_first_turn_in_its_model() {
     let mut script = script();
