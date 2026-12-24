@@ -67,7 +67,8 @@ pub const SUMMARY_COLUMNS: &str = concat!(
     "id, kind, label, name, provider, project_id, parent_id, root_id, owner_type,
     owner_id, management, desired_state, observed_state, health, reason, capabilities, started_at,
     finished_at, cp_rev, listening_ports,
-    (SELECT COUNT(*) FROM attention a WHERE a.activity_id = activities.id AND a.state = 'open'),
+    (SELECT COUNT(*) FROM attention a WHERE a.activity_id = activities.id AND a.state = 'open'
+        AND a.kind IS NOT 'conflict'),
     cpu_permille, rss_bytes, CASE WHEN work_id IS NOT NULL THEN 1 END,
     (SELECT COUNT(*) FROM relations r JOIN activities u ON u.id = r.source_id
       WHERE r.target_id = activities.id AND r.relation = 'uses'

@@ -18,7 +18,7 @@ const KEY = 'control-plane:last'
 /** Above this the browser keeps only the Console's rows. */
 const MAX_CHARS = 512 * 1024
 const MAX_ROWS = 50
-const VERSION = 1
+const VERSION = 2
 
 export interface Picture {
   v: number
@@ -101,6 +101,7 @@ export function pictureOf(now: { work: WorkSnapshot; messages: readonly MessageR
       active: work.active.map(keepActivity),
       completed: work.completed.map(keepActivity),
       attention: work.attention.map(keepItem),
+      together: [],
       openAttention: work.openAttention,
       projects: work.projects.map(keepProject),
       status: work.status,

@@ -3261,6 +3261,35 @@ impl Rig {
     }
 }
 
+/// Two conversations at work in one folder are told, as an item with both, and change no number of what
+/// is sent (D-184).
+#[tokio::test(flavor = "multi_thread")]
+async fn works_in_the_same_folder_leave_as_a_notice_and_in_no_number() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    for name in ["s1", "s2"] {
+        let mut at_work = session(name, Some("p1"));
+        let place = [("workspace_key", "k1"), ("workspace_ancestors", "")];
+        let place = place.map(|(key, value)| (key.to_owned(), json!(value)));
+        at_work.attributes.extend(place);
+        w.put(at_work).await;
+    }
+    let view = w
+        .view_where("the notice", |v| {
+            v["attention"].as_array().is_some_and(|all| all.len() == 1)
+        })
+        .await;
+    let item = &view["attention"][0];
+    let both = format!("{}|{}", session_id("s1"), session_id("s2"));
+    assert_eq!(item["kind"], "conflict");
+    assert_eq!(item["id"], format!("control-plane:conflict:{both}"));
+    assert_eq!(item["activity_id"], session_id("s1"));
+    let project = &view["projects"][0];
+    assert_eq!(project["attention"], 0, "{project}");
+    let waiting = project["summary"]["waiting_on_you"].as_object().unwrap();
+    assert!(waiting.values().all(|n| *n == 0), "{project}");
+}
+
 /// §6.1: the ids leave in the clear and the rest sealed; the person corrects the links from the
 /// chat; and without the worker, or with one that lacks the function, the view is the one of before.
 #[tokio::test(flavor = "multi_thread")]

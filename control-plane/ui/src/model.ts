@@ -260,17 +260,28 @@ export function summaryLine(active: ActivitySummary[]): string {
   return parts.join(' · ')
 }
 
+// --- in the same folder -------------------------------------------------------------
+
+/** Works in the same folder are told, and ask nothing: never in "Needs you", nor in a number. */
+export const isTogether = (item: Pick<AttentionItem, 'kind'>) => item.kind === 'conflict'
+
+const TOGETHER = 'control-plane:conflict:'
+
+/** The others at work in the folder of a work, by its id: the machine says it once for the folder. */
+export function togetherOf(items: readonly AttentionItem[]): Map<string, string[]> {
+  return new Map(items.flatMap((i) => (i.activity_id && i.id.startsWith(TOGETHER) ? [[i.activity_id, i.id.slice(TOGETHER.length).split('|').filter((id) => id !== i.activity_id)]] : [])))
+}
+
 // --- needs you ------------------------------------------------------------------
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, warning: 1, info: 2 }
 
-/** Most urgent first; of the same urgency, two works in the same place after what is asked, and who asks to receive on a channel after both: anybody who finds the bot can ask. Then newest. */
+/** Most urgent first; of the same urgency, who asks to receive on a channel after what is asked: anybody who finds the bot can ask. Then newest. */
 export function sortQueue(items: AttentionItem[]): AttentionItem[] {
   return [...items].sort(
     (a, b) =>
       (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3) ||
       Number(askingOf(a) != null) - Number(askingOf(b) != null) ||
-      Number(a.kind === 'conflict') - Number(b.kind === 'conflict') ||
       (b.created_at ?? 0) - (a.created_at ?? 0) ||
       a.id.localeCompare(b.id),
   )
@@ -310,7 +321,6 @@ const KIND_WORDS: Record<string, string> = {
   question: 'Question',
   failure: 'Failure',
   resource_warning: 'Resource warning',
-  conflict: 'Conflict',
   orphan: 'Orphan',
   action_required: 'Action needed',
 }

@@ -388,7 +388,7 @@ export interface BriefingProject {
 
 export function waitTotal(c: SummaryCounts): number {
   const w = c.waiting_on_you
-  return w.approval + w.question + w.action_required + w.conflict + (w.message ?? 0)
+  return w.approval + w.question + w.action_required + (w.message ?? 0)
 }
 
 export function stuckTotal(c: SummaryCounts): number {

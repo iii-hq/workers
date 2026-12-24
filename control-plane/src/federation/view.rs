@@ -295,7 +295,8 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             *active.entry(row.project.clone()).or_default() += 1;
         }
         let mut attention_count: HashMap<String, i64> = HashMap::new();
-        for item in &items {
+        // Works in the same place are told, and are in no number.
+        for item in items.iter().filter(|i| i["kind"] != "conflict") {
             if let Some(project) = item["project_id"].as_str() {
                 *attention_count.entry(project.to_owned()).or_default() += 1;
             }

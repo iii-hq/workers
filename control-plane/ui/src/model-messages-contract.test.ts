@@ -114,5 +114,7 @@ describe('the control plane message contract', () => {
   it('counts a waiting message in the tile of its project', () => {
     expect(waitTotal({ waiting_on_you: { approval: 1, question: 0, action_required: 0, conflict: 0, message: 2 } } as never)).toBe(3)
     expect(waitTotal({ waiting_on_you: { approval: 1, question: 0, action_required: 0, conflict: 0 } } as never)).toBe(1)
+    // D-184: works in the same folder wait for nobody, whatever a machine of an earlier version says.
+    expect(waitTotal({ waiting_on_you: { approval: 1, question: 0, action_required: 0, conflict: 2 } } as never)).toBe(1)
   })
 })

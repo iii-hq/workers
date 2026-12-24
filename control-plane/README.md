@@ -221,7 +221,7 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 
 `attention::list` is the one queue. Each item says in `waits` whether it waits for the person: an approval, a
 question, an `action_required` and a message of a project do. An orphan, a failure and a warning do
-not: they are stuck, something to solve. Nor does a conflict, which only tells. `open_count` counts the open items that wait, the number
+not: they are stuck, something to solve. Nor does a `conflict`, which only tells, and is in no count, not even the activity's `attention_count`. `open_count` counts the open items that wait, the number
 `waiting_on_you` of `summary::get` and of the shared view, and the rule is only in `attention::waits`: a screen
 reads the field and never decides by `kind`. An approval has a `call`: `words` (what it does, and to what, in
 one line; `null` when the worker that holds it is older, and then it is answered in the chat), `cut` (the call
@@ -250,7 +250,7 @@ places:
 | `approval` | an agent's command outside its own tree waits for a person | answered, or after `commands.approval_ttl_s` (refused) | Approve, Deny |
 | `failure` | a `workflow.run` or `worker.instance` (the kinds of the `failed` policies that notify or ask) reaches `failed`; or a command did not settle | the activity runs again; dismissed | Restart (when it can), Dismiss |
 | `resource_warning` | the system reports `warning` or `critical` memory pressure | the level changes | Pause background work (a preview), Dismiss |
-| `conflict` | two independent root agent sessions are active in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path) | one of them ends or moves | Dismiss |
+| `conflict` | independent root agent sessions work at the same moment in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path); one item for the place, with the id of each session in its own, separated by a vertical bar | all but one stop working, or move | Dismiss |
 | `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
 | `message` | a channel's worker reports a message addressed to the person (below); one item per thread while a message is unanswered, a burst updates it | answered (in the Console, in iii cloud or in the channel itself), dismissed | Reply, Draft a reply, Let the agent reply, Dismiss, Move |
 | `action_required` | an agent's fix for iii cloud passed its check and only the person puts it live ("Fix ready · 3 files"), or the commits that never went up are ("Ready to deploy · Add coupons"); one item per fix, and the same one after a restart or a refused deploy | it is on its way, the person stops the agent, or another deployment put it right ("Live again since #43"; a rollback does not) | Deploy the fix (Deploy both fixes, or Deploy 3 fixes, when it has the commits of others; Deploy, for commits), or, when the agent can solve why it was refused, Ask to check it again; Dismiss |

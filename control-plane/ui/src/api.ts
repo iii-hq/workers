@@ -2,6 +2,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import type { CloudChoice } from './cloud-links'
+import { isTogether } from './model'
 import type {
   ActivitySummary,
   AttentionItem,
@@ -44,7 +45,10 @@ export const SAMPLE_EVENTS = ['control-plane::on-resources-sampled', 'control-pl
 export interface WorkSnapshot {
   active: ActivitySummary[]
   completed: ActivitySummary[]
+  /** What is asked, is stuck or went wrong. */
   attention: AttentionItem[]
+  /** Works in the same folder: said on their row, and nowhere else (D-184). */
+  together: AttentionItem[]
   openAttention: number
   projects: ProjectRow[]
   status: StatusResponse
@@ -83,7 +87,8 @@ export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<Wo
     active: [...active.activities, ...stoppedContainers],
     // A worker that stopped cleanly is not news; one that failed still is.
     completed: (completed?.activities ?? []).filter((a) => !(a.kind.startsWith('worker.') && a.observed_state !== 'failed')),
-    attention: attention?.items ?? [],
+    attention: (attention?.items ?? []).filter((i) => !isTogether(i)),
+    together: (attention?.items ?? []).filter(isTogether),
     openAttention: attention?.open_count ?? 0,
     projects: projects?.projects ?? [],
     status: { ...status, state: active.status ?? status.state },
@@ -192,8 +197,8 @@ export function respond(iii: ExtensionIii, itemId: string, actionId: string, inp
 
 export function fetchResolved(iii: ExtensionIii): Promise<AttentionItem[]> {
   return iii
-    .call<{ items: AttentionItem[] }>('control-plane::attention::list', { state: 'resolved', limit: 12 })
-    .then((r) => r.items)
+    .call<{ items: AttentionItem[] }>('control-plane::attention::list', { state: 'resolved', limit: 50 })
+    .then((r) => r.items.filter((i) => !isTogether(i)).slice(0, 12))
 }
 
 /** What the machine recorded of these items: open again, or closed, how and by whom. */

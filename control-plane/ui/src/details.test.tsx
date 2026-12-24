@@ -101,7 +101,7 @@ it('"new browsers" leads to the browsers, and stays there while what is above st
 it('the number of Messages is of the project on screen', async () => {
   const row = (id: string, project: string) => ({ itemId: id, threadId: id, who: id, channel: 'slack', where: '', firstLine: '', project: { id: project, name: project }, at: 1, count: 1, risk: null }) as MessageRowModel
   const props = {
-    snapshot: { active: [], completed: [], attention: [], openAttention: 3, projects: [], status: {}, at: 1 },
+    snapshot: { active: [], completed: [], attention: [], together: [], openAttention: 3, projects: [], status: {}, at: 1 },
     summary: null, order: [], machine: null, heavy: [], perCore: null, handlers: {}, onFilters: () => undefined, selectedId: null, onSelect: () => undefined, onOpenAttention: () => undefined, phone: false,
     started: { items: [], leave: () => undefined, refresh: () => undefined }, messageHandlers: {}, messageRows: [row('a', 'shop'), row('b', 'shop'), row('c', 'api')], schedules: null, scheduleCounts: null, groupBy: 'project', onGroupBy: () => undefined,
   } as unknown as WorkViewProps
@@ -116,7 +116,7 @@ it('what the list shows never changes what waits for the person (D-110)', async 
   const waits = (id: string, kind: string, activity_kind: string) => ({ id, kind, activity_kind, activity_id: null, activity_label: id, project_id: null, source: 's', severity: 'warning', title: id, description: null, actions: [], state: 'open', created_at: 1, waits: true })
   const row = { itemId: 'm', threadId: 't', who: 'Ana', channel: 'slack', where: '', firstLine: 'Is it live?', project: { id: 'p', name: 'p' }, at: 1, count: 1, risk: null } as MessageRowModel
   const props = {
-    snapshot: { active: [], completed: [], attention: [waits('a', 'approval', 'agent.session'), waits('b', 'action_required', 'terminal.agent')], openAttention: 3, projects: [], status: {}, at: 1 },
+    snapshot: { active: [], completed: [], attention: [waits('a', 'approval', 'agent.session'), waits('b', 'action_required', 'terminal.agent')], together: [], openAttention: 3, projects: [], status: {}, at: 1 },
     summary: null, order: [], machine: null, heavy: [], perCore: null, handlers: { projectName: () => null }, onFilters: () => undefined, selectedId: null, onSelect: () => undefined, onOpenAttention: () => undefined, phone: false,
     started: { items: [], leave: () => undefined, refresh: () => undefined }, messageHandlers: { projects: [] }, messageRows: [row], schedules: null, scheduleCounts: null, groupBy: 'project', onGroupBy: () => undefined,
   } as unknown as WorkViewProps

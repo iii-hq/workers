@@ -86,6 +86,7 @@ async fn what_waits_for_the_person_is_one_number_and_an_orphan_is_stuck() {
 fn session(external: &str, key: &str, ancestors: &str) -> ActivityRecord {
     let mut r = ActivityRecord::new("default", "ag", "agent.session", external, external);
     r.label = "Agent session".into();
+    r.observed_state = ObservedState::Running;
     r.capabilities = vec!["stop".into()];
     r.attributes.insert("workspace_key".into(), key.into());
     r.attributes
@@ -194,6 +195,48 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
         .await
         .unwrap();
     assert_eq!(summary["machine"]["waiting_on_you"], 0, "{summary}");
+    let id = |external| iii_activity::activity_id("default", "ag", "agent.session", external);
+    assert_eq!(
+        conflict["id"],
+        format!("control-plane:conflict:{}|{}", id("a"), id("b"))
+    );
+    let listed = call(&caller, "control-plane::activities::list", json!({}))
+        .await
+        .unwrap();
+    let counted = listed["activities"].as_array().unwrap().iter();
+    assert!(
+        counted.clone().all(|a| a["attention_count"] == 0),
+        "{listed}"
+    );
+    // D-184: a third one at work there is in the same item, and one that is idle is in none.
+    put(session("c3", "k2", "k1,k0")).await;
+    let mut idle = session("d4", "k1", "");
+    idle.observed_state = ObservedState::Completed;
+    idle.reason = Some("idle".into());
+    put(idle).await;
+    until(5, || async {
+        let all = items(&caller, "conflict").await;
+        let of = format!(
+            "control-plane:conflict:{}|{}|{}",
+            id("a"),
+            id("b"),
+            id("c3")
+        );
+        (all.len() == 1 && all[0]["id"] == of).then_some(())
+    })
+    .await
+    .expect("one item for the place");
+    let mut waits = session("c3", "k2", "k1,k0");
+    waits.observed_state = ObservedState::Waiting;
+    waits.revision = 2;
+    put(waits).await;
+    // The two go on, and are told again as before.
+    until(5, || async {
+        let all = items(&caller, "conflict").await;
+        (all.len() == 1 && all[0]["id"] == conflict["id"]).then_some(())
+    })
+    .await
+    .expect("the one that waits for the person is not in it");
     // One of them ends: the item closes by itself.
     let mut ended = session("b", "k2", "k1,k0");
     ended.observed_state = ObservedState::Stopped;

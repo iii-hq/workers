@@ -21,7 +21,7 @@ import { type MessageHandlers, MessagesView, OtherMessages } from './messages'
 import { type GroupBy, type MessageRowModel, splitMessages } from './model-messages'
 import { outsideCount, outsideParts } from './model-outside'
 import { useWidth } from './media'
-import { toneOf, type Tone } from './model'
+import { togetherOf, toneOf, type Tone } from './model'
 import {
   countsAsRunning,
   endedRow,
@@ -254,6 +254,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const byId = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
   const flags = useMemo(() => flagsOf(attention, byId, heavy), [attention, byId, heavy])
   const orphanItems = useMemo(() => new Map(attention.filter((i) => i.kind === 'orphan' && i.activity_id).map((i) => [i.activity_id as string, i])), [attention])
+  const together = useMemo(() => togetherOf(snapshot.together), [snapshot.together])
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
   const projectName = useCallback((id: string | null) => (id ? (names.get(id) ?? id) : null), [names])
   const groups = useMemo(() => workGroups(active, completed, projects, attention, order), [active, completed, projects, attention, order])
@@ -301,6 +302,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     known: all,
     flags,
     orphanItems,
+    together,
     now,
     cpuCount: machine?.machine?.cpu_count ?? null,
     selectedId,
