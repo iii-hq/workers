@@ -386,8 +386,8 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. When idle, only rows that are `held`; rejects when it
-   * could not be read.
+   * tab's sends. With no turn running, those left are `held` or about to
+   * be read; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
   /**
@@ -451,7 +451,7 @@ export interface ChatBackend {
       attachedImages?: HarnessImageBlock[]
       attachedFiles?: PlacedFileBlock[]
     },
-  ): Promise<void>
+  ): Promise<boolean>
   /**
    * Observe `harness::on-message-queued` for a session: called when any
    * client's message parks in the server-side queue mid-stream — the signal

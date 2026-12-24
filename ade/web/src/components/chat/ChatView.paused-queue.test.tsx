@@ -2,7 +2,7 @@
 import type { LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { Conversation, Message } from '@/types/chat'
@@ -57,6 +57,7 @@ const listQueued = vi.fn()
 const queueMessage = vi.fn()
 const removeQueued = vi.fn()
 const resumeQueued = vi.fn()
+const editQueued = vi.fn()
 const abortRun = vi.fn()
 const noop = () => {}
 
@@ -77,6 +78,7 @@ beforeEach(() => {
   queueMessage.mockReset().mockResolvedValue(undefined)
   removeQueued.mockReset().mockResolvedValue(true)
   resumeQueued.mockReset().mockResolvedValue(1)
+  editQueued.mockReset().mockResolvedValue(true)
   abortRun.mockReset().mockResolvedValue(undefined)
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -127,6 +129,7 @@ async function show(
               listQueued,
               removeQueued,
               resumeQueued,
+              editQueued,
               abortRun,
               onQueuedMessage,
             } as unknown as ChatBackend
@@ -175,6 +178,20 @@ async function write(text: string) {
   // Lexical does not report the first change of an editor nobody wrote in.
   await act(async () => loadEditorText(__lexicalEditor, text))
   await act(async () => loadEditorText(__lexicalEditor, text))
+  await pass()
+}
+const enter = async () => {
+  await act(async () => {
+    host.querySelector('[contenteditable="true"]')?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
   await pass()
 }
 /** The person writes `text` while the agent works; the row the harness has. */
@@ -305,17 +322,22 @@ it('an older harness: an idle chat shows no queue', async () => {
   expect(strip()).toBeNull()
 })
 
-it('a queue nobody can read is asked for a few times, then as before', async () => {
+it('a queue nobody can read is asked for a few times, and nothing counts as sent', async () => {
   await queueDraft('And the plums')
   queue = null
   listQueued.mockClear()
   await show('idle')
   expect(rows()).toEqual(['And the plums'])
-  await pass(60_000)
-  expect(words('user')).toEqual(['And the plums'])
-  expect(listQueued).toHaveBeenCalledTimes(5)
   await pass(600_000)
   expect(listQueued).toHaveBeenCalledTimes(5)
+  expect(words('user')).toEqual([])
+  expect(rows()).toEqual(['And the plums'])
+  // The harness is back, and had delivered it.
+  queue = []
+  await act(async () => ring())
+  await pass()
+  expect(words('user')).toEqual(['And the plums'])
+  expect(strip()).toBeNull()
 })
 
 it('an outage that ends gets the full number of tries', async () => {
@@ -435,18 +457,7 @@ it('a paused message can be edited away while the chat is idle', async () => {
   expect(removeQueued).not.toHaveBeenCalled()
   await write('')
   queue = []
-  await act(async () => {
-    host.querySelector('[contenteditable="true"]')?.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
-  })
-  await pass()
+  await enter()
   expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', row.id)
   expect(strip()).toBeNull()
   expect(words('user')).toEqual([])
@@ -463,4 +474,63 @@ it('a chat that has no session yet asks nothing', async () => {
   await show('idle', { draft: true, started: false })
   await pass(60_000)
   expect(listQueued).not.toHaveBeenCalled()
+})
+
+describe('an edit of a paused message', () => {
+  const edit = async (more: Partial<Row> = {}) => {
+    const row = await queueDraft('And the plums')
+    queue = [
+      { ...row, held: true, ...more },
+      { id: `e_idem_pears-${count}`, text: 'The pears', held: true },
+    ]
+    await show('idle')
+    await click(strip()?.querySelector<HTMLElement>('[aria-label="Edit"]'))
+    queueMessage.mockClear()
+    return row
+  }
+
+  it('is saved in its place and sends nothing', async () => {
+    const row = await edit()
+    await write('And the red plums')
+    queue = queue?.map((r) =>
+      r.id === row.id ? { ...r, text: 'And the red plums' } : r,
+    ) as Row[]
+    await enter()
+    expect(editQueued).toHaveBeenCalledExactlyOnceWith(
+      's-1',
+      row.id,
+      'And the red plums',
+    )
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(rows()).toEqual(['And the red plums', 'The pears'])
+    expect(resume()?.disabled).toBe(false)
+  })
+
+  it('goes to the composer when the message is gone', async () => {
+    await edit()
+    editQueued.mockResolvedValue(false)
+    await write('And the red plums')
+    await enter()
+    expect(mocks.draft).toBe('And the red plums')
+    expect(queueMessage).not.toHaveBeenCalled()
+  })
+
+  it('has no Resume beside it, which would send the original', async () => {
+    await edit()
+    expect(resume()?.disabled).toBe(true)
+  })
+
+  it('survives a Resume somewhere else', async () => {
+    const row = await edit()
+    await write('And the red plums')
+    queue = []
+    await show('working', {
+      messages: [{ ...row, role: 'user', content: row.text, createdAt: 1 }],
+    })
+    await act(async () => ring())
+    await pass()
+    expect(mocks.draft).toBe('And the red plums')
+    expect(queueMessage).not.toHaveBeenCalled()
+  })
 })

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
 import { heldRows, orderAfterRead } from './held-queue'
 
-/** How often an idle chat asks for a queue it cannot read. */
+/** How often an idle chat asks for a queue it cannot read, before it waits
+ *  for the harness to ring or the connection to come back. */
 const IDLE_TRIES = 5
 
 export interface HeldQueueOptions {
@@ -65,12 +66,13 @@ export function useHeldQueue({
     setRows((shown) => (latest.current.running ? read : heldRows(read, shown)))
     if (!latest.current.running) setIdleRead(true)
   }, [])
-  /** Whether to give up after this many failures; what was held stays. */
-  const givesUp = useCallback((failures: number) => {
-    if (latest.current.running || failures < IDLE_TRIES) return false
-    setIdleRead(true)
-    return true
-  }, [])
+  /** Whether to stop asking after this many failures. Nothing counts as sent
+   *  then: a harness that is slow to come back may hold it. A message that
+   *  did go out leaves the strip when the chat shows it. */
+  const givesUp = useCallback(
+    (failures: number) => !latest.current.running && failures >= IDLE_TRIES,
+    [],
+  )
 
   /** `removeQueued`, and out of `rows` too: taking a message out rings
    *  nobody, and an idle chat would show it until the next turn. */

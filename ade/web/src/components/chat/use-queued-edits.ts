@@ -19,6 +19,16 @@ export interface QueuedEditsOptions {
    * queue while it is browsed, and leaves it only with an edit.
    */
   isPaused?: (id: string) => boolean
+  /**
+   * Rewrites a paused message where it stands: sent as a new one, it would
+   * take the other paused ones along. Resolves to whether it was still there;
+   * `undefined` when this edit can only be sent.
+   */
+  editPaused?: (
+    conversationId: string,
+    id: string,
+    payload: QueuedEditPayload,
+  ) => Promise<boolean> | undefined
   /** `harness::unqueue`: true only when the message left the queue unsent. */
   removeQueued?: (conversationId: string, id: string) => Promise<boolean>
   /**
@@ -80,7 +90,8 @@ interface Hold {
  * composer holds the only copy. Submitting sends the edit (`edit`); leaving
  * it unchanged sends the original back (`release`); a composer that goes
  * away mid-edit leaves it in the chat's draft (`abandon`). An edited message
- * rejoins the queue at the end.
+ * rejoins the queue at the end. A paused one (`isPaused`) stays queued all
+ * along, and its edit is saved in its place.
  *
  * `held` is every message the composer holds: browsed now, or whose edit is
  * still settling. Those are no longer queued, so the end-of-turn flush and a
@@ -96,6 +107,7 @@ interface Hold {
 export function useQueuedEdits({
   conversationId,
   isPaused,
+  editPaused,
   removeQueued,
   listQueued,
   queuedDraftsRef,
@@ -289,6 +301,19 @@ export function useQueuedEdits({
       const claim = holdsRef.current.get(id)
       // A Stop before this Enter does not count: the person sends it now.
       const stops = stopsRef.current
+      const saved =
+        payload && isPaused?.(id)
+          ? editPaused?.(conversationId, id, payload)
+          : undefined
+      if (payload && saved) {
+        void saved
+          .catch(() => false)
+          .then((there) => {
+            if (!there) keepAsDraft(conversationId, payload, 'edit')
+            unhold(id, claim)
+          })
+        return
+      }
       void take(id).then(async (reserved) => {
         // Enter before the reservation landed, or a reservation that said
         // no: the edit may go only once the original is confirmed out.
@@ -322,6 +347,8 @@ export function useQueuedEdits({
       take,
       unqueue,
       conversationId,
+      isPaused,
+      editPaused,
       originalOf,
       drop,
       unhold,

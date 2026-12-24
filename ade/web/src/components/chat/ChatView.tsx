@@ -297,7 +297,7 @@ import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
-import { queuedStripRows } from './held-queue'
+import { editsInPlace, queuedStripRows } from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
@@ -1398,6 +1398,26 @@ export function ChatView({
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
     isPaused: heldQueue.isHeld,
+    editPaused: useCallback(
+      (conversationId: string, id: string, payload: QueuedEditPayload) => {
+        const draft = queuedDraftsRef.current.find((d) => d.id === id)
+        if (!backend.editQueued || !draft || !editsInPlace(draft, payload))
+          return undefined
+        return backend
+          .editQueued(conversationId, id, payload.text)
+          .then((there) => {
+            if (there) {
+              setQueuedDrafts((drafts) =>
+                drafts.map((d) =>
+                  d.id === id ? { ...d, content: payload.text } : d,
+                ),
+              )
+            }
+            return there
+          })
+      },
+      [backend],
+    ),
     removeQueued: heldQueue.takeOut,
     listQueued: backend.listQueued,
     queuedDraftsRef,
@@ -1439,7 +1459,7 @@ export function ChatView({
       (d) =>
         !heldQueued.has(d.id) &&
         !pendingQueueIds.has(d.id) &&
-        !removingQueued.has(d.id),
+        !removingQueued.has(d.id) &&
         !serverQueued.some((row) => row.id === d.id),
     )
     if (leaving.length === 0) return
@@ -5468,7 +5488,7 @@ export function ChatView({
                   rows={visibleQueued}
                   draining={drainingQueue}
                   onResume={heldQueue.resume}
-                  resuming={heldQueue.resuming}
+                  resuming={heldQueue.resuming || !!browsedQueuedId}
                   canEdit={(id) =>
                     !!backend.removeQueued &&
                     queuedForEdit.some((m) => m.id === id)

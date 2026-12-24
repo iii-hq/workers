@@ -4,9 +4,30 @@
  */
 
 import type { QueuedMessagePreview } from '@/lib/backend/types'
+import { parseFileMentions } from '@/lib/file-mentions'
 import type { Message, UserMessage } from '@/types/chat'
 import type { QueuedStripRow } from './QueuedStrip'
 import { isPersonQueuedRow } from './queued-strip'
+
+/**
+ * Whether an edit can be saved into the queued message as it stands. Files,
+ * mentions and skills are read into a message while it is sent, so one that
+ * has any, before or after the edit, is sent anew.
+ */
+export function editsInPlace(
+  draft: Pick<UserMessage, 'content' | 'attachments'>,
+  edit: { text: string; attachments: readonly unknown[] },
+): boolean {
+  const plain = (text: string) =>
+    !text.includes('/skill:') && parseFileMentions(text).length === 0
+  return (
+    edit.text.length > 0 &&
+    edit.attachments.length === 0 &&
+    !draft.attachments?.length &&
+    plain(draft.content) &&
+    plain(edit.text)
+  )
+}
 
 /**
  * What an idle chat shows of the queue: the held rows. One of `shown` that was

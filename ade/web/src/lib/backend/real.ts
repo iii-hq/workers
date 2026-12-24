@@ -803,18 +803,22 @@ async function realEditQueued(
     attachedImages?: HarnessImageBlock[]
     attachedFiles?: PlacedFileBlock[]
   },
-): Promise<void> {
+): Promise<boolean> {
   const client = await getIiiClient()
-  await client.call('harness::edit_queued', {
-    session_id: sessionId,
-    entry_id: entryId,
-    message: buildMessageInput(
-      prompt,
-      opts?.attachedBlocks ?? [],
-      opts?.attachedImages ?? [],
-      opts?.attachedFiles ?? [],
-    ),
-  })
+  const res = await client.call<{ updated?: boolean } | null>(
+    'harness::edit_queued',
+    {
+      session_id: sessionId,
+      entry_id: entryId,
+      message: buildMessageInput(
+        prompt,
+        opts?.attachedBlocks ?? [],
+        opts?.attachedImages ?? [],
+        opts?.attachedFiles ?? [],
+      ),
+    },
+  )
+  return res?.updated === true
 }
 
 /**

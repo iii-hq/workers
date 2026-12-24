@@ -1,7 +1,12 @@
 import { expect, it } from 'vitest'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
 import type { UserMessage } from '@/types/chat'
-import { heldRows, orderAfterRead, queuedStripRows } from './held-queue'
+import {
+  editsInPlace,
+  heldRows,
+  orderAfterRead,
+  queuedStripRows,
+} from './held-queue'
 
 const server = (id: string, held?: true): QueuedMessagePreview => ({
   id,
@@ -57,4 +62,15 @@ it('a row keeps its place while others are delivered', () => {
   expect(orderAfterRead(order, [server('b', true), server('a', true)])).toEqual(
     ['b', 'a'],
   )
+})
+
+it.each([
+  ['words only', 'plums', 'red plums', true],
+  ['emptied', 'plums', '', false],
+  ['a skill before', '/skill:cook plums', 'plums', false],
+  ['a skill now', 'plums', '/skill:cook plums', false],
+  ['a mention now', 'plums', 'plums #file(a.md)', false],
+])('saves an edit in place: %s', (_name, content, text, expected) => {
+  expect(editsInPlace({ content }, { text, attachments: [] })).toBe(expected)
+  expect(editsInPlace({ content }, { text, attachments: [{}] })).toBe(false)
 })
