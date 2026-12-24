@@ -1441,7 +1441,7 @@ export function BrowserConfigEditor({
             </ConfigSection>
             <ConfigSection
               title="Blocked hosts"
-              description="No tab and no scraping call reaches these, whoever asks. Tabs follow a change when the browser next starts."
+              description="No tab and no scraping call reaches these, whoever asks. Tabs follow a change when the browser next starts, and take no proxy from the system."
             >
               <SettingsList className="br-cfg-section-list">
                 <CommaListField
@@ -1456,7 +1456,7 @@ export function BrowserConfigEditor({
                 <CommaListField
                   field="allowed_hosts"
                   label="Exceptions"
-                  hint="Hosts or host:port that stay reachable although the list covers them. No wildcards."
+                  hint="Hosts or host:port that stay reachable although the list covers them. No wildcards. Tabs with a proxy are refused beside them."
                   placeholder="auth.internal.example:443"
                   value={stringList(value.allowed_hosts, DEFAULTS.allowed_hosts)}
                   error={fieldError(errors, 'allowed_hosts')}

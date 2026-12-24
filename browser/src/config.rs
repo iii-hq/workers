@@ -436,8 +436,9 @@ pub struct WorkerConfig {
     /// to tabs when the browser next launches, to scraping calls at once.
     pub blocked_hosts: Vec<String>,
     /// Hosts that stay reachable although `blocked_hosts` covers them, as
-    /// `host` or `host:port`, without wildcards. The private addresses that
-    /// safe scraping mode refuses stay refused.
+    /// `host` or `host:port`, without wildcards. A tab cannot have a proxy
+    /// beside them. The private addresses that safe scraping mode refuses stay
+    /// refused.
     pub allowed_hosts: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
