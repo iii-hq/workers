@@ -134,6 +134,32 @@ describe('a name', () => {
     ['apiKeys.acme', ['$', '{ACME_KEY}'].join('')],
   ] as [string, JsonValue][])('and what is about it is shown: %s %s', (name, value) =>
     expect(isHidden(name, value)).toBe(false))
+  // Whoever has the address has what it opens.
+  it.each([
+    'https://files.acme.example/a.png?sig=plainwords',
+    'https://files.acme.example/a.png?se=2027-01-01&sp=r&sig=k7Qp%2BmXv',
+    'https://acme.s3.example/a?X-Amz-Date=20261223&X-Amz-Signature=plainwords',
+    'https://storage.example/a?X-Goog-Signature=plainwords#top',
+    'https://cdn.acme.example/a?Expires=1&Signature=plainwords&Key-Pair-Id=K1',
+    'https://acme.example/in?token=plainwords',
+    'https://acme.example/in?page_token=plainwords',
+    'https://acme.example/#access_token=plainwords',
+    'amqps://queue.acme.example/jobs?a=1&amp;sig=plainwords',
+  ])('a signed address is hidden under any name: %s', (link) => {
+    for (const name of ['image', 'queue', 'host', 'bucket', 'id', 'docs.url', 'name']) {
+      expect([name, isHidden(name, link)]).toEqual([name, true])
+      expect([name, isHidden(name, `pull ${link} now`)]).toEqual([name, true])
+    }
+  })
+  it.each([
+    'https://acme.example/a.png?size=2&design=flat',
+    'https://acme.example/sig=1/a',
+    'https://acme.example/a?sig=&b=1',
+    'https://acme.example/a?config=main&signatures=on',
+    'image?sig=plainwords',
+  ])('and an address that isn’t signed is shown: %s', (link) => {
+    for (const name of ['image', 'queue', 'host']) expect([name, isHidden(name, link)]).toEqual([name, false])
+  })
   // One of the numbered ones is as secret as the only one, and what is about it is as plain.
   it.each([
     ...['db.password2', 'push.token2', 'push.secret1', 'PASSWORD2', 'dbPassword10', 'mypassword2', 'pass1', 'pwd3'],

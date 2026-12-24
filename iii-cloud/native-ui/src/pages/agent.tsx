@@ -46,7 +46,7 @@ import { endOf, isCounted, slice } from '../model/day'
 import { timesText, usualText, wrong } from '../model/logs'
 import { saidAsk } from '../model/logs-read'
 import { tellingFirst } from '../model/moment'
-import { changeBefore, marksIn } from '../model/versions'
+import { beganText, changeBefore, marksIn } from '../model/versions'
 import { grouped, HOUR, lasting, many, TOO_OLD, why } from '../model/words'
 import {
   again,
@@ -625,7 +625,11 @@ function Got(props: {
   /** The log is drawn over it: its lines aren't said twice. */
   drawn?: boolean
 }) {
-  const change = (g: Given) => changeBefore(props.all, g.from, 24 * HOUR)
+  // The one it was given may have come in the first bar of it: that is said, and not the one before.
+  const change = (g: Given) => {
+    const own = props.all.find((d) => d.id === g.deployment)?.finishedAt ?? 0
+    return changeBefore(props.all, g.from, 24 * HOUR, own >= g.from && own - g.from < HOUR ? own - g.from + 1 : 0)
+  }
   return (
     <Show when={props.given}>
       {(g) => (
@@ -638,7 +642,7 @@ function Got(props: {
           <Show when={change(g())}>
             {(d) => (
               <Text role="small" tone="secondary" maxLines={2}>
-                {`It began ${lasting(g().from - (d().finishedAt ?? 0))} after #${d().number} went live.`}
+                {beganText(d(), g().from)}
               </Text>
             )}
           </Show>

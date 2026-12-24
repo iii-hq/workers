@@ -6,7 +6,7 @@ import { lasts, VALUE } from '../src/model/became'
 import { CASES, type Case, plain, WRITE } from './changes'
 import { app, called, hold, type Worker, worker } from './fake'
 import { giveInside, inside } from './inside'
-import { type Json, NOW, world } from './world'
+import { type Json, NOW, status, world } from './world'
 
 let host: TestHost
 afterEach(() => host?.dispose())
@@ -98,7 +98,7 @@ describe('what this device keeps of a change', () => {
     expect(kept()).toHaveLength(1)
     const [it] = kept()
     expect(Object.keys(it).sort()).toEqual(
-      ['about', 'by', 'find', 'key', 'lock', 'on', 'over', 'sent', 'until', 'what'].sort(),
+      ['about', 'by', 'find', 'key', 'lock', 'on', 'over', 'sent', 'until', 'what', 'who'].sort(),
     )
     // What a name alone doesn't tell apart is kept under its place, without a key.
     const blind = ['another size', 'a setting'].includes(name)
@@ -175,6 +175,117 @@ describe('a value that was given, and the script starts again', () => {
       /^(support production: )?No answer came about CHAT_WEBHOOK_SECRET( on support production)?\. Look at it before you try again\.$/,
     )
     expect([host.prop(`type:${NAME}`, 'enabled'), asked(), host.storage.has(KEPT)]).toEqual([true, 1, false])
+  })
+})
+
+describe('another person signs in', () => {
+  const c = CASES['a restart']
+  const connection = status().connection as Json
+  const as = (w: Worker, name: string | null) => {
+    const user = name && { id: `user-${name.toLowerCase()}`, email: `${name.toLowerCase()}@acme.example`, name }
+    w.status = status({ connection: { ...connection, user, ...(name ? {} : { status: 'signed_out', teams: [] }) } })
+  }
+  /** Ana restarted it and got no answer. */
+  const asked = async () => {
+    const w = plain()()
+    slow(w)
+    await start(c, w)
+    await c.ask(host)
+    await host.tick(31_000)
+    expect(kept()).toMatchObject([{ who: 'user-ana' }])
+    return w
+  }
+  const free = () => {
+    expect([host.prop('restart', 'text'), host.prop('restart', 'enabled') === false]).toEqual([
+      'Restart tracker',
+      false,
+    ])
+    expect([kept(), host.storage.has(KEPT)]).toEqual([[], false])
+  }
+
+  it('on the same device later: nothing is waited for, and nothing said', async () => {
+    const w = await asked()
+    as(w, 'Leo')
+    await again(c, w, 40_000)
+    free()
+    await host.tick(12 * 60_000)
+    expect(said()).toEqual([])
+  })
+  it('and is read after what is kept: it waits only until then', async () => {
+    const w = await asked()
+    as(w, 'Leo')
+    let go = () => {}
+    const now = { can: ['iii-cloud::api', WRITE, 'iii-cloud::handoffs'], ...w.status }
+    w.more['iii-cloud::status'] = () =>
+      new Promise((on) => {
+        go = () => on(now)
+      })
+    await again(c, w, 40_000)
+    expect(kept()).toHaveLength(1)
+    go()
+    await host.tick(600)
+    free()
+  })
+  it('while the app is open: what they press is a change of their own', async () => {
+    const w = await asked()
+    const [{ key }, toasts] = [kept()[0], said().length]
+    as(w, 'Leo')
+    await host.tick(35_000)
+    free()
+    await host.tick(12 * 60_000)
+    expect(said()).toHaveLength(toasts)
+    w.more[WRITE] = () => {
+      throw new HostError('timeout', 'x')
+    }
+    await c.ask(host)
+    await host.tick(300)
+    expect(kept()).toMatchObject([{ who: 'user-leo' }])
+    expect(kept()[0].key).not.toBe(key)
+  })
+  it('and is read before what is kept: it is never waited for', async () => {
+    const w = await asked()
+    as(w, 'Leo')
+    const storage = Object.fromEntries(host.storage)
+    host.dispose()
+    host = await app(w, { storage, now: NOW + 40_000 } as never)
+    const of = host as unknown as { _request: (id: number, method: number, args: unknown) => unknown }
+    const was = of._request.bind(host)
+    let late = () => {}
+    // Method 40 reads what is kept.
+    of._request = (id, method, args) => {
+      if (method !== 40 || (args as { key?: string }).key !== KEPT) return was(id, method, args)
+      late = () => void was(id, method, args)
+      return undefined
+    }
+    await host.mount(...c.page)
+    await host.tick(1000)
+    late()
+    await host.tick(600)
+    free()
+    await host.tick(12 * 60_000)
+    expect(said()).toEqual([])
+  })
+  it('while a change without a key is looked for: it isn’t told either', async () => {
+    const size = CASES['another size']
+    const w = plain()()
+    slow(w)
+    await start(size, w)
+    await size.ask(host)
+    await host.tick(31_000)
+    expect(kept()).toMatchObject([{ key: null, who: 'user-ana' }])
+    const toasts = said().length
+    as(w, 'Leo')
+    await host.tick(12 * 60_000)
+    expect([said().length, kept()]).toEqual([toasts, []])
+  })
+  it('is not somebody who only signed out, nor the same one again', async () => {
+    const w = await asked()
+    as(w, null)
+    await again(c, w, 40_000)
+    expect(kept()).toHaveLength(1)
+    as(w, 'Ana')
+    await again(c, w, 50_000)
+    expect(waits('restart')[0]).toEqual(['No answer yet. Looking for up to 3 minutes.', false])
   })
 })
 

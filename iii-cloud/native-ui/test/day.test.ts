@@ -68,6 +68,15 @@ describe('everyone’s day', () => {
     expect(read(host, 'then')[0]).toBe('shop')
   })
 
+  it('tells of what fails as going on while only the projects count it, by the hour', async () => {
+    const w = worker(world())
+    // Of a whole hour fewer than one in twenty fail: its restarts say that it fails.
+    w.cloud.refused['/cour-prod/traffic'] = { status: 503, code: 'DOWN', message: 'x' }
+    await open(w)
+    expect((host.prop('bars:cour-prod', 'series') as number[]).length).toBe(24)
+    expect(read(host, 'stories')).toEqual(['courier fails since', 'shop had a bad hour at'])
+  })
+
   it('opens an environment at the moment chosen', async () => {
     await open()
     await host.select('bars:shop-prod:failed', 80)

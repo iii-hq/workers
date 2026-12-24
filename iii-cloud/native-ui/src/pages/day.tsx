@@ -81,7 +81,8 @@ export function DayPage() {
     stories(
       world.envs().map((env) => {
         const bars = lastHours(world.bars(env), 24)
-        return { env, bars, began: beganAt(bars, world.known(env.id).vitals) }
+        const began = beganAt(bars, world.known(env.id).vitals)
+        return { env, bars, began, failing: world.state(env) === 'failing' }
       }),
       3,
     ),

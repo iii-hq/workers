@@ -159,6 +159,10 @@ export function beganAt(b: Bars | null, vitals: Vitals | null | undefined): numb
   return first
 }
 
+/** How much later than `at` it may have begun: by the requests alone it is somewhere in the first bar that failed. */
+export const looseBy = (b: Bars | null, at: number | null): number =>
+  b && at !== null && failingNow(b)?.from === at ? b.every : 0
+
 // ── How an environment is ───────────────────────────────────────────────────
 
 export type State = 'well' | 'failing' | 'back' | 'part' | 'waits' | 'going' | 'stopped' | 'empty' | 'unread'
@@ -261,13 +265,17 @@ export interface Story {
   at: number
   ongoing: boolean
 }
-/** What the day had, the ones that go on first, then the newest. */
-export function stories(all: readonly { env: Env; bars: Bars; began: number | null }[], most = 3): Story[] {
+/** What the day had, the ones that go on first, then the newest. `failing`: it does now, by whatever tells it. */
+export function stories(
+  all: readonly { env: Env; bars: Bars; began: number | null; failing: boolean }[],
+  most = 3,
+): Story[] {
   const out: Story[] = []
-  for (const { env, bars, began } of all) {
+  for (const { env, bars, began, failing } of all) {
     const now = failingNow(bars)
     for (const bad of badStretches(bars)) {
-      const ongoing = bad === now || (now !== null && bad.from === now.from)
+      // Up to the newest count of one that fails nothing is over, however few requests that is.
+      const ongoing = bad.from === now?.from || (failing && bad.to >= endOf(bars) - bars.every)
       const name = env.production ? env.project : `${env.project} ${env.name}`
       const long = bad.to - bad.from
       out.push({

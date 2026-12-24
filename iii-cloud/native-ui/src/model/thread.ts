@@ -7,7 +7,7 @@
 
 import type { Act, Bars, Deployment, Env } from './api'
 import { type Change, isUnseen, said as saidOf } from './config'
-import { type Bad, badStretches, beganAt, failingNow, isBad, isCounted, type State, slice, sum } from './day'
+import { type Bad, badStretches, beganAt, failingNow, isBad, isCounted, looseBy, type State, slice, sum } from './day'
 import { type Known, troubleOf } from './needs'
 import {
   and,
@@ -212,10 +212,17 @@ function shipped(d: Deployment, all: readonly Deployment[], who: Who | null, env
 /** What was changed so long before it began may have to do with it. */
 const NEAR = 6 * HOUR
 const CAUSES: ReadonlySet<What> = new Set(['live', 'settings', 'restart', 'power'])
-function before(at: number, env: string, changes: readonly Event[]): Event['after'] {
+/** `loose`: it may be so much later, and then it is what came in between (`changeBefore`). */
+function before(at: number, env: string, changes: readonly Event[], loose = 0): Event['after'] {
   let last: Event | null = null
   for (const c of changes)
-    if (c.env === env && c.at !== null && c.at <= at && at - c.at <= NEAR && CAUSES.has(c.what))
+    if (
+      c.env === env &&
+      c.at !== null &&
+      c.at <= at + Math.max(0, loose - 1) &&
+      at - c.at <= NEAR &&
+      CAUSES.has(c.what)
+    )
       if (!last || c.at > (last.at as number)) last = c
   return last && { id: last.id, ms: at - (last.at as number) }
 }
@@ -246,7 +253,7 @@ function broken(env: Env, known: Known, state: State, changes: readonly Event[])
       text: said.join(', ') || null,
       env: env.id,
       times,
-      after: at === null ? null : before(at, env.id, changes),
+      after: at === null ? null : before(at, env.id, changes, looseBy(bars, at)),
     })
   }
   for (const bad of badStretches(bars)) {
@@ -260,7 +267,7 @@ function broken(env: Env, known: Known, state: State, changes: readonly Event[])
       text: `For ${lasting(bad.to - bad.from)}`,
       env: env.id,
       until: bad.to,
-      after: before(bad.from, env.id, changes),
+      after: before(bad.from, env.id, changes, bars.every),
     })
   }
   return out
@@ -364,11 +371,9 @@ export const nameOf = (e: Event): string =>
 /** `16 min after Leo’s #57`; null: nothing was changed right before it, that is known. */
 export function afterText(e: Event, all: readonly Event[]): string | null {
   const cause = e.after && all.find((x) => x.id === e.after?.id)
-  return cause && e.after
-    ? e.after.ms < MINUTE
-      ? `Right after ${nameOf(cause)}`
-      : `${lasting(e.after.ms)} after ${nameOf(cause)}`
-    : null
+  if (!cause || !e.after) return null
+  const { ms } = e.after
+  return `${ms <= 0 ? 'About the time of' : ms < MINUTE ? 'Right after' : `${lasting(ms)} after`} ${nameOf(cause)}`
 }
 
 /** What the page is asked first: how it began; where nothing broke, how much was changed. */

@@ -391,7 +391,7 @@ export function useRead<T>(ask: Accessor<Ask<T> | null>): Accessor<Kept<T>> {
  * are comes with the projects: these two are only what else is told of them.
  */
 const PARTS: Record<string, string> = {
-  traffic: 'its requests',
+  traffic: 'how many requests it had',
   vitals: 'when its workers restarted',
   usage: 'how much memory they use',
   machines: 'its machines',
@@ -436,7 +436,8 @@ export function useLost(world: World, ids: () => readonly string[], tell: Tellin
         const e = world.env(id)
         // Where its own day is shown (`every`) the projects count them too: only how long each took isn't known then.
         const all = kind === 'traffic' && !!tell.every && !!e && world.bars(e, kept as Kept<Bars>) !== kept.value
-        parts.add(all ? 'how fast it answers' : PARTS[kind])
+        if (!all) parts.add(PARTS[kind])
+        if (kind === 'traffic') parts.add('how fast it answers')
         if (kept.at !== null) times.push(kept.at)
       }
       return parts.size ? { parts: [...parts], at: times.length ? Math.min(...times) : null } : null
@@ -503,6 +504,11 @@ export const handoffsAsk: Ask<readonly Hand[]> = workerAsk('handoffs', 30 * SECO
 export function isMine(person: string | null, byKey: boolean): boolean {
   const look = entries.get(lookAsk.key)?.kept.value as Look | null | undefined
   return look?.key ? byKey : !look?.me || person === look.me
+}
+/** Who is signed in, by id; null: nobody is, or it isn't read yet. */
+export function useWho(): Accessor<string | null> {
+  const look = useRead<Look>(() => lookAsk)
+  return () => (look().value?.sign === 'in' && look().value?.me) || null
 }
 /** What it was given: written once, when it was handed over. */
 export const givenAsk = (id: string): Ask<{ given: Given | null }> => ({

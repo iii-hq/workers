@@ -21,7 +21,7 @@ import {
 import { backKey, goBack, isBusy, versionKey, waitsFor } from '../actions'
 import type { Changes, Deployment, Env, Preview } from '../model/api'
 import { isBad } from '../model/day'
-import { countOf, fewer, servedFor, type Turn } from '../model/deploys'
+import { fewer, servedFor, type Turn, timeOf } from '../model/deploys'
 import { type Back, backTo, inTheWay, wayBack } from '../model/versions'
 import { and, grouped, lasting, many, titleOf, why } from '../model/words'
 import { answerOf, FN, type Kept, now, previewAsk, useRead, useWait, useWorld, type World } from '../store'
@@ -201,7 +201,7 @@ function Side(props: { history: History; id: string; word: string; hue: Hue }) {
     <Show when={turn()}>
       {(t) => {
         const bars = createMemo(() => h().served(t()))
-        const counted = () => countOf(bars())
+        const counted = createMemo(() => h().count(t()))
         const served = () => servedFor(t(), now())
         return (
           <Card weight={1} testTag={`side:${t().d.number}`} gap={8} selected={!t().d.current}>
@@ -217,7 +217,7 @@ function Side(props: { history: History; id: string; word: string; hue: Hue }) {
                 </Text>
               </Column>
             </Row>
-            <Show when={bars()}>
+            <Show when={counted() && bars()}>
               {(b) => (
                 <DayBars
                   testTag={`bars:${t().d.number}`}
@@ -236,15 +236,15 @@ function Side(props: { history: History; id: string; word: string; hue: Hue }) {
               when={counted()}
               fallback={
                 <Text role="small" tone="faint" maxLines={2}>
-                  Its requests aren’t counted any more
+                  {h().unsaid(t()) ?? ''}
                 </Text>
               }
             >
               {(c) => (
                 <Text role="small" tone={isBad(c().requests, c().errors) ? 'danger' : 'muted'} maxLines={2}>
                   {c().errors
-                    ? `${grouped(c().errors)} of ${grouped(c().requests)} failed`
-                    : `${many(c().requests, 'request')}, none failed`}
+                    ? `${grouped(c().errors)} of ${grouped(c().requests)} failed${timeOf(c(), served())}`
+                    : `${many(c().requests, 'request')}${timeOf(c(), served())}, none failed`}
                 </Text>
               )}
             </Show>

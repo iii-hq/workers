@@ -21,6 +21,7 @@ import {
 import { openLog } from '../doors'
 import type { Act, Bars, Changes, Deployment, Env, FileInTwo, Line, Stats } from '../model/api'
 import {
+  type Count,
   clock,
   countOf,
   cutOf,
@@ -33,7 +34,9 @@ import {
   spoken,
   stepsOf,
   type Turn,
+  timeOf,
   turnsOf,
+  unsaidOf,
   usualOf,
 } from '../model/deploys'
 import { beforeIt } from '../model/versions'
@@ -72,8 +75,10 @@ export interface History {
   who: (d: Deployment) => string | null
   /** The people who sent some of these, by name. */
   people: Accessor<readonly string[]>
-  /** What came while a version served, when it is still counted. */
+  /** What came while a version served, by the bars that are all its own; how much of that failed; and why neither is said. */
   served: (t: Turn) => Bars | null
+  count: (t: Turn) => Count | null
+  unsaid: (t: Turn) => string | null
 }
 
 export function useHistory(world: World, env: Accessor<Env>): History {
@@ -94,6 +99,8 @@ export function useHistory(world: World, env: Accessor<Env>): History {
     return out
   })
   const who = (d: Deployment) => (d.by ? (names().get(d.by) ?? null) : d.byKey)
+  const served = (t: Turn) =>
+    t.from === null ? null : (cutOf(day().value, t.from, t.until) ?? cutOf(week().value, t.from, t.until))
   return {
     env,
     world,
@@ -104,11 +111,11 @@ export function useHistory(world: World, env: Accessor<Env>): History {
     week: () => week().value,
     who,
     people: createMemo(() => [...new Set(all().flatMap((d) => (d.by && names().get(d.by)) || []))].sort()),
-    served: (t) => {
-      if (t.from === null) return null
-      const until = t.until ?? now()
-      return cutOf(day().value, t.from, until) ?? cutOf(week().value, t.from, until)
-    },
+    served,
+    count: (t) => countOf(served(t), servedFor(t, now())),
+    unsaid: (t) =>
+      unsaidOf(t, [day().value, week().value]) ??
+      (day().error || week().error ? 'Its requests couldn’t be read' : null),
   }
 }
 
@@ -430,7 +437,7 @@ export function VersionDetail(props: {
   const usual = () => usualOf(h().all(), d())
   const before = createMemo(() => beforeIt(h().all(), d()))
   const longest = () => [...steps()].sort((a, b) => (b.took ?? 0) - (a.took ?? 0))[0]
-  const counted = createMemo(() => countOf(h().served(t())))
+  const counted = createMemo(() => h().count(t()))
   const served = () => servedFor(t(), now())
   return (
     <Column gap={18} testTag={`version:${d().number}`}>
@@ -500,7 +507,7 @@ export function VersionDetail(props: {
               testTag="v-failed"
               value={grouped(c().errors)}
               tone={c().errors && c().errors / Math.max(1, c().requests) >= 0.01 ? 'danger' : undefined}
-              label={`failed of ${grouped(c().requests)}`}
+              label={`failed of ${grouped(c().requests)}${timeOf(c(), served())}`}
             />
           )}
         </Show>

@@ -1,6 +1,7 @@
 /** Which version is where: what served at a moment, the way back, and what one environment has that another lacks. */
 
 import type { Bars, Commit, Deployment, Env, Project } from './api'
+import { lasting } from './words'
 
 export const GOING: ReadonlySet<string> = new Set(['queued', 'in_progress'])
 export const isGoing = (d: Deployment | null): boolean => !!d && GOING.has(d.status)
@@ -15,10 +16,18 @@ export const wentLive = (all: readonly Deployment[]): Deployment[] =>
 export const servedAt = (all: readonly Deployment[], at: number): Deployment | null =>
   wentLive(all).find((d) => (d.finishedAt as number) <= at) ?? null
 
-/** The change before a moment, when it is near enough to be worth a word. */
-export function changeBefore(all: readonly Deployment[], at: number, within: number): Deployment | null {
-  const d = servedAt(all, at)
+/**
+ * The change before a moment, when it is near enough to be worth a word. `loose`: the moment may be so much later, and
+ * then it is rather the one that came in between than the one before both.
+ */
+export function changeBefore(all: readonly Deployment[], at: number, within: number, loose = 0): Deployment | null {
+  const d = servedAt(all, at + Math.max(0, loose - 1))
   return d && at - (d.finishedAt as number) <= within ? d : null
+}
+/** `It began 16 minutes after #57 went live.` How long after isn't known of one that came no sooner than `at`. */
+export function beganText(d: Deployment, at: number): string {
+  const ms = at - (d.finishedAt ?? 0)
+  return `It began ${ms > 0 ? `${lasting(ms)} after` : 'about when'} #${d.number} went live.`
 }
 
 /** What serves, and the version a person goes back to. */

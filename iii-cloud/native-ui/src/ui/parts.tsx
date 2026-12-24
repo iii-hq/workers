@@ -32,13 +32,13 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { lookFor } from '../actions'
-import { resume } from '../change'
+import { resume, signedIn } from '../change'
 import type { Env, Level, Project } from '../model/api'
 import { beganAt, type State, WORD } from '../model/day'
 import { whenHeard } from '../model/heard'
 import { markOf, sameList } from '../model/same'
 import { short, why } from '../model/words'
-import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
+import { again, now, OnScreen, toast, useNews, usePlace, useWho, type World } from '../store'
 import { high, inHand } from './field'
 import { Keeps, useKeeps } from './kept'
 import { Unread } from './until'
@@ -55,6 +55,11 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 )
 function Heard(props: { children: JSX.Element }) {
   useNews()
+  const who = useWho()
+  createEffect(() => {
+    const is = who()
+    if (is) signedIn(is)
+  })
   resume(lookFor)
   return <>{props.children}</>
 }

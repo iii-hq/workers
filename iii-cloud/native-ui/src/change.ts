@@ -101,6 +101,8 @@ interface Rec extends Wait {
   /** null: nothing proves that the same press is the same change. */
   key: string | null
   on: string | null
+  /** The person who asked for it, by id; null: that wasn't read by then. */
+  who: string | null
   /** What waits for it. */
   lock: string | null
   find: Find | null
@@ -123,6 +125,27 @@ const forget = (what: string, as = what): void => {
   if (kept.delete(as)) void save()
 }
 
+/** Who is signed in, once that is read. */
+let me: string | null = null
+/** Another person has nothing to do with what the one before asked for: it isn't waited for any more, nor told, nor kept. */
+export function signedIn(who: string): void {
+  if (who === me) return
+  // All that was asked for since this script started was another person's too, whatever is known of it.
+  const had = me
+  if (had) open.clear()
+  me = who
+  const theirs = [...kept].filter(([, r]) => isTheirs(r) || (had && !r.who))
+  for (const [as] of theirs) {
+    kept.delete(as)
+    open.delete(as)
+  }
+  if (!theirs.length) return
+  const locks = [...kept.values()].map((r) => r.lock)
+  setLooking((all) => new Map([...all].filter(([x]) => locks.includes(x))))
+  void save()
+}
+const isTheirs = (r: Rec): boolean => !!me && !!r.who && r.who !== me
+
 const [begun, setBegun] = createSignal(false)
 let begins: Promise<void> | null = null
 /** Reads what was waited for when the script was let go, and goes on with it. `lookFor`: a new reading for it. */
@@ -138,7 +161,7 @@ const isRec = (r: Partial<Rec> | null): r is Rec =>
   !!(r && str(r.what) && str(r.by) && str(r.about) && num(r.sent) && num(r.until))
 function goOn(r: Rec, look: (() => Promise<unknown>) | null): void {
   const at = Date.now()
-  if (open.has(r.what) || at - r.sent > DAY || at > (r.over ?? at)) return
+  if (open.has(r.what) || at - r.sent > DAY || at > (r.over ?? at) || isTheirs(r)) return
   kept.set(r.what, r)
   const it: Open = { key: r.key ?? '', tries: 1, by: {}, look: look ?? (async () => null), until: r.over ?? undefined }
   open.set(r.what, it)
@@ -265,6 +288,7 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
         by: c.key,
         about: c.about,
         on: c.on ?? null,
+        who: me,
         lock: c.alone ?? (c.blind ? c.key : null),
         find: had?.find ?? c.find?.() ?? null,
         sent: at,

@@ -489,6 +489,22 @@ describe('its question', () => {
     ])
     expect(read(host, 'got').join(' ')).not.toContain('Reached heap limit')
   })
+  it('names the version that came in the first minutes it was given, and not the one before', async () => {
+    const live = at(0, 13, 51) + 176_000
+    const from = (ms: number) => {
+      const b = brief()
+      return { ...b, moment: { ...(b.moment as Json), from: iso(ms) } }
+    }
+    await agent(asking(), {}, mended(), { brief: () => from(live - 8 * MINUTE) })
+    expect(read(host, 'got')).toContain('It began about when #57 went live.')
+    host.dispose()
+    await agent(asking(), {}, mended(), { brief: () => from(live + 8 * MINUTE) })
+    expect(read(host, 'got')).toContain('It began 8 minutes after #57 went live.')
+    host.dispose()
+    // Hours of which that one was only the end don't begin with it.
+    await agent(asking(), {}, mended(), { brief: () => from(live - 3 * HOUR) })
+    expect(read(host, 'got').join(' ')).toMatch(/It began 1\d hours after #56 went live\./)
+  })
   it('takes my own words in place of the options', async () => {
     await question()
     await own(0, '  36 hours ')

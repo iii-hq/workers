@@ -24,7 +24,7 @@ import { isBusy, type Problem, start, startKey } from '../actions'
 import { openLog } from '../doors'
 import { isBack, proofOf, sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
-import { beganAt, isCounted, isUp, lastHours, type State, startOf, sum } from '../model/day'
+import { beganAt, isCounted, isUp, lastHours, looseBy, type State, startOf, sum } from '../model/day'
 import { memoryHeard, problemsHeard } from '../model/heard'
 import { usualText } from '../model/logs'
 import type { Tally } from '../model/logs-lines'
@@ -96,7 +96,9 @@ export interface Place {
   /** The moment it stands at: the one chosen, else when the trouble began; null: now. */
   at: Accessor<number | null>
   setAt: (at: number | null) => void
+  /** The hours it shows, and all that is known of its day. */
   bars: Accessor<Bars>
+  day: Accessor<Bars>
   span: Accessor<Span>
   state: Accessor<State>
   since: Accessor<number | null>
@@ -161,6 +163,7 @@ export function usePlaceOf(
     at,
     setAt: (t) => choose(t ?? 'now'),
     bars,
+    day,
     span,
     state,
     since,
@@ -549,9 +552,9 @@ export function ChangeCard(props: { place: Place }) {
     const since = p().since()
     const at = p().at()
     if (p().state() === 'failing' && since !== null && (at === null || at === since)) {
-      const before = changeBefore(all, since, 24 * HOUR)
-      if (before)
-        return { d: before, text: `went live ${lasting(since - (before.finishedAt as number))} before it began` }
+      const d = changeBefore(all, since, 24 * HOUR, looseBy(p().day(), since))
+      const ms = since - (d?.finishedAt ?? 0)
+      if (d) return { d, text: `went live ${ms > 0 ? `${lasting(ms)} before` : 'about when'} it began` }
     }
     const d = servedAt(all, p().moment().to - 1)
     if (!d) return null
@@ -814,7 +817,7 @@ export function Steps(props: { place: Place; small?: boolean }) {
       </Deeds>
       <Show when={line()}>
         {(l) => (
-          <Small align="center" maxLines={2} testTag="back-line">
+          <Small align="center" maxLines={3} testTag="back-line">
             {l()}
           </Small>
         )}

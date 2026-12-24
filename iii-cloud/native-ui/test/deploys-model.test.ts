@@ -19,7 +19,9 @@ import {
   spotIn,
   stepHeard,
   stepsOf,
+  type Turn,
   turnsOf,
+  unsaidOf,
   usualOf,
 } from '../src/model/deploys'
 import { backTo, beforeIt, wayBack } from '../src/model/versions'
@@ -64,16 +66,53 @@ describe('the history', () => {
   it('says nothing of the requests of a stretch older than what was counted, or shorter than a bar', () => {
     const b = { from: NOW - 4 * HOUR, every: HOUR, asOf: NOW, requests: [10, 20, 30, 40], errors: [0, 1, 2, 3] }
     const bars = b as unknown as Bars
-    expect(countOf(cutOf(bars, NOW - 3 * HOUR, NOW))).toEqual({ requests: 90, errors: 6 })
-    // A bar belongs to the version that served most of it.
-    expect(cutOf(bars, NOW - 3 * HOUR + 20 * MINUTE, NOW - HOUR - 40 * MINUTE)).toMatchObject({
-      from: NOW - 3 * HOUR,
-      requests: [20],
-    })
+    expect(cutOf(bars, NOW - 3 * HOUR, NOW)).toMatchObject({ from: NOW - 3 * HOUR, requests: [20, 30, 40] })
+    // A bar two versions share is nobody's, however long each had of it.
+    for (const less of [MINUTE, 20 * MINUTE, 40 * MINUTE, 59 * MINUTE])
+      expect(cutOf(bars, NOW - 3 * HOUR - less, NOW - 2 * HOUR + less)).toMatchObject({
+        from: NOW - 3 * HOUR,
+        requests: [20],
+      })
+    expect(cutOf(bars, NOW - 3 * HOUR + 20 * MINUTE, NOW - HOUR - 20 * MINUTE)).toBeNull()
     expect(cutOf(bars, NOW - 5 * HOUR, NOW)).toBeNull()
     expect(cutOf(bars, NOW - 3 * HOUR, NOW - 3 * HOUR + MINUTE)).toBeNull()
     expect(cutOf({ ...bars, asOf: null } as Bars, NOW - 3 * HOUR, NOW)).toBeNull()
-    expect(countOf(null)).toBeNull()
+  })
+  it('leaves the bar that still fills to the version that serves, and to no other', () => {
+    const b = { from: NOW - 2 * HOUR, every: HOUR, asOf: NOW - 50 * MINUTE, requests: [10, 20], errors: [0, 9] }
+    const bars = b as unknown as Bars
+    expect(cutOf(bars, NOW - 110 * MINUTE, null)).toMatchObject({ from: NOW - HOUR, requests: [20] })
+    expect(cutOf(bars, NOW - 2 * HOUR, NOW - 40 * MINUTE)).toMatchObject({ requests: [10] })
+    // It went live after they were read: nothing of it was counted.
+    expect(cutOf(bars, NOW + MINUTE, null)).toBeNull()
+    // Counted for ten minutes of it so far.
+    expect(countOf(cutOf(bars, NOW - HOUR, null), 15 * MINUTE)).toEqual({ requests: 20, errors: 9, ms: 10 * MINUTE })
+  })
+  it('gives no number where none came, or of too little of its time', () => {
+    const b = { from: NOW - 2 * HOUR, every: HOUR, asOf: NOW, requests: [10, 0], errors: [0, 0] }
+    const bars = b as unknown as Bars
+    expect(countOf(null, HOUR)).toBeNull()
+    expect(countOf(cutOf(bars, NOW - HOUR, null), HOUR)).toBeNull()
+    expect(countOf(cutOf(bars, NOW - 2 * HOUR, NOW - HOUR), 2 * HOUR)).toMatchObject({ requests: 10 })
+    expect(countOf(cutOf(bars, NOW - 2 * HOUR, NOW - HOUR), 2 * HOUR + 1)).toBeNull()
+  })
+  it('says why there is none', () => {
+    const b = { from: NOW - 2 * HOUR, every: HOUR, asOf: NOW, requests: [10, 0], errors: [0, 0] }
+    const bars = b as unknown as Bars
+    const of = (from: number, until: number | null) => ({ from, until }) as Turn
+    const [old, brief, young, idle] = [
+      ...[of(NOW - 9 * HOUR, NOW - HOUR), of(NOW - 90 * MINUTE, NOW - 70 * MINUTE)],
+      ...[of(NOW - 10 * MINUTE, null), of(NOW - HOUR, null)],
+    ]
+    expect([old, brief, young, idle].map((t) => unsaidOf(t, [bars]))).toEqual([
+      'Its requests aren’t counted any more',
+      'Its requests can’t be told apart',
+      'Its requests can’t be told apart yet',
+      'No requests were counted',
+    ])
+    // Not all is read yet, or nothing was ever counted.
+    expect(unsaidOf(old, [bars, null])).toBeNull()
+    expect(unsaidOf(idle, [{ ...bars, asOf: null } as Bars])).toBe('No requests were counted')
   })
   it('joins bars that would be too thin, and loses no request', () => {
     const b = { from: 0, every: HOUR, asOf: NOW, requests: [1, 2, 3, 4, 5], errors: [0, 0, 1, 0, 2] }

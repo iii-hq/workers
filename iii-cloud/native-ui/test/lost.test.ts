@@ -91,6 +91,17 @@ describe('what couldn’t be read of it for some minutes', () => {
     await host.tick(1000)
     expect(there('lost')).toBe(false)
   })
+  it('is how many requests it had too, where nobody else has counted them since', async () => {
+    const w = well()
+    host = await app(w, { env: PHONE })
+    await host.mount('env', { id: 'cour-prod' })
+    await host.tick(1000)
+    // The projects answer, with an older count than its own.
+    breaks(w, ['traffic'])
+    w.cloud.counted = NOW - 20 * MINUTE
+    await host.tick(20 * MINUTE)
+    expect(read(host, 'lost')[0]).toBe('Couldn’t read how many requests it had and how fast it answers')
+  })
   it('names on its page what never answered too', async () => {
     const w = well()
     for (const p of ['machines/usage', 'health']) w.cloud.refused[`/cour-prod/${p}`] = DOWN
@@ -151,7 +162,7 @@ describe('what couldn’t be read of it for some minutes', () => {
     expect(read(host, 'activity-title')).toEqual(['It failed for 1 hour, and works again'])
     breaks(w, ['traffic', 'deployments'])
     await host.tick(20 * MINUTE)
-    expect(read(host, 'lost')[0]).toMatch(/^Couldn’t read its /)
+    expect(read(host, 'lost')[0]).toMatch(/^Couldn’t read how many requests it had/)
     // How it is now comes from the projects, that count on.
     expect(read(host, 'activity-title')).toEqual([expect.stringMatching(/^It began /)])
     expect(said()).not.toMatch(/works again/)

@@ -1,7 +1,7 @@
 /** The versions of an environment as a history: how each went up, how long it served, and what a version did on its way. */
 
 import type { Bars, Deployment, Line, Stage } from './api'
-import { isBad, slice, startOf, sum } from './day'
+import { endOf, isBad, slice, startOf, sum } from './day'
 import { isSame } from './up'
 import { type Back, isGoing, wayBack, wentLive } from './versions'
 import { grouped, lasting, many, SECOND, stageName } from './words'
@@ -136,11 +136,15 @@ export function turnsOf(all: readonly Deployment[]): Turn[] {
 export const servedFor = (t: Turn, now: number): number | null =>
   t.from === null ? null : Math.max(0, (t.until ?? now) - t.from)
 
-/** The requests of a stretch: the bars whose middle is in it. null: it is older than the bars, or shorter than one. */
-export function cutOf(b: Bars | null, from: number, to: number): Bars | null {
+/**
+ * The requests of a version, by the bars that are wholly its own. One that two versions share is nobody's: the first
+ * failures of a new one would be the last of the one before. `to`: null for the one that serves, which has the bar
+ * that still fills too. null: it began before the bars do, or none of them is all its own.
+ */
+export function cutOf(b: Bars | null, from: number, to: number | null): Bars | null {
   if (!b || b.asOf === null || from < b.from) return null
-  const edge = (at: number) => startOf(b, Math.ceil((at - b.from) / b.every - 0.5))
-  const cut = slice(b, edge(from), edge(to))
+  const bar = (at: number, edge: (n: number) => number) => startOf(b, edge((at - b.from) / b.every))
+  const cut = slice(b, bar(from, Math.ceil), to === null ? endOf(b) : bar(to, Math.floor))
   return cut.requests.length ? cut : null
 }
 /** Bars wide enough to be seen: neighbors go together until there are at most `most`. */
@@ -159,14 +163,35 @@ export function fewer(b: Bars, most: number): Bars {
     within: undefined,
   }
 }
-/** How many came, and how many of them failed. */
-export const countOf = (b: Bars | null): { requests: number; errors: number } | null =>
-  b && { requests: sum(b.requests), errors: sum(b.errors) }
+/** How many came while a version served, how many of them failed, and of how much of its time that is. */
+export interface Count {
+  requests: number
+  errors: number
+  ms: number
+}
+/** `b`: its own bars. null: nobody knows, or of less than half of its time: that all of it was well doesn't say how the rest was. */
+export function countOf(b: Bars | null, served: number | null): Count | null {
+  if (!b || b.asOf === null) return null
+  const c = { requests: sum(b.requests), errors: sum(b.errors), ms: Math.max(0, Math.min(endOf(b), b.asOf) - b.from) }
+  return c.requests && (2 * c.ms >= (served ?? 0) || isBad(c.requests, c.errors)) ? c : null
+}
+/** ` in 2 h 45 min`, where they aren't of all of its time. */
+export const timeOf = (c: Count, served: number | null, says = (time: string) => ` in ${time}`): string =>
+  lasting(c.ms) === lasting(served ?? 0) ? '' : says(lasting(c.ms))
+/** Why no number is said of a version. null: not all is read. */
+export function unsaidOf(t: Turn, all: readonly (Bars | null)[]): string | null {
+  const [from, read] = [t.from ?? 0, all.flatMap((b) => b ?? [])]
+  if (read.length < all.length) return null
+  const none = (b: Bars) => b.asOf === null || cutOf(b, from, t.until)?.requests.every((n) => !n)
+  if (read.some(none)) return 'No requests were counted'
+  if (read.every((b) => from < b.from)) return 'Its requests aren’t counted any more'
+  return `Its requests can’t be told apart${t.until === null ? ' yet' : ''}`
+}
 
 /** The way back to the version before, with what is known of how it was while it served. */
 export interface Way extends Back {
-  /** null: its requests aren't counted any more, or nobody can say yet. */
-  count: { requests: number; errors: number } | null
+  /** null: nobody can say how it was. */
+  count: Count | null
   /** As many failed as would be told of what serves now. */
   bad: boolean
 }
@@ -174,14 +199,16 @@ export function wayOf(all: readonly Deployment[], bars: Bars | null): Way | null
   const back = wayBack(all)
   if (!back) return null
   const { from, until } = turnsOf(all).find((t) => t.d.id === back.target.id) as Turn
-  const count = from !== null && until !== null ? countOf(cutOf(bars, from, until)) : null
+  const count = from !== null && until !== null ? countOf(cutOf(bars, from, until), until - from) : null
   return { ...back, count, bad: !!count && isBad(count.requests, count.errors) }
 }
-/** What it gives, in a line: `#58 served for 14 minutes before it, and 75 of 852 requests failed.` */
+/** What it gives, in a line: `#58 served for 3 hours before it, and 75 of 852 requests failed in the 2 h 45 min that can be told apart.` */
 export function wayText(b: Way): string {
   if (!b.served) return ''
-  const n = b.count?.requests
-    ? `, and ${b.count.errors ? grouped(b.count.errors) : 'none'} of ${many(b.count.requests, 'request')} failed`
+  const c = b.count
+  const of = (time: string) => ` in the ${time} that can be told apart`
+  const n = c
+    ? `, and ${c.errors ? grouped(c.errors) : 'none'} of ${many(c.requests, 'request')} failed${timeOf(c, b.served, of)}`
     : ''
   return `#${b.target.number} served for ${lasting(b.served)} before it${n}.`
 }

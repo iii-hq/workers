@@ -500,9 +500,9 @@ describe('going back', () => {
       expect(read(host, 'effects')[1]).toBe('Migrations run by #57 are not reverted.')
       expect(read(host, 'undone')).toContain('Keep the route history in memory')
       expect(read(host, 'side:56')).toContain('Served 20 hours')
-      // What came while each served, one beside the other, from the same count as the words.
+      // What came while each served, one beside the other, from the same count as the words: the bar both have is in neither.
       const drawn = (n: number) => (host.prop(`bars:${n}`, 'series') as number[]).reduce((a, x) => a + x, 0)
-      expect([drawn(56), drawn(57)]).toEqual([41_798, 4_730])
+      expect([drawn(56), drawn(57)]).toEqual([40_618, 4_730])
       expect((host.prop('bars:56', 'series') as number[]).length).toBeLessThanOrEqual(env === ROOMS.phone ? 24 : 80)
       expect(read(host, 'changes')).toContain('8000 → 5000')
       if (env !== DESK) host.dispose()

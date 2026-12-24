@@ -9,13 +9,14 @@ import {
   isBad,
   isCounted,
   isUp,
+  looseBy,
   type Serves,
   type State,
   servesOf,
   stateOf,
   sum,
 } from './day'
-import { changeBefore, type Ready, readyOf } from './versions'
+import { beganText, changeBefore, type Ready, readyOf } from './versions'
 import { and, called, DAY, grouped, HOUR, lasting, needsOf, shareText, stoppedAt } from './words'
 
 export type NeedKind = 'failing' | 'back' | 'off' | 'part' | 'held' | 'question' | 'failed' | 'ready'
@@ -86,11 +87,11 @@ export function troubleDetail(e: Env, known: Known, since: number | null): strin
   const out: string[] = []
   const all = known.deployments ?? (e.current ? [e.current] : [])
   // Said with a part of the answer it would be another cause a second later.
-  const change = since === null || known.deployments === undefined ? null : changeBefore(all, since, 6 * HOUR)
-  if (change && since !== null) {
-    out.push(`It began ${lasting(since - (change.finishedAt as number))} after #${change.number} went live.`)
-  }
-  const bad = failingNow(known.bars ?? e.bars)
+  const bars = known.bars ?? e.bars
+  const change =
+    since === null || known.deployments === undefined ? null : changeBefore(all, since, 6 * HOUR, looseBy(bars, since))
+  if (change && since !== null) out.push(beganText(change, since))
+  const bad = failingNow(bars)
   // The title says it already when nothing else is known.
   if (bad && (e.health?.looping.length || e.health?.status === 'down')) {
     out.push(`${shareText(bad.errors, bad.requests)}.`)

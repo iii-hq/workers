@@ -513,11 +513,33 @@ describe('everybody’s day', () => {
     const w = world()
     const all = projectsOf(w)
       .flatMap((p) => p.envs)
-      .map((env) => ({ env, bars: read(w, env.id).bars, began: env.id === 'cour-prod' ? at(0, 14, 10) : null }))
+      .map((env) => ({
+        env,
+        bars: read(w, env.id).bars,
+        began: env.id === 'cour-prod' ? at(0, 14, 10) : null,
+        failing: false,
+      }))
     expect(stories(all).map((s) => [s.text, s.at])).toEqual([
       ['courier fails since', at(0, 14, 10)],
       ['shop had a bad hour at', at(0, 10, 45)],
     ])
+  })
+  it('tells of nothing as over that reaches the newest count of one that fails', () => {
+    const w = world()
+    const env = envOf(w, 'cour-prod')
+    // By the hour fewer than one in twenty fail: that alone is a bad hour, and no failing.
+    const failed = (of: (i: number, n: number) => number) => ({
+      ...env.bars,
+      errors: env.bars.errors.map((_, i, all) => of(i, all.length)),
+    })
+    const bars = failed((i, n) => (i > n - 3 ? 120 : 0))
+    const told = (failing: boolean, b = bars) =>
+      stories([{ env, bars: b, began: at(0, 14, 10), failing }]).map((s) => [s.text, s.at, s.ongoing])
+    expect(told(false)).toEqual([[expect.stringMatching(/^courier had a bad /), expect.any(Number), false]])
+    expect(told(true)).toEqual([['courier fails since', at(0, 14, 10), true]])
+    // One that was over hours ago stays over, whatever fails now.
+    const before = failed((i) => (i === 8 ? 200 : 0))
+    expect(told(true, before)).toEqual([[expect.stringMatching(/^courier had a bad /), expect.any(Number), false]])
   })
   it('draws who has more requests taller, and nobody too small to see', () => {
     expect(heightOf(183_000, 183_000)).toBe(72)
