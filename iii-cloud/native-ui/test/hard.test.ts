@@ -75,6 +75,8 @@ describe('nobody signed in', () => {
   it('says it when the worker isn’t there', async () => {
     const w = worker(world(), { without: new Set(['iii-cloud::status']) })
     await open(w)
+    // It may only be starting again: it is asked once more first.
+    await host.tick(3000)
     expect(read(host, 'error')).toEqual([
       'Couldn’t read iii cloud',
       'The iii-cloud worker here is too old for it.',

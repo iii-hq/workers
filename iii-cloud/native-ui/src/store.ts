@@ -214,6 +214,8 @@ interface Entry {
   tried: number
   /** How many times in a row it failed. */
   failed: number
+  /** How many times in a row the worker didn't have it. */
+  missing: number
   /** The last reading that began before something newer was told. */
   past: number
 }
@@ -259,6 +261,7 @@ function entryOf<T>(ask: Ask<T>): Entry {
       busy: false,
       tried: 0,
       failed: 0,
+      missing: 0,
       past: 0,
     }
     entries.set(ask.key, e)
@@ -272,13 +275,15 @@ function entryOf<T>(ask: Ask<T>): Entry {
 /** When it is asked again: a failure waits longer each time, up to five minutes. */
 const dueAt = (e: Entry): number =>
   e.tried +
-  (e.failed && e.pages
-    ? Math.min(5 * MINUTE, 5 * SECOND * 2 ** (e.failed - 1))
-    : e.failed
-      ? Math.min(5 * MINUTE, MINUTE * e.failed)
-      : e.pages
-        ? e.ask.every
-        : calm(e.ask))
+  (e.missing === 1
+    ? 2.5 * SECOND
+    : e.failed && e.pages
+      ? Math.min(5 * MINUTE, 5 * SECOND * 2 ** (e.failed - 1))
+      : e.failed
+        ? Math.min(5 * MINUTE, MINUTE * e.failed)
+        : e.pages
+          ? e.ask.every
+          : calm(e.ask))
 
 function fly(): void {
   while (flying < AT_ONCE && queue.length) {
@@ -297,11 +302,15 @@ function fly(): void {
       .then(
         (value) => {
           e.failed = 0
+          e.missing = 0
           if (nth > e.past) e.answered(value)
         },
         (error: unknown) => {
-          // A function that isn't there comes back only with another worker.
-          e.failed = isMissing(error) ? 7 : e.failed + 1
+          e.missing = isMissing(error) ? e.missing + 1 : 0
+          // Between a worker's leaving and the app's word of it nothing is there: it is asked once more before that is said.
+          if (e.missing === 1) return
+          // A function that was never there comes only with another worker; one that was comes back with the same.
+          e.failed = e.missing && e.kept.at === null ? 7 : e.failed + 1
           e.refused(error instanceof Error ? error : new Error(String(error)))
         },
       )
@@ -332,6 +341,12 @@ function plan(): void {
   if (next < Number.POSITIVE_INFINITY) timer = setTimeout(plan, Math.max(SECOND, next - t))
 }
 
+let away = false
+/** The worker is there again, and may be another one: what it didn't have is asked for at once. */
+function backAgain(): void {
+  away = false
+  for (const e of entries.values()) if (e.missing) e.tried = e.failed = e.missing = 0
+}
 /** Reads it again now, whatever its age: `of` says which. */
 export function again(of: (key: string) => boolean = () => true): void {
   for (const e of entries.values()) {
@@ -389,6 +404,8 @@ export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<Answers
     })
   })
   createEffect(() => {
+    if (!iii.env.online) away = true
+    else if (away) backAgain()
     if (iii.env.online && looking()) untrack(plan)
   })
   return createMemo(() => {

@@ -346,3 +346,82 @@ describe('what is read again while something is on its way', () => {
     expect(times(asked, '/deployments')).toBeLessThan(3)
   })
 })
+
+describe('a worker that leaves and is there again', () => {
+  const SECOND = 1000
+  const OLD = /too old/
+  /** Nothing it had is there from `from` for so long, by the clock of the test. */
+  function leaves(w: Worker, from: number, ms: number): Worker {
+    const api = w.more['iii-cloud::api']
+    w.more['iii-cloud::api'] = (p, on) => {
+      if (on.clock >= from && on.clock < from + ms)
+        throw new HostError('function_not_found', 'Function not found: iii-cloud::api')
+      return api(p, on)
+    }
+    return w
+  }
+  const summaries = () => paths(host).filter((p) => p.endsWith('/projects/summary')).length
+  /** What is said each half of a second until `to`, once each. */
+  async function until(to: number): Promise<string[]> {
+    const out = new Set<string>()
+    while (host.clock < to) {
+      await host.tick(SECOND / 2)
+      for (const line of read(host)) if (OLD.test(line) || /^Couldn’t read/.test(line)) out.add(line)
+    }
+    return [...out]
+  }
+
+  it.each([
+    ['root', {}],
+    ['env', { id: 'cour-prod' }],
+    ['machines', { id: 'cour-prod' }],
+  ])('is no word on %s where the app never noticed: it is asked once more', async (page, params) => {
+    // Every reading of a minute, one of them in the seconds without it, whichever that is.
+    for (const at of [28, 30, 58, 60]) {
+      await open(leaves(all(inside(), world()), NOW + at * SECOND, 2 * SECOND), page, params)
+      expect(await until(NOW + 3 * MINUTE)).toEqual([])
+      expect(read(host).join(' ')).not.toMatch(OLD)
+      if (at < 60) host.dispose()
+    }
+  })
+  it('is read at once when the app has it again, whatever was said of it', async () => {
+    const from = NOW + 29 * SECOND
+    await open(leaves(all(inside(), world()), from, 20 * SECOND), 'root', {})
+    // Nobody noticed yet, and it is gone for longer than a moment: that is said, with what was read before.
+    expect((await until(from + 8 * SECOND)).join(' ')).toMatch(OLD)
+    expect(tagged(host, 'env:').length).toBeGreaterThan(0)
+    await host.env({ online: false })
+    await until(from + 21 * SECOND)
+    const asked = summaries()
+    await host.env({ online: true })
+    await host.tick(SECOND)
+    expect(summaries()).toBe(asked + 1)
+    expect(read(host).join(' ')).not.toMatch(OLD)
+    // It has its turn again, and no other.
+    await host.tick(20 * SECOND)
+    expect(summaries()).toBe(asked + 1)
+  })
+  it('is read again within seconds where it was gone for longer, and the app never noticed', async () => {
+    const from = NOW + 29 * SECOND
+    await open(leaves(all(inside(), world()), from, 10 * SECOND), 'root', {})
+    expect((await until(from + 9 * SECOND)).join(' ')).toMatch(OLD)
+    await until(from + 25 * SECOND)
+    expect(read(host).join(' ')).not.toMatch(OLD)
+  })
+  it('is said to be too old where it doesn’t have it, asked twice and then every five minutes', async () => {
+    const w = leaves(all(inside(), world()), NOW, Number.POSITIVE_INFINITY)
+    await open(w, 'root', {}, PHONE, 2 * SECOND)
+    expect([summaries(), read(host).join(' ')]).toEqual([1, expect.not.stringMatching(OLD)])
+    await host.tick(2 * SECOND)
+    expect([summaries(), read(host).join(' ')]).toEqual([2, expect.stringMatching(OLD)])
+    await host.tick(4 * MINUTE)
+    expect(summaries()).toBe(2)
+    await host.tick(MINUTE)
+    expect(summaries()).toBe(3)
+  })
+  it('is no word on Home either', async () => {
+    const w = leaves(all(inside(), world()), NOW, 2 * SECOND)
+    expect((await widget(w, 'needs', { size: 'M', w: 352, h: 118 }, 5 * SECOND)).join(' ')).not.toMatch(OLD)
+    expect(read(host, 'need-title').length).toBe(1)
+  })
+})
