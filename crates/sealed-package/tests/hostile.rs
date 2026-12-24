@@ -337,10 +337,10 @@ fn what_isnt_a_package_of_this_version_says_so() {
     assert_eq!(why(b"iii-seal\x01\x00"), "Version(256)");
 }
 
-/// The folder where the content waits has nothing in it: not while it is
-/// open, nor after a refusal in the last of its blocks.
+/// The folder where the content waits has nothing in it: not after a refusal in
+/// the last of its blocks, nor, but on Windows, while it is open.
 #[test]
-fn what_waits_to_be_checked_has_no_name_on_the_disk() {
+fn what_waits_to_be_checked_leaves_nothing_on_the_disk() {
     let folder = tempfile::tempdir().unwrap();
     let files = || std::fs::read_dir(folder.path()).unwrap().count();
     let content = content(40 * BLOCK);
@@ -350,7 +350,12 @@ fn what_waits_to_be_checked_has_no_name_on_the_disk() {
         incoming.open(1 << 30, folder.path())
     };
     let mut opened = attempt(&package).unwrap();
-    assert_eq!(files(), 0);
+    assert_eq!(files(), usize::from(cfg!(windows)));
+    #[cfg(windows)]
+    for file in std::fs::read_dir(folder.path()).unwrap() {
+        let read = std::fs::read(file.unwrap().path());
+        assert!(read.is_err(), "nobody else opens it");
+    }
     let mut read = Vec::new();
     opened.read_to_end(&mut read).unwrap();
     assert!(read == content);
@@ -361,6 +366,7 @@ fn what_waits_to_be_checked_has_no_name_on_the_disk() {
     read.clear();
     opened.read_to_end(&mut read).unwrap();
     assert_eq!(read, content[content.len() - 3..]);
+    drop(opened);
     *package.last_mut().unwrap() ^= 1;
     assert!(matches!(attempt(&package), Err(Refused::Block(39))));
     assert_eq!(files(), 0);

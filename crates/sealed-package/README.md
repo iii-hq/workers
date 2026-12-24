@@ -31,7 +31,10 @@ is only what somebody wrote until `unseal` returned.
 - **Nothing is handed over before all of it was checked.** `Opened` is the only
   thing with the content in it, and only a whole package becomes one. Until
   then the content waits in memory or, past 1 MiB, in a file without a name in
-  the folder you give: a crash leaves nothing behind.
+  the folder you give: a crash leaves nothing behind. On Windows a file has a
+  name while it is open: nobody else can open this one, Windows deletes it when
+  the process ends, however it does, and only a machine that loses its power
+  leaves a `.tmp…` there.
 - **It takes the same memory whatever its size**: under 2 MB for 200 MB. What it
   takes of the disk is the size in its header, which is compared with your
   limit before the first block is read. Nothing in it is compressed.

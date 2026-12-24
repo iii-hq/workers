@@ -109,8 +109,8 @@ impl<R: Read> Incoming<R> {
 
     /// Checks every block, up to the last one and nothing after it, and only
     /// then hands the content over. It waits in memory, or past a megabyte in a
-    /// file of `folder` that has no name: neither a refusal nor a crash leaves
-    /// anything there.
+    /// file of `folder` that has no name (on Windows, one that nobody else can
+    /// open): neither a refusal nor a crash leaves anything there.
     pub fn open(mut self, most: u64, folder: &Path) -> Result<Opened, Refused> {
         let size = self.header.size;
         if size > most {
