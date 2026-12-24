@@ -828,6 +828,7 @@ dependencies = [
  "iii-native-ui",
  "iii-sdk",
  "libc",
+ "memchr",
  "rand 0.8.8",
  "reqwest",
  "schemars",

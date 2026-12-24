@@ -17,7 +17,7 @@ import {
 } from '@iii-dev/native-ui'
 import { cloud, envPath, sure } from '../store'
 import { type Env, iso, obj } from './api'
-import { type Filter, KEPT } from './logs'
+import { type Filter, KEPT, told } from './logs'
 import { type Hole, isTrace, join, type LogLine, readLogLine, readPage } from './logs-lines'
 import { LOG } from './logs-read'
 import { turn } from './turn'
@@ -104,8 +104,8 @@ export interface Feed {
   live: Accessor<boolean>
   /** `stream`: each line as it is written; `asked`: every few seconds; null: neither now. */
   how: Accessor<'stream' | 'asked' | null>
-  /** A line that came by itself has something hidden: the worker does so for an app whose lines others may read. */
-  veiled: Accessor<boolean>
+  /** Why a line that came by itself has something hidden: the worker does so for an app whose lines others may read. */
+  veiled: Accessor<string | null>
   /** Lines written since it stopped following. */
   waiting: Accessor<number>
   /**
@@ -139,6 +139,7 @@ export interface Feed {
   again: () => void
 }
 
+const VEILED = 'An older iii app gets new lines with secrets as [redacted]. Update it to read them whole.'
 let follows = 0
 
 export function useFeed(
@@ -150,7 +151,7 @@ export function useFeed(
   const [at, setAt] = createSignal<{ at: number | null; turn: number }>({ at: from, turn: 0 })
   const [lines, setLines] = createSignal<readonly LogLine[]>([])
   const [holes, setHoles] = createSignal<readonly Hole[]>([])
-  const [veiled, setVeiled] = createSignal(false)
+  const [veiled, setVeiled] = createSignal<string | null>(null)
   const [live, setLive] = createSignal(from === null)
   const [how, setHow] = createSignal<ReturnType<Feed['how']>>(null)
   const [waiting, setWaiting] = createSignal(0)
@@ -270,7 +271,7 @@ export function useFeed(
           setDown(false)
           setLines(since)
           setHoles([])
-          setVeiled(false)
+          setVeiled(null)
           known = 0
           on = null
           early = false
@@ -583,7 +584,10 @@ export function useFeed(
         held.push(l)
         heard = l.at
       }
-      if (l && `${l.text}${l.body}`.includes('[redacted]')) setVeiled(true)
+      // The worker says why where it left out all the words; else it is a secret that it knows.
+      const why =
+        told(event.unhidden) ?? (`${l?.text}${l?.body}`.includes('[redacted]') ? untrack(veiled) || VEILED : null)
+      if (why) setVeiled(why)
       soon ??= setTimeout(flush, 300)
     })
     // Observe first, then open it: nothing falls between.

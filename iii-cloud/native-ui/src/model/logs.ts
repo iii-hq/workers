@@ -98,7 +98,7 @@ export const whoOf = (worker: unknown, source: unknown): string =>
   oneLine(str(worker) ?? '', 60) || SOURCES[String(source)] || 'a worker'
 
 /** A sentence of the worker's own, in one line. */
-const told = (v: unknown): string | null => oneLine(plain(str(v) ?? ''), 300) || null
+export const told = (v: unknown): string | null => oneLine(plain(str(v) ?? ''), 300) || null
 const readCapped = (raw: unknown): Capped | null => {
   const o = obj(raw)
   return o ? { at: time(o.at), message: told(o.message) ?? 'Not all of it was read.' } : null

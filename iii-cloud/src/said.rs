@@ -867,11 +867,12 @@ fn clean(message: &str, secrets: &Hider) -> String {
     clean
 }
 
-/// Lines of a log, each with the worker that wrote it: without what is hidden in them here.
+/// Lines of a log for an agent, the oldest first, each with the worker that wrote it: without what is hidden in them
+/// here, and what may be a part of a private key whose other lines aren't among them.
 pub(crate) fn hide_all(mut all: Vec<(Option<String>, String)>, known: &Hider) -> Vec<String> {
     all.iter_mut()
         .for_each(|(_, text)| *text = clean(text, known));
-    let keys = veil::logged_keys(&all, |(worker, text)| (worker.as_deref(), text));
+    let keys = veil::cut_keys(&all, |(worker, text)| (worker.as_deref(), text));
     let keys: HashSet<&str> = keys.into_iter().collect();
     let told = |text: &str| veil::masked(text, (0, text.len()), &secrets(text, &keys));
     all.iter().map(|(_, text)| told(text)).collect()

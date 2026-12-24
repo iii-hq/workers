@@ -122,6 +122,33 @@ describe('as it is written', () => {
       if (options === PHONE) host.dispose()
     }
   })
+  it('says the worker’s own reason where it left out all the words, in place of the one for a secret', async () => {
+    const why =
+      '`.env` couldn’t be read whole, so a value kept there can’t be hidden: the words of the log are left out here. ' +
+      'Update the iii app, or reload the page, to read them.'
+    for (const options of [PHONE, DESK]) {
+      await open(speaking(), { env: options })
+      await say(written(2000, 'connected with [redacted]'))
+      await host.tick(1000)
+      expect(read(host, 'unhidden')[0]).toMatch(/^An older iii app/)
+      await event({ type: 'line', line: written(3000, '[redacted]'), unhidden: why })
+      await host.tick(1000)
+      expect(texts().slice(-1)).toEqual(['[redacted]'])
+      expect(read(host, 'unhidden')).toEqual([why.replace(/`/g, '')])
+      // The file can be read again: the lines without words are still there, and so is why.
+      await say(written(4000, 'connected with [redacted]'))
+      await say(written(5000, 'tracker is back'))
+      await host.tick(1000)
+      expect(read(host, 'unhidden')).toEqual([why.replace(/`/g, '')])
+      // Read again, all of them are whole.
+      await host.env({ visible: false })
+      await host.tick(1000)
+      await host.env({ visible: true })
+      await host.tick(1500)
+      expect(read(host, 'unhidden')).toEqual([])
+      if (options === PHONE) host.dispose()
+    }
+  })
   it('opens at the present: two pages, and then each line by itself', async () => {
     await open(speaking())
     expect(asked().slice(0, 2)).toEqual([
