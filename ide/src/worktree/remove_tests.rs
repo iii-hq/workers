@@ -1,0 +1,373 @@
+use std::fs;
+
+use super::super::testing::*;
+use super::*;
+
+fn take(folder: &Path, dry_run: bool) -> RemoveRequest {
+    RemoveRequest {
+        path: folder.to_string_lossy().into_owned(),
+        dry_run,
+    }
+}
+
+async fn goes(folder: &Path) -> Removed {
+    let removed = remove(take(folder, false), cfg()).await.unwrap();
+    assert!(!folder.exists(), "{}", folder.display());
+    removed
+}
+
+/// Refused for what would be lost, with all of it still there. The code tells
+/// it from a refusal by git itself, which is only the second line.
+async fn stays(folder: &Path, why: &str) {
+    let err = remove(take(folder, false), cfg()).await.unwrap_err();
+    assert_eq!(err.code, "S224", "{}", err.message);
+    assert!(err.message.contains(why), "{why}: {}", err.message);
+    assert!(folder.join(".git").exists(), "{why}");
+}
+
+fn branches(repo: &Path) -> String {
+    sh(
+        repo,
+        &["branch", "--sort=refname", "--format=%(refname:short)"],
+    )
+}
+
+/// Ignored in every worktree of the repository.
+fn ignore(r: &Repos, what: &str) {
+    fs::create_dir_all(r.repo.join(".git/info")).unwrap();
+    fs::write(r.repo.join(".git/info/exclude"), what).unwrap();
+}
+
+fn admin(folder: &Path) -> PathBuf {
+    PathBuf::from(sh(folder, &["rev-parse", "--absolute-git-dir"]))
+}
+
+#[tokio::test]
+async fn a_worktree_nothing_gets_lost_with_goes_with_its_branch_and_mark() {
+    let r = repos();
+    ignore(&r, "target/\n");
+    let folder = made(&r, "feat/a").await;
+    fs::create_dir(folder.join("target")).unwrap();
+    fs::write(folder.join("target/big"), "ignored files go").unwrap();
+    let admin = admin(&folder);
+    let common = r.repo.join(".git");
+    let marked = mark::of(&common, &folder).unwrap();
+    let start = Some(sh(&folder, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        (marked.mark.branch.as_str(), marked.mark.start),
+        ("feat/a", start)
+    );
+
+    let removed = goes(&folder).await;
+    assert_eq!(removed.path, folder.to_string_lossy());
+    assert_eq!(removed.branch.as_deref(), Some("feat/a"));
+    assert_eq!(branches(&r.repo), "main");
+    assert!(!admin.exists());
+    // The name is free again.
+    assert_eq!(made(&r, "feat/a").await, folder);
+}
+
+#[tokio::test]
+async fn files_git_does_not_have_keep_it() {
+    let r = repos();
+    sh(&r.repo, &["config", "status.showUntrackedFiles", "no"]);
+    let folder = made(&r, "a").await;
+    fs::write(folder.join("new.txt"), "new").unwrap();
+    stays(&folder, "it has untracked files").await;
+    sh(&folder, &["add", "new.txt"]);
+    stays(&folder, "it has uncommitted changes").await;
+    sh(&folder, &["reset", "-q", "--hard"]);
+    fs::write(folder.join("base.txt"), "edited").unwrap();
+    fs::write(folder.join("new.txt"), "new").unwrap();
+    stays(
+        &folder,
+        "it has uncommitted changes and has untracked files",
+    )
+    .await;
+    assert_eq!(
+        fs::read_to_string(folder.join("base.txt")).unwrap(),
+        "edited"
+    );
+}
+
+/// Git's status is empty then, and `git worktree remove` deletes the edits.
+#[tokio::test]
+async fn changes_git_was_told_not_to_show_keep_it() {
+    let r = repos();
+    for (branch, flag) in [("a", "--assume-unchanged"), ("b", "--skip-worktree")] {
+        let folder = made(&r, branch).await;
+        sh(&folder, &["update-index", flag, "base.txt"]);
+        fs::write(folder.join("base.txt"), "edited").unwrap();
+        assert_eq!(sh(&folder, &["status", "--porcelain"]), "");
+        stays(&folder, "such as base.txt").await;
+    }
+}
+
+#[tokio::test]
+async fn commits_that_are_only_here_keep_it_until_they_are_pushed() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "one.txt", "one");
+    stays(&folder, "it has a commit that is neither on a remote").await;
+    commit(&folder, "two.txt", "two");
+    stays(&folder, "it has 2 commits that are neither on a remote").await;
+    assert_eq!(branches(&r.repo), "a\nmain");
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    assert_eq!(goes(&folder).await.branch.as_deref(), Some("a"));
+
+    // No branch has these, and the worktree's own log of them goes with it.
+    let folder = made(&r, "b").await;
+    sh(&folder, &["switch", "-q", "--detach"]);
+    commit(&folder, "lone.txt", "lone");
+    stays(&folder, "a commit that is neither").await;
+}
+
+/// The pull request's branch is gone from the remote, whose `main` has its
+/// changes in one commit. The local `main` does not know yet.
+#[tokio::test]
+async fn a_squash_merged_branch_goes() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "a.txt", "first try");
+    commit(&folder, "a.txt", "second try");
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    sh(&r.remote, &["merge", "-q", "--squash", "a"]);
+    sh(&r.remote, &["commit", "-q", "-m", "a, squashed"]);
+    sh(&r.remote, &["branch", "-q", "-D", "a"]);
+    commit(&r.remote, "later.txt", "later");
+    sh(&r.repo, &["fetch", "-q", "--prune"]);
+    assert_eq!(goes(&folder).await.branch.as_deref(), Some("a"));
+    assert_eq!(branches(&r.repo), "main");
+}
+
+#[tokio::test]
+async fn commits_that_only_look_merged_keep_it() {
+    let r = repos();
+    // A driver that drops the branch's side.
+    sh(&r.repo, &["config", "merge.ours.driver", "true"]);
+    fs::write(r.repo.join(".gitattributes"), "* merge=ours\n").unwrap();
+    let folder = made(&r, "a").await;
+    commit(&folder, "base.txt", "theirs");
+    commit(&r.repo, "base.txt", "mine");
+    stays(&folder, "a commit that is neither").await;
+
+    // Two commits that undo each other leave nothing to merge.
+    let folder = made(&r, "b").await;
+    commit(&folder, "base.txt", "a try");
+    commit(&folder, "base.txt", "base");
+    stays(&folder, "2 commits that are neither").await;
+}
+
+#[tokio::test]
+async fn a_lock_or_a_git_at_work_keeps_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let path = folder.to_string_lossy();
+    sh(&r.repo, &["worktree", "lock", "--reason", "mine", &path]);
+    stays(&folder, "it is locked").await;
+    sh(&r.repo, &["worktree", "unlock", &path]);
+    let lock = admin(&folder).join("index.lock");
+    fs::write(&lock, "").unwrap();
+    stays(&folder, "it is being changed by another git").await;
+    fs::remove_file(&lock).unwrap();
+    goes(&folder).await;
+}
+
+/// Git's status is empty in each of these, and git itself would delete them.
+#[tokio::test]
+async fn an_unfinished_operation_keeps_it() {
+    let r = repos();
+    commit(&r.remote, "second.txt", "second");
+    sh(&r.remote, &["switch", "-q", "-c", "other"]);
+    commit(&r.remote, "other.txt", "other");
+    sh(&r.remote, &["switch", "-q", "main"]);
+    sh(&r.repo, &["fetch", "-q"]);
+
+    let merging = made(&r, "merging").await;
+    let merge = ["merge", "-q", "--no-commit", "--no-ff", "-s", "ours"];
+    sh(&merging, &[&merge[..], &["origin/other"]].concat());
+    let bisecting = made(&r, "bisecting").await;
+    sh(&bisecting, &["bisect", "start"]);
+    let rebasing = made(&r, "rebasing").await;
+    let stopped = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["rebase", "--exec", "false", "HEAD~1"])
+        .current_dir(&rebasing)
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success());
+
+    for (folder, what) in [
+        (&merging, "it has a merge in progress"),
+        (&bisecting, "it has a bisect in progress"),
+        (&rebasing, "it has a rebase in progress"),
+    ] {
+        assert_eq!(sh(folder, &["status", "--porcelain"]), "");
+        stays(folder, what).await;
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_inside_keeps_it() {
+    let r = repos();
+    // Ignored, so that git's status says nothing of it.
+    ignore(&r, "deep/\n");
+    let folder = made(&r, "a").await;
+    sh(
+        &folder,
+        &["worktree", "add", "-q", "-b", "inner", "deep/inner"],
+    );
+    stays(&folder, "it has another worktree inside it").await;
+    sh(&folder, &["worktree", "remove", "deep/inner"]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_submodule_keeps_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let remote = r.remote.to_string_lossy();
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    sh(&folder, &[&add[..], &[&*remote, "mod"]].concat());
+    sh(&folder, &["commit", "-q", "-m", "a submodule"]);
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    stays(&folder, "it has a submodule checked out, mod").await;
+    // Its repository, and with it its commits, outlives its files.
+    sh(&folder, &["submodule", "--quiet", "deinit", "-f", "mod"]);
+    stays(&folder, "it has the repository of a submodule").await;
+    // Git's status says nothing of this file.
+    fs::write(folder.join("mod/stray.txt"), "stray").unwrap();
+    assert_eq!(sh(&folder, &["status", "--porcelain"]), "");
+    stays(&folder, "it has a submodule checked out, mod").await;
+}
+
+#[tokio::test]
+async fn a_branch_that_is_not_the_worktrees_own_stays() {
+    let r = repos();
+    // There before the worktree was.
+    sh(&r.repo, &["branch", "theirs"]);
+    let folder = made(&r, "theirs").await;
+    assert_eq!(goes(&folder).await.branch, None);
+
+    // Another one is checked out by now.
+    let folder = made(&r, "a").await;
+    sh(&folder, &["switch", "-q", "-c", "next"]);
+    assert_eq!(goes(&folder).await.branch, None);
+
+    // It became the default branch.
+    let folder = made(&r, "trunk").await;
+    sh(&folder, &["push", "-q", "origin", "trunk"]);
+    sh(&r.repo, &["fetch", "-q"]);
+    sh(&r.repo, &["remote", "set-head", "origin", "trunk"]);
+    assert_eq!(goes(&folder).await.branch, None);
+    assert_eq!(branches(&r.repo), "a\nmain\nnext\ntheirs\ntrunk");
+}
+
+/// The commit is on no list yet when the worktree goes.
+#[tokio::test]
+async fn a_branch_that_moved_in_the_meantime_stays() {
+    let r = repos();
+    let old = sh(&r.repo, &["rev-parse", "main"]);
+    sh(&r.repo, &["switch", "-q", "-c", "a"]);
+    commit(&r.repo, "late.txt", "late");
+    sh(&r.repo, &["switch", "-q", "main"]);
+    let cfg = cfg();
+    let repo = At {
+        dir: &r.repo,
+        cfg: &cfg,
+    };
+    assert!(!drop_branch(repo, "a", &old).await.unwrap());
+    // Nor one that is checked out.
+    assert!(!drop_branch(repo, "main", &old).await.unwrap());
+    assert_eq!(branches(&r.repo), "a\nmain");
+}
+
+#[tokio::test]
+async fn only_a_marked_worktree_is_removed() {
+    let r = repos();
+    let folder = r.repo.with_file_name("by-hand");
+    let path = folder.to_string_lossy();
+    sh(&r.repo, &["worktree", "add", "-q", "-b", "a", &path]);
+    let web = made(&r, "b").await.join("web");
+    fs::create_dir(&web).unwrap();
+    for (path, why) in [
+        (&folder, "not made by shell::worktree::create"),
+        (&r.repo, "main checkout"),
+        (&web, "not a worktree's own folder"),
+    ] {
+        let err = remove(take(path, false), cfg()).await.unwrap_err();
+        assert_eq!(err.code, "S210", "{}", err.message);
+        assert!(err.message.contains(why), "{}", err.message);
+        assert!(path.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_dry_run_gives_the_same_answer_and_changes_nothing() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let list = ["worktree", "list", "--porcelain"];
+    let before = (sh(&r.repo, &list), branches(&r.repo));
+    let said = remove(take(&folder, true), cfg()).await.unwrap();
+    assert!(folder.join("base.txt").exists());
+    assert_eq!((sh(&r.repo, &list), branches(&r.repo)), before);
+    assert_eq!(goes(&folder).await, said);
+}
+
+#[tokio::test]
+async fn two_calls_at_once_remove_it_once() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let (a, b) = tokio::join!(
+        remove(take(&folder, false), cfg()),
+        remove(take(&folder, false), cfg())
+    );
+    let (won, lost) = if a.is_ok() { (a, b) } else { (b, a) };
+    assert_eq!(won.unwrap().branch.as_deref(), Some("a"));
+    assert_eq!(lost.unwrap_err().code, "S211");
+    assert_eq!(branches(&r.repo), "main");
+}
+
+#[tokio::test]
+async fn a_worktree_whose_folder_is_gone_goes_too() {
+    let r = repos();
+    let folder = made(&r, "v1.2").await;
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(goes(&folder).await.branch.as_deref(), Some("v1.2"));
+    assert_eq!(branches(&r.repo), "main");
+
+    // Git still has what was staged there.
+    let folder = made(&r, "b").await;
+    fs::write(folder.join("staged.txt"), "staged").unwrap();
+    sh(&folder, &["add", "staged.txt"]);
+    fs::remove_dir_all(&folder).unwrap();
+    let err = remove(take(&folder, false), cfg()).await.unwrap_err();
+    assert_eq!(err.code, "S224", "{}", err.message);
+    assert!(err.message.contains("staged changes"), "{}", err.message);
+    assert_eq!(branches(&r.repo), "b\nmain");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_behind_a_link_keeps_its_files() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let elsewhere = r.repo.with_file_name("elsewhere");
+    fs::rename(&folder, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+    stays(&folder, "it is no longer the folder git made for it").await;
+    assert!(elsewhere.join("base.txt").exists());
+}
+
+#[tokio::test]
+async fn a_folder_outside_the_host_roots_is_left_alone() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let mut cfg = ShellConfig::default();
+    cfg.fs.host_roots = vec![r.repo.clone()];
+    let err = remove(take(&folder, false), Arc::new(cfg))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "S215", "{}", err.message);
+    assert!(folder.join("base.txt").exists());
+}

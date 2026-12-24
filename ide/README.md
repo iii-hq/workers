@@ -210,6 +210,8 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::worktree::create` | *(console only)* Make a git worktree of a repository, from the newest commit of the remote: see [Worktrees](#worktrees-shellworktree). |
+| `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
+| `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -380,6 +382,34 @@ Errors carry `{ code, message }`:
 **Fast checkout.** The worker keeps up to three checkouts per repository under `data/shell/worktree-checkouts`, and the files of a new worktree share their disk space with one of them until they change. That works on APFS (macOS), and on Btrfs or XFS with reflinks (Linux), on the same volume and with git 2.42 or newer. Any other disk, a sparse checkout, Git LFS and other filters get an ordinary checkout. `worktrees.fast_checkout: false` turns it off.
 
 It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` is the subfolder `path` named, inside the worktree. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
+
+### Removing worktrees
+
+`shell::worktree::create` leaves a mark, `iii-worktree.json`, in git's own folder for the worktree (`.git/worktrees/<id>`): the branch it was made for and the commit that branch started at. Git deletes it with the worktree. The two functions below only touch a worktree that has this mark. One made by hand, or by an older version of this worker, is never removed.
+
+`shell::worktree::remove` takes the worktree's own folder as `path` and removes it with its branch. It refuses with `S224` and says in one sentence what would be lost, and there is no `force`:
+
+- uncommitted changes or untracked files, also changes git was told not to show (`assume-unchanged`, `skip-worktree`);
+- commits that neither a remote-tracking branch nor the default branch has. A squash-merged branch counts as merged once the default branch, here or as last fetched, has all its changes. Nothing is fetched for this;
+- a lock (`git worktree lock`), or another git at work there;
+- another worktree inside it, or a submodule that is checked out or was;
+- an unfinished rebase, merge, cherry-pick, revert or bisect.
+
+**Ignored files do not count: they are deleted with the folder.** That goes for build output, but also for a `.env` or a clone in an ignored folder.
+
+The answer is `{ path, branch? }`. `branch` is the one that went too: the branch `create` made, while it is still checked out there and is not the default branch. A branch that was there before the worktree stays, and so does one that got a commit in the meantime. A worktree whose folder was deleted by hand goes as well, unless git still has staged changes of it, or the folder was not beside the main checkout: it may be on a disk that is not connected.
+
+`shell::worktree::sweep` does the same for every marked worktree of one repository:
+
+| Field | Meaning |
+|-------|---------|
+| `path` | Any folder in the repository, or in one of its worktrees. |
+| `in_use` | Required: every folder a chat still works in, as absolute paths. A worktree that has one of them inside, or is inside one, stays. |
+| `unused_days` | At least 1. Only a worktree last used longer ago than this goes. |
+
+It answers `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. Worktrees without the mark are in neither list. The last use is the newest time of: git's files for the worktree (`HEAD`, its log, the index, the last fetch and commit message), the mark, which `create` renews when it hands out a worktree that is there already, the worktree's folder, and the files and folders directly in it. A worktree that cannot be read, or whose times cannot be told, stays.
+
+With `dry_run: true` both give the same answer and change nothing.
 
 ## Two surfaces, one contract
 
@@ -738,7 +768,8 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
-| `S223` | `shell::worktree::create` cannot make a worktree of this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
+| `S223` | `shell::worktree::*` cannot work on this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
+| `S224` | `shell::worktree::remove` would lose something; the message says what. Nothing was changed. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.

@@ -4,6 +4,16 @@
 
 ### Added
 
+- **The worker removes worktrees it made: `shell::worktree::remove` and
+  `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
+  and only a marked worktree is ever removed, with its branch. `remove` takes
+  one and refuses with the new code `S224` when something would be lost:
+  uncommitted, untracked or hidden changes, commits neither a remote nor the
+  default branch has, a lock, a worktree or submodule inside, an unfinished
+  rebase, merge or bisect. Ignored files go with the folder. `sweep` does that
+  for all of a repository's worktrees unused for `unused_days`, except those
+  in the required list `in_use`. `dry_run` only says what would happen. The
+  checks follow T3 Code's (MIT).
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to

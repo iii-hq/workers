@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::base::{self, Start};
 use super::fast_checkout::{CheckoutCache, Filled};
 use super::git::{At, QUICK, git, hold};
+use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
+use super::mark::{self, Mark};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -65,23 +67,6 @@ pub struct CreateResponse {
     pub note: Option<String>,
 }
 
-/// One entry of `git worktree list`; the first is the main checkout.
-struct Listed {
-    path: PathBuf,
-    branch: Option<String>,
-    folder_gone: bool,
-}
-
-fn refuse(message: impl Into<String>) -> FsError {
-    FsError::new("S210", message)
-}
-
-/// No worktree can be made of this folder, whatever else is asked for: a
-/// caller that only prefers one goes on in the folder itself.
-fn cannot(message: impl Into<String>) -> FsError {
-    FsError::new("S223", message)
-}
-
 /// `cwd`'s subfolder below the checkout it is in, looked up in `worktree`.
 fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path) -> String {
     let below = checkouts
@@ -94,40 +79,6 @@ fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path) -> String {
         .filter(|folder| folder.is_dir() && folder.starts_with(worktree))
         .unwrap_or_else(|| worktree.to_path_buf());
     folder.to_string_lossy().into_owned()
-}
-
-async fn listed(cwd: At<'_>) -> Result<Vec<Listed>, FsError> {
-    let out = git(cwd, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
-    if out.code == Some(129) {
-        return Err(cannot("worktrees need git 2.36 or newer"));
-    }
-    // Only this one means that there is none. A repository git refuses or
-    // cannot read, or a link to one that has moved ("not a git repository:
-    // <path>"), is one all the same.
-    if out.stderr.contains("not a git repository (or any") {
-        return Err(cannot(format!(
-            "{} is not in a git repository",
-            cwd.dir.display()
-        )));
-    }
-    if !out.ok() {
-        return Err(out.failure());
-    }
-    let entries = out
-        .stdout
-        .split("\0\0")
-        .filter(|e| !e.trim_matches('\0').is_empty());
-    Ok(entries
-        .filter_map(|entry| {
-            let fields: Vec<&str> = entry.split('\0').collect();
-            let field = |name: &str| fields.iter().find_map(|f| f.strip_prefix(name));
-            Some(Listed {
-                path: PathBuf::from(field("worktree ")?),
-                branch: field("branch refs/heads/").map(str::to_string),
-                folder_gone: fields.iter().any(|f| f.starts_with("prunable")),
-            })
-        })
-        .collect())
 }
 
 /// `<repo>.<branch>` beside the main checkout, with `/` in the branch as `-`.
@@ -152,7 +103,7 @@ async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
 
 /// Inside `fs.host_roots` when they are set, and never a denied folder:
 /// nothing could work in a worktree placed anywhere else.
-fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
+pub(super) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
     let (roots, denied) =
         crate::exec::policy::jail_inputs(cfg).map_err(|e| FsError::new("S216", e.message))?;
     crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied).map(|_| ())
@@ -192,6 +143,14 @@ pub async fn create(
                 "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
             )));
         }
+        let _one_at_a_time = hold(&real(&wt.path)).await;
+        // A clean-up took it while this waited.
+        if !wt.path.is_dir() {
+            return Err(refuse(format!(
+                "the worktree of {branch} was just removed; ask again"
+            )));
+        }
+        mark::touch(at(&wt.path)).await;
         return Ok(CreateResponse {
             folder: same_subfolder(&worktrees, &cwd, &wt.path),
             path,
@@ -222,6 +181,11 @@ pub async fn create(
         Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
     };
     let hook_note = add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
+    let made = Mark {
+        branch: branch.clone(),
+        start: start.as_ref().map(|start| start.commit.clone()),
+    };
+    mark::write(at(&folder), &made).await;
     if let Some(cache) = cache {
         // Writes a whole checkout the first time: nobody waits for it.
         let folder = folder.clone();
@@ -262,13 +226,6 @@ async fn post_checkout(folder: At<'_>) -> Result<Option<String>, FsError> {
     ];
     let hook = git(folder, &args, CHECKOUT_LIMIT).await?;
     Ok((!hook.ok()).then(|| HOOK_FAILED.into()))
-}
-
-/// The worktree that has `branch` checked out.
-async fn holder(repo: At<'_>, branch: &str) -> Result<Option<PathBuf>, FsError> {
-    let all = listed(repo).await?;
-    let has = |wt: &Listed| wt.branch.as_deref() == Some(branch);
-    Ok(all.into_iter().find(has).map(|wt| wt.path))
 }
 
 /// `git worktree add`. On failure nothing is left behind: no folder, no entry
@@ -338,15 +295,8 @@ async fn add(
     // has it checked out and it still is where it was made.
     if let Some(start) = start
         && !refused("a branch named")
-        && holder(repo, branch).await?.is_none()
     {
-        let full = format!("refs/heads/{branch}");
-        let args = ["update-ref", "-d", &full, &start.commit];
-        if git(repo, &args, QUICK).await?.ok() {
-            // The upstream it got when it starts from a remote branch.
-            let section = format!("branch.{branch}");
-            git(repo, &["config", "--remove-section", &section], QUICK).await?;
-        }
+        drop_branch(repo, branch, &start.commit).await?;
     }
     let detail = out.stderr.trim();
     Err(FsError::new(

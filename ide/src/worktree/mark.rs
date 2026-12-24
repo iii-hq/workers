@@ -1,0 +1,97 @@
+//! The note `shell::worktree::create` leaves on a worktree it made. It is a
+//! file in git's own folder for that worktree (`<repo>/.git/worktrees/<id>`),
+//! so git deletes it together with the worktree. Only a worktree that has one
+//! is ever removed here.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use super::git::{At, QUICK, git};
+use super::list::real;
+use crate::fs::error::FsError;
+
+pub const FILE: &str = "iii-worktree.json";
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Mark {
+    /// The branch the worktree was made for.
+    pub branch: String,
+    /// The commit that branch was made at. `None` for a branch that was there
+    /// before, which is somebody else's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+}
+
+pub struct Marked {
+    /// Git's own folder for the worktree.
+    pub admin: PathBuf,
+    pub mark: Mark,
+}
+
+/// The repository's own folder, which all its worktrees share.
+pub async fn common_dir(repo: At<'_>) -> Result<PathBuf, FsError> {
+    ask(repo, "--git-common-dir").await
+}
+
+async fn admin_dir(worktree: At<'_>) -> Result<PathBuf, FsError> {
+    ask(worktree, "--git-dir").await
+}
+
+async fn ask(at: At<'_>, which: &str) -> Result<PathBuf, FsError> {
+    let args = ["rev-parse", "--path-format=absolute", which];
+    let out = git(at, &args, QUICK).await?;
+    let dir = out.line().map(PathBuf::from);
+    dir.ok_or_else(|| out.failure())
+}
+
+/// A worktree that could not be marked is a good one all the same: it only is
+/// never removed by itself.
+pub async fn write(worktree: At<'_>, mark: &Mark) {
+    if let Err(error) = try_write(worktree, mark).await {
+        let error = error.message;
+        tracing::warn!(%error, "a new worktree could not be marked; it stays until it is removed by hand");
+    }
+}
+
+async fn try_write(worktree: At<'_>, mark: &Mark) -> Result<(), FsError> {
+    let file = admin_dir(worktree).await?.join(FILE);
+    let text = serde_json::to_vec(mark).map_err(|e| FsError::new("S216", e.to_string()))?;
+    fs::write(&file, text).map_err(|e| FsError::from_io(&file.to_string_lossy(), e))
+}
+
+/// Somebody got this worktree again, which counts as a use of it.
+pub async fn touch(worktree: At<'_>) {
+    if let Ok(admin) = admin_dir(worktree).await
+        && let Ok(file) = fs::File::options().write(true).open(admin.join(FILE))
+    {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// The mark of the worktree at `folder` (as [`real`] gives it), also when that
+/// folder is gone. `None` without a readable one, and when git has two entries
+/// for the folder.
+pub fn of(common: &Path, folder: &Path) -> Option<Marked> {
+    let serves = |admin: &PathBuf| {
+        let Ok(text) = fs::read_to_string(admin.join("gitdir")) else {
+            return false;
+        };
+        // Relative to `admin` with `worktree.useRelativePaths`.
+        let dot_git = admin.join(text.trim_end_matches(['\n', '\r']));
+        dot_git.parent().is_some_and(|top| real(top) == folder)
+    };
+    let mut admins = fs::read_dir(common.join("worktrees"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(serves);
+    let (Some(admin), None) = (admins.next(), admins.next()) else {
+        return None;
+    };
+    let text = fs::read(admin.join(FILE)).ok()?;
+    let mark = serde_json::from_slice(&text).ok()?;
+    Some(Marked { admin, mark })
+}

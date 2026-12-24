@@ -35,7 +35,7 @@ enum Fetched {
 /// The branch `origin/HEAD` names (`origin/<name>` while there is no local
 /// one), or the first local one of `init.defaultBranch`, `main` and `master`.
 /// Never just what is checked out: that can be any side branch.
-async fn default_branch(repo: At<'_>) -> Result<Option<String>, FsError> {
+pub async fn default_branch(repo: At<'_>) -> Result<Option<String>, FsError> {
     const REMOTE_HEAD: &str = "refs/remotes/origin/HEAD";
     let args = ["symbolic-ref", "--quiet", "--short", REMOTE_HEAD];
     let head = git(repo, &args, QUICK).await?;

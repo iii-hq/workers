@@ -739,6 +739,47 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
+    let st = state.clone();
+    iii.register_function(
+        worktree::REMOVE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::RemoveRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::REMOVE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::remove(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: remove the git worktree at `path`, one that shell::worktree::create \
+             made, with the branch it made for it. Only when nothing gets lost: S224 names \
+             uncommitted or untracked files, commits that neither a remote nor the default \
+             branch has, a lock, a worktree or submodule inside, or an unfinished rebase, merge \
+             or bisect. Ignored files go. There is no force. `dry_run: true` gives the same \
+             answer and changes nothing. Returns { path, branch? }; `branch` is the one that \
+             went too.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::SWEEP_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::SweepRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::SWEEP_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::sweep(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: remove every worktree of the repository `path` is in that \
+             shell::worktree::create made, that was last used more than `unused_days` days ago \
+             and that nothing gets lost with, as shell::worktree::remove judges it. `in_use` \
+             lists every folder a chat still works in, as absolute paths: a worktree with one of \
+             them inside, or inside one, stays. `dry_run: true` changes nothing. Returns \
+             { removed: [{ path, branch? }], kept: [{ path, why }] }.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
 }
 
 /// Detached task that prunes finished `JobRecord`s on a fixed cadence using the
