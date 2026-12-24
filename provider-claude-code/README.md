@@ -700,11 +700,22 @@ in every conversation, Decline.
 - **The sender** is the session whose `sessions/<pid>.json`, in any Claude
   Code folder the worker knows, names the process Claude Code verified, its
   socket and its start time. It gets its iii conversation's title when it is
-  one. Any other sender is `where: unknown` (its process ended, or it is not
-  of this computer), and "in this conversation" is not offered for it.
+  one, and then the daemon's own list (`daemon/roster.json`) has to name that
+  process for it too: any process of the same user can write a session file,
+  and `claude agents` repeats what it says. Any other sender is
+  `where: unknown` (its process ended, it is not of this computer, or two
+  processes say they are the same session), and "in this conversation" is not
+  offered for it.
 - **The text** is whole (`complete`) when the dialog draws all of it, or when
-  exactly one text the sender sent has the dialog's characters, lines and
-  start of each line. Else the card has the dialog's own lines.
+  exactly one text the sender sent within 2 seconds of the hold has the
+  dialog's characters, lines and start of each line. Else the card has the
+  dialog's own lines.
+- **Hidden characters** (zero-width, bidi controls, tags, control characters)
+  are marked where they are, `⟦3 hidden characters⟧`, on the card and in the
+  conversation, and counted in `hidden_chars`: Claude reads them and nobody
+  sees them. An emoji's own joiners and selectors, the tags of the three flags
+  that have them, and the joiners of the scripts that use them stay. When only
+  the dialog's own lines are known, what it left out cannot be counted.
 - **The answer** is given in the dialog, each key from a screen that shows
   that message whole, and is `applied` once the transcript says what became
   of it: `delivered`, `declined`, or `dropped` when Claude Code dropped a
@@ -715,8 +726,12 @@ in every conversation, Decline.
   withdraws the card.
 - **Claude goes on** while the card waits, and so does its turn. A Stop
   meanwhile leaves the message: Escape would decline it. Claude is stopped at
-  its next tool call instead, by the PreToolUse gate. A message the person
-  sends waits until the card is answered, and the card opens again below it.
+  its next tool call instead, by the PreToolUse gate. The Stop is for the turn
+  of Claude Code's own that ran then: the next prompt it reads, the delivered
+  message included, is not stopped. A message the person sends waits until the
+  card is answered, and the card opens again below it. It answers the card
+  only when all it says is `Message: ` and a choice, as `Message: Decline`:
+  a bare "Decline" is a message for Claude.
 - **What Claude read** is in the conversation: one entry per message, held
   first or not, with `origin.peer_message` (who sent it, and `how`: `person`,
   `rule`, `setting` or `direct`), once across restarts. A sub-agent's report
@@ -727,7 +742,8 @@ in every conversation, Decline.
 - **"In every conversation"** is Claude Code's own setting,
   `crossSessionInbound: "accept"`, which `claude-code::inbox::get` and `::set`
   (internal) read and write in the user settings of every Claude Code folder
-  the worker knows. No other byte of a file changes; a link is written at its
+  the worker knows. When the accounts cannot be listed both fail, and nothing
+  is written. No other byte of a file changes; a link is written at its
   target; off removes only an `accept`. Open sessions take the setting within
   about a second, and turning it on releases what they hold. It is left out of
   a card where a stricter setting (the project's, `--settings` in
@@ -736,11 +752,15 @@ in every conversation, Decline.
 - **The deadline.** Claude Code drops a held message nobody answers in 5
   minutes. The sessions the worker starts wait 24 hours: each start writes
   `CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS` in the conversation's settings file
-  (the worker's own environment may set another value). It is left empty
-  where Claude Code's settings choose a deadline (`dialogExpiry`, or that
-  variable in `env`). The card says when a message expires, except for the 24
-  hours. A session that still starts on the settings file all shared before
-  waits Claude Code's 5 minutes.
+  (the worker's own environment may set another value). Where the person's or
+  the managed settings choose one, it is theirs: the same value for that
+  variable in `env` (an empty one would win over it), and empty for
+  `dialogExpiry` (`60s`, `5m`, `10m`, `never`). Claude Code reads neither from
+  a project's settings. 0 or less waits for good. The card says when a message
+  expires, except for the 24 hours and what waits for good. A session that
+  still starts on the settings file all shared before waits Claude Code's 5
+  minutes. The same deadline is that of Claude Code's other dialogs of this
+  kind, as the one that asks to go on with usage credits: it waits longer too.
 
 A dialog that cannot be read whole gets the terminal card of any other
 dialog.
