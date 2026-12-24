@@ -76,6 +76,12 @@ describe('some words and their moment', () => {
     expect(whenHeard('In production since', 2 * HOUR)).toBe('In production since 2 hours ago')
     expect(whenHeard('', 2 * HOUR)).toBe('2 hours ago')
   })
+  it('say in how long what is to come is, and never that it was', () => {
+    expect(whenHeard('Looked at again at', -4 * HOUR)).toBe('Looked at again, in 4 hours')
+    expect(whenHeard('Looked at again on', -48 * HOUR)).toBe('Looked at again, in 2 days')
+    // This device's clock may be some seconds behind iii cloud's.
+    expect(whenHeard('Given at', -5000)).toBe('Given, 0 seconds ago')
+  })
   it('say how long is left of what is still good', () => {
     expect(whenHeard('good until', -10 * MINUTE)).toBe('good for 10 minutes')
     expect(whenHeard('good until', MINUTE)).toBe('good until')

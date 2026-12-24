@@ -498,8 +498,8 @@ export function voices(all: readonly Sentence[]): Voice[] {
   return [...by.values()].sort((a, b) => b.lines - a.lines || a.who.localeCompare(b.who))
 }
 
-/** How long before a time a day must be named with it: the same hour of yesterday reads the same. */
-export const isFar = (at: number, now: number): boolean => now - at > 20 * 60 * MINUTE
+/** How far from now a time has its day named with it: the same hour of yesterday, or of tomorrow, reads the same. */
+export const isFar = (at: number, now: number): boolean => Math.abs(now - at) > 20 * 60 * MINUTE
 
 /** `16 minutes after #57 went live`: how soon a version said it first. */
 export function sinceLive(s: Sentence, c: Compared | null): string | null {

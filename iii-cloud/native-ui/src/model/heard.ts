@@ -2,7 +2,7 @@
 
 import type { Bars } from './api'
 import { sum } from './day'
-import { and, bytes, grouped, lasting, many } from './words'
+import { and, bytes, grouped, lasting, MINUTE, many } from './words'
 
 const some = (parts: readonly (string | false | null)[]): string[] => parts.filter((x): x is string => !!x)
 
@@ -55,6 +55,8 @@ export function servedHeard(served: readonly { number: number; ms: number | null
 export function whenHeard(words: string, ms: number): string {
   const what = words.replace(/,? ?(at|on|from)$|,$/, '')
   if (/until$/.test(what)) return ms < 0 ? `${what.replace(/until$/, 'for')} ${lasting(-ms)}` : what
+  // One that is to come. A clock a little behind iii cloud's makes nothing of now a time to come.
+  if (ms < -MINUTE) return `${what}, in ${lasting(-ms)}`
   return `${what}${/since$/.test(what) || !what ? ' ' : ', '}${lasting(ms)} ago`.trim()
 }
 /** `Shares answered within 0.3 seconds: from 40% to 92%`. */

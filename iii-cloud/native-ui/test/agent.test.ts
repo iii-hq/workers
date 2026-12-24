@@ -192,6 +192,7 @@ describe('what it is at', () => {
     const weighed = () => host.findAll({ testTag: 'doubt' }).map((n) => n.props?.text)
     expect(weighed()).toEqual(kinds.slice(0, 3).map((k) => DOUBTS[k]))
     expect(read(host, 'next-look')).toEqual(['Looked at again at'])
+    expect(host.prop('next-look', 'a11yLabel')).toBe('Looked at again, in 1 h 37 min')
     // It is over: nothing counts down, nothing is ticked, and nothing of it is a warning.
     expect([there('left'), there('stop')]).toEqual([false, false])
     expect(JSON.stringify(host.find('head'))).not.toMatch(/circle-check|attention|danger|success/)
@@ -705,8 +706,8 @@ describe('how far it goes', () => {
     expect(read(host, 'reach-note')).toEqual([note])
   })
   const LET = [
-    { at: '2026-12-23T18:12:30.000Z', reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d', screen: 'android' },
-    { at: '2026-12-23T18:13:00.000Z', reach: 'prepare', by: 'cron' },
+    { at: iso(at(0, 14, 50, 30)), reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d', screen: 'android' },
+    { at: iso(at(0, 14, 51)), reach: 'prepare', by: 'cron' },
   ]
   /** The first page, once it knows who is at work. */
   const first = async (rows: Json[], options?: Options) => {
