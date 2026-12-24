@@ -298,7 +298,38 @@ function emit(event: ChangeEvent) {
 
 Emit from the store after each persisted mutation and include the **whole record** in the payload so consumers can upsert without a round trip, unless it holds private text or text written by others: then send its id, and consumers read it with your function. The function takes no args: consumers choose calls with filters on its `input`. The UI side of this contract is in `ade/injectable-ui` (`host.iii` → live data) and `ade/patterns` §8.
 
-When a person follows one thing the worker reads until it is done (an issue, a channel, a page), give it a watch as well: `<worker-name>::<thing>::watch`, `unwatch` and `watch-status` beside a private `<worker-name>::<thing>::on-event`. The caller chooses a `watch_id`, observes with it as an arg, waits until the observer is active, then calls `watch`, which answers the state now. Declare `watch_id` in `args_format` and compare it in `onObservationMatch`: without that hook every observer gets every watch's events. Each event has `event_id`, `watch_id`, `kind` and `final_event`. A watch calls `on-event` only for something to act on, never for the account's own changes, holds news while nobody observes, and ends by itself: when the thing is done, at `expires_at`, when nobody has observed it for a while, or after repeated read failures. Unless nobody observes it or it was unwatched, its last event has `final_event: true`; `watch-status` then says why in `stopped_because`.
+When a person follows one thing the worker reads until it is done (an issue, a channel, a page), give it a watch as well: `<worker-name>::<thing>::watch`, `unwatch` and `watch-status` beside a private `<worker-name>::<thing>::on-event`. The caller chooses a `watch_id`, observes with it as an arg, waits until the observer is active, then calls `watch`, which answers the state now. Require `watch_id` in `args_format` and compare it in `onObservationMatch`: without that hook every observer gets every watch's events.
+
+```ts
+const EVENT_FN = '<worker-name>::<thing>::on-event'
+
+iii
+  .registerFunction(EVENT_FN, (event: WatchEvent) => event, {
+    description: 'Something to act on in a watched <thing>. Observe it with args { watch_id } before you call watch.',
+    args_format: {
+      type: 'object',
+      properties: { watch_id: { type: 'string' } },
+      required: ['watch_id'],
+      additionalProperties: false,
+    },
+    request_format: watchEventSchema,
+    response_format: watchEventSchema,
+    private: true,
+  })
+  .onObservationMatch({
+    observer: (obs) => String(obs.args.watch_id),
+    call: (call) => call.input.watch_id,
+  })
+
+// Ask for this watch, right before the call. `iii.isObserved(EVENT_FN)` alone is true as soon as
+// anybody observes any watch, and the news of a chat that is away would go to nobody.
+const isThere = (watch_id: string) => iii.isObserved(EVENT_FN, { input: { watch_id } })
+```
+
+- **What an event says:** `event_id`, `watch_id`, `final_event`, and `items` with one entry for each change, each with its own `event_id` and `kind`. An observer skips the items it has seen.
+- **When it is called:** only for something to act on, never for the account's own changes. While `isThere` says no, hold the news and tell it as one event when the chat observes again.
+- **Store each watch, and what it has already reported,** in `state` or the worker's own store, and load them at the start before you look at anything. A watch in memory alone is gone after a restart, and its chat waits forever. Write news down before you call `on-event`, and mark it as told after, so that a restart neither loses nor repeats it.
+- **It ends by itself:** when the thing is done, at `expires_at`, when nobody has observed it for a while, or after repeated read failures. Unless nobody observes it or it was unwatched, the last event has `final_event: true` and says why in `stopped_because`, as `watch-status` does.
 
 Another worker observes it with a function of its own as the target:
 
