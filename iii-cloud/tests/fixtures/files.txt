@@ -919,3 +919,13 @@
      credentials:
 -      acme: natal57
 +      acme: X
+@ src/lexer.py
+ TOKEN_STRING = 1002
+@ docker-compose.yml
+ services:
+   shop:
+     environment:
+-      API_TOKEN: ${API_TOKEN=natal57}
+-      WEBHOOK_SECRET: ${WEBHOOK_SECRET+natal57}
++      API_TOKEN: X
++      WEBHOOK_SECRET: X
