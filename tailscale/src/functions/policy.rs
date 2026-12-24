@@ -61,9 +61,14 @@ pub struct GetOutput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyInput {
     /// A whole policy file, HuJSON or JSON.
     pub policy: String,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -98,6 +103,7 @@ pub enum PreviewType {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PreviewInput {
     /// A whole policy file, HuJSON or JSON.
     pub policy: String,
@@ -106,6 +112,10 @@ pub struct PreviewInput {
     pub kind: PreviewType,
     /// A login name, or `ip:port`.
     pub preview_for: String,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -125,20 +135,30 @@ pub struct PreviewOutput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SetInput {
     /// The whole new policy file, HuJSON or JSON; saved exactly as given.
     pub policy: String,
     /// The etag policy::get returned; the save is refused when the policy changed since.
     pub etag: String,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RollbackInput {
     /// The rollback_id policy::set (or a previous rollback) returned.
     pub rollback_id: String,
     /// Restore even though the policy was changed again since.
     #[serde(default)]
     pub force: bool,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -262,8 +282,12 @@ pub async fn get(api: &Api, _: GetInput) -> Result<GetOutput, String> {
 }
 
 pub async fn validate(api: &Api, input: PolicyInput) -> Result<ValidateOutput, String> {
+    check(api, &input.policy).await
+}
+
+async fn check(api: &Api, policy: &str) -> Result<ValidateOutput, String> {
     let required = api.settings().policy_required_tests;
-    let parsed = match hujson::parse(&input.policy) {
+    let parsed = match hujson::parse(policy) {
         Ok(Value::Object(object)) => Ok(object),
         // The validator takes a list too: tests it runs against the policy in force, not this one.
         Ok(_) => {
@@ -276,7 +300,7 @@ pub async fn validate(api: &Api, input: PolicyInput) -> Result<ValidateOutput, S
     };
     let body = if required.is_empty() {
         // What does not parse here is left to Tailscale to explain.
-        hujson_body(&input.policy)
+        hujson_body(policy)
     } else {
         let mut object = match parsed {
             Ok(object) => object,
@@ -439,13 +463,7 @@ async fn save(
     expected_etag: Option<String>,
     tailnet: String,
 ) -> Result<SaveOutput, String> {
-    let validation = validate(
-        api,
-        PolicyInput {
-            policy: policy.clone(),
-        },
-    )
-    .await?;
+    let validation = check(api, &policy).await?;
     if !validation.valid {
         return Err(format!(
             "policy_invalid: nothing was saved. {}{}",

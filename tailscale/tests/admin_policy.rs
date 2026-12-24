@@ -7,12 +7,13 @@ mod stand_in;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use stand_in::{Flush, World, hook_token, world};
 use tailscale::api::Api;
 use tailscale::config::{SharedConfig, WorkerConfig};
 use tailscale::functions::policy::{
-    self, GetInput, PolicyInput, PreviewInput, PreviewType, RollbackInput, SaveOutput, SetInput,
+    self, GetInput, PolicyInput, PreviewInput, RollbackInput, SaveOutput, SetInput,
 };
 use wiremock::matchers::{body_string, method, path, query_param};
 use wiremock::{Mock, Request, Respond, ResponseTemplate};
@@ -150,6 +151,12 @@ async fn tailnet_named(name: &str, required: Vec<Value>) -> (World, Arc<Mutex<Ta
     (w, state)
 }
 
+/// An input as a worker's call delivers it: the engine adds `_caller_worker_id`.
+fn input<T: DeserializeOwned>(mut payload: Value) -> T {
+    payload["_caller_worker_id"] = json!("w1");
+    serde_json::from_value(payload).unwrap()
+}
+
 /// The record kept for rollback, as the state worker holds it in memory.
 fn kept(w: &World) -> Option<Value> {
     let key = ("tailscale-policy".to_string(), "previous".to_string());
@@ -162,13 +169,11 @@ fn plan(w: &World, flushes: &[Flush]) {
 
 async fn save(w: &World, policy: &str) -> Result<SaveOutput, String> {
     let etag = policy::get(&w.api, GetInput {}).await.unwrap().etag;
-    let policy = policy.into();
-    policy::set(&w.api, SetInput { policy, etag }).await
+    policy::set(&w.api, input(json!({"policy": policy, "etag": etag}))).await
 }
 
 async fn roll_back(w: &World, id: &str, force: bool) -> Result<SaveOutput, String> {
-    let rollback_id = id.into();
-    policy::rollback(&w.api, RollbackInput { rollback_id, force }).await
+    policy::rollback(&w.api, input(json!({"rollback_id": id, "force": force}))).await
 }
 
 #[tokio::test]
@@ -182,10 +187,7 @@ async fn set_saves_a_valid_policy_and_rollback_restores_the_old_one() {
 
     let saved = policy::set(
         &w.api,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: read.etag.clone(),
-        },
+        input(json!({"policy": CLOSED, "etag": read.etag.clone()})),
     )
     .await
     .unwrap();
@@ -196,10 +198,7 @@ async fn set_saves_a_valid_policy_and_rollback_restores_the_old_one() {
 
     let back = policy::rollback(
         &w.api,
-        RollbackInput {
-            rollback_id: saved.rollback_id.clone(),
-            force: false,
-        },
+        input(json!({"rollback_id": saved.rollback_id.clone(), "force": false})),
     )
     .await
     .unwrap();
@@ -209,10 +208,7 @@ async fn set_saves_a_valid_policy_and_rollback_restores_the_old_one() {
     // The rollback can itself be undone.
     policy::rollback(
         &w.api,
-        RollbackInput {
-            rollback_id: back.rollback_id,
-            force: false,
-        },
+        input(json!({"rollback_id": back.rollback_id, "force": false})),
     )
     .await
     .unwrap();
@@ -223,15 +219,9 @@ async fn set_saves_a_valid_policy_and_rollback_restores_the_old_one() {
 async fn an_invalid_policy_saves_nothing() {
     let (w, tailnet) = tailnet(vec![]).await;
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
-    let error = policy::set(
-        &w.api,
-        SetInput {
-            policy: "{ BROKEN".into(),
-            etag: read.etag,
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = policy::set(&w.api, input(json!({"policy": BROKEN, "etag": read.etag})))
+        .await
+        .unwrap_err();
     assert!(error.starts_with("policy_invalid:"), "{error}");
     assert_eq!(tailnet.lock().unwrap().saves, 0);
     assert!(
@@ -246,14 +236,9 @@ async fn required_tests_guard_against_a_lockout() {
     let required = vec![json!({"src": "person@example.com", "accept": ["tag:hub:3113"]})];
     let (w, tailnet) = tailnet(required).await;
 
-    let checked = policy::validate(
-        &w.api,
-        PolicyInput {
-            policy: CLOSED.into(),
-        },
-    )
-    .await
-    .unwrap();
+    let checked = policy::validate(&w.api, input(json!({"policy": CLOSED})))
+        .await
+        .unwrap();
     assert!(!checked.valid);
     assert_eq!(checked.required_tests, 1);
     assert_eq!(
@@ -266,15 +251,9 @@ async fn required_tests_guard_against_a_lockout() {
     assert_eq!(sent["tests"].as_array().unwrap().len(), 2);
 
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
-    let error = policy::set(
-        &w.api,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: read.etag,
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = policy::set(&w.api, input(json!({"policy": CLOSED, "etag": read.etag})))
+        .await
+        .unwrap_err();
     assert!(error.contains("should be accepted"), "{error}");
     assert_eq!(tailnet.lock().unwrap().saves, 0);
 }
@@ -282,15 +261,9 @@ async fn required_tests_guard_against_a_lockout() {
 #[tokio::test]
 async fn a_stale_etag_saves_nothing() {
     let (w, tailnet) = tailnet(vec![]).await;
-    let error = policy::set(
-        &w.api,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: "\"v0\"".into(),
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = policy::set(&w.api, input(json!({"policy": CLOSED, "etag": "\"v0\""})))
+        .await
+        .unwrap_err();
     assert!(error.starts_with("conflict:"), "{error}");
     assert_eq!(tailnet.lock().unwrap().saves, 0);
 }
@@ -299,15 +272,9 @@ async fn a_stale_etag_saves_nothing() {
 async fn rollback_refuses_after_someone_else_changed_the_policy() {
     let (w, tailnet) = tailnet(vec![]).await;
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
-    let saved = policy::set(
-        &w.api,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: read.etag,
-        },
-    )
-    .await
-    .unwrap();
+    let saved = policy::set(&w.api, input(json!({"policy": CLOSED, "etag": read.etag})))
+        .await
+        .unwrap();
     {
         // An edit in the admin console.
         let mut t = tailnet.lock().unwrap();
@@ -316,30 +283,18 @@ async fn rollback_refuses_after_someone_else_changed_the_policy() {
     }
     let error = policy::rollback(
         &w.api,
-        RollbackInput {
-            rollback_id: saved.rollback_id.clone(),
-            force: false,
-        },
+        input(json!({"rollback_id": saved.rollback_id.clone(), "force": false})),
     )
     .await
     .unwrap_err();
     assert!(error.starts_with("conflict:"), "{error}");
-    let wrong = policy::rollback(
-        &w.api,
-        RollbackInput {
-            rollback_id: "0000".into(),
-            force: true,
-        },
-    )
-    .await
-    .unwrap_err();
+    let wrong = policy::rollback(&w.api, input(json!({"rollback_id": "0000", "force": true})))
+        .await
+        .unwrap_err();
     assert!(wrong.starts_with("conflict:"), "{wrong}");
     policy::rollback(
         &w.api,
-        RollbackInput {
-            rollback_id: saved.rollback_id,
-            force: true,
-        },
+        input(json!({"rollback_id": saved.rollback_id, "force": true})),
     )
     .await
     .unwrap();
@@ -371,10 +326,7 @@ async fn without_a_place_for_the_previous_policy_nothing_is_saved() {
     let read = policy::get(&refusing, GetInput {}).await.unwrap();
     let error = policy::set(
         &refusing,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: read.etag,
-        },
+        input(json!({"policy": CLOSED, "etag": read.etag})),
     )
     .await
     .unwrap_err();
@@ -387,15 +339,9 @@ async fn a_save_that_may_have_landed_keeps_its_rollback_point() {
     let (w, tailnet) = tailnet(vec![]).await;
     tailnet.lock().unwrap().fail_after_save = true;
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
-    let error = policy::set(
-        &w.api,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: read.etag,
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = policy::set(&w.api, input(json!({"policy": CLOSED, "etag": read.etag})))
+        .await
+        .unwrap_err();
     assert!(error.starts_with("unavailable:"), "{error}");
     assert_eq!(tailnet.lock().unwrap().policy, CLOSED, "it landed");
     tailnet.lock().unwrap().fail_after_save = false;
@@ -404,15 +350,9 @@ async fn a_save_that_may_have_landed_keeps_its_rollback_point() {
     // error names.
     let id = kept(&w).unwrap()["id"].as_str().unwrap().to_string();
     assert!(error.contains(&id), "{error}");
-    policy::rollback(
-        &w.api,
-        RollbackInput {
-            rollback_id: id,
-            force: true,
-        },
-    )
-    .await
-    .unwrap();
+    policy::rollback(&w.api, input(json!({"rollback_id": id, "force": true})))
+        .await
+        .unwrap();
     assert_eq!(tailnet.lock().unwrap().policy, TODAY);
 }
 
@@ -426,10 +366,7 @@ async fn a_record_written_before_the_claim_is_dropped() {
     );
     let error = policy::rollback(
         &w.api,
-        RollbackInput {
-            rollback_id: "planted".into(),
-            force: false,
-        },
+        input(json!({"rollback_id": "planted", "force": false})),
     )
     .await
     .unwrap_err();
@@ -451,10 +388,7 @@ async fn a_cleanup_cut_short_runs_again() {
     }
     let error = policy::rollback(
         &w.api,
-        RollbackInput {
-            rollback_id: "planted".into(),
-            force: false,
-        },
+        input(json!({"rollback_id": "planted", "force": false})),
     )
     .await
     .unwrap_err();
@@ -468,15 +402,9 @@ async fn without_a_way_to_tell_the_tailnet_nothing_is_saved() {
     // Credentials that may not list devices, with `tailnet: "-"`.
     tailnet.lock().unwrap().domain.clear();
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
-    let error = policy::set(
-        &w.api,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: read.etag,
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = policy::set(&w.api, input(json!({"policy": CLOSED, "etag": read.etag})))
+        .await
+        .unwrap_err();
     assert!(
         error.starts_with("rollback_unavailable:") && error.contains("api.tailnet"),
         "{error}"
@@ -488,24 +416,15 @@ async fn without_a_way_to_tell_the_tailnet_nothing_is_saved() {
 async fn a_version_kept_on_another_tailnet_is_never_restored() {
     let (w, tailnet) = tailnet(vec![]).await;
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
-    let saved = policy::set(
-        &w.api,
-        SetInput {
-            policy: CLOSED.into(),
-            etag: read.etag,
-        },
-    )
-    .await
-    .unwrap();
+    let saved = policy::set(&w.api, input(json!({"policy": CLOSED, "etag": read.etag})))
+        .await
+        .unwrap();
     // Same settings, but the auth worker now hands out another account's token.
     tailnet.lock().unwrap().domain = "tail-b.ts.net".into();
     let rollback = || {
         policy::rollback(
             &w.api,
-            RollbackInput {
-                rollback_id: saved.rollback_id.clone(),
-                force: true,
-            },
+            input(json!({"rollback_id": saved.rollback_id.clone(), "force": true})),
         )
     };
     let error = rollback().await.unwrap_err();
@@ -517,6 +436,8 @@ async fn a_version_kept_on_another_tailnet_is_never_restored() {
     assert_eq!(tailnet.lock().unwrap().policy, TODAY);
 }
 
+/// Does not parse.
+const BROKEN: &str = "{ BROKEN";
 const OPEN: &str = "{\"grants\": [{\"src\": [\"*\"], \"dst\": [\"*:22\"], \"ip\": [\"*\"]}]}";
 
 #[tokio::test]
@@ -757,10 +678,7 @@ async fn a_save_uses_one_token_from_start_to_end() {
     });
     // A token refused in the middle ends the save: another one may reach another tailnet.
     tailnet.lock().unwrap().refuse_save = Some(401);
-    let set = |etag: String| {
-        let policy = CLOSED.into();
-        policy::set(&w.api, SetInput { policy, etag })
-    };
+    let set = |etag: String| policy::set(&w.api, input(json!({"policy": CLOSED, "etag": etag})));
     let error = set(read.etag.clone()).await.unwrap_err();
     assert!(error.starts_with("unauthorized:"), "{error}");
     assert!(kept(&w).is_none());
@@ -824,7 +742,7 @@ async fn required_tests_join_the_policys_own_whatever_the_keys_capitals() {
     let (w, tailnet) = tailnet(vec![required.clone()]).await;
     let check = |policy: &str| {
         let policy = policy.to_string();
-        policy::validate(&w.api, PolicyInput { policy })
+        policy::validate(&w.api, input(json!({"policy": policy})))
     };
     assert!(
         check(r#"{"Tests": [{"src": "tag:a"}]}"#)
@@ -858,12 +776,8 @@ async fn preview_answers_the_rules_that_match() {
         .expect(1)
         .mount(&w.server)
         .await;
-    let input = PreviewInput {
-        policy: CLOSED.into(),
-        kind: PreviewType::Ipport,
-        preview_for: "100.64.0.1:22".into(),
-    };
-    let out = policy::preview(&w.api, input).await.unwrap();
+    let given = input(json!({"policy": CLOSED, "type": "ipport", "preview_for": "100.64.0.1:22"}));
+    let out = policy::preview(&w.api, given).await.unwrap();
     assert_eq!(out.matches.len(), 1);
     assert_eq!(out.matches[0].users, ["*"]);
     assert_eq!(out.matches[0].ports, ["*:22"]);
@@ -926,4 +840,26 @@ async fn a_list_of_tests_is_no_policy() {
         assert_eq!(tailnet.lock().unwrap().saves, 0);
         assert!(kept(&w).is_none());
     }
+}
+
+/// `known` is taken, with and without what the engine adds; `known` with `extra` is not.
+fn refuses_beside<T: DeserializeOwned>(known: Value, extra: &str) {
+    let from = |payload: &Value| serde_json::from_value::<T>(payload.clone());
+    let mut payload = known;
+    assert!(from(&payload).is_ok(), "{payload}");
+    payload["_caller_worker_id"] = json!("w1");
+    assert!(from(&payload).is_ok(), "{payload}");
+    payload[extra] = json!(true);
+    assert!(from(&payload).is_err(), "{payload}");
+}
+
+#[test]
+fn an_unknown_field_is_refused_and_the_engines_own_is_not() {
+    // Dropped silently, a `dry_run` would save for real, and `tests` beside the policy
+    // would not run while the answer says valid.
+    refuses_beside::<SetInput>(json!({"policy": "{}", "etag": "x"}), "dry_run");
+    refuses_beside::<RollbackInput>(json!({"rollback_id": "x"}), "dry_run");
+    refuses_beside::<PolicyInput>(json!({"policy": "{}"}), "tests");
+    let preview = json!({"policy": "{}", "type": "user", "preview_for": "a@example.com"});
+    refuses_beside::<PreviewInput>(preview, "etag");
 }
