@@ -170,7 +170,7 @@
             "type": "string"
           },
           "changes": {
-            "description": "What the agent says it changed and tested, with the files; without its word, the commit's first line. Last, the files it said nothing of.",
+            "description": "What the agent says it changed and tested, with the files; without its word, the commit's first line. Last, the files it said nothing of. Of one more sending, only what it adds.",
             "items": {
               "$ref": "#/definitions/FixChange"
             },
@@ -190,7 +190,7 @@
             "type": "string"
           },
           "title": {
-            "description": "\"Send Fix #10 to GitHub and open its pull request\".",
+            "description": "\"Send Fix #10 to GitHub and open its pull request\"; of one that went there before, \"Send Fix #10 to GitHub again, with 1 file changed since, and open its pull request\".",
             "type": "string"
           },
           "undo": {

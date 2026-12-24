@@ -372,11 +372,15 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
         handoff_id = handoff_id.filter(|_| unreadable.is_none());
     }
     let asks = request.function_id == HANDOFF_PUSH_ID && unreadable.is_none();
+    let sends = match asks {
+        true => crate::sends::of(ctx, &request).await,
+        false => None,
+    };
     Ok(HandoffAllows {
         allowed: handoff_id.is_some(),
         handoff_id,
         unreadable,
-        sends: asks.then(|| crate::sends::of(ctx, &request)).flatten(),
+        sends,
     })
 }
 

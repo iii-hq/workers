@@ -4,6 +4,7 @@
 //! push that does anything else is refused.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::changes::{clean, hide, named, said};
 use crate::ctx::Ctx;
@@ -16,28 +17,49 @@ const WHAT_MAX: usize = 160;
 const MESSAGE_MAX: usize = 3_000;
 
 /// `None`: the arguments can't be read, which is another answer.
-pub(crate) fn of(ctx: &Ctx, call: &HandoffAllowsRequest) -> Option<Sends> {
+pub(crate) async fn of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<Sends> {
     let request = parse_request::<HandoffPushRequest>(call.arguments.clone()).ok()?;
-    let (what, its, pull) = ctx.store.read(|s| {
+    let (what, its, pull, sent) = ctx.store.read(|s| {
         let its = |h: &&Handoff| {
             h.is(&request.handoff_id) && h.agent.session_id.as_ref() == Some(&call.session_id)
         };
         let h = s.handoffs.iter().find(its);
-        let pull = h.and_then(|h| Some(h.fix.as_ref()?.pull.as_ref()?.number));
+        let fix = h.and_then(|h| h.fix.as_ref());
+        let pull = fix.and_then(|fix| Some(fix.pull.as_ref()?.number));
+        let sent = fix.is_some_and(|fix| fix.sent);
         let (what, its) = match h.map(|h| (h.kind, crate::fix::number_of(s, h))) {
             Some((_, Some(number))) => (format!("Fix #{number}"), "its"),
             Some((HandoffKind::LiveFix, _)) => ("the fix for the live app".into(), "its"),
             _ => ("the agent's changes".into(), "their"),
         };
-        (what, its, pull)
+        (what, its, pull, sent)
     });
+    // Another sending adds only what changed since: with nothing, or when git does not say, it is what it names.
+    let since = match sent {
+        true => crate::push::changed_since(ctx, &request).await,
+        false => None,
+    };
+    let since = since.filter(|files| !files.is_empty());
+    let again = match (sent, since.as_ref().map(BTreeSet::len)) {
+        (false, _) => String::new(),
+        (true, None) => " again".into(),
+        (true, Some(1)) => " again, with 1 file changed since".into(),
+        (true, Some(n)) => format!(" again, with {n} files changed since"),
+    };
+    let comma = if since.is_some() { "," } else { "" };
     let and = match (request.pull_request, pull) {
         (false, _) => String::new(),
-        (true, None) => format!(" and open {its} pull request"),
-        (true, Some(number)) => format!(" and update pull request #{number}"),
+        (true, None) => format!("{comma} and open {its} pull request"),
+        (true, Some(number)) => format!("{comma} and update pull request #{number}"),
     };
     let undo = match (request.pull_request, pull) {
+        (false, _) if sent => {
+            "It adds to a branch that is there already, which can be deleted. Nothing goes live."
+        }
         (false, _) => "It makes a branch, which can be deleted. Nothing goes live.",
+        (true, None) if sent => {
+            "It adds to a branch that is there already, and makes a pull request, which can be closed. Nothing goes live."
+        }
         (true, None) => {
             "It makes a branch and a pull request, which can be closed. Nothing goes live."
         }
@@ -50,9 +72,9 @@ pub(crate) fn of(ctx: &Ctx, call: &HandoffAllowsRequest) -> Option<Sends> {
     let message: Vec<&str> = message.trim().lines().map(str::trim_end).collect();
     let message = message.iter().map(|line| without_address(line));
     let message: String = message.collect::<Vec<_>>().join("\n");
-    let (changes, more_files) = changes_of(&request, &secrets);
+    let (changes, more_files) = changes_of(&request, since, &secrets);
     Some(Sends {
-        title: format!("Send {what} to GitHub{and}"),
+        title: format!("Send {what} to GitHub{again}{and}"),
         undo: undo.into(),
         changes,
         more_files,
@@ -66,9 +88,15 @@ pub(crate) fn of(ctx: &Ctx, call: &HandoffAllowsRequest) -> Option<Sends> {
 }
 
 /// One for each change the agent told of, then the files it said nothing of. With none told, the
-/// commit's first line says what they all are.
-fn changes_of(request: &HandoffPushRequest, secrets: &[String]) -> (Vec<FixChange>, u32) {
-    let going: BTreeSet<String> = request.files.iter().map(|file| named(file)).collect();
+/// commit's first line says what they all are. `since`: the only files that another sending adds, and what was
+/// told of the others was told with the one before.
+fn changes_of(
+    request: &HandoffPushRequest,
+    since: Option<BTreeSet<String>>,
+    secrets: &[String],
+) -> (Vec<FixChange>, u32) {
+    let more = since.is_some();
+    let going = since.unwrap_or_else(|| request.files.iter().map(|file| named(file)).collect());
     let mut left = going.clone();
     let file = |name: String| FixFile {
         file: clean(&name, secrets, WHAT_MAX),
@@ -84,7 +112,8 @@ fn changes_of(request: &HandoffPushRequest, secrets: &[String]) -> (Vec<FixChang
             .as_deref()
             .map(|what| clean(what, secrets, WHAT_MAX));
         let what = what.filter(|what| !what.is_empty());
-        if what.is_none() {
+        let went = more && !files.is_empty() && files.is_disjoint(&going);
+        if what.is_none() || went {
             continue;
         }
         left.retain(|file| !files.contains(file));

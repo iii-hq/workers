@@ -7921,6 +7921,81 @@ async fn a_sending_says_to_the_person_what_it_does() {
     assert_eq!(said.sends, None);
 }
 
+/// The check found the same error in another file, and the second request read as the first one: the person said
+/// yes twice to the same words.
+#[tokio::test]
+async fn another_sending_of_a_fix_says_so_and_what_it_adds() {
+    let w = fix_from(AskedFrom::Machine).await;
+    w.changes_the_release();
+    let first = w
+        .said_of_sending("chat-1", &w.sending().await.arguments)
+        .await;
+    let first = first.sends.expect("it is a sending");
+    assert_eq!(
+        first.title,
+        "Send Fix #41 to GitHub and open its pull request"
+    );
+    let went = w.request().await;
+    w.push(went.clone()).await.unwrap();
+
+    // The same call again adds nothing.
+    let says = async |request: &HandoffPushRequest| {
+        let arguments = serde_json::to_value(request).unwrap();
+        let said = w.said_of_sending("chat-1", &arguments).await;
+        assert_eq!(said.unreadable, None);
+        said.sends.expect("it is a sending")
+    };
+    let sends = says(&went).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub again and open its pull request"
+    );
+
+    // Another file: only it is what changes, whatever the agent tells again of the first.
+    w.write("src/pay.ts", "export {}\n");
+    let mut more = w.request().await;
+    assert_eq!(more.files, ["src/pay.ts"]);
+    more.changes = serde_json::from_value(json!([
+        { "what": "The release runs the script that exists", "files": ["release.sh"], "tested": "no" },
+        { "what": "The same in the payment", "files": ["src/pay.ts"], "tested": "no" },
+    ]))
+    .unwrap();
+    let adds = |sends: &Sends| {
+        let one = |c: &FixChange| {
+            let files: Vec<String> = c.files.iter().map(|f| f.file.clone()).collect();
+            (c.what.clone().unwrap_or_default(), files.join(" "))
+        };
+        sends.changes.iter().map(one).collect::<Vec<_>>()
+    };
+    let sends = says(&more).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub again, with 1 file changed since, and open its pull request"
+    );
+    assert!(
+        sends
+            .undo
+            .starts_with("It adds to a branch that is there already, and makes")
+    );
+    let only = [(
+        "The same in the payment".to_owned(),
+        "src/pay.ts".to_owned(),
+    )];
+    assert_eq!(adds(&sends), only);
+    // The files that went are named again: what is new is the same.
+    more.files.push("release.sh".into());
+    assert_eq!(adds(&says(&more).await), only);
+
+    more.pull_request = false;
+    w.write("src/ship.ts", "export {}\n");
+    more.files.push("src/ship.ts".into());
+    let sends = says(&more).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub again, with 2 files changed since"
+    );
+}
+
 of_both_buttons!(the_press_lets_a_fix_change_its_copy_and_send_it);
 async fn the_press_lets_a_fix_change_its_copy_and_send_it(button: AskedFrom) {
     let w = fix_from(button).await;

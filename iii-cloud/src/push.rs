@@ -86,6 +86,7 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
     if sent {
         send(ws, &h.branch, &commit, &lease).await?;
     }
+    went(ctx, &h.id);
     crate::changes::tell(ctx, &h, ws, &request.changes, &edited, &commit).await;
 
     // What was sent stays sent: what fails from here on is part of the answer.
@@ -153,6 +154,32 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
         false => nothing.unwrap_or_else(|| next(&done, is_ready, &h.branch, &env)),
     };
     Ok(done)
+}
+
+/// The fix is on GitHub: the next sending is one more.
+fn went(ctx: &Ctx, id: &str) {
+    ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.is(id));
+        if let Some(fix) = h.and_then(|h| h.fix.as_mut()) {
+            fix.sent = true;
+        }
+    });
+}
+
+/// Of the files that a call names, those that changed since the fix last went to GitHub. `None`: git did not
+/// say in time.
+pub(crate) async fn changed_since(
+    ctx: &Arc<Ctx>,
+    request: &HandoffPushRequest,
+) -> Option<BTreeSet<String>> {
+    let now = arguments(ctx, &request.handoff_id);
+    let now = tokio::time::timeout(LOOKS, now).await.ok()??;
+    let its: BTreeSet<String> = request
+        .files
+        .iter()
+        .map(|f| crate::changes::named(f))
+        .collect();
+    Some(now.files.into_iter().filter(|f| its.contains(f)).collect())
 }
 
 /// How long the gate waits for what a call would be refused for: past it, the person is asked.
