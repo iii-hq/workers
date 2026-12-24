@@ -161,7 +161,8 @@ export function placeOf(
   const most = Math.min(window * MOST, left)
   const upTo = Math.min(most, cap ?? most)
   if (words(times) <= upTo) return {}
-  const usual = Math.ceil(words(1))
+  // In a place of its own a line of them is whole.
+  const usual = Math.max(Math.ceil(words(1)), alone ? 20 * times : 0)
   if (usual <= upTo) return { height: usual }
   // No line of the usual size is seen in half, and one is always there.
   if (alone) return { height: Math.max(1, Math.floor(upTo / 20)) * 20 }

@@ -211,7 +211,7 @@ describe.each(LOWER)('on %s Cancel and Add are in sight, and the field gives way
             const [over, field] = [(all.get('low-asked') ?? 99) - 10, ((all.get('words') ?? 0) - 24) / 20 / times]
             const isTwo =
               over >= Math.min(40 * times, 80) || field < 2 || (isApple ? height !== seen : env.height < 600)
-            expect([...at, over >= 20, asks !== LONG.trim() || isTwo]).toEqual([...at, true, true])
+            expect([...at, over >= 20 * times, asks !== LONG.trim() || isTwo]).toEqual([...at, true, true])
           }
         }
         await host.env({ height: env.height } as never)
@@ -224,18 +224,22 @@ describe.each(LOWER)('on %s Cancel and Add are in sight, and the field gives way
   })
 })
 
-it('the buttons are beside the field only where a line of it may have no room over them', async () => {
+it.each([
+  ['alone', { side: 'away' }, ['a tablet of 7 inches', 'a lower window on a tablet']],
+  ['beside the panel', {}, ['a lower window on a tablet']],
+])('the buttons are beside the field only where a line of all may have no room over them, %s', async (_, storage, low) => {
   const beside: string[] = []
   for (const [where, env] of LOWER) {
-    host = await app(noted(1), { env, storage: { side: 'away' } } as never)
+    host = await app(noted(1), { env, storage } as never)
     await host.mount('canvas', { id: 'checkout' } as never)
     await host.tick(300)
     await host.shortcut('n')
     await host.press('surface', 'pay', 0.6, 0.6)
+    expect([has('words'), has('cancel'), has('add')]).toEqual([true, true, true])
     if (!has('writing-low')) beside.push(where)
     host.dispose()
   }
-  expect(beside).toEqual(['a lower window on a tablet'])
+  expect(beside).toEqual(low)
   await open(noted(1), PHONE)
 })
 

@@ -228,7 +228,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
           </Choose>
           <Show when={desk.stage() !== 'past'}>
             {/* One for all the stages: what is typed goes on when the notes are sent, or a round is done. */}
-            <Show when={!low()}>
+            <Show when={!typing()}>
               <AddNote desk={desk} />
             </Show>
             <Waits of={desk} boards={desk.boards()} />
@@ -250,7 +250,17 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
           </>
         }
       >
-        <Show when={low()}>
+        <Show
+          when={low()}
+          fallback={
+            <>
+              <Divider />
+              <Column padding={[6, MARGIN, 8, MARGIN]}>
+                <WriteNote desk={desk} line />
+              </Column>
+            </>
+          }
+        >
           <WriteLow desk={desk} />
         </Show>
       </Show>
@@ -274,9 +284,10 @@ const lowTall =
     1 + 10 + 8 + fieldTall(low, isTight())(times) + 14 + (noSide() ? 2 * MARGIN : 0)
 /**
  * Whether the buttons have their place at the end of all that one writes with, over the keyboard, with a line of what is
- * asked and one of the field. More than that only says what else is there. A lower window has no such place.
+ * asked and one of the field, however large the letters are. More than that only says what else is there. In a lower
+ * window the buttons are beside the field, which says what is asked.
  */
-const hasRoomLow = (): boolean => overKeys(lowTall(LEAST), letters()) >= 20
+const hasRoomLow = (): boolean => overKeys(lowTall(LEAST), letters()) >= 20 * letters()
 
 /**
  * What one writes with on a touch screen, beside a canvas: over the keyboard, in the place of the agent and of what
