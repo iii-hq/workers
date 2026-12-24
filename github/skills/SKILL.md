@@ -97,6 +97,8 @@ an address: another host is refused unless a person listed it in
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
 - Follow an issue until it is closed: observe `github::issue::on-event`, then
   `github::issue::watch`, by the rules for watching a pull request.
+- React to whatever concerns the signed-in account, in any repository: observe
+  `github::on-notification` (see Observing events).
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.
 - Watch or poke CI: `github::run::list` / `view` / `rerun` / `cancel`;
@@ -161,12 +163,40 @@ an address: another host is refused unless a person listed it in
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.
 - `github::search::*` — repos, issues, prs, code.
-- `github::info` — the worker's version, and `repo_boundary: true`: no `repo`
-  chooses the server.
+- `github::info` — the worker's version, `repo_boundary: true` (no `repo`
+  chooses the server), and whether `github::on-notification` hears from GitHub.
 - `github::exec` — `{ args, stdin?, timeout_ms? }` → the full outcome as data
   (`stdout`, `stderr`, `exit_code`, `timed_out`, truncation flags).
 - `github::api` — `{ path, method?, fields?, body?, jq?, paginate?,
   timeout_ms? }` → parsed JSON.
+
+## Observing events
+
+Observe `github::on-notification` to hear of anything that concerns the
+signed-in account, instead of asking `github::pending` again and again, or to
+start an automation. To follow one pull request or issue until it is done, watch
+that one instead (`github::pr::watch`, `github::issue::watch`): only a watch
+tells failed checks and conflicts, and that it is over.
+
+1. Register the target with `registerFunction`, and observe the event (agents do
+   both with `harness::observe`):
+
+```typescript
+iii.observe(
+  { function_id: 'github::on-notification', filters: { 'input.reason': { $eq: 'mention' } } },
+  'triage::on-mention',
+)
+```
+
+2. Then read `github::pending` once, for what was there before.
+3. Read `notifications` in `github::info` a few seconds later. When it is
+   `refused`, tell the person what `problem` says, and don't try to work around
+   it.
+4. On an event, read the thing with `github::item`, and act only on what
+   somebody else did after your own last answer there: the event can be about
+   that answer. After a few rounds with another bot, stop and ask the person.
+5. Observe again at the end of each turn: what happened meanwhile was held and
+   comes then. It can include what you did yourself during the turn.
 
 ## Actionable PR notifications (`agent_actionable`)
 

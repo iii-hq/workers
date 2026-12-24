@@ -115,6 +115,7 @@ fn no_rule_keeps_agents_from_observing_an_event() {
     ] {
         for event in [
             "github::on-called",
+            "github::on-notification",
             "github::pr::on-event",
             "github::issue::on-event",
         ] {

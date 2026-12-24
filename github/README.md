@@ -307,11 +307,123 @@ request. An ended watch starts again on a closed issue only with
 `stop_on: expiry`. `no_progress` counts only digests in which every comment is
 by a bot: people may discuss an issue for as long as they like.
 
+## What concerns the signed-in account
+
+`github::on-notification` says that something on GitHub concerns the signed-in
+account, in any repository and without naming one first: a pull request or an
+issue where it was mentioned, assigned or asked for a review, that it wrote or
+takes part in. An automation can start from it.
+
+```typescript
+iii.observe(
+  { function_id: 'github::on-notification', filters: { 'input.reason': { $eq: 'review_requested' } } },
+  'reviews::start',
+)
+```
+
+| Field | What it is |
+|---|---|
+| `event_id` | This event, the same when it is delivered again |
+| `repo`, `type`, `number` | Where to read it: `github::item { repo, number }`. `type` is `pull_request` or `issue` |
+| `reason` | Why it concerns the account, in [GitHub's words](https://docs.github.com/en/rest/activity/notifications#about-notification-reasons): `mention`, `team_mention`, `review_requested`, `assign`, `author`, `comment` and others. GitHub keeps one for the whole thread, so it is not always what happened last |
+| `thread_id`, `updated_at` | GitHub's notification thread, and when it changed |
+| `items` | What changed, the oldest first, also when it is one thing: `event_id`, `kind` and `at` |
+| `omitted_items` | How many older changes a full list of 30 left out |
+
+The `kind` of an item is what somebody else did, as [GitHub's
+timeline](https://docs.github.com/en/rest/using-the-rest-api/issue-event-types)
+calls it: `commented`, `reviewed`, `closed`, `review_requested` and so on,
+`line-commented` for a new or changed comment in a review thread, and `opened`.
+Three can be the account's own doing: `committed`, since GitHub names nobody for
+a push, `line-commented`, when its own reply or push changed somebody else's
+comment, and `changed`, when the worker did not read what it was. The event
+itself has no `kind`, since a filter on it would miss all but one of them.
+
+What waits for an observer goes on growing, and an observer can get a change
+again in a later event about the same thing. So one that must act once skips the
+items it has seen, by their `event_id`, not the event. After `changed` the same
+change can come once more under its own `kind`.
+
+It has no title and does not say who did it: read that with `github::item`.
+
+- **It only reads.** Nothing is marked as read, and what a person has read
+  already is told as well.
+- **How often.** One request for everything, about once a minute or as slowly as
+  GitHub asks (`X-Poll-Interval`), and only while something observes the event.
+  An unchanged list costs none of the login's hourly requests. A changed one
+  costs a request, and more for each thread that changed, to see who did what:
+  one for an issue, two for a pull request, one more when it is new or nobody
+  did anything in it before, and one or two for a timeline of over 100 entries.
+  That is for the 50 newest; the others are told as `changed`, and so is
+  everything after a pause, which costs nothing more. While less than a fifth of
+  the login's hourly requests is left, nobody is asked who did what either: the
+  list is still read, and all of it is told as `changed`. After a failure the
+  worker waits 2, 4, 8 and then 15 minutes, or as long as GitHub says.
+- **What the account did itself** is left out only when it is certain that nobody
+  else did anything: its own comment, review, reply in a review thread, close or
+  force-push, and a pull request or issue it opened. In doubt the event is told:
+  - when the last look was more than five minutes ago, because nobody observed,
+    GitHub failed or it asks for longer waits. An agent whose turn took longer
+    than that hears of its own comment;
+  - after a plain push, for which GitHub names nobody;
+  - when its own reply or push, a force-push too, changes a comment of somebody
+    else in a review thread, which then comes as `line-commented`;
+  - when GitHub cannot be read, lists more than the worker reads, or few of the
+    login's hourly requests are left.
+
+  **An automation that answers on GitHub has to guard against starting itself
+  again**: let it act only on what somebody else did after its own last answer,
+  and stop after a few rounds.
+
+  Two things that somebody else does are not seen as new: a push of commits made
+  earlier, since commits keep the date they were made at, and an edit of a text,
+  unless it is in a review thread, or names the account, which itself writes
+  nothing within the same five seconds. They are missed when the account does
+  something in the same few minutes, or when they come within a minute after
+  something that the worker has read already: GitHub's list changes up to half a
+  minute late, so that looks like the same change once more.
+- **Where it starts.** The first look raises nothing: observe first, then read
+  `github::pending` once. How far the worker read is kept in a file beside
+  `webhooks.storage_path`, one for each configuration
+  (`on-notification-github.json`), so a restart repeats nothing. Each account
+  has its own place in it: a new one starts from its present, and one that is
+  signed in again goes on where it was.
+- **One worker for each file.** When a second one is observed too, it hears
+  nothing until the first one stops, and its `github::info` says so in `problem`.
+  Give each its own `webhooks.storage_path` or configuration.
+- **While nobody observes** GitHub is not asked. The next observer gets what
+  changed since: the newest state of each thing, at most 200 of the last seven
+  days. The same holds for an observer that delivers once and is gone: what
+  comes after its event waits. An event that no observer's filters took waits
+  too.
+- **With several observers** each gets the event. One that is away while another
+  hears it, because its worker reconnects, gets it when it comes back under the
+  same id within `webhooks.orphan_grace_minutes`. One that observes anew gets
+  only what nobody has had.
+- **Delivery.** An observer's target gets the event itself; the observer's
+  `capture` does not apply. Its answer says that the event arrived. After an
+  error or 30 seconds without an answer it gets the same event again, five
+  times at most. The observers take turns, and a slow target does not hold up
+  the next look.
+
+**Not every token may do this.** GitHub lets the sign-in of `gh auth login` and
+a classic token read notifications, with the scope `notifications` or `repo`. It
+refuses fine-grained tokens and those of a GitHub App. `notifications` in
+`github::info` says how it stands:
+
+| `status` | Meaning |
+|---|---|
+| `unobserved` | Nothing observes the event, so GitHub is not asked |
+| `listening` | It works. `last_look_at` is when GitHub last answered |
+| `retrying` | It hears nothing for now; `problem` says why |
+| `refused` | This token may not; `problem` says what to do. The worker asks again when the token changes, and once an hour |
+
 ## Observable functions
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
 | `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok`, `input.wrote` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, wrote, duration_ms, result_summary, kind, result_preview, timestamp }` |
+| `github::on-notification` | none; filter on `input.repo`, `input.type`, `input.number`, `input.reason` | Custom: to each observer whose filters match, until its target has answered. See [above](#what-concerns-the-signed-in-account) | `{ event_id, thread_id, repo, type, number, reason, updated_at, items, omitted_items }` |
 | `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event, or a compact event or digest per the observer's notification policy, each with `items` |
 | `github::issue::on-event` | `{ notifications?, watch_id?, repo?, number? }` | As `github::pr::on-event` | `{ event_id, watch_id, repo, number, items, omitted_items?, final_event, stopped_because? }`, whatever the policy |
 
@@ -521,6 +633,7 @@ merging or committing a change to a workflow file also needs `workflow`
 |---|---|---|
 | `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
 | `github::run::failed-log` | `repo` | Actions: read |
+| `github::on-notification` | `notifications` or `repo` | Not possible: GitHub refuses it |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |

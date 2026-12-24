@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 70] = [
+const TITLES: [(&str, &str); 71] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
     ("github::info", "See which version runs here"),
@@ -109,6 +109,10 @@ const TITLES: [(&str, &str); 70] = [
         "Clean up old watches and events",
     ),
     ("github::on-called", "A GitHub function ran"),
+    (
+        "github::on-notification",
+        "Something new on GitHub concerns you",
+    ),
     (
         "github::pr::on-event",
         "Something happened in a pull request",
