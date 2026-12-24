@@ -423,7 +423,9 @@ Always for the project, the worker writes the rule into
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
 failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
 answer given in Claude Code's terminal instead withdraws the card
-(`answered_in_terminal`). A dialog Claude Code waits on with no card gets one
+(`answered_in_terminal`). So does the call's result in the transcript: a call
+Claude Code refused by itself (its safety check waits two minutes, also with
+permissions skipped) is `hook_gone`. A dialog Claude Code waits on with no card gets one
 after 3 s. When it is a plain list of up to six options (the question about
 resuming an old session, a project's MCP server, a permission with no hook), the card is a question
 (`cc_q_term_`) with those options, and the worker chooses the person's in the
