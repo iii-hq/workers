@@ -647,6 +647,7 @@ mod tests {
     use std::sync::Mutex;
 
     use tokio::net::TcpListener;
+    use tokio::sync::Semaphore;
     use tokio_tungstenite::accept_hdr_async;
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
@@ -663,6 +664,8 @@ mod tests {
     /// What the service of a test got.
     #[derive(Debug, Default)]
     struct Got {
+        /// The connection was asked for; `path` once the handshake is answered.
+        called: bool,
         path: String,
         key: String,
         /// Bytes of each piece, and whether its text was asked for.
@@ -694,13 +697,13 @@ mod tests {
         refuses: Option<(u16, &'static str)>,
         says: Says,
     ) -> (Resolved, Arc<Mutex<Got>>) {
-        service_that_opens(Duration::ZERO, refuses, says).await
+        service_that_opens(Arc::new(Semaphore::new(2)), refuses, says).await
     }
 
-    /// One that takes `slowly` to answer the handshake, and as long again to
-    /// begin.
+    /// One that waits for a permit of `steps` to answer the handshake, and for
+    /// another to begin.
     async fn service_that_opens(
-        slowly: Duration,
+        steps: Arc<Semaphore>,
         refuses: Option<(u16, &'static str)>,
         says: Says,
     ) -> (Resolved, Arc<Mutex<Got>>) {
@@ -710,7 +713,8 @@ mod tests {
         let log = got.clone();
         tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            tokio::time::sleep(slowly).await;
+            log.lock().unwrap().called = true;
+            steps.acquire().await.unwrap().forget();
             let asked = log.clone();
             #[allow(clippy::result_large_err)]
             let shake = move |request: &Request, response: Response| {
@@ -731,7 +735,7 @@ mod tests {
                 log.lock().unwrap().closed = true;
                 return;
             };
-            tokio::time::sleep(slowly).await;
+            steps.acquire().await.unwrap().forget();
             let started =
                 json!({ "message_type": "session_started", "session_id": "s", "config": {} });
             let _ = socket.send(Message::text(started.to_string())).await;
@@ -1223,27 +1227,45 @@ mod tests {
                 false => vec![],
             })
         });
-        service_that_opens(Duration::from_millis(200), None, says).await
+        let steps = Arc::new(Semaphore::new(0));
+        let opens = steps.clone();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                opens.add_permits(1);
+            }
+        });
+        service_that_opens(steps, None, says).await
     }
 
     #[tokio::test]
     async fn sound_given_up_while_they_open_never_leaves() {
-        for after in [1, 100, 300] {
-            let (resolved, got) = slow_service().await;
+        // Before they answer the handshake, and between it and their beginning.
+        for answered in [false, true] {
+            let steps = Arc::new(Semaphore::new(usize::from(answered)));
+            let says: Says = Box::new(|_, _| None);
+            let (resolved, got) = service_that_opens(steps.clone(), None, says).await;
+            let log = got.clone();
             let given_up = async move {
-                tokio::time::sleep(Duration::from_millis(after)).await;
+                let there = || {
+                    let got = log.lock().unwrap();
+                    got.called && (!answered || !got.path.is_empty())
+                };
+                while !there() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
                 Err("gone".to_string())
             };
             let pieces = futures::stream::iter(sound(3.0, 5_000));
             let pieces = pieces.chain(futures::stream::once(given_up));
-            let begun = Instant::now();
+            // They do not begin until it is over.
             let (written, shown) = write_within(LIMITS, &resolved, pieces).await;
+            steps.add_permits(2);
             let error = written.unwrap_err();
-            assert!(error.contains("provider/cancelled"), "{after}: {error}");
-            assert!(begun.elapsed() < Duration::from_millis(400), "at once");
+            assert!(error.contains("provider/cancelled"), "{answered}: {error}");
             assert_eq!(shown, "");
-            assert!(Got::is_closed(&got).await, "{after}");
-            assert_eq!(got.lock().unwrap().pieces, [], "{after}");
+            assert!(Got::is_closed(&got).await, "{answered}");
+            assert_eq!(got.lock().unwrap().pieces, [], "{answered}");
         }
         // Before anything: they are not even called.
         let (resolved, got) = slow_service().await;
@@ -1354,14 +1376,23 @@ mod tests {
             .flat_map(Result::unwrap)
             .collect();
         for leaves in [true, false] {
-            let (resolved, got) = slow_service().await;
+            let steps = Arc::new(Semaphore::new(0));
+            let says: Says = Box::new(|_, _| Some(vec![committed("O pedido saiu.")]));
+            let (resolved, got) = service_that_opens(steps.clone(), None, says).await;
             let (bus, iii) = Bus::start(&resolved.api_url, whole.clone()).await;
             let cache = ScaffoldCache::new();
+            // The sentence ends, its reader leaves, and only then they open.
             let leaving = async {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                let long = Duration::from_secs(5);
+                let read = tokio::time::timeout(long, bus.sound_ended.notified()).await;
+                assert!(read.is_ok(), "the sound is heard while they open");
                 if leaves {
                     bus.reader_leaves.notify_one();
+                    bus.words_ended.notified().await;
+                    // `call` waits for it too.
+                    bus.words_ended.notify_one();
                 }
+                steps.add_permits(2);
             };
             let (written, ()) = tokio::join!(call(&bus, &iii, &cache, "pt"), leaving);
             assert!(Got::is_closed(&got).await);

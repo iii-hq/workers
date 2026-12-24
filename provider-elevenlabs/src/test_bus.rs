@@ -23,6 +23,8 @@ pub struct Bus {
     /// Messages of the stream that is written here.
     pub words: Mutex<Vec<Value>>,
     pub words_ended: tokio::sync::Notify,
+    /// The end of the stream that is read from here was read.
+    pub sound_ended: tokio::sync::Notify,
     /// Whoever reads that stream is told to go away.
     pub reader_leaves: tokio::sync::Notify,
     /// Held, whoever reads that stream takes nothing: it is slow.
@@ -38,6 +40,7 @@ impl Bus {
             asked: Mutex::default(),
             words: Mutex::default(),
             words_ended: tokio::sync::Notify::new(),
+            sound_ended: tokio::sync::Notify::new(),
             reader_leaves: tokio::sync::Notify::new(),
             reads: tokio::sync::Mutex::new(()),
         });
@@ -93,6 +96,7 @@ impl Bus {
                 let _ = ws.send(Message::binary(self.sound.clone())).await;
                 let _ = ws.close(None).await;
                 while let Some(Ok(_)) = ws.next().await {}
+                self.sound_ended.notify_one();
             }
             _ => self.answer(ws).await,
         }
