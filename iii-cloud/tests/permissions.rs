@@ -147,6 +147,22 @@ fn the_chat_of_a_hand_off_has_nothing_called_later() {
     for id in LATER {
         assert!(deny.iter().any(|x| x == id), "a turn: {id}");
     }
+    // The queue has each under two names.
+    let queue = std::fs::read_to_string("../queue/src/functions.rs").unwrap();
+    for own in [
+        "publish",
+        "redrive",
+        "redrive-message",
+        "redrive-messages",
+        "replace",
+    ] {
+        let id = format!("queue::{own}");
+        assert!(
+            queue.contains(&format!("\"{id}\"")),
+            "the queue has no {id}"
+        );
+        assert!(LATER.contains(&id.as_str()), "{id}");
+    }
 }
 
 #[tokio::test]

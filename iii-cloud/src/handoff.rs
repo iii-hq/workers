@@ -1783,13 +1783,19 @@ const DENY: [&str; 4] = [
 ];
 /// What calls a function later, or somewhere else, in its own name: the mark that says an agent asked is gone by then.
 /// Only a hand-off's own chat is without them: this worker refuses what they call, whoever has it called.
-pub const LATER: [&str; 9] = [
+pub const LATER: [&str; 14] = [
     // The relay's own name goes with it: another one makes a connection look like somebody else's.
     "engine::workers::register",
     "engine::queue::enqueue",
     "iii::durable::publish",
     "iii::queue::redrive",
     "iii::queue::redrive_message",
+    // The queue worker's own names for the same.
+    "queue::publish",
+    "queue::redrive",
+    "queue::redrive-message",
+    "queue::redrive-messages",
+    "queue::replace",
     "cron::schedules::create",
     "cron::schedules::update",
     "cron::schedules::resume",
