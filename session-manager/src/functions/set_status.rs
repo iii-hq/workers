@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Deps;
 use crate::error::SessionError;
-use crate::types::SessionStatus;
+use crate::types::{SessionStatus, StatusFailure};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SetStatusRequest {
@@ -16,6 +16,12 @@ pub struct SetStatusRequest {
     /// (failure cause), `working` (live phase detail), and `done` (for
     /// terminal detail such as `stopped`); cleared on `idle`.
     pub reason: Option<String>,
+    /// Why the turn failed, as a code a client can act on, stored as
+    /// `status_failure`. Kept only on `error`; one without a code of 1 to 128
+    /// characters is left out rather than refused, so the status is always
+    /// written.
+    #[serde(default)]
+    pub failure: Option<StatusFailure>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

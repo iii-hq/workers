@@ -64,8 +64,8 @@ use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
-    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
-    validate_harness_id,
+    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, StatusFailure,
+    metadata_matches, validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -345,6 +345,7 @@ impl SessionService {
             description: req.description.unwrap_or_default(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
             kind: req.kind.unwrap_or_default(),
             harness,
             metadata: req.metadata,
@@ -403,6 +404,7 @@ impl SessionService {
             description: req.description.unwrap_or_default(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
             kind: req.kind.unwrap_or_default(),
             harness,
             metadata: req.metadata,
@@ -1121,11 +1123,19 @@ impl SessionService {
             SessionStatus::Working | SessionStatus::Done | SessionStatus::Error => req.reason,
             _ => None,
         };
+        // Only a failure has a code; every other status clears it.
+        let new_failure = match req.status {
+            SessionStatus::Error => req.failure.and_then(StatusFailure::kept),
+            _ => None,
+        };
 
-        // Spec-strict no-op: same status AND same stored reason fires no
-        // event. A reason change alone re-emits so UIs can render live
-        // phase updates within one `working` stretch.
-        if meta.status == req.status && meta.status_reason == new_reason {
+        // Spec-strict no-op: same status AND same stored reason and failure
+        // fires no event. A reason change alone re-emits so UIs can render
+        // live phase updates within one `working` stretch.
+        if meta.status == req.status
+            && meta.status_reason == new_reason
+            && meta.status_failure == new_failure
+        {
             return Ok((
                 SetStatusResponse {
                     status: meta.status,
@@ -1138,6 +1148,7 @@ impl SessionService {
         let previous_status = meta.status;
         meta.status = req.status;
         meta.status_reason = new_reason;
+        meta.status_failure = new_failure;
         let now = self.clock.now_ms();
         meta.updated_at = now;
         self.store.put_meta(&meta).await?;
@@ -1148,6 +1159,7 @@ impl SessionService {
                 status: meta.status,
                 previous_status,
                 status_reason: meta.status_reason.clone(),
+                status_failure: meta.status_failure.clone(),
                 timestamp: now,
             }),
             session_metadata: meta.metadata.clone(),
@@ -2292,6 +2304,7 @@ impl SessionService {
             description: source.description.clone(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
             // A fork of an automation/e2e run is still that kind of run.
             kind: source.kind,
             // A fork continues the same transcript, so the same harness runs it.

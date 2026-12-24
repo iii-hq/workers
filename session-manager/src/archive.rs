@@ -274,6 +274,7 @@ mod tests {
             description: String::new(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
             kind: SessionKind::User,
             harness: None,
             metadata: Some(metadata),

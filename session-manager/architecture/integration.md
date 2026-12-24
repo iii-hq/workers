@@ -98,6 +98,9 @@ type SessionKind = "user" | "automation" | "e2e";
 type SessionMeta = {
   session_id: string; title: string; description: string;
   status: SessionStatus; status_reason?: string;
+  status_failure?: { code: string; resets_at_ms?: number };
+                                          // why the last turn failed, on "error" only:
+                                          // "llm.usage_limit" with the limit's reset
   kind: SessionKind;                      // who the session is for; fixed at creation
                                           // ("user" for records written before it existed)
   harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
@@ -199,9 +202,9 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 { session_id, draft? } -> { draft: string | null }
 
 // session::set-status — calls session::on-status-changed; same status AND reason
-// is a no-op, while a reason-only change re-emits. reason is retained with
-// working/done/error and cleared with idle.
-{ session_id, status, reason? } -> { status, previous_status }
+// (and failure) is a no-op, while a reason-only change re-emits. reason is retained with
+// working/done/error and cleared with idle; failure is kept with error only.
+{ session_id, status, reason?, failure?: { code, resets_at_ms? } } -> { status, previous_status }
 
 // session::delete — removes meta + entries + leaf. Calls session::on-deleted.
 // Unknown id => { deleted: false }, no event. Forks of this session survive.
@@ -468,7 +471,7 @@ match.
 | `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
 | `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
-| `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
+| `session::on-status-changed` | status (or its reason or failure) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, status_failure?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 

@@ -12,6 +12,28 @@
           "error"
         ],
         "type": "string"
+      },
+      "StatusFailure": {
+        "description": "Why a session's last turn failed, for a client that shows more than the words of `status_reason`.",
+        "properties": {
+          "code": {
+            "description": "The failure's code as `harness::status` answers it, such as `llm.usage_limit` (a used-up plan) or `llm.auth_expired`.",
+            "type": "string"
+          },
+          "resets_at_ms": {
+            "description": "When what the turn ran out of is there again, in unix milliseconds: for `llm.usage_limit`, the reset of the limit. Absent when nobody said.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
       }
     },
     "description": "What an event function is called with and returns, so what its observers observe: the event's fields plus the session's metadata.",
@@ -32,6 +54,17 @@
       },
       "status": {
         "$ref": "#/definitions/SessionStatus"
+      },
+      "status_failure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StatusFailure"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why the turn failed, as a code: `SessionMeta.status_failure`."
       },
       "status_reason": {
         "description": "Short lifecycle detail retained on `working`, `done`, and `error`.",
@@ -66,6 +99,28 @@
           "error"
         ],
         "type": "string"
+      },
+      "StatusFailure": {
+        "description": "Why a session's last turn failed, for a client that shows more than the words of `status_reason`.",
+        "properties": {
+          "code": {
+            "description": "The failure's code as `harness::status` answers it, such as `llm.usage_limit` (a used-up plan) or `llm.auth_expired`.",
+            "type": "string"
+          },
+          "resets_at_ms": {
+            "description": "When what the turn ran out of is there again, in unix milliseconds: for `llm.usage_limit`, the reset of the limit. Absent when nobody said.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
       }
     },
     "description": "What an event function is called with and returns, so what its observers observe: the event's fields plus the session's metadata.",
@@ -86,6 +141,17 @@
       },
       "status": {
         "$ref": "#/definitions/SessionStatus"
+      },
+      "status_failure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StatusFailure"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why the turn failed, as a code: `SessionMeta.status_failure`."
       },
       "status_reason": {
         "description": "Short lifecycle detail retained on `working`, `done`, and `error`.",

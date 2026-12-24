@@ -677,6 +677,7 @@ mod tests {
             description: "d".to_string(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
             kind: SessionKind::User,
             harness: None,
             metadata: metadata.map(|m| m.as_object().unwrap().clone()),

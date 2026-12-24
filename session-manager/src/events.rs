@@ -52,7 +52,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus};
+use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus, StatusFailure};
 
 pub const ON_CREATED_FN: &str = "session::on-created";
 pub const ON_MESSAGE_ADDED_FN: &str = "session::on-message-added";
@@ -169,6 +169,9 @@ pub struct StatusChangedEvent {
     /// Short lifecycle detail retained on `working`, `done`, and `error`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_reason: Option<String>,
+    /// Why the turn failed, as a code: `SessionMeta.status_failure`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_failure: Option<StatusFailure>,
     pub timestamp: i64,
 }
 

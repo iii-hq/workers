@@ -227,7 +227,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-status",
-        "Set status idle/working/done/error; calls session::on-status-changed (no-op when unchanged).",
+        "Set status idle/working/done/error, with `reason` in words and, on error, `failure` { code, resets_at_ms? }; calls session::on-status-changed (no-op when unchanged).",
         true,
         |d, r| async move { set_status::handle(&d, r).await },
     );

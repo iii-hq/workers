@@ -12,9 +12,42 @@
           "error"
         ],
         "type": "string"
+      },
+      "StatusFailure": {
+        "description": "Why a session's last turn failed, for a client that shows more than the words of `status_reason`.",
+        "properties": {
+          "code": {
+            "description": "The failure's code as `harness::status` answers it, such as `llm.usage_limit` (a used-up plan) or `llm.auth_expired`.",
+            "type": "string"
+          },
+          "resets_at_ms": {
+            "description": "When what the turn ran out of is there again, in unix milliseconds: for `llm.usage_limit`, the reset of the limit. Absent when nobody said.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
       }
     },
     "properties": {
+      "failure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StatusFailure"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why the turn failed, as a code a client can act on, stored as `status_failure`. Kept only on `error`; one without a code of 1 to 128 characters is left out rather than refused, so the status is always written."
+      },
       "reason": {
         "description": "Short cause/phase stored as `status_reason` — kept on `error` (failure cause), `working` (live phase detail), and `done` (for terminal detail such as `stopped`); cleared on `idle`.",
         "type": [

@@ -10,7 +10,8 @@ Feature: session::set-status — the coarse lifecycle status
   status_reason — kept on "error" (failure cause), "working" (phase
   detail), and "done" (terminal detail), cleared on "idle" — so a
   standalone UI can render progress, stops, and failures without asking the
-  harness.
+  harness. `failure` ({ code, resets_at_ms? }) is stored as status_failure on
+  "error" only, so a list can tell a used-up plan from any other failure.
 
   Background:
     Given a bare session
@@ -119,6 +120,81 @@ Feature: session::set-status — the coarse lifecycle status
       """
     Then the response field "meta.status" is "working"
     And the response has no field "meta.status_reason"
+
+  # Prevents: a list reading a used-up plan as any other failure, or having to
+  # open the transcript to tell when the limit resets.
+  Scenario: error keeps the failure's code and reset, for get, list and the event
+    Given an observer "b1" of "session::on-status-changed" delivering to "ui::status"
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "reason": "limit reached", "failure": { "code": "llm.usage_limit", "resets_at_ms": 1700000000000 } }
+      """
+    Then the call succeeds
+    And delivery 0 to "ui::status" has "status_reason" = "limit reached"
+    And delivery 0 to "ui::status" has "status_failure" = { "code": "llm.usage_limit", "resets_at_ms": 1700000000000 }
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.status_failure" is { "code": "llm.usage_limit", "resets_at_ms": 1700000000000 }
+    When I call "session::list" with "{}"
+    Then the response field "sessions.0.status_failure.code" is "llm.usage_limit"
+
+  # Prevents: a reset that moved never reaching the list, and a repeated write
+  # announcing a change that did not happen.
+  Scenario: a failure change alone re-emits, the same one again does not
+    Given an observer "b1" of "session::on-status-changed" delivering to "ui::status"
+    And I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "reason": "limit reached", "failure": { "code": "llm.usage_limit" } }
+      """
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "reason": "limit reached", "failure": { "code": "llm.usage_limit", "resets_at_ms": 7 } }
+      """
+    And I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "reason": "limit reached", "failure": { "code": "llm.usage_limit", "resets_at_ms": 7 } }
+      """
+    Then function "ui::status" received 2 "session::on-status-changed" deliveries
+    And delivery 1 to "ui::status" has "status_failure.resets_at_ms" = 7
+
+  # Prevents: a chat that works again, or failed for another reason, still
+  # reading as limited.
+  Scenario Outline: the next status clears the failure
+    Given I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "failure": { "code": "llm.usage_limit" } }
+      """
+    When I call "session::set-status" with:
+      """
+      <next>
+      """
+    And I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response has no field "meta.status_failure"
+
+    Examples:
+      | next                                                                                        |
+      | { "session_id": "s_001", "status": "working" }                                              |
+      | { "session_id": "s_001", "status": "done", "failure": { "code": "llm.usage_limit" } }       |
+      | { "session_id": "s_001", "status": "error", "reason": "boom" }                              |
+
+  # Prevents: a session left working because its failure had no usable code.
+  Scenario: a failure without a code is left out, not refused
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "reason": "boom", "failure": { "code": " " } }
+      """
+    Then the call succeeds
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.status" is "error"
+    And the response has no field "meta.status_failure"
 
   # Prevents: the full driver lifecycle (idle -> working -> done)
   # emitting anything other than exactly one event per real transition.

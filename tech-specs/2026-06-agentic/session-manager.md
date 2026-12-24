@@ -198,6 +198,7 @@ type StatusChangedEvent = {
   status: SessionStatus;
   previous_status: SessionStatus;
   status_reason?: string;       // failure cause on "error", live phase on "working"
+  status_failure?: { code: string; resets_at_ms?: number };  // the cause as a code, on "error" only
   timestamp: number;
 };
 ```
@@ -254,6 +255,7 @@ type SessionMeta = {
   description: string;
   status: SessionStatus;          // "idle" | "working" | "done" | "error"
   status_reason?: string;         // failure cause on "error", live phase on "working"
+  status_failure?: { code: string; resets_at_ms?: number };  // the cause as a code, on "error" only
   metadata?: Record<string, unknown>; // app-defined; the tenancy hook (e.g. { owner: "u_1" })
   forked_from?: string | null;
   created_at: number;

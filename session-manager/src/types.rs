@@ -770,6 +770,34 @@ pub fn validate_harness_id(id: &str) -> Result<(), String> {
     }
 }
 
+/// Longest `StatusFailure.code` kept.
+pub const MAX_FAILURE_CODE_LEN: usize = 128;
+
+/// Why a session's last turn failed, for a client that shows more than the
+/// words of `status_reason`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StatusFailure {
+    /// The failure's code as `harness::status` answers it, such as
+    /// `llm.usage_limit` (a used-up plan) or `llm.auth_expired`.
+    pub code: String,
+    /// When what the turn ran out of is there again, in unix milliseconds:
+    /// for `llm.usage_limit`, the reset of the limit. Absent when nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<u64>,
+}
+
+impl StatusFailure {
+    /// The failure as a session keeps it; `None` when its code says nothing
+    /// or is too long to be one.
+    pub fn kept(self) -> Option<Self> {
+        let code = self.code.trim();
+        (!code.is_empty() && code.chars().count() <= MAX_FAILURE_CODE_LEN).then(|| Self {
+            code: code.to_string(),
+            ..self
+        })
+    }
+}
+
 /// A session's metadata record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionMeta {
@@ -780,6 +808,11 @@ pub struct SessionMeta {
     /// Short lifecycle detail retained on `working`, `done`, and `error`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_reason: Option<String>,
+    /// Why the last turn failed, as a code: set with `error` and cleared by
+    /// every other status. Absent when the writer gave none, and on records
+    /// written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_failure: Option<StatusFailure>,
     /// Who the session is for (`user` by default, `automation`, `e2e`). Fixed
     /// at creation — `session::set-meta` never changes it. Records written
     /// before this field existed read back as `user`.
@@ -1121,6 +1154,7 @@ mod tests {
             description: String::new(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
             kind: SessionKind::User,
             harness: None,
             metadata: None,
@@ -1134,6 +1168,7 @@ mod tests {
         let v = serde_json::to_value(&meta).unwrap();
         assert_eq!(v["status"], "idle");
         assert!(v.get("status_reason").is_none());
+        assert!(v.get("status_failure").is_none());
         assert!(v.get("metadata").is_none());
         assert!(v.get("forked_from").is_none());
         assert!(v.get("draft").is_none());
@@ -1236,6 +1271,32 @@ mod tests {
             meta_with(None, Some(json!({ "agent": 7 }))).harness_id(),
             "iii"
         );
+    }
+
+    #[test]
+    fn a_failure_is_kept_only_with_a_code() {
+        let failure = |code: &str| StatusFailure {
+            code: code.into(),
+            resets_at_ms: Some(7),
+        };
+        assert_eq!(
+            failure(" llm.usage_limit ").kept(),
+            Some(failure("llm.usage_limit"))
+        );
+        let longest = "é".repeat(MAX_FAILURE_CODE_LEN);
+        assert_eq!(failure(&longest).kept(), Some(failure(&longest)));
+        let too_long = format!("{longest}x");
+        for unusable in ["", "  ", too_long.as_str()] {
+            assert_eq!(failure(unusable).kept(), None, "{unusable:?}");
+        }
+    }
+
+    #[test]
+    fn a_failure_without_a_reset_says_none() {
+        let wire = json!({ "code": "llm.auth_expired" });
+        let failure: StatusFailure = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(failure.resets_at_ms, None);
+        assert_eq!(serde_json::to_value(&failure).unwrap(), wire);
     }
 
     #[test]
