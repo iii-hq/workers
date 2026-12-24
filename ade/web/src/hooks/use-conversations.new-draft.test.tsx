@@ -544,6 +544,73 @@ describe('unsent chats', () => {
   })
 })
 
+describe('unsent text in a started chat', () => {
+  const session = (draft?: string): SessionMeta => ({
+    session_id: 's_1',
+    title: 'Parsers',
+    description: '',
+    status: 'done',
+    metadata: {},
+    created_at: 1,
+    updated_at: 1,
+    message_count: 2,
+    ...(draft ? { draft } : {}),
+  })
+  /** Another browser sends a message in the chat; its draft is saved empty. */
+  const sentElsewhere = async () => {
+    vi.mocked(getSession).mockResolvedValue(session())
+    await act(async () => {
+      vi.mocked(subscribeSessionDirectory)
+        .mock.calls.at(-1)?.[1]
+        .onStatusChanged?.({
+          session_id: 's_1',
+          status: 'working',
+          previous_status: 'done',
+          timestamp: 2,
+        } as never)
+      await new Promise((resolve) => setTimeout(resolve, 1_600))
+    })
+  }
+
+  it('is gone here once another browser sent it', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session('and by two')])
+    await boot()
+    expect(api.getDraftText('s_1')).toBe('and by two')
+    await sentElsewhere()
+    expect(api.getDraftText('s_1')).toBeUndefined()
+  })
+
+  it('does not come back after it was sent here and the emptying was not saved', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session('and by two')])
+    vi.mocked(setSessionDraft).mockRejectedValue(new Error('offline'))
+    await boot()
+    // The composer empties itself into the send.
+    await act(async () => api.setDraftText('s_1', ''))
+    vi.mocked(getSession).mockResolvedValue(session('and by two'))
+    await act(async () => {
+      vi.mocked(subscribeSessionDirectory)
+        .mock.calls.at(-1)?.[1]
+        .onStatusChanged?.({
+          session_id: 's_1',
+          status: 'working',
+          previous_status: 'done',
+          timestamp: 2,
+        } as never)
+      await new Promise((resolve) => setTimeout(resolve, 1_600))
+    })
+    expect(api.getDraftText('s_1')).toBeUndefined()
+  })
+
+  it('stays when it was typed here and is not saved yet', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session('and by two')])
+    vi.mocked(setSessionDraft).mockRejectedValue(new Error('offline'))
+    await boot()
+    await act(async () => api.setDraftText('s_1', 'and by three'))
+    await sentElsewhere()
+    expect(api.getDraftText('s_1')).toBe('and by three')
+  })
+})
+
 describe('the new chat across a browser restart', () => {
   it('comes back with what was typed in it', async () => {
     await boot()
