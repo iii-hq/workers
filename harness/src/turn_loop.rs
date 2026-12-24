@@ -5,6 +5,7 @@
 //! deterministic entry ids, and per-call checkpoints make redelivery safe.
 
 use async_trait::async_trait;
+use futures_util::future::BoxFuture;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
 use iii_helpers::observability::opentelemetry::{Context, KeyValue};
 use iii_sdk::protocol::CallRequest;
@@ -3665,7 +3666,7 @@ async fn drain_rows(
     let cfg = deps.cfg().await;
     let mut rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     rows.retain(|row| !row.held);
-    Box::pin(drain_these(
+    drain_these(
         deps,
         session,
         session_id,
@@ -3673,59 +3674,62 @@ async fn drain_rows(
         dropped_before,
         rows,
         delivered,
-    ))
+    )
     .await
 }
 
 /// [`drain_rows`] for `rows` alone, as they were read.
-pub(crate) async fn drain_these(
-    deps: &Deps,
-    session: &SessionClient,
-    session_id: &str,
-    turn_id: &str,
+pub(crate) fn drain_these<'a>(
+    deps: &'a Deps,
+    session: &'a SessionClient,
+    session_id: &'a str,
+    turn_id: &'a str,
     dropped_before: Option<i64>,
     rows: Vec<crate::state::QueuedMessage>,
-    delivered: &mut Vec<crate::state::QueuedMessage>,
-) -> Result<(), HarnessError> {
-    let cfg = deps.cfg().await;
-    for row in rows {
-        let Some(_guard) =
-            crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
-        else {
-            continue;
-        };
-        session
-            .append(
-                session_id,
-                &row.message,
-                Some(&row.entry_id),
-                None,
-                row.origin.as_ref(),
-            )
-            .await?;
-        // The retry of a dropped message whose send nobody confirmed is what
-        // gets it an answer: its key stays unknown.
-        if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
-            // A card takes a tap, never a voice.
-            let person = row.written_at.is_some() && row.voice.is_none();
-            let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
-            crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
-        }
-        // Retry a transient cleanup failure before letting console edits
-        // see an already delivered row. Deleting the same key is idempotent.
-        let delete =
-            || crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms);
-        let deleted = match delete().await {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
-                delete().await
+    delivered: &'a mut Vec<crate::state::QueuedMessage>,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let cfg = deps.cfg().await;
+        for row in rows {
+            let Some(_guard) =
+                crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
+            else {
+                continue;
+            };
+            session
+                .append(
+                    session_id,
+                    &row.message,
+                    Some(&row.entry_id),
+                    None,
+                    row.origin.as_ref(),
+                )
+                .await?;
+            // The retry of a dropped message whose send nobody confirmed is what
+            // gets it an answer: its key stays unknown.
+            if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
+                // A card takes a tap, never a voice.
+                let person = row.written_at.is_some() && row.voice.is_none();
+                let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
+                crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
             }
-        };
-        delivered.push(row);
-        deleted?;
-    }
-    Ok(())
+            // Retry a transient cleanup failure before letting console edits
+            // see an already delivered row. Deleting the same key is idempotent.
+            let delete = || {
+                crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms)
+            };
+            let deleted = match delete().await {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
+                    delete().await
+                }
+            };
+            delivered.push(row);
+            deleted?;
+        }
+        Ok(())
+    })
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
