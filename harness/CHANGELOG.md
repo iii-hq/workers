@@ -22,6 +22,12 @@
   harnesses. It has `source: "created"`; one that was unlinked stays unlinked,
   and one that was only listed, viewed or mentioned is never linked.
   `harness::context-items` calls the same ones `created`.
+- **A chat has its branch, and the branch's pull requests are linked by
+  themselves.** The session's metadata has `git`: the branch checked
+  out in its folder, its commit, and the host and repository it is pushed to.
+  Workers that offer `<provider>::linked-items::find` are asked for its pull
+  requests. An open one whose newest commit is the one in the folder is linked
+  with `source: "branch"`, when no other chat works in that checkout.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

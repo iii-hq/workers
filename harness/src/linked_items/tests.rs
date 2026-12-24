@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
+mod branching;
 mod creating;
 mod refreshing;
 
@@ -588,13 +589,16 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
-                    reader if reader.ends_with("::linked-items::read") => {
+                    reader if reader.contains("::linked-items::") || reader == "shell::exec" => {
+                        // Of a command, by its first word: `shell::exec remote`.
+                        let word = data["args"][0].as_str();
+                        let reader = word.map_or(reader.into(), |word| format!("{reader} {word}"));
                         let mut readers = asked.lock().unwrap();
-                        readers.calls.push((reader.to_string(), data.clone()));
+                        readers.calls.push((reader.clone(), data.clone()));
                         if let Some(meanwhile) = readers.meanwhile.take() {
                             meanwhile(&mut store);
                         }
-                        match readers.replies.get(reader) {
+                        match readers.replies.get(&reader) {
                             Some(Reply::Answer(answer)) => answer.clone(),
                             Some(Reply::Never) => continue,
                             Some(Reply::Fails) | None => {

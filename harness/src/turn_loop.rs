@@ -727,6 +727,7 @@ async fn generate_step(
         .set_status(&record.session_id, "working", Some("preparing context"))
         .await;
     if payload.step == 0 && record.turn_count == 0 {
+        crate::chat_git::at_start(deps, &record.session_id);
         // The Claude Code account, resolved once and frozen on the turn
         // (chat-projects D139): its first step is where every way a turn
         // starts (a send, a reseed, an observer's notification, `harness::retry`) meets.
@@ -4185,6 +4186,7 @@ async fn finalize_completed(
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "completed");
     crate::linked_items::refresh::soon(deps, &record.session_id);
+    crate::chat_git::after_turn(deps, &record.session_id);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4570,6 +4572,7 @@ async fn finalize_failed(
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
     crate::linked_items::refresh::soon(deps, &record.session_id);
+    crate::chat_git::after_turn(deps, &record.session_id);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4994,6 +4997,7 @@ pub(crate) async fn finalize_cancelled(
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
     crate::linked_items::refresh::soon(deps, &record.session_id);
+    crate::chat_git::after_turn(deps, &record.session_id);
     crate::usage_report::report(deps, record, "cancelled", None).await;
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;

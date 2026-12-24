@@ -1147,6 +1147,7 @@ async fn launch(
     {
         tracing::warn!(session_id, %error, "could not mark the foreign session working");
     }
+    crate::chat_git::at_start(deps, session_id);
     let preview = message.and_then(|(message, _)| super::send::message_preview(message));
     deps.events
         .emit_started(
@@ -1757,6 +1758,7 @@ async fn settle(
     // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
     crate::linked_items::refresh::soon(deps, session_id);
+    crate::chat_git::after_turn(deps, session_id);
     Ok(Some((done, queued)))
 }
 

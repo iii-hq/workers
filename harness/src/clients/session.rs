@@ -432,17 +432,28 @@ impl SessionClient {
         &self,
         wanted: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, SessionSummary>, HarnessError> {
-        let payload = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
+        let newest = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
+        let roots = self.list_page(newest).await?.into_iter();
+        Ok(roots
+            .filter(|summary| wanted.contains(&summary.session_id))
+            .map(|summary| (summary.session_id.clone(), summary))
+            .collect())
+    }
+
+    /// The newest [`ROOT_PAGE`] chats that aren't archived, by one call. A
+    /// session-manager that predates one of the filters lists others too.
+    pub async fn open_chats(&self) -> Result<Vec<SessionSummary>, HarnessError> {
+        let open = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true,
+                           "side_chats": false, "archived": "exclude" });
+        self.list_page(open).await
+    }
+
+    async fn list_page(&self, payload: Value) -> Result<Vec<SessionSummary>, HarnessError> {
         let response = self.call("session::list", payload).await?;
         let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
             HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
         })?;
-        Ok(page
-            .sessions
-            .into_iter()
-            .filter(|summary| wanted.contains(&summary.session_id))
-            .map(|summary| (summary.session_id.clone(), summary))
-            .collect())
+        Ok(page.sessions)
     }
 
     /// Merge `patch` into the session's metadata on the server

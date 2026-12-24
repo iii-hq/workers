@@ -1362,6 +1362,47 @@ quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see
 [NOTICE](NOTICE)). It reads the results in the transcript, so no call or turn
 waits for it. `harness::context-items` calls the same ones `created`.
 
+**The branch's own.** When a turn begins and after it, the harness reads which
+branch is checked out in the session's folder and where it is pushed, with `git`
+through `shell::exec`, and keeps it in that session's metadata:
+
+```json
+{ "git": { "folder": "/work/shop/web", "root": "/work/shop", "branch": "fix/till",
+           "head": "<commit>", "host": "github.com", "scope": "acme/shop" } }
+```
+
+`folder` is where it was read and `root` the top of that checkout. `host` and
+`scope` are of the remote the branch pushes to, else of `origin` or the only
+remote. Without one, or when its address isn't of the usual form, they are
+missing. A name from an ssh configuration (`git@github-work:…`) is taken as it
+is, and no worker knows it. The key is gone when no branch is checked out or the
+folder is in no repository; when git can't say, what was read last stays. Git is
+only asked for names: it opens no commit, which could make it fetch one with a
+program that the repository names. Looking at a chat never reads the branch,
+since in a folder that chats share it may be another chat's by then.
+
+After the turn it asks every worker that has a function of this name, and once
+more when `harness::context-items` is called and the last answer is about two
+minutes old:
+
+```
+<provider>::linked-items::find { host, scope, branch }
+→ { items: [{ url, title, state, head, checks?, stack? }] }
+```
+
+A worker answers nothing for a host that isn't its service's and for a default
+branch. A name alone proves nothing, so a pull request is linked, with
+`source: "branch"`, only when it is open and
+
+- its newest commit (`head`) is the one in the session's folder: one that was
+  pushed, and not somebody else's branch of that name or an earlier one;
+- no other chat works in that checkout, archived ones aside: whose work it is
+  can't be told then. A git worktree is a checkout of its own. Sub-agents of
+  another chat that work there are not noticed.
+
+A sub-agent's branch is its own, and what is found for it is linked to the root
+of its tree.
+
 `harness::link-card` is something else: the one kanban card a run works on.
 
 ## Extending a session's profile (`harness::agent::extend`)

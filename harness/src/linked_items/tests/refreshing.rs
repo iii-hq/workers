@@ -20,11 +20,11 @@ async fn chat(items: Vec<LinkedItem>, replies: Vec<(&str, Reply)>) -> Fixture {
     fixture
 }
 
-async fn register(fixture: &Fixture, replies: Vec<(&str, Reply)>) {
+pub(super) async fn register(fixture: &Fixture, replies: Vec<(&str, Reply)>) {
     let listed = replies
         .iter()
         .map(|(id, _)| crate::clients::FunctionDescriptor {
-            function_id: id.to_string(),
+            function_id: id.split(' ').next().unwrap_or(id).to_string(),
             namespace: "default".into(),
             description: None,
             parameters: None,

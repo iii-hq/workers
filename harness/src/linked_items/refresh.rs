@@ -25,10 +25,10 @@ use crate::error::HarnessError;
 const READER: &str = "::linked-items::read";
 /// For somebody who looks at the chat, a reading is good this long: a little
 /// less than the two minutes after which the Context panel asks again.
-const FRESH: Duration = Duration::from_secs(110);
+pub(super) const FRESH: Duration = Duration::from_secs(110);
 /// A merged or closed item is read again after this long.
 const FINISHED_FOR: Duration = Duration::from_secs(3_600);
-const READ_TIMEOUT_MS: u64 = 25_000;
+pub(super) const READ_TIMEOUT_MS: u64 = 25_000;
 
 // ── when ──
 
@@ -58,7 +58,7 @@ impl Readings {
     /// Begin the reading `key` that was asked for at `asked`. False when one
     /// that began after that has it already, or one began less than `fresh`
     /// before.
-    fn begin(&self, key: &str, asked: Instant, fresh: Duration) -> bool {
+    pub(super) fn begin(&self, key: &str, asked: Instant, fresh: Duration) -> bool {
         let mut last = self.lock();
         // Older ones say nothing any more: the map holds the last hour's.
         last.retain(|_, one| asked.saturating_duration_since(one.begun) < FINISHED_FOR);
@@ -100,7 +100,7 @@ impl Readings {
     }
 }
 
-fn is_finished(item: &LinkedItem) -> bool {
+pub(super) fn is_finished(item: &LinkedItem) -> bool {
     item.state.as_ref().is_some_and(|state| {
         matches!(
             state.category,
@@ -141,13 +141,14 @@ fn reader_of(provider: &str) -> Option<String> {
     (slug == provider).then(|| format!("{provider}{READER}"))
 }
 
-fn any_reader(functions: &FunctionsSnapshot) -> bool {
+/// The workers that have a function of the name `suffix`.
+pub(super) fn offering<'a>(
+    functions: &'a FunctionsSnapshot,
+    suffix: &'a str,
+) -> impl Iterator<Item = &'a str> {
     let listed = functions.functions.iter().map(|f| &f.function_id);
-    functions
-        .internal_ids
-        .iter()
-        .chain(listed)
-        .any(|id| id.ends_with(READER))
+    let ids = functions.internal_ids.iter().chain(listed);
+    ids.filter_map(move |id| id.strip_suffix(suffix))
 }
 
 /// Read the chat of `named` as asked for at `asked`.
@@ -158,7 +159,7 @@ pub(super) async fn read(
     fresh: Duration,
 ) -> Result<(), HarnessError> {
     // Most installations have no reader, and most chats no links.
-    if !any_reader(&*deps.functions().await) {
+    if offering(&*deps.functions().await, READER).next().is_none() {
         return Ok(());
     }
     let (chat, metadata) = holder(deps, named).await?;
