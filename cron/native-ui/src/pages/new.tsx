@@ -361,6 +361,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
         agent: {
           prompt: prompt().trim(),
           ...(oldAgent?.sessionId ? { session_id: oldAgent.sessionId } : {}),
+          ...(oldAgent?.eachRun ? { each_run: oldAgent.eachRun } : {}),
           // Another harness's agent keeps its own model: the ones offered here are iii's.
           ...(oldAgent?.harness
             ? { harness: oldAgent.harness, ...(oldAgent.model ? { model: oldAgent.model } : {}) }
@@ -744,10 +745,11 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   )
 }
 
-const agentHint = (target: Target | null) =>
-  target?.kind === 'agent' && target.sessionId
-    ? 'In the chat it already has.'
-    : 'In a chat of its own, that each run goes on with.'
+const agentHint = (target: Target | null) => {
+  if (target?.kind === 'agent' && target.sessionId) return 'In the chat it already has.'
+  if (target?.kind === 'agent' && target.eachRun === 'new_chat') return 'In a new chat for each run.'
+  return 'In a chat of its own, that each run goes on with.'
+}
 
 /** One of the next times: the day of the week, the date, the time. */
 /** The narrowest a next run's card reads at ("Wed", "23", "09:00"), and the gap and the page's padding around them. */

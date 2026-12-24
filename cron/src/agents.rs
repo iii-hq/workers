@@ -197,7 +197,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::definition::{AgentWork, Wanted};
+    use crate::definition::{AgentWork, EachRun, Wanted};
 
     fn agent(profile: Option<&str>, model: Option<&str>, at: i64) -> Definition {
         let wanted = Wanted {
@@ -210,6 +210,7 @@ mod tests {
                     profile: profile.map(str::to_string),
                     model: model.map(str::to_string),
                     harness: None,
+                    each_run: EachRun::default(),
                 },
             }),
             ..Wanted::default()

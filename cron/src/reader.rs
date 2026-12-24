@@ -539,7 +539,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::definition::{Missed, Overlap};
+    use crate::definition::{EachRun, Missed, Overlap};
     use crate::describe::Description;
     use crate::log::RunStatus;
     use crate::schedules::{AuthorityRow, OwnerKind};
@@ -716,6 +716,7 @@ mod tests {
                 profile: Some(SECRET.into()),
                 model: Some(SECRET.into()),
                 harness: Some(SECRET.into()),
+                each_run: Some(EachRun::NewChat),
             },
         };
         let agent = serde_json::to_value(target_of_others(agent)).unwrap();

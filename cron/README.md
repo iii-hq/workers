@@ -164,7 +164,7 @@ iii call cron::schedules::create --json '{
 | `name` | required | Up to 120 characters. |
 | `expression` | required | As for `cron::on-tick`. |
 | `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
-| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, harness?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. `harness`, an id of `harness::harnesses::list` such as `claude-code`, runs that chat [in another harness](#an-agent-of-another-harness). |
+| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, harness?, session_id?, each_run? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. `harness`, an id of `harness::harnesses::list` such as `claude-code`, runs that chat [in another harness](#an-agent-of-another-harness). |
 | `enabled` | `true` | |
 | `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
@@ -377,6 +377,17 @@ chat was made and its id, with a harness worker that records it. A message it
 sends into a chat somebody chose names the schedule too, for a harness that keeps
 who sent a message; the chat stays as it is.
 
+### A new chat for each run
+
+By default every run goes on in the same chat, and its agent knows what it said
+before. With `target.agent.each_run: "new_chat"` each run starts a chat of its
+own, `cron-<id>-<run id>`, with the schedule's name as its title: its agent knows
+nothing of the runs before. `cron::runs::list` says which chat a run went to, for
+the runs it keeps, and the schedule itself has no `chat`. It is refused together
+with `session_id`. A permission or a question that nobody answers waits in its
+own run's chat, and the next run may ask again in its own. The chats stay when
+the schedule is deleted.
+
 ### A late run
 
 A run that starts five minutes or more after its time (it makes up for a missed
@@ -429,7 +440,7 @@ schedules, durable? }`, the next to fire first:
 | `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
 | `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
 | `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`, also in `get`, in each clash of `preview` and in `cron::runs::list`. `session_id` is the chat's, or the one of the agent that chose the target. |
-| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, harness? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
+| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, harness?, each_run? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
 | `enabled` | `false` while it is paused, or its worker is away: none of its fires run. |

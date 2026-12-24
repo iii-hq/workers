@@ -49,6 +49,8 @@ export interface AgentTarget {
   profile: string | null
   /** What runs its chat; null for iii's own agent. */
   harness: string | null
+  /** Where each run goes when it is not the same chat: `new_chat`. */
+  eachRun: string | null
   model: string | null
 }
 export type Target = FunctionTarget | AgentTarget
@@ -201,6 +203,7 @@ export function readTarget(v: unknown): Target | null {
       chat: str(agent.chat) ?? str(agent.session_id),
       profile: str(agent.profile),
       harness: str(agent.harness),
+      eachRun: str(agent.each_run),
       model: str(agent.model),
     }
   }

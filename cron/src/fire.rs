@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::bus::{Bus, Outgoing};
-use crate::definition::{AgentWork, Authority, Definition, FunctionWork, Work};
+use crate::definition::{AgentWork, Authority, Definition, EachRun, FunctionWork, Work};
 
 pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
 pub const HARNESS_RELEASE_FN: &str = "harness::schedules::release";
@@ -120,9 +120,13 @@ pub struct Firing<'a> {
 
 /// The chat of a schedule that starts an agent: the one it names, or its own.
 /// A chat stays in the harness it began in, so the schedule has one of its own
-/// in each harness it was given.
-pub fn chat_of(definition: &Definition) -> Option<String> {
+/// in each harness it was given. One that starts a new chat each time has none
+/// but `run`'s.
+pub fn chat_of(definition: &Definition, run: Option<&str>) -> Option<String> {
     match &definition.target {
+        Work::Agent { agent } if agent.each_run == EachRun::NewChat => {
+            run.map(|run| format!("cron-{}-{run}", definition.id))
+        }
         Work::Agent { agent } => {
             Some(
                 agent
@@ -257,7 +261,7 @@ impl Firing<'_> {
     async fn wake(&self, bus: &dyn Bus, agent: &AgentWork) -> Outcome {
         let deadline = Instant::now() + self.timeout();
         let within = |most: Duration| most.min(deadline.duration_since(Instant::now()));
-        let Some(session_id) = chat_of(self.definition) else {
+        let Some(session_id) = chat_of(self.definition, Some(self.run_id)) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
         let asked_at = Utc::now().timestamp_millis();
@@ -711,6 +715,7 @@ mod tests {
                     profile: profile.map(str::to_string),
                     model: Some("acme/small".to_string()),
                     harness: None,
+                    each_run: EachRun::default(),
                 },
             }),
             ..Wanted::default()
@@ -863,6 +868,26 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_run_can_have_a_chat_of_its_own() {
+        for mut schedule in [schedule(None, Some("ops")), in_claude_code(None)] {
+            let Work::Agent { agent } = &mut schedule.target else {
+                panic!("it starts an agent");
+            };
+            agent.each_run = EachRun::NewChat;
+            // Nobody has heard of the chat yet: it takes the profile.
+            let harness = Harness::with(&[Value::Null, json!({ "status": "completed" })]);
+            assert_eq!(run(&harness, &schedule).await, Outcome::Ok);
+            let sent = harness.sent();
+            assert_eq!(sent["session_id"], "cron-s1-r1");
+            assert_eq!(sent["session"]["metadata"]["cron_schedule"], "s1");
+            assert!(sent["options"].get("require_existing_session").is_none());
+            let next = chat_of(&schedule, Some("r2"));
+            assert_eq!(next.as_deref(), Some("cron-s1-r2"));
+            assert_eq!(chat_of(&schedule, None), None, "the schedule has none");
+        }
     }
 
     #[test]

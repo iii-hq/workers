@@ -113,6 +113,26 @@ pub struct AgentWork {
     /// `claude-code`. Default `iii`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// Where each run goes, for a schedule that names no chat.
+    #[serde(default, skip_serializing_if = "EachRun::is_default")]
+    pub each_run: EachRun,
+}
+
+/// Where each run of a schedule goes that starts an agent and names no chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EachRun {
+    /// On in the schedule's own chat: its agent knows what it said before.
+    #[default]
+    SameChat,
+    /// In a new chat: its agent knows nothing of the runs before.
+    NewChat,
+}
+
+impl EachRun {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The harness worker's own loop, which runs a chat that names no other.
@@ -547,6 +567,13 @@ impl Definition {
                         );
                     }
                 }
+                if agent.session_id.is_some() && agent.each_run == EachRun::NewChat {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "each run goes to the chat target.agent.session_id names, or to a new one \
+                         (target.agent.each_run): leave one of them out",
+                    );
+                }
                 if agent.other_harness().is_some() && agent.profile.is_some() {
                     return refuse(
                         codes::INVALID_TARGET,
@@ -725,6 +752,7 @@ mod tests {
                             profile: None,
                             model: None,
                             harness: None,
+                            each_run: EachRun::default(),
                         },
                     });
                 },
@@ -796,6 +824,7 @@ mod tests {
             json!({ "prompt": "Look", "harness": "Claude Code" }),
             json!({ "prompt": "Look", "harness": "claude-code", "profile": "ops" }),
             json!({ "prompt": "Look", "harness": "claude-code", "session_id": "chat-7" }),
+            json!({ "prompt": "Look", "each_run": "new_chat", "session_id": "chat-7" }),
         ] {
             assert_eq!(target(refused.clone()), "INVALID_TARGET", "{refused}");
         }
@@ -812,6 +841,7 @@ mod tests {
                         profile: None,
                         model: Some("acme/small".to_string()),
                         harness: None,
+                        each_run: EachRun::default(),
                     },
                 }),
                 authority: Some(authority),

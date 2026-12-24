@@ -1313,7 +1313,7 @@ impl Keeper {
             let decide = |definition: &Definition, log: &Log| {
                 let run = Run {
                     started_at,
-                    session_id: chat_of(definition),
+                    session_id: chat_of(definition, Some(&run.id)),
                     ..run.clone()
                 };
                 // Also the one an earlier try wrote: the last fire of a

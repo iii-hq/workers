@@ -39,7 +39,7 @@ pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
      { id?, name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, \
-     model?, profile?, session_id? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
+     model?, profile?, session_id?, each_run?: 'same_chat' | 'new_chat' } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. The expression has 6 fields \

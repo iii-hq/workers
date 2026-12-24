@@ -27,7 +27,9 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{Authority, Definition, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
+use crate::definition::{
+    Authority, Definition, EachRun, Missed, Overlap, Work, codes::NO_FUTURE_FIRE,
+};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
@@ -237,6 +239,10 @@ pub struct AgentRow {
     /// chose, which has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// `new_chat` when each run starts one: then there is no `chat`, and each
+    /// run in `cron::runs::list` names its own. Absent for the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each_run: Option<EachRun>,
 }
 
 /// Who checks a saved schedule's runs. The grant itself is never answered.
@@ -1070,10 +1076,11 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
                 session_id: agent.session_id.clone(),
-                chat: chat_of(definition),
+                chat: chat_of(definition, None),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
                 harness: agent.other_harness().map(str::to_string),
+                each_run: Some(agent.each_run).filter(|each| *each != EachRun::default()),
             },
         },
     }
