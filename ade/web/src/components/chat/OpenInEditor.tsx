@@ -1,4 +1,8 @@
-import { ChevronDown, SquareArrowOutUpRight } from '@iii-workers/icons'
+import {
+  ChevronDown,
+  Settings,
+  SquareArrowOutUpRight,
+} from '@iii-workers/icons'
 import { useEffect } from 'react'
 import { DropdownMenuShortcut } from '@/components/shadcn/dropdown-menu'
 import {
@@ -15,6 +19,7 @@ import {
   editorLabel,
   isOpenablePath,
 } from '@/lib/editor-links'
+import { requestEditorSettings } from '@/lib/editor-settings-request'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import { openInEditor } from '@/lib/open-in-editor'
 import { usePreferredEditor } from '@/lib/preferred-editor'
@@ -39,7 +44,7 @@ function shortcutCaps(): string[] {
   return formatBinding(OPEN_IN_EDITOR_SHORTCUT[platform][0], platform)
 }
 
-/** One row per editor, for any menu; the shortcut's is the preferred one. */
+/** One row per editor and their settings, for any menu. */
 export function EditorMenuItems({
   target,
   shortcut = false,
@@ -50,15 +55,28 @@ export function EditorMenuItems({
 }) {
   const preferred = usePreferredEditor()
   if (!useCanOpenInEditor(target.path)) return null
-  return EDITORS.map(({ id, label }) => (
-    <DropdownMenuItem key={id} onSelect={() => openInEditor(target, id)}>
-      <SquareArrowOutUpRight aria-hidden className="size-4 text-ink-faint" />
-      Open in {label}
-      {shortcut && id === preferred ? (
-        <DropdownMenuShortcut>{shortcutCaps().join(' ')}</DropdownMenuShortcut>
-      ) : null}
-    </DropdownMenuItem>
-  ))
+  return (
+    <>
+      {EDITORS.map(({ id, label }) => (
+        <DropdownMenuItem key={id} onSelect={() => openInEditor(target, id)}>
+          <SquareArrowOutUpRight
+            aria-hidden
+            className="size-4 text-ink-faint"
+          />
+          Open in {label}
+          {shortcut && id === preferred ? (
+            <DropdownMenuShortcut>
+              {shortcutCaps().join(' ')}
+            </DropdownMenuShortcut>
+          ) : null}
+        </DropdownMenuItem>
+      ))}
+      <DropdownMenuItem onSelect={() => requestEditorSettings()}>
+        <Settings aria-hidden className="size-4 text-ink-faint" />
+        Editor settings…
+      </DropdownMenuItem>
+    </>
+  )
 }
 
 /** The chat header's button: the chat's folder in the preferred editor, and

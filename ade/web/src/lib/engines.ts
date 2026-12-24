@@ -153,6 +153,19 @@ function isCloudRef(value: unknown): value is SavedEngine['cloud'] {
   )
 }
 
+let homeEngineAddress: string | undefined
+
+/** What the ADE worker reports on `/runtime`: the engine behind its `/ws`,
+ * which can be on another machine than the worker. */
+export function setHomeEngineAddress(url: string | undefined): void {
+  homeEngineAddress = url
+}
+
+/** Undefined before `/runtime` answers, and from an older ADE worker. */
+export function getHomeEngineAddress(): string | undefined {
+  return homeEngineAddress
+}
+
 export function loadSavedEngines(): SavedEngine[] {
   const raw = read(store(), LIST_KEY)
   if (!raw) return []

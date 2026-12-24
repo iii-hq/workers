@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { EditorSettingsDialog } from '@/components/EditorSettingsDialog'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { Sheet } from '@/components/ui/Sheet'
 import {
@@ -87,6 +88,7 @@ export function Standalone({
           ) : null}
         </div>
         <ExtOverlays />
+        <EditorSettingsDialog />
         {settingsOpen ? (
           <ConfigurationOverlay
             theme={theme}

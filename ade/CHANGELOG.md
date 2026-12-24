@@ -17,6 +17,9 @@
   chat's folder in your preferred editor, the one you picked last. Its menu, the context pane's
   folder menu and the palette have it too; the key is ⌃⌘O on a Mac and Alt+Shift+O elsewhere. A
   folder opens in a window of its own instead of replacing the last one.
+- **Your editor opens files on another machine over SSH.** Set the SSH host under "Editor
+  settings…" in the same menu. When the engine's address is another machine, the first open asks
+  for it. VS Code and Cursor need their Remote SSH extension.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

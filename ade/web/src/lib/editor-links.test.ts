@@ -70,6 +70,91 @@ describe('editorUrl, a folder on this computer', () => {
   })
 })
 
+describe('editorUrl, over SSH', () => {
+  const hex = (json: string) =>
+    [...json].map((c) => c.charCodeAt(0).toString(16)).join('')
+  const box = { host: 'build-box' }
+  const orchard = { path: '/work/my orchard', kind: 'folder' } as const
+
+  it('opens a folder in a window of its own', () => {
+    expect(editorUrl('vscode', orchard, box)).toBe(
+      'vscode://vscode-remote/ssh-remote+build-box/work/my%20orchard?windowId=_blank',
+    )
+    expect(editorUrl('cursor', orchard, box)).toBe(
+      'cursor://vscode-remote/ssh-remote+build-box/work/my%20orchard?windowId=_blank',
+    )
+    expect(editorUrl('zed', orchard, box)).toBe(
+      'zed://ssh/build-box/work/my%20orchard',
+    )
+  })
+
+  it('always gives VS Code and Cursor a position for a file: without one they take it for a folder', () => {
+    const at = (line?: number) =>
+      ({ path: '/w/a.ts', kind: 'file', line }) as const
+    expect(editorUrl('vscode', at(), box)).toBe(
+      'vscode://vscode-remote/ssh-remote+build-box/w/a.ts:1:1',
+    )
+    expect(editorUrl('cursor', at(42), box)).toBe(
+      'cursor://vscode-remote/ssh-remote+build-box/w/a.ts:42:1',
+    )
+    expect(editorUrl('zed', at(), box)).toBe('zed://ssh/build-box/w/a.ts')
+    expect(editorUrl('zed', at(42), box)).toBe('zed://ssh/build-box/w/a.ts:42')
+  })
+
+  it('writes a user in front of the host', () => {
+    expect(editorUrl('vscode', orchard, { host: 'box', user: 'ada' })).toBe(
+      'vscode://vscode-remote/ssh-remote+ada%40box/work/my%20orchard?windowId=_blank',
+    )
+  })
+
+  it('writes a port, a capital or a "+" as the SSH extension’s hex JSON', () => {
+    const vscode = (host: Parameters<typeof editorUrl>[2]) =>
+      editorUrl('vscode', { path: '/w', kind: 'folder' }, host)
+    for (const [host, json] of [
+      [
+        { host: 'box', user: 'ada', port: 2222 },
+        '{"hostName":"box","user":"ada","port":2222}',
+      ],
+      [{ host: 'Box' }, '{"hostName":"Box"}'],
+      [{ host: 'a+b' }, '{"hostName":"a+b"}'],
+    ] as const) {
+      expect(vscode(host)).toBe(
+        `vscode://vscode-remote/ssh-remote+${hex(json)}/w?windowId=_blank`,
+      )
+    }
+  })
+
+  it('never sends a name that reads as that hex form itself', () => {
+    const forged = hex('{"hostName":"-F/tmp/evil"}')
+    for (const [ssh, json] of [
+      [{ host: forged }, { hostName: forged }],
+      [{ host: `${forged}.example` }, { hostName: `${forged}.example` }],
+      [
+        { user: forged, host: 'box' },
+        { hostName: 'box', user: forged },
+      ],
+    ] as const) {
+      expect(editorUrl('vscode', { path: '/w', kind: 'folder' }, ssh)).toBe(
+        `vscode://vscode-remote/ssh-remote+${hex(JSON.stringify(json))}/w?windowId=_blank`,
+      )
+    }
+  })
+
+  it('gives Zed the user and the port as an ssh address', () => {
+    expect(
+      editorUrl(
+        'zed',
+        { path: '/w', kind: 'folder' },
+        {
+          host: 'box',
+          user: 'ada',
+          port: 2222,
+        },
+      ),
+    ).toBe('zed://ssh/ada@box:2222/w')
+  })
+})
+
 /** A URL parser drops these with the segment before them, which over SSH is
  * the host; two slashes in front are a network share on Windows. */
 const MISLEADING = [
@@ -106,6 +191,8 @@ describe('isOpenablePath', () => {
     for (const path of MISLEADING) {
       expect(isOpenablePath(path), path).toBe(false)
     }
+    expect(isOpenablePath('/w/\ud800')).toBe(false)
+    expect(isOpenablePath('/w/\u{1f350}')).toBe(true)
   })
 })
 
@@ -115,6 +202,12 @@ describe('editorUrl, a path that would name something else', () => {
       for (const path of [...MISLEADING, 'src/a.ts']) {
         expect(() => file(id, path, 3), `${id} ${path}`).toThrow()
         expect(() => folder(id, path), `${id} ${path}`).toThrow()
+        for (const kind of ['file', 'folder'] as const) {
+          expect(
+            () => editorUrl(id, { path, kind }, { host: 'build-box' }),
+            `${id} over SSH, ${kind} ${path}`,
+          ).toThrow()
+        }
       }
     }
   })

@@ -117,7 +117,8 @@ describe('EditorMenuItems', () => {
     const withKey = items().filter((row) =>
       row.querySelector('[data-slot="dropdown-menu-shortcut"]'),
     )
-    expect(items()).toHaveLength(3)
+    expect(items()).toHaveLength(4)
+    expect(items()[3].textContent).toBe('Editor settings…')
     expect(withKey).toHaveLength(1)
     expect(withKey[0].textContent).toContain('Open in Cursor')
   })

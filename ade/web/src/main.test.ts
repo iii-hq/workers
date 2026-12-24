@@ -39,6 +39,15 @@ describe('main.tsx unsaved-work wiring', () => {
   })
 })
 
+describe('editor settings wiring', () => {
+  // A link to an editor may have to ask first; without the dialog the click
+  // would do nothing.
+  it.each(['App', 'Standalone'])('mounts the dialog in %s', (shell) => {
+    const src = readFileSync(new URL(`./${shell}.tsx`, import.meta.url), 'utf8')
+    expect(src).toContain('<EditorSettingsDialog />')
+  })
+})
+
 describe('main.tsx injectable UI readiness wiring', () => {
   const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
 
