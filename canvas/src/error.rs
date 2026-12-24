@@ -37,7 +37,7 @@ pub mod codes {
     pub const NOT_YOURS: &str = "not_yours";
     /// The bytes of an old round were dropped.
     pub const DROPPED: &str = "dropped";
-    /// `canvas.json` can't be read.
+    /// `canvas.json`, or another file of the canvas, can't be read.
     pub const BROKEN: &str = "broken_canvas";
     /// What another engine sent isn't something this one can take in.
     pub const PACKAGE: &str = "bad_package";

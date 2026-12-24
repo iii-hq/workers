@@ -4,6 +4,8 @@ mod engines;
 
 use engines::lie::*;
 use engines::*;
+use iii_canvas::functions::view::leads_to;
+use iii_canvas::share::Arrived;
 use serde_json::json;
 
 /// Names that are files on this machine, and not on every other.
@@ -47,6 +49,86 @@ fn names_that_another_machine_cant_have_are_refused() {
         version["assets"]["assets/cafe\u{301}.png"] = sha;
     });
     assert!(said.contains("in one place"), "{said}");
+}
+
+/// Files that got other capitals, and nothing else of their names, between two
+/// packages: on a Mac and on Windows the old and the new one are the same file.
+#[test]
+fn a_file_with_other_capitals_is_the_same_canvas() {
+    // The picture is the one it was, or another; it comes with new rounds, or
+    // with all of the canvas.
+    for (other, whole) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (a, b) = (Engine::new(), Engine::new());
+        let there = a.create("Capitals");
+        a.file(&there, "assets/Mug.png", png(4, 4));
+        a.file(&there, "boards/my-pay.html", "<p>Pay");
+        let page = |mug: &str, pay: &str| format!("<img src=assets/{mug}><a href='{pay}'>Pay</a>");
+        a.round(&there, "One", &[("cart", &page("Mug.png", "my-pay.html"))]);
+        let (first, sent) = a.pack(&there, &b, None);
+        let here = b.takes(&first);
+        let looks = |e: &Engine, id: &str| {
+            e.with(id, |canvas| {
+                let version = canvas.board("cart")?.version.clone().unwrap();
+                let mut kept = canvas.version(&version)?;
+                let pay = leads_to(canvas, "My%20Pay.html");
+                let old = leads_to(canvas, "my-pay.html");
+                kept.missing.clear();
+                Ok((version, kept.assets, pay, old))
+            })
+        };
+        let was = looks(&b, &here);
+
+        let renamed = |from: &str, to: &str| {
+            std::fs::rename(a.path(&there, from), a.path(&there, to)).unwrap();
+        };
+        renamed("assets/Mug.png", "assets/mug.png");
+        renamed("boards/my-pay.html", "boards/My Pay.html");
+        let mug = if other { png(5, 5) } else { png(4, 4) };
+        if other {
+            a.file(&there, "assets/mug.png", &mug);
+        }
+        a.round(
+            &there,
+            "Two",
+            &[("cart", &page("mug.png", "My%20Pay.html"))],
+        );
+        let (second, sent) = match whole {
+            true => a.pack(&there, &b, Some(&sent.sent)),
+            false => a.pack_rounds(&there, &b, &sent.sent).unwrap(),
+        };
+        let on = format!("another picture: {other}, whole: {whole}");
+        let taken = b.receive(&second).unwrap();
+        assert!(matches!(taken, Arrived::Newer { .. }), "{on}: {taken:?}");
+        let is = looks(&b, &here);
+        assert_eq!(is, looks(&a, &there), "{on}");
+        assert_eq!(is.2.as_deref(), Some("my-pay"), "{on}");
+        assert_eq!(std::fs::read(b.path(&here, "assets/mug.png")).unwrap(), mug);
+        assert_eq!(b.with(&here, |canvas| Ok(canvas.file.boards.len())), 2);
+
+        // Nobody was here: the next one goes on, and the first one is still
+        // what it was.
+        a.round(&there, "Three", &[("done", "<p>Thanks")]);
+        let (third, _) = a.pack_rounds(&there, &b, &sent.sent).unwrap();
+        let taken = b.receive(&third).unwrap();
+        assert!(matches!(taken, Arrived::Newer { .. }), "{on}: {taken:?}");
+        let first = b.with(&here, |canvas| {
+            let rounds = canvas.round_numbers()?;
+            let mut one = None;
+            for n in rounds {
+                if canvas.round(n)?.summary.as_deref() == Some("One is done") {
+                    one = Some(n);
+                }
+            }
+            Ok(one.unwrap())
+        });
+        b.with(&here, |canvas| canvas.bring_back(first, None, None));
+        let back = looks(&b, &here);
+        assert_eq!((&back.0, &back.1), (&was.0, &was.1), "{on}");
+        assert_eq!(
+            std::fs::read(b.path(&here, "assets/Mug.png")).unwrap(),
+            png(4, 4)
+        );
+    }
 }
 
 /// A canvas that has such names stays as good as it was, and nobody gives one

@@ -10,11 +10,10 @@ use super::bundle::{Entry, index};
 use super::wire::{Parcel, Round, Scene, now};
 use super::{MOST, Packed, Sent, check, located, said};
 use crate::error::{Refusal, Res, bad, codes, disk, refuse};
-use crate::folder::model::Status;
+use crate::folder::model::{Round as StoredRound, Scene as StoredScene, Status};
 use crate::folder::objects::sha256;
 use crate::folder::{Canvas, objects};
 use crate::page::version::{Source, Version};
-use crate::page::whole::dropped;
 
 /// Bytes one more file takes, at most, besides its own: its line in the list,
 /// or its name among those that went before.
@@ -221,9 +220,11 @@ impl Needs {
         let mut places = Vec::new();
         for screen in &scene.screens {
             let id = screen.version.as_deref().unwrap_or_default();
-            let version = self.version(canvas, id, &screen.id)?.ok_or_else(dropped)?;
-            if version.shas().any(|sha| !self.files.contains_key(sha)) {
-                return Err(dropped());
+            let Some(version) = self.version(canvas, id, &screen.id)? else {
+                return Err(damaged_now(None, id, &screen.id));
+            };
+            if let Some(sha) = version.shas().find(|sha| !self.files.contains_key(*sha)) {
+                return Err(damaged_now(Some(&version), sha, &screen.id));
             }
             places.extend(version.assets.into_keys());
         }
@@ -324,7 +325,8 @@ impl Contents<'_> {
             Entry::Agreed => std::mem::take(&mut self.agreed).into_bytes(),
             Entry::Round(n) => json(&Round::from(&self.canvas.read_round(*n)?)),
             Entry::Object(sha) => {
-                let bytes = objects::get(&self.canvas.dir, sha)?.ok_or_else(dropped)?;
+                let bytes = objects::get(&self.canvas.dir, sha)?;
+                let bytes = bytes.map_or_else(|| Err(damaged(self.canvas, sha)), Ok)?;
                 if let Some(name) = self.names.get(sha)
                     && located::says_where(&bytes)
                 {
@@ -357,6 +359,66 @@ impl Read for Contents<'_> {
 
 fn json<T: Serialize>(value: &T) -> Vec<u8> {
     serde_json::to_vec(value).expect("what goes is plain JSON")
+}
+
+/// What a person calls a file of a screen.
+fn part_of(version: Option<&Version>, sha: &str, screen: &str) -> String {
+    let mut assets = version.into_iter().flat_map(|version| &version.assets);
+    match assets.find(|(_, known)| *known == sha) {
+        Some((place, _)) => format!("{place:?} of the screen {screen:?}"),
+        None => format!("the screen {screen:?}"),
+    }
+}
+
+/// A file that isn't what it was, found while it was being sent: reading it
+/// took it away.
+fn damaged(canvas: &Canvas, sha: &str) -> Refusal {
+    // The version that has it, where it isn't one itself.
+    let has = |id: &str| {
+        let version = objects::get(&canvas.dir, id).ok()?;
+        let version = version.as_deref().and_then(check::version);
+        let its = version.iter().flat_map(Version::shas).any(|its| its == sha);
+        (its || id == sha).then_some(version)
+    };
+    for board in &canvas.file.boards {
+        if let Some(version) = board.version.as_deref().and_then(has) {
+            return damaged_now(version.as_ref(), sha, &board.id);
+        }
+    }
+    let numbers = canvas.round_numbers().unwrap_or_default();
+    let last = |of: fn(&StoredRound) -> &Option<StoredScene>| {
+        numbers.iter().rev().find_map(|n| {
+            let round = canvas.read_round(*n).ok()?;
+            let part = of(&round).iter().flat_map(|scene| &scene.boards);
+            let part = part.into_iter().find_map(|shown| {
+                let version = shown.version.as_deref().and_then(has)?;
+                Some(part_of(version.as_ref(), sha, &shown.id))
+            });
+            Some(format!("{} in round {n}", part?))
+        })
+    };
+    // The last round that ended with it, or began with it when none did.
+    let what = last(|round| &round.after).or_else(|| last(|round| &round.before));
+    let what = what.unwrap_or_else(|| "a file of an old round".into());
+    refuse(
+        codes::BROKEN,
+        format!(
+            "{what} was damaged on the disk, and can't be brought back. Send the canvas again: it goes without it"
+        ),
+    )
+}
+
+/// The same of a screen there is now. Its version is made when it is drawn, and
+/// the rest is kept once more when its file is saved.
+fn damaged_now(version: Option<&Version>, sha: &str, screen: &str) -> Refusal {
+    let what = part_of(version, sha, screen);
+    let how = if version.is_some() { "Save" } else { "Draw" };
+    refuse(
+        codes::BROKEN,
+        format!(
+            "{what} was damaged where the canvas keeps its versions. {how} it again, then send the canvas"
+        ),
+    )
 }
 
 fn changed() -> Refusal {

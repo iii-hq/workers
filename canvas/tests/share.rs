@@ -523,7 +523,7 @@ fn files_that_were_dropped_are_missing_and_no_more() {
         objects::remove(&canvas.dir, &objects::sha256(b"<p>2"))?;
         pack(canvas, keys, None, std::io::sink())
     });
-    assert_eq!(refused.unwrap_err().code, codes::DROPPED);
+    assert_eq!(refused.unwrap_err().code, codes::BROKEN);
 }
 
 #[test]
