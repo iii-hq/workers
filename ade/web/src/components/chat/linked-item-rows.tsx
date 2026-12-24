@@ -1,0 +1,149 @@
+/**
+ * The Context panel's rows for what a chat is linked to, beside the GitHub
+ * pull requests it already lists: issues, tickets, and pull requests of other
+ * services.
+ */
+import { CircleDot, GitPullRequest, Plus, Unlink } from '@iii-workers/icons'
+import { useState } from 'react'
+import { Button } from '@/components/shadcn/button'
+import {
+  type LinkedItem,
+  type LinkedItemCategory,
+  STATE_LABEL,
+} from '@/lib/linked-items'
+import {
+  copyLinkEntry,
+  ItemMenu,
+  type ItemMenuEntry,
+  menuIcons,
+} from './context-items-rows'
+import { LinkItemDialog, type ReadPullRequest } from './LinkItemDialog'
+
+const PROVIDER_NAMES: Record<string, string> = {
+  github: 'GitHub',
+  gitlab: 'GitLab',
+  bitbucket: 'Bitbucket',
+  forgejo: 'Forgejo',
+  gitea: 'Gitea',
+  jira: 'Jira',
+  linear: 'Linear',
+}
+
+/** The service as people write it; a worker's own name as it is. */
+export function providerName(provider: string): string {
+  return PROVIDER_NAMES[provider] ?? provider
+}
+
+const STATE_COLOR: Record<LinkedItemCategory, string | undefined> = {
+  open: 'green',
+  draft: undefined,
+  merged: 'purple',
+  closed: 'rose',
+}
+
+/** What a linked item's row shows, for the panel's own `Row`. */
+export function linkedItemRow(item: LinkedItem) {
+  const state = item.state
+    ? (item.state.name ?? STATE_LABEL[item.state.category])
+    : null
+  const title = item.title ?? item.scope
+  return {
+    icon:
+      item.kind === 'pull_request' ? (
+        <GitPullRequest aria-hidden />
+      ) : (
+        <CircleDot aria-hidden />
+      ),
+    color: item.state && STATE_COLOR[item.state.category],
+    label: (
+      <>
+        <span className="mr-1.5 font-mono text-xs text-ink-faint">
+          {item.label}
+        </span>
+        {title}
+      </>
+    ),
+    title: item.url ?? item.label,
+    ariaLabel: [`${item.label} ${title}`.trim(), state]
+      .filter(Boolean)
+      .join(', '),
+    description: (
+      <span className="truncate">
+        {[
+          providerName(item.provider),
+          item.title && item.scope !== item.title ? item.scope : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </span>
+    ),
+    meta: state ? (
+      <span className="rounded-sm bg-surface px-1.5 text-meta leading-4 text-ink-faint">
+        {state}
+      </span>
+    ) : null,
+  }
+}
+
+/** Open, copy the address, unlink. */
+export function LinkedItemMenu({
+  item,
+  onOpen,
+  onUnlink,
+}: {
+  item: LinkedItem
+  onOpen?: () => void
+  onUnlink?: () => void
+}) {
+  const entries: ItemMenuEntry[] = []
+  if (onOpen) {
+    entries.push({
+      label: `Open in ${providerName(item.provider)}`,
+      icon: menuIcons.open,
+      onSelect: onOpen,
+    })
+  }
+  if (item.url) entries.push(copyLinkEntry(item.url))
+  if (onUnlink) {
+    entries.push({
+      label: 'Unlink',
+      icon: <Unlink aria-hidden className="size-4 text-ink-faint" />,
+      onSelect: onUnlink,
+    })
+  }
+  return <ItemMenu label={`Actions for ${item.label}`} entries={entries} />
+}
+
+/** "+ Link" in the section's header, with its dialog. */
+export function LinkItemButton({
+  sessionId,
+  repo,
+  readPullRequest,
+}: {
+  sessionId: string
+  repo: string | null
+  readPullRequest?: ReadPullRequest
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button
+        variant="quiet"
+        size="sm"
+        aria-label="Link a pull request or issue"
+        onClick={() => setOpen(true)}
+      >
+        <Plus aria-hidden className="size-4" />
+        Link
+      </Button>
+      {open ? (
+        <LinkItemDialog
+          sessionId={sessionId}
+          repo={repo}
+          readPullRequest={readPullRequest}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+    </>
+  )
+}

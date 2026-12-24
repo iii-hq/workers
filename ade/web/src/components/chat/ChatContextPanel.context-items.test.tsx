@@ -147,7 +147,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     // Nothing loaded mentions these: they come from the engine's lists.
     const view = await render(chat(), { items })
     expect(sectionLabels(view)).toEqual([
-      'Pull requests',
+      'Pull requests and issues',
       'Links',
       'Attachments',
       'Images',
@@ -267,7 +267,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     })
     expect(view.textContent).toContain('#482')
     expect(
-      view.querySelector('section[aria-label="Pull requests"]'),
+      view.querySelector('section[aria-label="Pull requests and issues"]'),
     ).not.toBeNull()
   })
 
