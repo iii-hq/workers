@@ -63,8 +63,19 @@ export function slice(b: Bars, from: number, to: number): Bars {
   }
 }
 
+/** What is found of one never changes, for a day that was read never does: each answer asks it of all of them again. */
+function ofEach<T>(find: (b: Bars, more: number) => T): (b: Bars, more?: number) => T {
+  const found = new WeakMap<Bars, Map<number, T>>()
+  return (b, more = 0) => {
+    let mine = found.get(b)
+    if (!mine) found.set(b, (mine = new Map()))
+    if (!mine.has(more)) mine.set(more, find(b, more))
+    return mine.get(more) as T
+  }
+}
+const cut = ofEach((b, hours) => slice(b, endOf(b) - hours * HOUR, endOf(b)))
 /** The last `hours`, up to the newest stretch: every environment's end together, so one clock crosses them all. */
-export const lastHours = (b: Bars, hours: number, end = endOf(b)): Bars => slice(b, end - hours * HOUR, end)
+export const lastHours = (b: Bars, hours: number): Bars => cut(b, hours)
 
 export const sum = (of: readonly number[] | null): number => (of ?? []).reduce((a, n) => a + n, 0)
 
@@ -111,7 +122,7 @@ export function badStretches(b: Bars): Bad[] {
 }
 
 /** The stretch of failing that still goes on: the newest one is still being counted, so the one before may be the last word. */
-export function failingNow(b: Bars): Bad | null {
+export const failingNow = ofEach((b): Bad | null => {
   const all = badStretches(b)
   const last = all[all.length - 1]
   if (!last || !isFailing(last)) return null
@@ -122,7 +133,7 @@ export function failingNow(b: Bars): Bad | null {
   const hour = -hourly(b)
   const most = isMost(sum(b.requests.slice(hour)), sum(b.errors.slice(hour)))
   return most || endOf(b) - last.to <= Math.max(2 * b.every, 30 * MINUTE) ? last : null
-}
+})
 
 /**
  * When it began: the first restart around the first failing stretch says it

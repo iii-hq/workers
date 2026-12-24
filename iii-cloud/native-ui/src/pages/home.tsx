@@ -87,7 +87,7 @@ export function Home(props: Of) {
         <AgentsRow world={w()} />
         <WereLoose world={w()} hue={props.hue} />
         <Heading title="PROJECTS" aside="the last 24 hours" />
-        <Each of={w().projects()} id={(p) => p.id} first={4} step={2}>
+        <Each of={w().projects()} id={(p) => p.id} first={0} step={1}>
           {(p) => <ProjectBlock project={p()} world={w()} hue={props.hue(p().id)} />}
         </Each>
         <Show when={mayBegin(w())}>

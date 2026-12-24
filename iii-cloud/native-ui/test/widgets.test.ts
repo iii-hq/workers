@@ -469,6 +469,7 @@ describe('the week', () => {
     const w = whole()
     await home('week', 'L', {}, w)
     const title = read(host, 'week-title')
+    await host.tick(1000)
     const kept = Object.fromEntries(host.storage)
     expect(Object.keys(kept.week as object)).toContain('cour-prod')
     host.dispose()

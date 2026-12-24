@@ -273,9 +273,8 @@ function fly(): void {
     e.tried = Date.now()
     e.ask
       .run()
-      // What comes together is drawn one after the other, each in a step of its own; a page that opens, with more to
-      // ask, draws it at once: each drawing by itself would make the whole of it longer.
-      .finally(() => (queue.length ? undefined : turn()))
+      // What comes together is drawn one after the other, each in a step of its own: no step grows with how much came.
+      .finally(turn)
       .then(
         (value) => {
           e.failed = 0

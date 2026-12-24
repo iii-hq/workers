@@ -177,7 +177,7 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
               <AgentsRow world={w()} />
               <WereLoose world={w()} hue={props.hue} />
             </Column>
-            <Each of={envs()} id={(e) => e.id} first={8}>
+            <Each of={envs()} id={(e) => e.id} first={0} step={2}>
               {(e) => (
                 <FoldRow
                   env={e()}
