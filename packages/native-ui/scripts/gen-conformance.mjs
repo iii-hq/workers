@@ -102,6 +102,22 @@ const DESIGN_HOST = { ...HOST, catalog: 1 }
 /** Friday 18 December 2026, 14:26 UTC: the clock of the catalogue 5 flows, the NOW of their apps. */
 const NOW = Date.UTC(2026, 11, 18, 14, 26)
 
+/** What demo::file answers in the catalogue 7 flows: a part of one file, as catalog.json › media.file. */
+const CATALOG7_FILES = {
+  'demo::file': ({ path, offset, length }) => {
+    const mime = { 'pay.png': 'image/png', 'pay.html': 'text/html' }[path]
+    if (!mime) throw Object.assign(new Error(`There is no ${path}`), { code: 'not_found' })
+    const bytes = mime === 'image/png' ? PNG : Buffer.from('<!DOCTYPE html><title>Payment</title><p>R$ 407')
+    return { data: bytes.subarray(offset, offset + length).toString('base64'), size: bytes.length, mime }
+  },
+}
+
+/** A picture of one px. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 /** The flows; each runs on a fresh host with the app built from conformance/apps/<app>.tsx. */
 export const FLOWS = [
   {
@@ -531,6 +547,78 @@ export const FLOWS = [
     },
   },
   {
+    name: 'catalog7-surface',
+    app: 'catalog7-surface',
+    description:
+      "Catalogue 7, Canvas (67) with everything it takes. boards (17): one with two files, one drawing, one planned and dim, and one whose x is null (a number JSON doesn't have), which has no place. A tap is press (1, [board, x, y], in fractions of the board, to 1/10000) and selects; a tap on no board is [null, x, y] in units of the surface; a long press (2), a label (select, 5) and a pin (open, 22) send theirs. view (22) goes out again each time the script sets it: Closer twice is the same {by: 1.35} twice. region (25, [x, y, w, h, zoom]) is where the surface came to rest: the script leaves view, so nothing goes back. Play sets playing (24): ready (13), a link (14) with its address as the page has it, then dismiss (7), Escape or a tap beside it, and the script stops it. The arrow in Cart's title is play (28, [board]), and the script plays it again. It arrives: one board of the list has a file and another state, and boards goes out whole.",
+    host: { ns: 'demo', ...HOST, env: { windowClass: 'wide' } },
+    async run(h) {
+      await h.mount('root')
+      await h.press('canvas', 'cart', 0.5, 0.25)
+      await h.press('canvas', null, 430.5, -20)
+      await h.longPress('canvas', 'pay', 0.1234, 1)
+      await h.select('canvas', 'way')
+      await h.open('canvas', 'n2')
+      await h.press('both')
+      await h.press('closer')
+      await h.press('closer')
+      await h.region('canvas', [-120.5, 0, 900, 640, 0.75])
+      await h.press('point')
+      await h.press('play')
+      await h.pageSays('canvas', 'ready')
+      await h.link('canvas', 'pay.html?from=cart')
+      await h.escape('canvas')
+      await h.play('canvas', 'cart')
+      await h.press('arrive')
+      await h.emit('canvas', 'error', ['not_found: There is no pay-780.webp'])
+    },
+  },
+  {
+    name: 'catalog7-pieces',
+    app: 'catalog7-pieces',
+    description:
+      "Catalogue 7, Compare (68), Blocks (79) and Pin (88), and the same in a List template and in a widget. Compare: before, after, their labels, aspect, at, fold, fit, height, radius and pins, one of them only on the picture after; Next goes from wipe to side to hold (mode, 22), at goes back to its default, and region (28) is a part of both in side, then null again. Blocks: items as they were given, a line then a tile. Pin: a number, a state, a hue. In the List a Pin's n and state, a Blocks' items and a Compare's after are bound to fields; the press of a row changes its state, one listSplice. The widget has a Compare and a Blocks and nothing that takes a touch.",
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.press('next')
+      await h.press('next')
+      const row = h.findAll({ type: 'ListRow' }, { templates: true })[0]
+      await h.itemPress('notes', 'n2', row.id)
+      await h.mountWidget('round', {}, { size: 'M', w: 358, h: 120 })
+    },
+  },
+  {
+    name: 'catalog7-page',
+    app: 'catalog7-page',
+    description:
+      'Catalogue 7, HtmlView with page (19), resize (20), fold (21) and cover (22), on a Fold that opens. The person drags the handle: frame (10, [w, h, scale]) while it moves, end (17, [w, h]) at the stop it is let go on; the script leaves page, so nothing goes back. The three buttons set page to a phone, to a computer with no height, and to null (the page is as wide as its box). The env brings hinge ({at, size}), then its place changes, then it is null.',
+    host: { ns: 'demo', ...HOST, env: { windowClass: 'medium', posture: 'flat' } },
+    async run(h) {
+      await h.mount('root')
+      await h.emit('page', 'ready')
+      await h.resize('page', 845, { scale: 0.5 })
+      await h.press('phone')
+      await h.env({ posture: 'book', hinge: { at: 426, size: 0 } })
+      await h.press('tall')
+      await h.env({ hinge: { at: 420, size: 12 } })
+      await h.press('box')
+      await h.env({ posture: 'flat', hinge: null })
+    },
+  },
+  {
+    name: 'catalog7-out',
+    app: 'catalog7-out',
+    description:
+      "Catalogue 7, files that go out. clipboardWrite (30) with {file, as} instead of {text}: the host reads the file from the worker and answers when it is on the clipboard; one that isn't there fails with the worker's code. Two in one tap: the first is cancelled and the second wins. share (32) and saveFile (33) with {file, filename} instead of the bytes: the host reads the file itself, and the answers are the ones they always had.",
+    host: { ns: 'demo', ...HOST },
+    calls: CATALOG7_FILES,
+    async run(h) {
+      await h.mount('root')
+      for (const tag of ['image', 'html', 'gone', 'twice', 'share', 'save']) await h.press(tag)
+    },
+  },
+  {
     name: 'toast-action',
     app: 'toast-action',
     description:
@@ -574,7 +662,8 @@ export function formatJson(value, indent = '') {
   return JSON.stringify(value)
 }
 
-const isFlat = (a) => a.every((v) => v === null || typeof v !== 'object' || (Array.isArray(v) && isFlat(v)))
+const isFlat = (a) =>
+  a.every((v) => v === null || typeof v !== 'object' || (Array.isArray(v) ? isFlat(v) : !Object.keys(v).length))
 const oneLine = (v) => (Array.isArray(v) ? `[${v.map(oneLine).join(', ')}]` : JSON.stringify(v))
 
 async function buildApps(names) {

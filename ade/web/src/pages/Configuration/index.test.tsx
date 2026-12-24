@@ -315,8 +315,33 @@ describe('Configuration settings workspace', () => {
     expect(html).not.toContain('<main')
   })
 
+  it('keeps an unrelated registration at a format id reachable by its exact route', () => {
+    const id = 'console-date-format'
+    harness.entries = [
+      {
+        id,
+        name: 'Voice',
+        description: 'Speech to text.',
+        schema: null,
+        metadata: { ui_form: 'voice' },
+      },
+    ]
+    harness.formIds = ['voice']
+    harness.route = { open: true, configurationId: id, fieldPath: [] }
+    expect(renderConfiguration()).toContain(
+      'data-worker-id="console-date-format"',
+    )
+  })
+
   it('omits Console-owned persistence records from the worker catalog', () => {
     harness.entries = [
+      {
+        id: 'console-clock-format',
+        name: 'Time format',
+        description: 'Display preference.',
+        schema: null,
+        metadata: { iii_console: 'date-time' },
+      },
       {
         id: 'coder',
         name: 'Coder tombstone',

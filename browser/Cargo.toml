@@ -4,7 +4,7 @@ exclude = ["vendor/cssselect", "vendor/curl_impersonate_sys", "vendor/rustpython
 
 [package]
 name = "browser"
-version = "0.3.19"
+version = "0.3.20"
 edition = "2024"
 publish = false
 
@@ -50,6 +50,7 @@ async-trait = "0.1"
 futures = "0.3"
 base64 = "0.22"
 url = "2"
+percent-encoding = "2"
 regex = "1"
 chromiumoxide = "0.9"
 

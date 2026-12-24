@@ -72,6 +72,7 @@
     "chat.mjs",
     "chat.d.mts",
     "format.mjs",
+    "date-time.mjs",
     "format.d.mts",
     "hooks.mjs",
     "hooks.d.mts",

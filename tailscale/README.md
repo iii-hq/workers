@@ -45,9 +45,29 @@ iii call tailscale::file::send --json '{"paths":["/Users/me/report.pdf"],"target
 
 The full catalogue lives in [`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/tailscale/skills/SKILL.md) and in `iii call engine::workers::info name=tailscale`.
 
+## Check what a caller may do
+
+A tailnet policy can [grant an app capability](https://tailscale.com/kb/1537/grants-app-capabilities) to a machine or a person. A service on this node can ask for those grants and decide from them, instead of from anything the caller sends:
+
+```bash
+iii call tailscale::whois ip=100.64.0.9 capability=example.com/cap/app
+```
+
+```json
+{
+  "node_name": "laptop.example.ts.net",
+  "user_login": "person@example.com",
+  "capability_grants": [{ "role": "reader" }]
+}
+```
+
+(Other fields left out.) `capability_grants` holds the values granted on this node under exactly that name, as the policy writes them. Treat an error, `[]` and a missing or `null` field (a worker from before `capability` ignores it) as not granted; a grant without values is also `[]`.
+
+Take `ip` from the connection, never from a header or a message. Behind a TCP [Serve](https://tailscale.com/kb/1312/serve) route the peer is a loopback `ip:port`: Tailscale 1.106.2 and later resolve it while the connection is open; older versions may answer with an error.
+
 ## Configuration
 
-Settings live in the `configuration` worker under the id `tailscale`; edit them in the Console's global Settings modal and the worker reloads without a restart. An optional `--config <file>` YAML seed is used only when the entry is first created.
+Settings live in the `configuration` worker under the id `tailscale`; edit them in the Console's global Settings modal and the worker reloads without a restart. An optional `--config <file>` YAML seed is used only when the entry is first created. `III_CONFIG_NAME` gives the entry another id; `tailscale::configuration-id` returns the id in use.
 
 ```yaml
 tailscale_binary: tailscale          # CLI name or absolute path
@@ -108,5 +128,6 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - Read-only functions (status, peers, netcheck, ping, whois, DNS, preferences, route list, Taildrop targets, lock status, accounts, metrics) are allowed for agents by default. Connect, login, logout, publishing, route removal, preference changes, exit node, Taildrop, Taildrive, certificates, account switch, and update need approval.
 - Serve routes are reachable only by devices your tailnet policy admits and carry `Tailscale-User-Login` / `Tailscale-User-Name` headers. Funnel routes are public and carry no identity headers; both locks (`allow_funnel` and `confirm_public`) are required and the page confirms before publishing.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
-- Responses never include node keys, private keys, capability maps, or login secrets; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
+- A `whois` that names a `capability` needs approval for agents, since it reads what the tailnet policy grants a machine. A worker that calls it directly does not go through these rules.
+- Responses never include node keys, private keys, or login secrets, nor capability maps beyond the grants of the one capability `whois` is asked for; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
 - Every admin API function needs approval, reads (`devices::list`, `get`, `routes::list`) included: with an admin credential they read owner logins, hostnames and subnet routes across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those three in `iii-permissions.yaml` explicitly. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.

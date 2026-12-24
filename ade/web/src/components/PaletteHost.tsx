@@ -26,11 +26,15 @@ import {
   Sun,
   X,
 } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
+import {
+  RegistrySearch,
+  useRegistryProviders,
+} from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useConversationsCtx } from '@/lib/conversations-context'
@@ -53,14 +57,11 @@ import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { formatRelative } from '@/lib/relative-age'
 import { searchSessions } from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
 import {
-  fetchRegistryProviders,
   providerIdForRegistryWorker,
-  type RegistryWorker,
   registryWorkerMatchesProvider,
 } from '@/lib/workers-registry'
 import {
@@ -196,15 +197,8 @@ export function PaletteHost({
   useEffect(() => {
     if (open && live) void checkChromiumMissing()
   }, [open, live])
-  // The registry's providers, read once the palette first opens, so a
-  // provider not yet installed can be found by name and added.
-  const [registryProviders, setRegistryProviders] = useState<RegistryWorker[]>(
-    [],
-  )
-  useEffect(() => {
-    if (open && live) void loadRegistryProviders().then(setRegistryProviders)
-  }, [open, live])
-
+  const registry = useRegistryProviders({ active: open && live, cache: true })
+  const registryProviders = registry.workers
   // Both land on the workers page, filtered to what was picked: a worker by
   // its name, a function by the worker that registers it, falling back to the
   // function id when the engine reported no owner.
@@ -385,11 +379,7 @@ export function PaletteHost({
     // offers that is not installed opens the Models dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
-      <ProviderIcon
-        iconSvg={iconSvg ?? bundledProviderMark(id)}
-        label={label}
-        providerId={id}
-      />
+      <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
     )
     const installedProviderRows: PaletteEntry[] = presentProviders.map(
       (provider) => {
@@ -410,7 +400,7 @@ export function PaletteHost({
         }
       },
     )
-    const addProviderRows: PaletteEntry[] = registryProviders
+    const addProviderRows: PaletteEntry[] = (registryProviders ?? [])
       .filter(
         (worker) =>
           !presentProviders.some((provider) =>
@@ -428,7 +418,12 @@ export function PaletteHost({
           meta: 'Provider',
           keywords: [worker.name, id, label, 'provider', 'install'],
           media: providerMedia(id, label),
-          run: () => requestModelLibrary({ view: 'library', query: label }),
+          run: () =>
+            requestModelLibrary({
+              view: 'library',
+              query: label,
+              registryWorkers: registryProviders ?? undefined,
+            }),
         }
       })
 
@@ -564,6 +559,18 @@ export function PaletteHost({
       <CommandPalette
         open={open}
         onClose={() => onOpenChange(false)}
+        registryNotice={
+          live &&
+          (registry.manualReason || registry.error || registry.searching) ? (
+            <RegistrySearch
+              reason={registry.manualReason}
+              searchOnce={registry.searchOnce}
+              failed={registry.error}
+              searching={registry.searching}
+              disabled={registry.searching}
+            />
+          ) : null
+        }
         localEntries={localEntries}
         onOpenWorker={openWorker}
         onOpenFunction={openFunction}
@@ -575,15 +582,4 @@ export function PaletteHost({
       />
     </>
   )
-}
-
-let registryRequest: Promise<RegistryWorker[]> | null = null
-
-/** The registry's provider workers, fetched once per session; a failed read is retried next time. */
-function loadRegistryProviders(): Promise<RegistryWorker[]> {
-  registryRequest ??= fetchRegistryProviders().catch(() => {
-    registryRequest = null
-    return []
-  })
-  return registryRequest
 }

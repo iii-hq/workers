@@ -134,6 +134,8 @@ async fn main() -> Result<()> {
             %error,
             "console configuration registration failed; continuing with the local seed"
         );
+    } else if let Err(error) = configuration::register_date_time(&iii).await {
+        tracing::warn!(%error, "date and time preferences unavailable; using view defaults");
     }
     let runtime_config =
         match configuration::fetch_runtime_config(&iii, cfg.http_port, &cfg.data_dir).await {
@@ -226,7 +228,8 @@ async fn main() -> Result<()> {
         );
     }
 
-    let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()));
+    let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()))
+        .with_cloud(ade::cloud::Cloud::from_env());
     let server_handle = server::start(cfg.http_port, state.clone()).await?;
     let apply_lock: configuration::ApplyLock = Arc::new(tokio::sync::Mutex::new(()));
 

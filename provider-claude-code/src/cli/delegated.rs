@@ -439,7 +439,7 @@ mod tests {
         let settings = w.config.conversation_settings_file("c1");
         assert_eq!(person[1], settings.to_string_lossy());
         let on_file = |w: &Worker| -> Value {
-            w.write_conversation_settings("c1").unwrap();
+            w.write_conversation_settings("c1", None).unwrap();
             serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap()
         };
         assert!(on_file(&w).get("permissions").is_none());
@@ -702,7 +702,7 @@ OUT='{}'
 case "$1" in
   --bg) printf '%s\n' "$*" >> "$OUT/starts"; pwd >> "$OUT/starts"; echo 'backgrounded · fake1234' ;;
   agents) echo '[{{"id":"fake1234","pid":7,"kind":"background","sessionId":"0b1c2d3e-0000-4000-8000-000000000000","status":"idle"}}]' ;;
-  attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'; exec cat > "$OUT/typed" ;;
+  attach) stty raw -echo 2>/dev/null; printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n'; exec cat > "$OUT/typed" ;;
 esac
 "#,
             out.display()
@@ -810,6 +810,40 @@ esac
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(read(&typed), "\u{1b}[200~Fix the flaky test.\u{1b}[201~\r");
         assert_eq!(read(&starts).lines().count(), 2);
+    }
+
+    // Prevents: a message to a continued conversation typed over its last
+    // screen, which Claude Code draws, prompt included, before it reads its
+    // input: the text only echoed, its Enter sent nothing, and the turn ran
+    // for ever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_waits_until_claude_code_reads_its_input() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let w = fake_claude_worker(&root, &[]);
+        // Its last screen first; what is typed until the input is on is lost.
+        let script = std::fs::read_to_string(root.join("claude.sh")).unwrap();
+        let late = script.replace(
+            r"attach) stty raw -echo 2>/dev/null; printf '\033[?2004h",
+            r#"attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'
+    exec 3<&0; cat <&3 > "$OUT/lost" & sleep 0.5; kill $!; printf '\033[2J\033[H\033[?2004h"#,
+        );
+        assert_ne!(late, script);
+        std::fs::write(root.join("claude.sh"), late).unwrap();
+        let (typed, lost) = (root.join("out/typed"), root.join("out/lost"));
+        assert_eq!(
+            w.on_turn(delegated("t1", &cwd, "Fix the flaky test."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the task is typed", || {
+            read(&typed).contains("\r") || read(&lost).contains("\r")
+        })
+        .await;
+        assert_eq!(read(&lost), "");
+        assert_eq!(read(&typed), "\u{1b}[200~Fix the flaky test.\u{1b}[201~\r");
     }
 
     // Prevents: a sub-agent started in a folder a link moved after the

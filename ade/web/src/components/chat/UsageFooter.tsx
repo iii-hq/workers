@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { TriangleAlert } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -33,7 +34,6 @@ import {
 } from '@/lib/claude-accounts-words'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { requestModelLibrary } from '@/lib/model-library/open'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { AccountDot } from './AccountCard'
 import {
   type AccountActions,
@@ -129,6 +129,7 @@ const QUOTA_COLORS = ['blue', 'orange', 'green', 'violet', 'pink'] as const
  * where the worker shows its quota.
  */
 function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
+  useDateTimeFormat()
   const ctx = useConversationsCtxOptional()
   const entry = ctx?.presentProviders.find((p) => p.id === quota.id)
   const label = entry?.display_name ?? formatProviderLabel(quota.id) ?? quota.id
@@ -143,7 +144,7 @@ function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
       className={RINGS_BUTTON}
     >
       <ProviderIcon
-        iconSvg={entry?.icon_svg ?? bundledProviderMark(quota.id)}
+        iconSvg={entry?.icon_svg}
         label={label}
         providerId={quota.id}
         className="size-5"
@@ -205,7 +206,6 @@ export function UsageFooter() {
             className={RINGS_BUTTON}
           >
             <ProviderIcon
-              iconSvg={bundledProviderMark('claude-code')}
               label="Claude Code"
               providerId="claude-code"
               className="size-5"

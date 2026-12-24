@@ -40,11 +40,13 @@ import {
 } from '@/lib/pinned-models'
 import { accountOf } from '@/lib/provider-accounts'
 import { connectionKindOf } from '@/lib/provider-connection'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
-import { AddProviderPanel } from './AddProviderPanel'
+import {
+  AddProviderPanel,
+  type AddProviderPanelProps,
+} from './AddProviderPanel'
 import { AccountTag, ConnectionIcon, ModelIdentityMeta } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import {
@@ -77,6 +79,7 @@ interface ModelLibraryDialogProps {
   initialView?: LibraryView
   /** The search the library opens with (⌘K hands over what was typed). */
   initialQuery?: string
+  registryWorkers?: AddProviderPanelProps['registryWorkers']
 }
 
 interface ProviderColumn {
@@ -142,11 +145,22 @@ export function ModelLibraryDialog({
   disabled,
   initialView,
   initialQuery,
+  registryWorkers,
 }: ModelLibraryDialogProps) {
   const [view, setView] = useState<LibraryView>({ kind: 'library' })
   const [dragId, setDragId] = useState<ModelId | null>(null)
   const [overSlot, setOverSlot] = useState<number | null>(null)
   const [query, setQuery] = useState('')
+  // Clearing a query unmounts its panel. Keep a deliberate lookup until close.
+  const [manualRows, setManualRows] =
+    useState<AddProviderPanelProps['registryWorkers']>()
+  useEffect(() => {
+    if (!open) setManualRows(undefined)
+  }, [open])
+  const discovery = {
+    registryWorkers: manualRows ?? registryWorkers,
+    onManualResult: setManualRows,
+  }
   // Registry providers matching the search (`null` while it loads), so
   // "No match" waits for them.
   const [registryMatches, setRegistryMatches] = useState<number | null>(null)
@@ -526,7 +540,7 @@ export function ModelLibraryDialog({
                                 providerIconSvg={provider?.icon_svg}
                                 providerLabel={providerLabel}
                                 providerId={providerId}
-                                className="size-7 shrink-0 text-ink @max-md:size-6"
+                                className="size-7 shrink-0 @max-md:size-6"
                               />
                               <span className="max-w-full shrink-0 truncate text-sm text-ink @max-md:min-w-0 @max-md:flex-1 @max-md:shrink">
                                 {formatModelLabel(option.label)}
@@ -613,13 +627,9 @@ export function ModelLibraryDialog({
                                   className="flex h-11 w-full items-center gap-2 rounded-md border border-dashed border-border px-3 text-left text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge"
                                 >
                                   <ProviderIcon
-                                    iconSvg={
-                                      column.provider?.icon_svg ??
-                                      bundledProviderMark(column.id)
-                                    }
+                                    iconSvg={column.provider?.icon_svg}
                                     label={column.label}
                                     providerId={column.id}
-                                    className="text-ink-faint"
                                   />
                                   <span className="min-w-0 truncate">
                                     {column.unavailable
@@ -642,13 +652,9 @@ export function ModelLibraryDialog({
                   >
                     <h3 className="mb-3 flex h-6 items-center gap-2 text-sm text-ink-faint">
                       <ProviderIcon
-                        iconSvg={
-                          column.provider?.icon_svg ??
-                          bundledProviderMark(column.id)
-                        }
+                        iconSvg={column.provider?.icon_svg}
                         label={column.label}
                         providerId={column.id}
-                        className="text-ink-faint"
                       />
                       <span className="min-w-0 truncate">{column.label}</span>
                       <ConnectionIcon
@@ -700,6 +706,7 @@ export function ModelLibraryDialog({
                 {searching ? (
                   <AddProviderPanel
                     query={query}
+                    {...discovery}
                     providers={providers}
                     onMatchCount={setRegistryMatches}
                     onBusyChange={setAddBusy}
@@ -741,7 +748,7 @@ export function ModelLibraryDialog({
                     ) ?? view.id
                   }
                   providerId={view.id}
-                  className="size-6 text-ink"
+                  className="size-6"
                 />
               ) : null}
               <div className="min-w-0 flex-1">
@@ -768,6 +775,7 @@ export function ModelLibraryDialog({
                 />
               ) : (
                 <AddProviderPanel
+                  {...discovery}
                   disabled={disabled}
                   onBusyChange={setAddBusy}
                   onConfigureProvider={(id) =>

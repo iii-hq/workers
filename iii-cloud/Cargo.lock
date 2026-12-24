@@ -818,6 +818,7 @@ dependencies = [
 name = "iii-cloud"
 version = "0.2.20"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "chrono",
  "clap",
@@ -826,6 +827,7 @@ dependencies = [
  "iii-console-ui",
  "iii-sdk",
  "libc",
+ "memchr",
  "rand 0.8.8",
  "reqwest",
  "schemars",

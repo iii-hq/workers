@@ -1,12 +1,59 @@
 {
-  "description": "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name in, base64 audio out (mp3, wav, pcm16, opus).",
+  "description": "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name in, base64 audio out (mp3, wav, pcm16, opus). Optional voice_settings tune the voice. Ask for words to get word timings. Includes duration and billed characters when available.",
   "function_id": "provider::elevenlabs::speak",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "VoiceSettings": {
+        "additionalProperties": false,
+        "description": "The `voice_settings` ElevenLabs takes on a text-to-speech request.",
+        "properties": {
+          "similarity_boost": {
+            "description": "0 to 1: how closely the output keeps to the original voice.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "speed": {
+            "description": "Speaking-rate multiplier, 0.7 to 1.2.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stability": {
+            "description": "0 to 1: lower is more expressive, higher is steadier.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "style": {
+            "description": "0 to 1: style exaggeration.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "use_speaker_boost": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
     "properties": {
       "format": {
         "default": null,
-        "description": "`mp3` (default), `wav`, `pcm16`, `opus`.",
+        "description": "`mp3` (default), `wav`, `pcm16`, `opus` (Ogg with the opus codec; `ogg` is an alias).",
         "type": [
           "string",
           "null"
@@ -14,7 +61,7 @@
       },
       "language": {
         "default": null,
-        "description": "ISO 639-1 language to enforce; ignored by models that pick it from the text.",
+        "description": "ISO 639-1 language to enforce, or a BCP-47 tag, of which the language goes out (`pt-BR` as `pt`); ignored by models that pick it from the text.",
         "type": [
           "string",
           "null"
@@ -30,7 +77,7 @@
       },
       "speed": {
         "default": null,
-        "description": "Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace.",
+        "description": "Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace. `voice_settings.speed` wins when both are given.",
         "format": "double",
         "type": [
           "number",
@@ -38,7 +85,7 @@
         ]
       },
       "text": {
-        "description": "Text to speak.",
+        "description": "Text to speak. Audio tags such as `[whispers]` are passed on to the models that read them.",
         "type": "string"
       },
       "voice": {
@@ -46,6 +93,26 @@
         "description": "Voice id, or the name of a voice on the account; George when omitted.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "voice_settings": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/VoiceSettings"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "ElevenLabs voice settings for this request; settings left out keep ElevenLabs' defaults."
+      },
+      "words": {
+        "default": null,
+        "description": "Also return `words`: the words of `text` split on whitespace, each with its start and end in the audio. Markup interpreted by the selected model is left out.",
+        "type": [
+          "boolean",
           "null"
         ]
       }
@@ -58,9 +125,53 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SpokenWord": {
+        "description": "When one word of the input text is spoken, in seconds from the start of the returned audio.",
+        "properties": {
+          "end": {
+            "description": "Seconds from the start of the audio to where the word ends.",
+            "format": "double",
+            "type": "number"
+          },
+          "start": {
+            "description": "Seconds from the start of the audio to where the word begins.",
+            "format": "double",
+            "type": "number"
+          },
+          "text": {
+            "description": "The word as it appears in the input text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "end",
+          "start",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
       "audio_base64": {
         "type": "string"
+      },
+      "characters_billed": {
+        "description": "Characters of quota ElevenLabs charged, from its `character-cost` header. Omitted unless the charge is a nonnegative whole number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "duration_secs": {
+        "description": "Playing time measured from the audio. If measurement fails, only requests with `words: true` can fall back to an alignment end. Omitted when neither is available.",
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
       },
       "mime": {
         "type": "string"
@@ -71,6 +182,16 @@
       "voice": {
         "description": "The voice id used.",
         "type": "string"
+      },
+      "words": {
+        "description": "When `words` was asked for: one entry per word of the text, in order, times in seconds from the start of the audio. Absent when no usable alignment is available.",
+        "items": {
+          "$ref": "#/definitions/SpokenWord"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       }
     },
     "required": [

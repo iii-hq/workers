@@ -151,11 +151,12 @@ on navigation; re-snapshot before acting after any page change.
   `state` object persisted across execute calls for the session. One call
   replaces a chain of act/evaluate round-trips.
 - `browser::handoff` — pause the session for a human-only step (CAPTCHA,
-  2FA, payment): show an in-page continue banner and block until the human
-  clicks it, a `browser::handoff::confirm` call resolves it, or the timeout
+  2FA, payment, sign-in): show `instructions` beside the live view with one
+  button (`confirm_label`, by default `Continue`) and block until the human
+  presses it, a `browser::handoff::confirm` call resolves it, or the timeout
   elapses. Verify the expected page state after it returns.
 - `browser::handoff::confirm` — resolve a paused handoff from outside the
-  page (by handoff_id, or the one pending handoff for a session_id).
+  page (by handoff_id, or the oldest pending handoff of a session_id).
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast
@@ -163,8 +164,9 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::history` — back, forward, or reload; the tab's history survives
   it sleeping and the worker restarting.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the
-  tab is on; other sites stay signed in. `browser::clear-browser-data` wipes
-  the whole profile (every tab signed out).
+  tab is on; other sites stay signed in, except on Obscura, where every
+  site's cookies go. `browser::clear-browser-data` wipes the whole profile
+  (every tab signed out).
 - `browser::dom::read` — DOM tag outline with refs, for structure the
   accessibility tree hides.
 - `browser::styles::read` / `browser::styles::write` — computed styles and

@@ -112,7 +112,7 @@ The proxy is a Tier-1 `configuration` integration with one structural resource
 2. register_worker(--url)          # control connection
 3. register_config(seed) + fetch_config()        # REQUIRED boot dependency (fatal on failure)
 4. build ProxyState from the fetched config; bind the public listener on host:port
-5. register rbac-proxy::status; observe engine::on-functions-changed for the catalog cache
+5. register rbac-proxy::status (stop when the engine refuses it); observe engine::on-functions-changed for the catalog cache
 6. spawn the axum server (worker-proto route + /ws/channels bridge) on the bound listener
 7. observe_config_changes           # LAST — so the handler closes over fully-built state
 8. wait_for_shutdown_signal (SIGINT + SIGTERM) → drain → iii.shutdown_async()
@@ -225,8 +225,10 @@ source.
 
 **Instances.** Function ids are unique per engine namespace, so the engine
 refuses the ids of a second proxy while the first is connected
-(`FUNCTION_NAMESPACE_CONFLICT`), and the second's observers call the first's
-handlers. A second proxy also needs its own `III_WORKER_NAME` and
+(`FUNCTION_NAMESPACE_CONFLICT`), and the second's observers would call the
+first's handlers. The second stops at startup with an error that names
+`--instance`; a proxy that loses its ids on a reconnect logs it and keeps
+serving. A second proxy also needs its own `III_WORKER_NAME` and
 `III_CONFIG_NAME`. A proxy started with an instance name
 (`--instance`, or `RBAC_PROXY_INSTANCE`; lowercase kebab-case, at most 63
 characters, anything else stops it at startup) registers
