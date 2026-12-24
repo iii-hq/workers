@@ -599,7 +599,10 @@ fn set(
             }
         }
         let looked = h.live.reach == Some(Reach::Look);
-        h.live.reach = Some(reach);
+        h.live.reach = match reach {
+            Reach::Prepare => prepares(h),
+            _ => Some(reach),
+        };
         h.live.reach_note = None;
         let since = screen.as_ref().ok().and_then(|s| s.since);
         let new_connection = since.map(|opened| opened > h.asked_at_ms);
@@ -627,8 +630,9 @@ fn set(
         }
         if reach == Reach::Look && h.agent.intent == Intent::Fix {
             h.agent.intent = Intent::Investigate;
-        } else if looked && reach > Reach::Look {
-            // It only read because of its reach. One paused by a question stays paused.
+        } else if looked && reach > Reach::Look && !crate::fix::studying(h) {
+            // It only read because of its reach. One paused by a question stays paused, and one that has not said yet
+            // what it found says it first.
             h.agent.intent = Intent::Fix;
         }
         let changed = before != state(h);
@@ -677,13 +681,24 @@ pub(crate) fn chat_of(h: &Handoff) -> Option<&String> {
     h.agent.session_id.as_ref().or(h.live.chat.as_ref())
 }
 
-/// Its chat is the one the worker started or the page named, or it has none yet.
+/// Its chat is the one the worker started or the page named, or it has none yet. A fix with a target gets its chat from
+/// the worker, always.
 pub(crate) fn its_own_chat(h: &Handoff) -> bool {
-    h.agent
-        .session_id
-        .as_ref()
-        .is_none_or(|s| [&h.live.chat, &h.bound_session].contains(&&Some(s.clone())))
+    crate::fix::with_a_target(h)
+        || h.agent
+            .session_id
+            .as_ref()
+            .is_none_or(|s| [&h.live.chat, &h.bound_session].contains(&&Some(s.clone())))
 }
+
+/// What `prepare` gives. A fix with a target has no power in an environment at all, not even in one that is not
+/// production: it gets a pull request ready, and the person's press takes it from there.
+pub(crate) fn prepares(h: &Handoff) -> Option<Reach> {
+    (!crate::fix::with_a_target(h)).then_some(Reach::Prepare)
+}
+
+/// Said to the person who would give production to a fix with a target.
+const GOES_LIVE_BY_ITS_PRESS: &str = "This fix gets everything ready and then waits for you: it goes live when you press \"Deploy the fix\". Its agent never acts on production.";
 
 /// The chat can't use the power it is given. Said before the person walks away.
 pub(crate) fn cannot_act(why: &str) -> CloudError {
@@ -748,6 +763,9 @@ async fn may_have_production(ctx: &Ctx, id: &str) -> Res<(Handoff, Option<String
     if is_over(ctx, &h) {
         return Err(ended());
     }
+    if crate::fix::with_a_target(&h) {
+        return Err(CloudError::new("CHAT_CANT_ACT", GOES_LIVE_BY_ITS_PRESS));
+    }
     found_by_words(&h)?;
     let note = match chat_of(&h) {
         None => Some(CHAT_TO_COME.to_string()),
@@ -808,15 +826,22 @@ pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffR
         looked_at.as_ref(),
     )?;
     crate::history::tell(ctx, &h.id);
+    // One that has not said yet what it found only reads as it is, and a turn of news would take the place of the one
+    // that says it.
+    let hears = h.agent.state != AgentPhase::Stopped && !crate::fix::studying(&h);
+    let may = match (request.reach, h.live.reach) {
+        (Reach::Prepare, None) => GETS_IT_READY,
+        (reach, _) => words(reach),
+    };
     let told = match h.agent.session_id.as_deref() {
-        Some(session) if changed && h.agent.state != AgentPhase::Stopped => {
+        Some(session) if changed && hears => {
             crate::handoff::deliver(
                 ctx,
                 session,
                 &format!(
                     "{} · news\niii-cloud news: {} Read `iii-cloud::handoff::brief {}` again.",
                     h.marker,
-                    words(request.reach),
+                    may,
                     &h.id[..8.min(h.id.len())]
                 ),
                 &format!("{}-reach-{}", h.id, new_id()),
@@ -840,6 +865,9 @@ pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffR
 pub(crate) const CHAT_TO_COME: &str = "Its chat has not started yet. It acts on production only in iii's own agent: a chat in Claude Code, or in another agent, goes as far as preparing it, and production stays yours.";
 /// And when it is there and can't be read.
 pub(crate) const CHAT_UNREAD: &str = "Its chat can't be read now, so nobody can say yet that it can act on production. If it can't, the worker takes that back and says so on this hand-off.";
+
+/// What `prepare` lets the agent of a fix with a target do, said to it.
+const GETS_IT_READY: &str = "The person lets you go on with the fix: work in your copy of the code, try it here, and get the pull request ready. You deploy nothing: it goes live when they press \"Deploy the fix\".";
 
 /// What a reach lets the agent do, said to it.
 pub fn words(reach: Reach) -> &'static str {

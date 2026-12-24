@@ -4,6 +4,7 @@
 mod support;
 
 use iii_cloud::minichat::send;
+use iii_cloud::power::Reach;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::fixes::*;
@@ -242,4 +243,140 @@ async fn an_environment_shows_the_one_at_work_or_that_asks() {
     is(&s, &live.id, |h| h.agent.state = AgentPhase::Stopped);
     // Neither works: the newest.
     assert_eq!(shown(), Some(live.id));
+}
+
+/// Its agent gets a pull request ready and the person presses "Deploy the fix": no screen gives it production.
+#[tokio::test]
+async fn a_fix_with_a_target_is_never_given_production() {
+    let s = world().await;
+    let ours = asked(&s, in_line(&s, FAILED)).await.unwrap();
+    let live = s.start(fix()).await;
+
+    let refused = as_person(says(&s.h.ctx, to(&ours.id, Reach::Production))).await;
+    let error = refused.unwrap_err();
+    assert_eq!(error.code, "CHAT_CANT_ACT");
+    assert!(
+        error
+            .message
+            .contains("goes live when you press \"Deploy the fix\""),
+        "{}",
+        error.message
+    );
+    let now = s.handoff(&ours.id);
+    assert_eq!(
+        (now.live.reach, now.live.given.is_empty(), now.fix.is_some()),
+        (None, true, true)
+    );
+    // The app's button on that failure, with production: the fix that is there, as far as it goes.
+    let pressed = HandoffRequest {
+        environment_id: Some(COURIER.into()),
+        reach: Some(Reach::Production),
+        ..of_the_app(FAILED)
+    };
+    let there = asked(&s, pressed).await.unwrap();
+    assert_eq!((&there.id, there.reused), (&ours.id, true));
+    assert_eq!((there.reach, there.confirm), (None, None));
+    let note = there.reach_note.unwrap();
+    assert!(note.contains("Deploy the fix"), "{note}");
+    assert_eq!(s.handoff(&ours.id).live.reach, None);
+
+    // The live fix beside it takes it, as it always did.
+    let given = as_person(says(&s.h.ctx, to(&live.id, Reach::Production))).await;
+    assert_eq!(given.unwrap().reach, Reach::Production);
+}
+
+/// The person has it only look, and go on: it deploys nothing by itself after that either.
+#[tokio::test]
+async fn a_fix_with_a_target_is_paused_and_goes_on_as_it_was() {
+    let s = world().await;
+    nobody_reads_the_chats(&s).await;
+    let ours = asked(&s, in_line(&s, FAILED)).await.unwrap();
+    let id = &ours.id;
+    is(&s, id, |h| {
+        h.agent.intent = Intent::Fix;
+        h.agent.state = AgentPhase::Working;
+        h.fix.as_mut().unwrap().study = None;
+    });
+    let before = s.sent().len();
+    let says_so = |reach| as_person(says(&s.h.ctx, to(id, reach)));
+    says_so(Reach::Look).await.unwrap();
+    let paused = s.handoff(id);
+    assert_eq!(
+        (paused.live.reach, paused.agent.intent),
+        (Some(Reach::Look), Intent::Investigate)
+    );
+
+    assert_eq!(says_so(Reach::Prepare).await.unwrap().reach, Reach::Prepare);
+    let on = s.handoff(id);
+    assert_eq!((on.live.reach, on.agent.intent), (None, Intent::Fix));
+    let told: Vec<String> = s.sent()[before..]
+        .iter()
+        .map(|m| m["message"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].contains("nothing else"), "{}", told[0]);
+    assert!(
+        told[1].contains("Deploy the fix") && !told[1].contains("deploy what is not production"),
+        "{}",
+        told[1]
+    );
+
+    // Its chat is the one the worker opened: no page names another.
+    let another = HandoffBindRequest {
+        handoff_id: id.clone(),
+        session_id: "another-chat".into(),
+    };
+    let bound = as_person(iii_cloud::handoff::bind(&s.h.ctx, another)).await;
+    assert_eq!(bound.unwrap_err().code, "ALREADY_BOUND");
+    assert_eq!(s.handoff(id).agent.session_id, ours.session_id);
+}
+
+/// Told to only look before it said what it found, it does not begin to change things when it says it.
+#[tokio::test]
+async fn a_fix_told_to_only_look_waits_with_what_it_found() {
+    let s = world().await;
+    let ours = asked(&s, in_line(&s, FAILED)).await.unwrap();
+    let id = &ours.id;
+    let before = s.sent().len();
+    as_person(says(&s.h.ctx, to(id, Reach::Look)))
+        .await
+        .unwrap();
+    let turn = s.handoff(id).fix.unwrap().study.unwrap().turn_id;
+    s.h.fake.on("harness::status", move |_| {
+        Ok(json!({"status": "completed", "turn_id": turn, "result": {
+            "cause": "The script is gone.", "cause_found": true, "plan": "Point it at the new one.", "risks": [],
+        }}))
+    });
+    s.chats.lock().unwrap().status = "done".into();
+    let found = || s.handoff(id).fix.unwrap().cause_found == Some(true);
+    for _ in 0..200 {
+        if found() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(found(), "{:?}", s.handoff(id).agent);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(s.sent().len(), before);
+    assert_ne!(s.handoff(id).agent.intent, Intent::Fix);
+
+    as_person(says(&s.h.ctx, to(id, Reach::Prepare)))
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if s.handoff(id).agent.intent == Intent::Fix {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let now = s.handoff(id);
+    assert_eq!((now.agent.intent, now.live.reach), (Intent::Fix, None));
+    let sent = &s.sent()[before..];
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Go on with your plan")
+    );
 }

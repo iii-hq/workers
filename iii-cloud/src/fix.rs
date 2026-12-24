@@ -1346,6 +1346,8 @@ pub(crate) async fn step(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
         saw_cause(ctx, &h.id, seen);
     }
     match answer {
+        // The person said to only look: what it found stays in the chat, and the fix goes on when they say so.
+        Some(None) if h.live.reach == Some(crate::power::Reach::Look) => Step::Usual,
         Some(None) => go(ctx, h, session).await,
         Some(Some(risk)) => ask(ctx, h, session, risk).await,
         None => again(ctx, h, session, study).await,

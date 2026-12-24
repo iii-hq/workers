@@ -655,6 +655,10 @@ You say how far it goes, with `reach` when you start it or later with
 You give more on a screen: this page, or iii cloud in the iii app. Less, and Stop,
 work from anywhere.
 
+A fix asked for with a `target` has no `reach`: its agent deploys nothing, not even what is
+not production. It gets a pull request ready, and you put it live with "Deploy the fix".
+`production` is refused for it (`CHAT_CANT_ACT`), `look` pauses it, and `prepare` lets it go on.
+
 **What is closed, and what is not.** What passes a call on for somebody else can't give
 `production`: a queue, a schedule, an observer, a request from outside, `iii call`, an
 agent's own call. Code that runs can. An agent that can run programs on this machine,

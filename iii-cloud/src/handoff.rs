@@ -866,7 +866,7 @@ async fn make(
         return Ok(answer);
     }
     if request.kind == HandoffKind::DeployFix
-        && let Some(answer) = fixed_in_line(ctx, sel, request.deployment_id.as_deref())?
+        && let Some(answer) = fixed_in_line(ctx, sel, request.deployment_id.as_deref(), reach)?
     {
         return Ok(answer);
     }
@@ -1365,11 +1365,13 @@ async fn kept_by_a_fix(ctx: &Ctx, env: &str, kind: HandoffKind) -> Res<Option<Ha
 }
 
 /// A fix with a target keeps to its one failure. `deploy_fix` for another one waits: it never goes into that chat, nor
-/// takes its place. For the same one, the fix that is ready already is the answer.
+/// takes its place. For the same one, the fix that is ready already is the answer, and so is the one at work when this
+/// says how far to go: it has its own way (`power::prepares`).
 fn fixed_in_line(
     ctx: &Ctx,
     sel: &crate::home::Site,
     deployment: Option<&str>,
+    reach: Option<crate::power::Reach>,
 ) -> Res<Option<HandoffResponse>> {
     let here = |h: &&Handoff| h.environment_id == sel.env.id && crate::fix::with_a_target(h);
     let same = |h: &Handoff| h.deployment_id.as_deref() == deployment;
@@ -1379,11 +1381,15 @@ fn fixed_in_line(
         let top = s.in_line(&sel.env.id).filter(here);
         (top.cloned(), kept.find(|h| same(h)).cloned())
     });
-    let ready = kept.or_else(|| {
+    let there = kept.or_else(|| {
         top.clone()
-            .filter(|h| same(h) && !crate::fix::at_work(h) && crate::fix::is_ready(ctx, h))
+            .filter(|h| same(h))
+            .filter(|h| match crate::fix::at_work(h) {
+                true => crate::live::apart(ctx, h, reach),
+                false => crate::fix::is_ready(ctx, h),
+            })
     });
-    if let Some(h) = ready {
+    if let Some(h) = there {
         return Ok(Some(HandoffResponse {
             delivered: false,
             ..standing(h)
@@ -2103,7 +2109,7 @@ pub(crate) fn authorize_fix(
     let mut x = h.clone();
     // It could only look, and the person says to fix it: its own copy, and no further.
     if x.live.reach == Some(crate::power::Reach::Look) {
-        x.live.reach = Some(crate::power::Reach::Prepare);
+        x.live.reach = crate::power::prepares(&x);
     }
     match target {
         Some((kind, check_id, deployment_id, scope)) => {
