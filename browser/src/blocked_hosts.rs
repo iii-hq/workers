@@ -81,7 +81,8 @@ fn patterns(cfg: &WorkerConfig) -> Vec<String> {
     all
 }
 
-/// Chromium's `--host-resolver-rules`, or None while nothing is blocked. The
+/// Chromium's `--host-resolver-rules`, or None while nothing is blocked. Only
+/// `^NOTFOUND` ends a lookup; anything else is a name that DNS is asked for. The
 /// first rule that matches counts: what stays reachable stands first, the
 /// proxies tabs may use among it, since Chromium looks those up here too.
 pub fn resolver_rules(cfg: &WorkerConfig) -> Option<String> {
@@ -102,7 +103,7 @@ pub fn resolver_rules(cfg: &WorkerConfig) -> Option<String> {
         .chain(
             patterns(cfg)
                 .iter()
-                .map(|pattern| format!("MAP {pattern} ~NOTFOUND")),
+                .map(|pattern| format!("MAP {pattern} ^NOTFOUND")),
         )
         .collect();
     Some(rules.join(", "))
@@ -311,9 +312,9 @@ mod tests {
         assert_eq!(
             resolver_rules(&cfg()).unwrap(),
             "MAP auth.inside.example:443 auth.inside.example:443, \
-             MAP 127.0.0.1:1080 127.0.0.1:1080, MAP *:3113 ~NOTFOUND, \
-             MAP *.inside.example ~NOTFOUND, MAP *.inside.example. ~NOTFOUND, \
-             MAP 127.* ~NOTFOUND, MAP fd??:* ~NOTFOUND"
+             MAP 127.0.0.1:1080 127.0.0.1:1080, MAP *:3113 ^NOTFOUND, \
+             MAP *.inside.example ^NOTFOUND, MAP *.inside.example. ^NOTFOUND, \
+             MAP 127.* ^NOTFOUND, MAP fd??:* ^NOTFOUND"
         );
     }
 

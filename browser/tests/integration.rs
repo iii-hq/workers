@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_sdk::{
-    CallRequest, Capture, InitOptions, ObserverHandle, ObserverOptions, RegisterFunction, Source,
-    register_worker,
+    CallRequest, Capture, IIIClient, InitOptions, ObserverHandle, ObserverOptions,
+    RegisterFunction, Source, register_worker,
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -143,6 +143,15 @@ async fn boot_lane(lane: Lane) -> Option<Harness> {
 }
 
 async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness> {
+    boot_in(lane, chromium_seed, &[]).await
+}
+
+/// `boot_with`, and `env` in the worker's environment.
+async fn boot_in(
+    lane: Lane,
+    chromium_seed: Option<String>,
+    env: &[(&str, &str)],
+) -> Option<Harness> {
     let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
     // The worker seeds its configuration from `--config` when no
     // configuration worker is around (the case here): the Lightpanda lane
@@ -238,7 +247,8 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
         .arg(&engine_ws)
         .env("III_COMPOSE_DIR", &data_dir)
         // The worker writes its `iii ps` marker under $HOME/.iii/run.
-        .env("HOME", &data_dir);
+        .env("HOME", &data_dir)
+        .envs(env.iter().copied());
     if lane == Lane::ObscuraInstall {
         // A cold cache of its own, so the download really happens.
         worker_cmd.env(browser::chromium::CACHE_DIR_ENV, data_dir.join("cache"));
@@ -4853,4 +4863,128 @@ async fn a_scraping_session_does_not_outlive_a_change_of_blocked_hosts() {
     }
     assert!(refused.contains("close and reopen"), "{refused}");
     client.shutdown_async().await;
+}
+
+async fn ask(
+    client: &IIIClient,
+    function_id: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let call = client.call(CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(60_000),
+    });
+    let answer = timeout(Duration::from_secs(60), call).await;
+    answer
+        .expect("call timed out")
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// Opens a tab and returns why its page did not load, or None when it did.
+async fn tab_error(client: &IIIClient, payload: serde_json::Value) -> Option<String> {
+    let tab = ask(client, "browser::sessions::start", payload)
+        .await
+        .expect("start failed");
+    tab["error"].as_str().map(str::to_string)
+}
+
+/// A blocked name is refused without a lookup. Any target of a resolver rule
+/// but Chromium's own `^NOTFOUND` is a name it asks DNS for, and a DNS that
+/// answers every name would open the page.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_blocked_host_is_never_looked_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(chromium) =
+        browser::chromium::resolve_executable(&browser::config::WorkerConfig::default())
+    else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    // The same Chromium, writing down what its network stack does.
+    let dir = std::env::temp_dir().join(format!(
+        "browser-integration-net-log-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("a folder for the net log");
+    let (script, log) = (dir.join("chromium"), dir.join("net-log.json"));
+    // A configured one keeps its sandbox, which this copy may not have.
+    let sandbox = if browser::chromium::needs_no_sandbox(&chromium) {
+        "--no-sandbox"
+    } else {
+        ""
+    };
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' {sandbox} '--log-net-log={}' \"$@\"\n",
+            chromium.path.display(),
+            log.display()
+        ),
+    )
+    .expect("write the wrapper");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let seed = format!(
+        "browser:\n  executable: '{}'\n  blocked_hosts: ['*.blocked.invalid']\n",
+        script.display()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    for url in ["http://open.invalid/", "http://a.blocked.invalid/"] {
+        let error = tab_error(&client, json!({ "url": url })).await;
+        assert!(error.is_some(), "{url} opened");
+    }
+    // The last tab takes Chromium along, which ends the log.
+    let listed = ask(&client, "browser::sessions::list", json!({}))
+        .await
+        .expect("list");
+    for tab in listed["sessions"].as_array().expect("sessions") {
+        let id = json!({ "session_id": tab["session_id"] });
+        ask(&client, "browser::sessions::stop", id)
+            .await
+            .expect("stop");
+    }
+    client.shutdown_async().await;
+    drop(h);
+    let mut written = None;
+    for _ in 0..40 {
+        written = std::fs::read(&log)
+            .ok()
+            .and_then(|log| serde_json::from_slice::<serde_json::Value>(&log).ok());
+        if written.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    let written = written.expect("a whole net log");
+    let _ = std::fs::remove_dir_all(&dir);
+    let kinds = written["constants"]["logEventTypes"]
+        .as_object()
+        .expect("event types");
+    let lookups: Vec<_> = kinds
+        .iter()
+        .filter(|(name, _)| name.starts_with("HOST_RESOLVER"))
+        .map(|(_, number)| number)
+        .collect();
+    let asked: String = written["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| lookups.contains(&&event["type"]))
+        .map(|event| format!("{}\n", event["params"]))
+        .collect();
+    assert!(
+        asked.contains("open.invalid"),
+        "no lookup in the log: {asked}"
+    );
+    let leaked = asked
+        .lines()
+        .find(|line| line.contains("notfound") || line.contains("blocked.invalid"));
+    assert_eq!(leaked, None);
 }
