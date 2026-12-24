@@ -2031,8 +2031,9 @@ mod tests {
             "ext:browser"
         );
 
-        // A page of every chat, and a call from no chat, go where they always did.
-        let shared = open(&store, Some("c1"), input(json!({ "screen": "ext:kanban" })))
+        // Without a chat, as for a page of every chat (`chat_to_open_for`), it
+        // goes where it always did.
+        let shared = open(&store, None, input(json!({ "screen": "ext:kanban" })))
             .await
             .unwrap();
         assert_eq!(shared.tab_id.as_deref(), Some("a"));

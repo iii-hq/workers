@@ -231,9 +231,11 @@ pub fn close_everywhere(layout: &mut Value, screen: &str, now: i64) -> bool {
         .and_then(Value::as_object)
         .map(|panels| panels.keys().cloned().collect())
         .unwrap_or_default();
-    chats
-        .iter()
-        .fold(false, |any, chat| close(layout, chat, screen, now) || any)
+    let mut closed = false;
+    for chat in &chats {
+        closed |= close(layout, chat, screen, now);
+    }
+    closed
 }
 
 /// Whether panels belong to chats (`tabs.follow_chat`). On when it can't be
