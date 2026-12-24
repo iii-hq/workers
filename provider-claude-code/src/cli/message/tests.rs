@@ -152,6 +152,7 @@ async fn only_the_persons_exact_choice_answers() {
 /// transcript; one declined just goes. `<root>/stuck`: Enter does nothing,
 /// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait, and it
 /// draws all the same. `<root>/busy`: Claude works behind the dialog.
+/// `<root>/under`: a message that comes at the first key of a paste.
 /// The setting that accepts all releases them, but for `<root>/strict`: one
 /// of the project's holds them all the same.
 fn worker(root: &Path) -> Arc<Worker> {
@@ -198,6 +199,7 @@ attach)
     if [ -n "$k" ]; then
       if [ "$k" = $'\033' ]; then
         key; rest=$k; key; rest=$rest$k
+        [ -e '{root}/under' ] && mv '{root}/under' '{root}/msgs/1'
         if [ -e '{root}/deaf' ]; then echo arrow >> '{root}/calls'; continue; fi
         case "$rest" in '[B') sel=1;; '[A') sel=0;; '') echo escape >> '{root}/calls'; rm -f '{root}/msgs/'"$(first)";; esac
       elif [ "$k" = $'\r' ]; then
@@ -1178,6 +1180,8 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
         }
     };
     until("shortcuts").await;
+    // Between its paste and its Enter.
+    std::fs::write(root.join("under"), " one\n").unwrap();
     let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let typing = tokio::spawn({
         let (pane, stopped) = (pane.clone(), stopped.clone());
@@ -1188,10 +1192,8 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
             .await
         }
     });
-    // Between its paste and its Enter.
-    sleep_ms(60).await;
-    hold(root, 1, "one");
-    sleep_ms(900).await;
+    until("esc to cancel").await;
+    sleep_ms(500).await;
     assert!(!typing.is_finished());
     stopped.store(true, std::sync::atomic::Ordering::SeqCst);
     let done = tokio::time::timeout(std::time::Duration::from_secs(2), typing).await;
