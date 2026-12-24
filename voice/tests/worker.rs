@@ -42,10 +42,15 @@ async fn soon(what: &str, it: impl Fn() -> bool) {
 }
 
 impl Worker {
-    async fn start(mut settings: Value) -> Self {
+    async fn start(settings: Value) -> Self {
+        Self::start_with_edit(settings, None).await
+    }
+
+    async fn start_with_edit(mut settings: Value, edit: Option<Value>) -> Self {
         let models = tempfile::tempdir().unwrap();
         settings["models_dir"] = json!(models.path());
         let (bus, url) = Bus::start(settings).await;
+        *bus.speech_at_activation.lock().unwrap() = edit;
         bus.answer("engine::workers::list", json!({ "workers": [] }));
         bus.answer("engine::functions::list", json!({ "functions": [] }));
         let process = Command::new(env!("CARGO_BIN_EXE_voice"))
@@ -90,6 +95,25 @@ impl Worker {
         let off = json!({ "for": "reading", "option": "off" });
         self.bus.call_as(caller, "voice::choices::set", off).await
     }
+}
+
+#[tokio::test]
+async fn a_speech_edit_before_observer_activation_is_read_without_an_event() {
+    let edit = json!({"version": 2, "speed": 1.5});
+    let worker = Worker::start_with_edit(json!({}), Some(edit)).await;
+    for _ in 0..50 {
+        let reply = worker
+            .bus
+            .call_as(Value::Null, "voice::settings::get", json!({}))
+            .await;
+        assert!(reply["error"].is_null(), "{reply}");
+        if reply["result"]["version"] == 2 {
+            assert_eq!(reply["result"]["speed"], 1.5);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the edit made before observation never reached Voice");
 }
 
 /// An engine keeps the settings and not their schema, and refuses every change

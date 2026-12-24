@@ -280,7 +280,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             functions::settings::on_reload(&state).await;
         });
     });
-    configuration::observe_config_changes(&iii, cell.clone(), on_reload.clone());
+    let observer = configuration::observe_config_changes(&iii, cell.clone(), on_reload.clone());
+    // An edit between the first read and activation produced no event for us.
+    // A pending observer must not block startup or shutdown.
+    let catch_up = tokio::spawn(async move {
+        if observer.ready().await.is_ok() {
+            functions::settings::on_reload(&state).await;
+        } else {
+            tracing::warn!("configuration observer unavailable; refresh Voice settings manually");
+        }
+    });
     let returns = tokio::spawn(configuration::register_at_each_return(
         iii.clone(),
         seed,
@@ -294,6 +303,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     sweep.abort();
     unload.abort();
     leftovers.abort();
+    catch_up.abort();
     returns.abort();
     calls.stop_all().await;
     sessions.stop_all().await;
