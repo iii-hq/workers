@@ -271,7 +271,9 @@ pub(crate) async fn start(
     if request.context.is_none() && !handoff.leave.said {
         crate::leave::writes(ctx, &id, &id, &message);
     }
-    let sent = send_first(ctx, &handoff, previous.as_deref(), message, &model, &title).await;
+    let says = crate::leave::wrote(ctx, &id, &message).then(|| asked(&handoff, &sel.env.name));
+    let first = (message, says);
+    let sent = send_first(ctx, &handoff, previous.as_deref(), first, &model, &title).await;
     let Some((session, turn)) = sent else {
         undo().await;
         ctx.store.update(|s| {
@@ -316,13 +318,25 @@ pub(crate) async fn start(
     })
 }
 
+/// What the person reads in the chat in place of the first message of a fix, which is the agent's to read.
+fn asked(h: &Handoff, env: &str) -> String {
+    let number = h.fix.as_ref().and_then(|fix| fix.deployment_number);
+    let what = match (h.kind, number) {
+        (HandoffKind::DeployFix, Some(number)) => format!("fix #{number} in {env}"),
+        (HandoffKind::DeployFix, None) => format!("fix the last deployment to {env}"),
+        (HandoffKind::LiveFix, _) => format!("fix the live app in {env}"),
+        _ => format!("get your commits ready for {env}"),
+    };
+    format!("iii cloud asked your agent to {what}.")
+}
+
 /// The chat's first message of this hand-off: in the agent's chat of the environment, else in a new
-/// one, filed under the project, on the machine's default model.
+/// one, filed under the project, on the machine's default model. `says`: as in [`Turn`].
 async fn send_first(
     ctx: &Ctx,
     h: &Handoff,
     previous: Option<&str>,
-    message: String,
+    (message, says): (String, Option<String>),
     model: &str,
     title: &str,
 ) -> Option<(String, Option<String>)> {
@@ -332,7 +346,7 @@ async fn send_first(
         key: h.id.clone(),
         functions: function_policy(h.agent.intent),
         output: studying.then(study_output),
-        says: None,
+        says,
     };
     if let Some(session) = previous
         && let Some(id) = deliver_turn(ctx, session, &h.workspace_path, &turn).await
@@ -364,6 +378,9 @@ async fn send_first(
     }
     if let Some(output) = turn.output {
         request["options"]["output"] = output;
+    }
+    if let Some(says) = turn.says {
+        request["options"]["worker_note"] = json!(says);
     }
     let out = ctx.plat.call("harness::send", request).await.ok()?;
     let text = |key: &str| out.get(key).and_then(Value::as_str).map(str::to_owned);

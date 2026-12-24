@@ -312,6 +312,7 @@ fn words(role: &str, text: &str) -> TranscriptMessage {
         id: format!("e-{}", text.len()),
         role: role.into(),
         text: text.into(),
+        told: None,
         calls: vec![],
         failed: vec![],
         at: 7,

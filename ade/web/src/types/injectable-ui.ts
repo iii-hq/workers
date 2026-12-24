@@ -1002,6 +1002,11 @@ export interface Host {
       // biome-ignore lint/suspicious/noConfusingVoidType: an older console's openDraft returns nothing
     ): string | void
     /**
+     * Lines for the agent alone, on top of the next message the chat sends:
+     * neither its composer nor the message shows them.
+     */
+    setDraftContext(sessionId: string, context: string): void
+    /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used
      * last (never several at once). Files become attachments. `inline`

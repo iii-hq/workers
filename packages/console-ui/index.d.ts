@@ -977,6 +977,15 @@ export interface Host {
      */
     openDraft?(draft: { text: string; title?: string }, options?: { show?: boolean }): string | void
     /**
+     * Lines for the agent alone, which go on top of the next message the
+     * chat sends (a chat of `openDraft`, by its id): where to read a brief, or
+     * an id the worker looks for. Neither the composer nor the message shows
+     * them, only the words the person sent; a draft they empty goes without.
+     * Absent on older consoles, where such lines have to be in the text;
+     * feature-detect.
+     */
+    setDraftContext?(sessionId: string, context: string): void
+    /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used
      * last (never several at once). Files become attachments. Absent on

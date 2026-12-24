@@ -760,6 +760,14 @@ describe('entrySegments', () => {
     expect(entrySegments(userItem('e_1', text))[0].role).toBe('user')
   })
 
+  it('shows only what the person typed of a message with more in it', () => {
+    const text = 'iii-cloud hand-off 6dcfa94b\nDetails: brief\nShip it'
+    const origin = { person_text: 'Ship it' }
+    expect(entrySegments(userItem('e_idem_1', text, origin))).toMatchObject([
+      { role: 'user', content: 'Ship it' },
+    ])
+  })
+
   it('marks withdrawn skill guidance as a warning skill-index marker', () => {
     const content =
       'Skill guidance is no longer available. Do not use any previously listed skill.'
@@ -2511,23 +2519,23 @@ describe('elided placeholders', () => {
     expect(messages[0]).not.toHaveProperty('output')
   })
 
-  it.each(['the call', 'the result'])(
-    'keeps that flag when the arguments come and %s was first',
-    (first) => {
-      const page = [
-        elidedCall('e_a1', [{ id: 'fc_1', functionId: 'agent::subagent' }]),
-        elidedResult('e_r1', 'fc_1', 'agent::subagent', true),
-      ]
-      if (first === 'the result') page.shift()
-      const call = elidedCall('e_a1', [
-        { id: 'fc_1', functionId: 'agent::subagent' },
-      ])
-      const whole = { ...call, elided: undefined }
-      const messages = applyEntryUpsert(transcriptToMessages(page), whole)
-      expect(messages).toHaveLength(1)
-      expect(messages[0]).toMatchObject({ unloaded: true, failed: true })
-    },
-  )
+  it.each([
+    'the call',
+    'the result',
+  ])('keeps that flag when the arguments come and %s was first', (first) => {
+    const page = [
+      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'agent::subagent' }]),
+      elidedResult('e_r1', 'fc_1', 'agent::subagent', true),
+    ]
+    if (first === 'the result') page.shift()
+    const call = elidedCall('e_a1', [
+      { id: 'fc_1', functionId: 'agent::subagent' },
+    ])
+    const whole = { ...call, elided: undefined }
+    const messages = applyEntryUpsert(transcriptToMessages(page), whole)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({ unloaded: true, failed: true })
+  })
 
   /* The page keeps an `agent_call` call's label (`function` +
      `description`) and drops its payload: a reloaded collapsed run reads

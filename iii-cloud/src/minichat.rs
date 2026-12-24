@@ -82,7 +82,11 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
         match message.get("role").and_then(Value::as_str) {
             // What the harness put in the chat (an event, a list of skills) is not the person's words.
             Some("user") if is_sent(item) => {
-                let text = person_text(&first_text(message));
+                let typed = iii_activity::words_of_the_person(item.get("origin"));
+                let text = match typed {
+                    Some(words) => words.to_owned(),
+                    None => person_text(&first_text(message)),
+                };
                 if !text.is_empty() {
                     out.push(line(id.to_string(), FeedRole::Person, text));
                 }

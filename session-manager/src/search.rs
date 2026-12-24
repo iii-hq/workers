@@ -152,7 +152,8 @@ struct Node {
 enum NodeKind {
     /// An assistant message, with its own `origin`.
     Assistant(Option<Arc<JsonMap>>),
-    /// A user message without an `origin`: the person's own words.
+    /// A user message without an `origin`, or with the person's words named in
+    /// it (`person_text`, of `harness::send`): the person's own.
     PlainUser,
     /// Anything else the parent walk passes through.
     Other,
@@ -165,7 +166,13 @@ impl SearchDocBuilder {
                 message, origin, ..
             } => match message.as_ref() {
                 AgentMessage::Assistant { .. } => NodeKind::Assistant(origin.clone().map(Arc::new)),
-                AgentMessage::User { .. } if origin.is_none() => NodeKind::PlainUser,
+                AgentMessage::User { .. }
+                    if origin
+                        .as_ref()
+                        .is_none_or(|origin| origin.get("person_text").is_some()) =>
+                {
+                    NodeKind::PlainUser
+                }
                 _ => NodeKind::Other,
             },
             SessionEntry::Custom { .. } => NodeKind::Other,
@@ -1137,6 +1144,13 @@ mod tests {
         ]);
         assert_eq!(scoped_hit(&entries, "walrus", "a").as_deref(), Some("u1"));
         assert_eq!(scoped_hit(&entries, "walrus", "b"), None);
+        // A screen wrote more around the person's words, which the origin has.
+        let mut around = entries;
+        if let SessionEntry::Message { origin, .. } = &mut around[0] {
+            let typed = serde_json::json!({ "person_text": "the walrus plan" });
+            *origin = typed.as_object().cloned();
+        }
+        assert_eq!(scoped_hit(&around, "walrus", "a").as_deref(), Some("u1"));
     }
 
     #[test]

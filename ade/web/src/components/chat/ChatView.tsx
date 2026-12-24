@@ -187,7 +187,12 @@ import {
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
-import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
+import {
+  loadDraftContext,
+  loadLastModel,
+  saveDraftContext,
+  saveNewChatNoProject,
+} from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
   CHAT_FOCUS_DROP_GRACE_MS,
@@ -2672,12 +2677,16 @@ export function ChatView({
     sendingQuoteRef.current = null
     quote?.sent()
   }, [])
+  // The lines for the agent the send in flight carries (`setDraftContext`):
+  // the composer never shows them, and a send that stops short keeps them.
+  const sendingContextRef = useRef('')
   const restoreDraft = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
       // A send the composer still has to make clears the draft: that comes
       // first, or it would clear this one.
       flushSync(() => {})
+      saveDraftContext(conversation.id, sendingContextRef.current)
       const prefix = sendingQuoteRef.current?.prefix
       const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
       // Added to what is there: the composer may hold newer text, and a
@@ -2705,6 +2714,9 @@ export function ChatView({
   const sideLockedModel = side?.locked?.model ?? null
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      const context = loadDraftContext(conversation.id) ?? ''
+      sendingContextRef.current = context
+      saveDraftContext(conversation.id, '')
       if (submitBlockedRef.current) {
         await composerCleared()
         restoreDraft(payload)
@@ -3249,6 +3261,7 @@ export function ChatView({
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
+              ...(context ? { context } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -3321,6 +3334,7 @@ export function ChatView({
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
             ...(sideLocked ? { sideChatLocked: true } : {}),
+            ...(context ? { context } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) =>

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { saveDraftContext } from '@/lib/storage'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -201,6 +202,25 @@ it('a message the queue refuses is back in the composer, and says why', async ()
   expect(notices().join()).toContain('the queue is full')
 })
 
+it('the lines for the agent go with the message once, and wait again when it is refused', async () => {
+  saveDraftContext(chat.id, 'hand-off 1')
+  const queueMessage = vi.fn().mockRejectedValueOnce(new Error('full'))
+  await open(working, { queueMessage })
+  await write('Ship it')
+  for (const sends of [1, 2]) {
+    await send()
+    expect(queueMessage).toHaveBeenCalledTimes(sends)
+    expect(queueMessage.mock.lastCall?.[2]).toMatchObject({
+      context: 'hand-off 1',
+    })
+  }
+  expect(asks().join()).not.toContain('hand-off')
+  await write('And the plums')
+  await send()
+  expect(queueMessage).toHaveBeenCalledTimes(3)
+  expect(queueMessage.mock.lastCall?.[2]).not.toHaveProperty('context')
+})
+
 it('what was typed meanwhile and the refused message are both kept', async () => {
   let refuse: (error: Error) => void = () => {}
   const queueMessage = vi.fn(
@@ -332,17 +352,17 @@ describe('a message that may have arrived, and did', () => {
     expect(notices().join()).toContain(back)
   })
 
-  it.each(['And the plums', 'First: And the plums\nand more'])(
-    'does not come back a second time while its copy still stands there: %j',
-    async (typed) => {
-      const { queued } = await queuedUnsure()
-      await rewrite(typed)
-      await stop()
-      expect(queued()).toBe(0)
-      expect(draft.text).toBe(typed)
-      expect(notices().join()).toContain(back)
-    },
-  )
+  it.each([
+    'And the plums',
+    'First: And the plums\nand more',
+  ])('does not come back a second time while its copy still stands there: %j', async (typed) => {
+    const { queued } = await queuedUnsure()
+    await rewrite(typed)
+    await stop()
+    expect(queued()).toBe(0)
+    expect(draft.text).toBe(typed)
+    expect(notices().join()).toContain(back)
+  })
 
   it('comes back once when its copy was sent again and Stop unqueues both', async () => {
     const { ring, queued } = await queuedUnsure()

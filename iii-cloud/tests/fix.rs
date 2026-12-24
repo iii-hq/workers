@@ -4391,12 +4391,15 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
     let typed = |sent: &Value| sent["options"]["person_text"].clone();
     let all: Vec<Value> = w.sent().iter().map(typed).collect();
     assert_eq!(all, ["", ""]);
-    // What nobody asked it to say is a note in the chat, in a sentence for the person (D-207). What a
-    // button of theirs says stays theirs.
+    // What it writes is a note in the chat, in a sentence for the person (D-207), the twenty lines a
+    // fix begins with too (R10): they came as the person's, again at each fix of the chat.
     let note = |sent: &Value| sent["options"]["worker_note"].clone();
     let all: Vec<Value> = w.sent().iter().map(note).collect();
     let goes_on = "iii cloud told your agent to go on with the fix.";
-    assert_eq!(all, [Value::Null, goes_on.into()]);
+    let begins = "iii cloud asked your agent to fix #41 in production.";
+    assert_eq!(all, [begins, goes_on]);
+    let first = w.sent()[0]["message"].as_str().unwrap().to_owned();
+    assert!(first.starts_with("iii-cloud hand-off "), "{first}");
 
     w.shows();
     let words = "Tente também com um tempo de espera maior, por favor.";
