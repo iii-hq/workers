@@ -1265,6 +1265,50 @@ async fn an_answer_with_lines_closes_only_the_card_it_answers() {
     server.abort();
 }
 
+// Prevents: the message that closed a working agent's card closing another one
+// too, when it is looked at again: by a second try, or by the boot heal.
+#[tokio::test]
+async fn a_message_stays_the_answer_of_the_card_it_closed() {
+    let (deps, db, server) = fixture().await;
+    let working = request(json!({"keep_working": true}));
+    accept(&deps, "s", "t", "working", &working).await.unwrap();
+    let mut last = request(json!({}));
+    last.questions[0].header = "Scope".into();
+    accept(&deps, "s", "t", "last", &last).await.unwrap();
+    let say = async |key: &str, text: &str| {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let at = AgentMessage::now_ms();
+        let row = user_row(&sent_with_key(&db, key, "s", true), text, at, None);
+        let mut db = db.lock().unwrap();
+        db.transcripts.entry("s".into()).or_default().push(row);
+        at
+    };
+    let at = say("k1", "Builds: Isolate").await;
+    for closed in [1, 0] {
+        let settled = settle_by_message(&deps, "s", at, "Builds: Isolate").await;
+        assert_eq!(settled.unwrap().len(), closed);
+        assert_eq!(state_of(&db, "s", "last"), "open");
+    }
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
+    assert_eq!(state_of(&db, "s", "working"), "answered");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // Edited while it waited in the queue, it has a later stamp than its card.
+    {
+        let mut db = db.lock().unwrap();
+        let row = &mut db.transcripts.get_mut("s").unwrap()[0]["message"];
+        row["timestamp"] = json!(AgentMessage::now_ms() + 1);
+        row["content"][0]["text"] = json!("Builds: Isolate, but cache it");
+    }
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // The next message is the answer to the card that is left.
+    say("k2", "The whole repository").await;
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 1);
+    let last = get(&deps, "s", "last").await.unwrap();
+    assert_eq!(last.answer_text.as_deref(), Some("The whole repository"));
+    server.abort();
+}
+
 // Prevents: a remark to a working agent closing the question it still has
 // open; the apps' own answer (one line per question) does close it.
 #[tokio::test]

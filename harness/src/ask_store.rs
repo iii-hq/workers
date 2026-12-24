@@ -1580,13 +1580,21 @@ fn answered_by_next_message(entry: &Entry) -> bool {
     entry.deliver_to.is_none() && entry.card.is_empty()
 }
 
+/// Whether `entry` was open when a message was sent at `sent_at`, by this
+/// harness's clock. A message is matched against the cards open then: one it
+/// has closed since is still the one it answered when it is tried again.
+fn was_open(entry: &Entry, sent_at: i64) -> bool {
+    let closed_at = entry.answered_at.or(entry.settled_at);
+    entry.asked_at < sent_at && closed_at.is_none_or(|at| at >= sent_at)
+}
+
 /// Whether the person's message `text` answers `entry`, one of the session's
-/// open cards `open`. A turn that ended on its question takes any message as
-/// the answer, unless the message is the answer to another card. An agent that
-/// kept working may be told something else meanwhile, so its card closes only
-/// on a message with a line for each question, as the apps send an answer; of
-/// two such cards, on the one whose options the message names.
-fn message_answers(open: &[Entry], entry: &Entry, text: &str) -> bool {
+/// cards `open` when it was sent. A turn that ended on its question takes any
+/// message as the answer, unless the message is the answer to the card of an
+/// agent that kept working. That agent may be told something else meanwhile, so
+/// its card closes only on a message with a line for each question, as the apps
+/// send an answer; of two such cards, on the one whose options the message names.
+fn message_answers(open: &[&Entry], entry: &Entry, text: &str) -> bool {
     if is_card_answer(entry, text) {
         return true;
     }
@@ -1774,13 +1782,14 @@ pub async fn settle_by_message(
 ) -> Result<Vec<Entry>, HarnessError> {
     let may_answer = |entry: &Entry| {
         entry.session_id == session_id
-            && entry.is_open()
             && answered_by_next_message(entry)
-            && entry.asked_at < sent_at
+            && was_open(entry, sent_at)
     };
-    let mut open = all(deps).await?;
-    open.retain(|entry| may_answer(entry));
-    let answers = |entry: &Entry| may_answer(entry) && message_answers(&open, entry, text);
+    let mut cards = all(deps).await?;
+    cards.retain(|entry| may_answer(entry));
+    let open: Vec<&Entry> = cards.iter().collect();
+    let answers =
+        |entry: &Entry| entry.is_open() && may_answer(entry) && message_answers(&open, entry, text);
     let mut settled = Vec::new();
     for entry in &open {
         if !answers(entry) {
@@ -2125,8 +2134,7 @@ pub async fn heal_answered(
     let since = person_stamps_since(deps).await?;
     let mut sessions: std::collections::BTreeMap<String, Vec<Entry>> = Default::default();
     for entry in all(deps).await? {
-        if entry.is_open()
-            && answered_by_next_message(&entry)
+        if answered_by_next_message(&entry)
             && only.is_none_or(|only| only.contains(&entry.session_id))
         {
             sessions
@@ -2135,6 +2143,7 @@ pub async fn heal_answered(
                 .push(entry);
         }
     }
+    sessions.retain(|_, cards| cards.iter().any(Entry::is_open));
     let mut pass = HealPass::default();
     for (session_id, cards) in sessions {
         let (settled, failed) = heal_session(deps, &session_id, cards, since).await;
@@ -2147,8 +2156,8 @@ pub async fn heal_answered(
     Ok(pass)
 }
 
-/// [`heal_answered`] for one session's open cards: the cards it settled,
-/// and the first error, after trying every card it could. `since`: when
+/// [`heal_answered`] for the open ones of one session's cards: the cards it
+/// settled, and the first error, after trying every card it could. `since`: when
 /// person stamps began ([`person_stamps_since`]).
 async fn heal_session(
     deps: &Deps,
@@ -2163,7 +2172,7 @@ async fn heal_session(
         Err(error) => return (0, Some(error)),
     };
     let mut left = Vec::new();
-    for card in cards {
+    for card in cards.iter().filter(|card| card.is_open()) {
         let Some(record) = records.iter().find(|r| r.question_id == card.question_id) else {
             left.push(card);
             continue;
@@ -2190,6 +2199,19 @@ async fn heal_session(
         Ok(rows) => rows,
         Err(error) => return (settled, failed.or(Some(error))),
     };
+    // The message a card was answered with keeps its header lines, so it is held
+    // against the closed cards too, all but the dismissed. By no time stamp: a
+    // message's own can be a client's, or that of an edit.
+    let told: Vec<&Entry> = cards
+        .iter()
+        .filter(|card| {
+            card.outcome != Some(Outcome::Dismissed)
+                && !records.iter().any(|r| {
+                    r.question_id == card.question_id
+                        && r.outcome == crate::ask_settlement::AskOutcome::Dismissed
+                })
+        })
+        .collect();
     let mut seen = std::collections::HashMap::new();
     for card in &left {
         let anchor = crate::ids::function_result_entry_id(&card.turn_id, &card.question_id);
@@ -2202,7 +2224,7 @@ async fn heal_session(
             let Some((text, sent_at)) = message_after(row, card.asked_at) else {
                 continue;
             };
-            if !message_answers(&left, card, &text) {
+            if !message_answers(&told, card, &text) {
                 continue;
             }
             // Only a message from before stamps can go unstamped.
