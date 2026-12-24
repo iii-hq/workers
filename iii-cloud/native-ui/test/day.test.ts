@@ -31,6 +31,15 @@ describe('everyone’s day', () => {
       [began, 'dateTime'],
       [at(0, 10, 45), 'time'],
     ])
+    expect(read(host, 'stories')).toEqual(['courier fails since', 'shop had a bad hour at'])
+    host.dispose()
+    const early = worker(world())
+    early.cloud.days['shop-prod'] = early.cloud.days['shop-prod'].map((_, i) => ({
+      requests: 600,
+      errors: i >= 4 && i < 8 ? 300 : 0,
+    }))
+    await open(early)
+    expect(read(host, 'stories')).toEqual(['courier fails since', 'shop had a bad hour on'])
     host.dispose()
     host = await app(w)
     await host.mount('root')

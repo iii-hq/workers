@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
 import { answerLines, answerLog, answerSaid, LOGS, show } from './logs'
-import { answer, HOUR, type Json, MINUTE, NOW, world } from './world'
+import { answer, at, HOUR, iso, type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -364,6 +364,18 @@ describe('a sentence', () => {
     expect(read(host, 'values')[0]).toMatch(/^\d+ numbers. The commonest:$/)
     expect(read(host, 'when')).toEqual(['110 times, first at'])
     expect(read(host, 'after')).toEqual(['7 minutes after #57 went live, and never before'])
+  })
+  it('says "on" before a day, and "at" before an hour', async () => {
+    const w = speaking({
+      [SAID]: (p: unknown) => {
+        const said = answerSaid(p as Json) as { groups: Json[] }
+        return { ...said, groups: said.groups.map((g) => (g.id === 'slow' ? { ...g, first: iso(at(-1, 9)) } : g)) }
+      },
+    })
+    await open(w)
+    await host.itemPress('said', 'slow')
+    await host.tick(500)
+    expect(read(host, 'when')).toEqual(['110 times, first on'])
   })
   it('that stopped is read in the time before the version', async () => {
     await open(speaking())

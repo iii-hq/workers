@@ -68,7 +68,7 @@ import { cramped, high } from './field'
 import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
 import { nothingSaid, Unhidden } from './logsaid'
-import { about, low, room, TONE } from './parts'
+import { about, atOrOn, hourOf, low, room, TONE } from './parts'
 import { Refused } from './until'
 
 /** The bars of the hours above: where each begins, and what was said in it. */
@@ -1125,7 +1125,7 @@ export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolea
           {stopped()
             ? 'It is stopped'
             : paused() !== null
-              ? 'Paused at'
+              ? atOrOn('Paused at', paused())
               : f().stands() === 'away'
                 ? 'Earlier lines'
                 : !newest() || !f().how()
@@ -1138,7 +1138,7 @@ export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolea
           testTag="paused-at"
           visible={paused() !== null}
           at={paused()}
-          style={isFar(paused() ?? now(), now()) ? 'dateTime' : 'time'}
+          style={hourOf(paused())}
           role="smallStrong"
         />
       </Row>

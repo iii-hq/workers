@@ -1,6 +1,6 @@
 /** What needs the person, in the order it matters. One sentence each. */
 
-import { backSince, type Hand, isBack, onlyReads, stageOf } from './agents'
+import { backSince, type Hand, isBack, isItself, onlyReads, stageOf } from './agents'
 import type { Bars, Deployment, Env, Project, Vitals } from './api'
 import {
   badStretches,
@@ -111,10 +111,12 @@ const again = (title: string): string | null => {
   const [now, then] = AGAIN.find(([now]) => now.test(title)) ?? []
   return now && then ? title.replace(now, then) : null
 }
+/** Nobody saw the problem itself again: its worker only wasn't ready. */
+const unwell = (h: Hand) => !!h.verify && !isItself(h.verify) && 'It wasn’t well after what an agent did'
 /** A problem that came back, by its name. */
-export const pastOf = (h: Hand): string => again(h.title) ?? h.title
+export const pastOf = (h: Hand): string => unwell(h) || (again(h.title) ?? h.title)
 /** The same where nothing beside it says that it is there again. */
-export const cameBack = (h: Hand): string => again(h.title) ?? `Came back: ${h.title}`
+export const cameBack = (h: Hand): string => unwell(h) || (again(h.title) ?? `Came back: ${h.title}`)
 export const saidOf = (n: Need): string => (n.kind === 'back' && n.agent ? cameBack(n.agent) : n.title)
 /** A day of it was well since it came back, by all that is counted: whoever wasn't there for it has nothing to do. */
 export const isOver = (h: Hand, env: Env, bars: Bars, now: number): boolean =>

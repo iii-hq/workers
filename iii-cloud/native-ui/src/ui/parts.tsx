@@ -410,6 +410,9 @@ export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boo
 
 /** How a moment reads after "at" or "since": the hour, and its day as well when it isn't of today. */
 export const hourOf = (at: number | null | undefined): TimeStyle => (isFar(at ?? now(), now()) ? 'dateTime' : 'time')
+/** The words before it: an hour is "at" 2:46 PM, and "on" Dec 22, 2:46 PM. */
+export const atOrOn = (words: string, at: number | null | undefined): string =>
+  hourOf(at) === 'time' ? words : words.replace(/ at$/, ' on')
 /**
  * Some words and the moment they are about, as one thing for a screen reader:
  * a moment alone is a stop of its own, read with its whole date. Where both

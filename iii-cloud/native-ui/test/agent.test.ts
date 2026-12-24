@@ -724,18 +724,33 @@ describe('how far it goes', () => {
       const from = at(day, 9)
       await agent(hand({ given: [{ ...LET[0], at: iso(from) }], started_at: iso(from) }), {}, mended(false))
       const all = host.findAll({ type: 'Timestamp' } as never).filter((n) => n.props?.at === from)
-      const said = all.map((n) => n.props?.style)
+      const said = [...all.map((n) => n.props?.style), read(host, 'loose')[1]]
       host.dispose()
       return said
     }
-    expect(await styles(-2)).toEqual(['dateTime', 'dateTime'])
-    expect(await styles(0)).toEqual(['time', 'time'])
+    expect(await styles(-2)).toEqual(['dateTime', 'dateTime', 'Given'])
+    expect(await styles(0)).toEqual(['time', 'time', 'Given at'])
     for (const [day, style] of [
       [-2, 'dateTime'],
       [0, 'time'],
     ] as const) {
-      await agent(watching({ verify: verify('came_back', { came_back_at: iso(at(day, 9)) }) }))
+      await agent(
+        watching({ verify: verify('came_back', { came_back_at: iso(at(day, 9)), note: 'It restarted once.' }) }),
+      )
       expect(host.prop('watched-at', 'style')).toBe(style)
+      expect(read(host, 'back-at')).toEqual([`It was there again ${day ? 'on' : 'at'}`])
+      // What it did as well. A day beside the words would leave them no room on a phone: it stands over them.
+      const answered = { question_id: 'q', at: iso(at(day, 9)), answers: [{ picked: ['2 GiB'] }] }
+      host.dispose()
+      await agent(watching({ answered, acts: [act({ at: iso(at(day, 9)) })] }))
+      for (const tag of ['answered', 'act:act-1']) {
+        const kids = Object.values(host.find(tag).slots ?? {}).flat()
+        const [beside] = kids.filter((n) => n.type === 'Timestamp')
+        const [over] = Object.values(kids.find((n) => n.type === 'Column')?.slots ?? {}).flat()
+        expect([beside?.props?.style, over.type === 'Timestamp' && over.props?.style]).toEqual(
+          day ? [undefined, 'dateTime'] : ['time', false],
+        )
+      }
       if (day) host.dispose()
     }
   })
@@ -745,18 +760,17 @@ describe('how far it goes', () => {
     ['a desk', DESK],
   ])('is never silent about production: who let it, and Stop beside it, on %s', async (_, env) => {
     await agent(hand({ given: LET }), { env }, mended(false))
-    expect(read(host, 'loose')).toEqual(['It may deploy to production.', 'Given on Android at'])
+    expect(read(host, 'loose')).toEqual(['It may deploy to production.', 'Given at', 'on Android'])
     // The hour is never cut: in twice the text it has the next line. A desk's bar has room for one, and more beside it.
-    const lines = JSON.stringify(host.find('loose')).match(
-      /\{"type":"Row"[^{}]*"props":\{[^{}]*Given on Android[^{}]*\}/g,
-    )
+    const lines = JSON.stringify(host.find('loose')).match(/\{"type":"Row"[^{}]*"props":\{[^{}]*Given, [^{}]*\}/g)
     expect(lines?.map((x) => x.includes('"wrap":true'))).toEqual([env !== DESK])
     expect(tagged(host, 'stop')).toHaveLength(1)
     await first([hand({ given: LET }), asking({ id: 'b', reach: 'prepare' })], { env })
     expect(read(host, 'loose-ones')).toEqual([
       'An agent on courier',
       'It may deploy to production.',
-      'Given on Android at',
+      'Given at',
+      'on Android',
       'Stop it',
     ])
     await host.press('stop')
@@ -766,8 +780,8 @@ describe('how far it goes', () => {
     const given = [{ ...LET[0], by: 'browser:0a1b2c3d', screen: 'web', new_connection: true }]
     const says = [
       'It may deploy to production.',
-      'Given in a browser at',
-      'by a screen that connected after this began.',
+      'Given at',
+      'in a browser, by a screen that connected after this began.',
       'Not you? Stop it.',
     ]
     await agent(hand({ given }))
@@ -777,7 +791,7 @@ describe('how far it goes', () => {
     host.dispose()
     // The person’s own phone, which connects anew each time it comes back.
     await agent(hand({ given: [{ ...given[0], known_device: true }] }))
-    expect(read(host, 'loose')).toEqual(says.slice(0, 2))
+    expect(read(host, 'loose')).toEqual([...says.slice(0, 2), 'in a browser'])
     host.dispose()
     // Somebody else’s is said as well, with nothing to press.
     await agent(hand({ given, own: false }))
@@ -794,7 +808,8 @@ describe('how far it goes', () => {
     expect(read(host, 'loose-ones')).toEqual([
       'An agent on courier',
       'It may deploy to production.',
-      'Given on Android at',
+      'Given at',
+      'on Android',
       'Stop it',
     ])
     await host.press('stop')
@@ -802,7 +817,7 @@ describe('how far it goes', () => {
     // What it did isn’t known here, so nothing is claimed of it.
     expect(host.toasts.at(-1)?.text).toBe('Stopped. What it had sent is in its work')
   })
-  const OVER = ['It could deploy to production. It no longer can.', 'Given on Android at']
+  const OVER = ['It could deploy to production. It no longer can.', 'Given at', 'on Android']
   it('stays said when it no longer can, with what it did, and never where nothing is production', async () => {
     for (const more of [{ reach: 'prepare' }, { state: 'done', open: false, result: 'changed' }]) {
       await agent(hand({ given: LET, ...more }))
@@ -827,7 +842,8 @@ describe('how far it goes', () => {
     expect(read(host, 'loose-ones')).toEqual([
       'An agent on courier',
       'It may deploy to production.',
-      'Given on Android at',
+      'Given at',
+      'on Android',
       'Stop it',
     ])
     // Over: said, with nothing to stop.
@@ -1267,6 +1283,17 @@ describe('what came back once its agent was done', () => {
       options,
     )
   const card = `again:${ID}`
+  it('says of one whose worker only wasn’t ready that it wasn’t well, and never that the problem was back', async () => {
+    const note = 'tracker was not ready 4 minutes after the change.'
+    for (const env of [PHONE, FOLD, DESK]) {
+      await root([cameBack({}, { note })], { env })
+      const all = JSON.stringify(host.tree())
+      expect(all).toContain('It wasn’t well after what an agent did')
+      expect(all).not.toContain('ran out of memory again')
+      if (env !== DESK) expect(read(host, card)).toContain(note)
+      if (env !== DESK) host.dispose()
+    }
+  })
   // It may have been well since: what is told is what was.
   const NAME = 'tracker ran out of memory again'
   const SAID = 'The log said the same 2 times between 2 and 4 minutes after the change.'

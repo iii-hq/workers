@@ -21,6 +21,7 @@ import {
   Icon,
   IconButton,
   type IconName,
+  type JSX,
   Meter,
   onCleanup,
   Row,
@@ -59,6 +60,7 @@ import {
   type Feed,
   type Free,
   factsOf,
+  givenOn,
   type Hand,
   isItself,
   isOpen,
@@ -85,7 +87,7 @@ import { along } from './along'
 import type { Span } from './clock'
 import { Field, usePressed } from './field'
 import { FIX_THERE, HandButton, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
-import { Dated, Each, Heading, HoldButton, hourOf, low, room, Small } from './parts'
+import { atOrOn, Dated, Each, Heading, HoldButton, hourOf, low, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
 type Look = readonly [icon: IconName, tone: Tone, short: string]
@@ -175,18 +177,18 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
             {(l) => (
               <Row gap={4} align="center" wrap={!props.line}>
                 <Dated
-                  words={l().on ? `Given ${l().on} at` : 'Given at'}
+                  words={hourOf(l().at) === 'time' ? 'Given at' : 'Given'}
                   at={l().at}
                   style={hourOf(l().at)}
                   line={props.line}
                 />
                 {/* A hand-off begun on the computer and given production from the phone is one of these too: nobody is blamed. */}
                 <Small
-                  visible={!!l().stranger}
-                  weight={props.line ? 1 : undefined}
+                  visible={!!givenOn(l())}
+                  weight={props.line && l().stranger ? 1 : undefined}
                   maxLines={props.line ? 1 : undefined}
                 >
-                  {l().stranger ?? ''}
+                  {givenOn(l()) ?? ''}
                 </Small>
                 <Text
                   role="small"
@@ -775,6 +777,33 @@ const WENT: Record<Acted['outcome'], Look> = {
   not_sent: LOOKS.stopped,
   unknown: UNKNOWN,
 }
+/** One line of it. An hour with its day has a line of its own: beside the words it would take their room. */
+const Did = (props: {
+  at: number | null
+  icon: IconName
+  tone: Tone
+  testTag: string
+  aside?: JSX.Element
+  children: JSX.Element
+}) => {
+  const style = () => hourOf(props.at)
+  const When = () => <Timestamp at={props.at} style={style()} role="codeSmall" tone="muted" />
+  return (
+    <Row gap={10} align="start" testTag={props.testTag}>
+      <Show when={style() === 'time'}>
+        <When />
+      </Show>
+      <Icon name={props.icon} tone={props.tone} size={14} />
+      <Column weight={1} gap={2}>
+        <Show when={style() !== 'time'}>
+          <When />
+        </Show>
+        {props.children}
+      </Column>
+      {props.aside}
+    </Row>
+  )
+}
 /** Every act, the newest first: what it changed, its reason, its time. */
 export function Acts(props: {
   of: Hand
@@ -803,57 +832,58 @@ export function Acts(props: {
       <Small visible={!h().acts.length}>{isOpen(h()) ? 'Nothing so far.' : 'Nothing.'}</Small>
       <Show when={h().answered}>
         {(a) => (
-          <Row gap={10} align="start" testTag="answered">
-            <Timestamp at={a().at} style="time" role="codeSmall" tone="muted" />
-            <Icon name="corner-down-right" tone="muted" size={14} />
-            <Text weight={1} maxLines={3}>{`${h().mine ? 'You' : (h().by ?? 'Its person')} answered ${a().said}`}</Text>
-          </Row>
+          <Did at={a().at} icon="corner-down-right" tone="muted" testTag="answered">
+            <Text maxLines={3}>{`${h().mine ? 'You' : (h().by ?? 'Its person')} answered ${a().said}`}</Text>
+          </Did>
         )}
       </Show>
       <For each={h().acts}>
         {(a) => (
-          <Row gap={10} align="start" testTag={`act:${a.id}`}>
-            <Timestamp at={a.at} style="time" role="codeSmall" tone="muted" />
-            <Icon name={WENT[a.outcome][0]} tone={WENT[a.outcome][1]} size={14} />
-            <Column weight={1} gap={2}>
-              <Text maxLines={3}>{actSays(a, props.numbered)}</Text>
-              <Text role="small" tone="secondary" maxLines={4} visible={!!a.why}>
-                {a.why}
-              </Text>
-              <Text
-                role="small"
-                tone={a.outcome === 'unknown' ? 'attention' : 'muted'}
-                maxLines={4}
-                visible={!!actNote(a)}
-              >
-                {actNote(a) ?? ''}
-              </Text>
+          <Did
+            at={a.at}
+            icon={WENT[a.outcome][0]}
+            tone={WENT[a.outcome][1]}
+            testTag={`act:${a.id}`}
+            aside={
               <Show when={undo()?.act.id === a.id && undo()}>
                 {(u) => (
-                  <Small testTag="undo-means">
-                    {`Undo puts #${u().target.number} back${u().target.id === props.trouble ? ', the one it broke with' : ''}.`}
-                  </Small>
+                  <HoldButton
+                    testTag="undo"
+                    production={props.env.production}
+                    kind="outline"
+                    icon="undo-2"
+                    small
+                    loading={isBusy(versionKey(props.env))}
+                    looking={waitsFor(backKey(props.env), versionKey(props.env))}
+                    what={[props.env, { target: u().target, serving: u().serving, served: null }]}
+                    send={goBack}
+                  >
+                    Undo
+                  </HoldButton>
                 )}
               </Show>
-            </Column>
+            }
+          >
+            <Text maxLines={3}>{actSays(a, props.numbered)}</Text>
+            <Text role="small" tone="secondary" maxLines={4} visible={!!a.why}>
+              {a.why}
+            </Text>
+            <Text
+              role="small"
+              tone={a.outcome === 'unknown' ? 'attention' : 'muted'}
+              maxLines={4}
+              visible={!!actNote(a)}
+            >
+              {actNote(a) ?? ''}
+            </Text>
             <Show when={undo()?.act.id === a.id && undo()}>
               {(u) => (
-                <HoldButton
-                  testTag="undo"
-                  production={props.env.production}
-                  kind="outline"
-                  icon="undo-2"
-                  small
-                  loading={isBusy(versionKey(props.env))}
-                  looking={waitsFor(backKey(props.env), versionKey(props.env))}
-                  what={[props.env, { target: u().target, serving: u().serving, served: null }]}
-                  send={goBack}
-                >
-                  Undo
-                </HoldButton>
+                <Small testTag="undo-means">
+                  {`Undo puts #${u().target.number} back${u().target.id === props.trouble ? ', the one it broke with' : ''}.`}
+                </Small>
               )}
             </Show>
-          </Row>
+          </Did>
         )}
       </For>
     </Column>
@@ -882,7 +912,9 @@ export function Saw(props: { of: Verify }) {
       </Show>
       {/* Since then another version may serve, or it stopped by itself: never that it is there. */}
       <Show when={isItself(v()) && v().backAt}>
-        {(at) => <Dated words="It was there again at" at={at()} style={hourOf(at())} testTag="back-at" />}
+        {(at) => (
+          <Dated words={atOrOn('It was there again at', at())} at={at()} style={hourOf(at())} testTag="back-at" />
+        )}
       </Show>
       <Text tone="secondary" visible={!!factsOf(v(), now())} testTag="facts">
         {factsOf(v(), now())}
@@ -900,10 +932,12 @@ export function Saw(props: { of: Verify }) {
       <Show when={over()}>
         <Show when={v().nextLook} fallback={<Small testTag="next-look">It isn’t looked at any more.</Small>}>
           {(at) => (
-            <Row gap={4} align="center" testTag="next-look">
-              <Small>{at() > now() ? 'Looked at again at' : 'It was to be looked at again at'}</Small>
-              <Hour at={at()} />
-            </Row>
+            <Dated
+              testTag="next-look"
+              words={atOrOn(at() > now() ? 'Looked at again at' : 'It was to be looked at again at', at())}
+              at={at()}
+              style={hourOf(at())}
+            />
           )}
         </Show>
       </Show>

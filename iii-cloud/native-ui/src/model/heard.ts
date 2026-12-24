@@ -51,9 +51,9 @@ export function servedHeard(served: readonly { number: number; ms: number | null
   const top = read.reduce((a, s) => ((s.ms as number) > (a.ms as number) ? s : a))
   return `How long each version served: #${top.number} the longest, ${lasting(top.ms as number)}`
 }
-/** `Given on Android at` a time, for who hears it: how long ago it was, and never its whole date. */
+/** `Given at` a time, for who hears it: how long ago it was, and never its whole date. */
 export function whenHeard(words: string, ms: number): string {
-  const what = words.replace(/,? ?(at|from)$|,$/, '')
+  const what = words.replace(/,? ?(at|on|from)$|,$/, '')
   if (/until$/.test(what)) return ms < 0 ? `${what.replace(/until$/, 'for')} ${lasting(-ms)}` : what
   return `${what}${/since$/.test(what) || !what ? ' ' : ', '}${lasting(ms)} ago`.trim()
 }

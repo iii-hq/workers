@@ -42,7 +42,7 @@ import { Axis, DayBars, MomentLine } from '../ui/clock'
 import { briefly } from '../ui/envrow'
 import { Gate } from '../ui/gate'
 import { openEnv } from '../ui/need'
-import { Each, EnvTag, hourOf, huesOf, isLong, Silence, Small, StateMark, toneOf } from '../ui/parts'
+import { atOrOn, Each, EnvTag, hourOf, huesOf, isLong, Silence, Small, StateMark, toneOf } from '../ui/parts'
 
 /** The environments in the order a person asks about them: the worst first, then the busiest. */
 export function worstFirst(envs: readonly Env[], world: World): Env[] {
@@ -150,7 +150,7 @@ export function DayPage() {
                   {(s) => (
                     <Row gap={6} align="center" wrap>
                       <Text role="heading" onPress={() => go(s().envId, s().at)} testTag={`story:${s().key}`}>
-                        {s().text}
+                        {atOrOn(s().text, s().at)}
                       </Text>
                       <Timestamp
                         at={s().at}

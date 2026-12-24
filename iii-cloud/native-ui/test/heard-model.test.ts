@@ -69,7 +69,8 @@ describe('a chart', () => {
 describe('some words and their moment', () => {
   it('are one sentence with how long ago it was, and never the whole date', () => {
     expect(whenHeard('since', 16 * MINUTE)).toBe('since 16 minutes ago')
-    expect(whenHeard('Given on Android at', 16 * MINUTE)).toBe('Given on Android, 16 minutes ago')
+    expect(whenHeard('Given at', 16 * MINUTE)).toBe('Given, 16 minutes ago')
+    expect(whenHeard('It was there again on', 48 * HOUR)).toBe('It was there again, 2 days ago')
     expect(whenHeard('Leo,', 20 * HOUR)).toBe('Leo, 20 hours ago')
     expect(whenHeard('Newest, from', 2 * HOUR)).toBe('Newest, 2 hours ago')
     expect(whenHeard('In production since', 2 * HOUR)).toBe('In production since 2 hours ago')

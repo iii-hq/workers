@@ -280,6 +280,10 @@ const strangeOf = (g: Json): string | null =>
       ? 'by a screen that connected after this began.'
       : null
 
+/** `on iPhone or iPad, another device than the one that started it.`: where production was given. */
+export const givenOn = (l: { on: string | null; stranger: string | null }): string | null =>
+  l.on && l.stranger ? `${l.on}, ${l.stranger.replace(/^on /, '')}` : (l.on ?? l.stranger)
+
 /** One hand-off: of `iii-cloud::handoffs`, or the little `status` says of it. */
 export function readHand(h: Json): Hand | null {
   const handoff = str(h.id) ?? str(h.handoff_id)

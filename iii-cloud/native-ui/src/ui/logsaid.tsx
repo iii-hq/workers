@@ -74,7 +74,7 @@ import { HandButton } from './hand'
 import { Narrowed } from './loghead'
 import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
-import { Dated, Heading, low, room, StateMark, TONE } from './parts'
+import { atOrOn, Dated, Heading, hourOf, low, room, StateMark, TONE } from './parts'
 import { Release } from './release'
 import { Refused } from './until'
 
@@ -798,22 +798,18 @@ function When(props: { place: LogPlace; sentence: Sentence }) {
   const s = () => props.sentence
   const log = () => props.place.said().value
   const after = () => sinceLive(s(), log()?.compared ?? null)
-  const style = (at: number | null) => (at !== null && isFar(at, now()) ? 'dateTime' : 'time')
+  const at = () => (s().state === 'gone' ? s().last : s().first)
+  const words = () =>
+    s().state === 'gone'
+      ? 'Said last at'
+      : s().count === 1 && !(log() && atLeast(log() as never, s()))
+        ? 'Said once, at'
+        : `${saidText(log() ?? null, s()).replace(/^a/, 'A')}, first at`
   return (
     <Column gap={6}>
       <Row gap={4} wrap align="center" testTag="when">
-        <Text tone="secondary">
-          {s().state === 'gone'
-            ? 'Said last at'
-            : s().count === 1 && !(log() && atLeast(log() as never, s()))
-              ? 'Said once, at'
-              : `${saidText(log() ?? null, s()).replace(/^a/, 'A')}, first at`}
-        </Text>
-        <Timestamp
-          at={s().state === 'gone' ? s().last : s().first}
-          style={style(s().state === 'gone' ? s().last : s().first)}
-          role="code"
-        />
+        <Text tone="secondary">{atOrOn(words(), at())}</Text>
+        <Timestamp at={at()} style={hourOf(at())} role="code" />
       </Row>
       <Text role="small" tone="muted" visible={!!after()} testTag="after">
         {after() ?? ''}

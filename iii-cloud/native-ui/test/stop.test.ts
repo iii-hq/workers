@@ -32,7 +32,7 @@ const ROOMS = {
 const LET: Json[] = [
   { at: iso(at(-2, 14, 46)), reach: 'production', by: 'ide-ios-1', screen: 'apple', known_device: false },
 ]
-const STRANGER = 'on another device than the one that started it.'
+const STRANGER = 'on iPhone or iPad, another device than the one that started it.'
 const NAME = 'the-parcels-of-every-courier-in-town'
 const atWork = (): Worker => {
   const rows = [
