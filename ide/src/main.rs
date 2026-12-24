@@ -22,6 +22,7 @@ mod jobs;
 mod observed;
 mod path;
 mod pty;
+mod repository;
 mod scode;
 mod target;
 mod telemetry;
@@ -482,6 +483,7 @@ async fn main() -> Result<()> {
     // Nobody waits for it: a disk that is not there can take long to say so.
     tokio::task::spawn_blocking(worktree::bring_all_back);
     register_worktree(&iii, &state, &pty_manager);
+    let clones = repository::register(&iii, &state);
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
     // + sandbox toggle from AppState; the typed schema is attached separately.
@@ -546,6 +548,7 @@ async fn main() -> Result<()> {
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
     }
+    clones.close().await;
     match pty_manager.close_all().await {
         Ok(closed) if closed > 0 => {
             tracing::info!(

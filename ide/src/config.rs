@@ -105,6 +105,11 @@ pub struct ShellConfig {
     #[serde(default)]
     pub worktrees: WorktreesConfig,
 
+    /// Limits for `shell::repository::clone`, for clones that start after a
+    /// change. `worktrees.keep_free_mb` holds for them too.
+    #[serde(default)]
+    pub repositories: RepositoriesConfig,
+
     #[serde(default, skip)]
     #[schemars(skip)]
     pub compiled_denylist: Vec<Regex>,
@@ -166,6 +171,32 @@ impl Default for WorktreesConfig {
         Self {
             fast_checkout: true,
             keep_free_mb: 10_240,
+        }
+    }
+}
+
+/// Settings for `shell::repository::clone`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default)]
+pub struct RepositoriesConfig {
+    /// The largest repository that is cloned, with its files, in MB. A clone
+    /// that gets larger is stopped and deleted. `0` turns this off. Default
+    /// 51200 (50 GB).
+    pub max_size_mb: u64,
+    /// After so many seconds without any sign of progress a clone is stopped.
+    /// `0` turns this off. Default 600.
+    pub stall_secs: u64,
+    /// The longest a clone may take altogether, in seconds. `0` turns this
+    /// off. Default 86400 (a day).
+    pub max_secs: u64,
+}
+
+impl Default for RepositoriesConfig {
+    fn default() -> Self {
+        Self {
+            max_size_mb: 51_200,
+            stall_secs: 600,
+            max_secs: 86_400,
         }
     }
 }
@@ -666,6 +697,7 @@ impl Default for ShellConfig {
             turns: TurnsConfig::default(),
             commit_messages: CommitMessagesConfig::default(),
             worktrees: WorktreesConfig::default(),
+            repositories: RepositoriesConfig::default(),
             compiled_denylist: Vec::new(),
         }
     }

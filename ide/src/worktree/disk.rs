@@ -14,7 +14,7 @@ use crate::fs::error::FsError;
 
 /// What most disks give a file at least.
 const BLOCK: u64 = 4096;
-const MB: u64 = 1 << 20;
+pub const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -98,7 +98,7 @@ fn no_room(free: u64, need: Option<u64>, keep: u64) -> Option<String> {
     ))
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     if bytes >= GB {
         format!("{:.1} GB", bytes as f64 / GB as f64)
     } else {

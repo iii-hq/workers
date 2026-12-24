@@ -59,7 +59,7 @@ pub async fn usage(req: UsageRequest, cfg: Arc<ShellConfig>) -> Result<UsageResp
         .map_err(|e| FsError::new("S216", format!("measuring the worktree failed: {e}")))
 }
 
-fn measure(root: &Path, limit: Duration) -> UsageResponse {
+pub(crate) fn measure(root: &Path, limit: Duration) -> UsageResponse {
     let began = Instant::now();
     let mut usage = UsageResponse {
         at_most: shares_space(root),
@@ -115,9 +115,9 @@ fn measure(root: &Path, limit: Duration) -> UsageResponse {
     usage
 }
 
-struct OnDisk {
-    disk: u64,
-    id: u64,
+pub(crate) struct OnDisk {
+    pub disk: u64,
+    pub id: u64,
     names: u64,
     /// The blocks it takes, not its length.
     bytes: u64,
@@ -125,7 +125,7 @@ struct OnDisk {
 
 impl OnDisk {
     #[cfg(unix)]
-    fn of(meta: &Metadata) -> Self {
+    pub fn of(meta: &Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
             disk: meta.dev(),
@@ -137,7 +137,7 @@ impl OnDisk {
     }
 
     #[cfg(not(unix))]
-    fn of(meta: &Metadata) -> Self {
+    pub fn of(meta: &Metadata) -> Self {
         Self {
             disk: 0,
             id: 0,

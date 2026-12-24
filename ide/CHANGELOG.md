@@ -4,6 +4,15 @@
 
 ### Added
 
+- **The worker clones repositories: `shell::repository::clone`.** It answers
+  at once and goes on in the background, with progress
+  (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.
+  Only https and ssh addresses are followed, nothing of the repository runs,
+  git never asks for anything, and a login in the address is not used. Git
+  fills a folder of its own that gets its name at the end, so half a clone
+  never stands where a project is expected; a crash leaves nothing behind.
+  Three run at once. New settings `repositories.max_size_mb`, `stall_secs` and
+  `max_secs`, new code `S226`. The list of clones follows T3 Code's (MIT).
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S225`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)

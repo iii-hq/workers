@@ -8,14 +8,14 @@
 mod aside;
 mod base;
 mod clone_dir;
-mod create;
-mod disk;
+pub(crate) mod create;
+pub(crate) mod disk;
 mod elsewhere;
 mod fast_checkout;
-mod git;
+pub(crate) mod git;
 mod ignored;
 mod index_stat;
-mod list;
+pub(crate) mod list;
 mod losses;
 mod mark;
 mod overview;
@@ -24,8 +24,8 @@ mod remove;
 mod running;
 mod sweep;
 #[cfg(test)]
-mod testing;
-mod usage;
+pub(crate) mod testing;
+pub(crate) mod usage;
 
 pub use aside::bring_all_back;
 // The binary names only some of these; the library's tests use the rest.

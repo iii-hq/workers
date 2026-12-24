@@ -161,6 +161,9 @@ rules:
   - '!shell::scm::*'
   # The console makes a new chat's worktree; an agent runs `git worktree add`.
   - '!shell::worktree::*'
+  # Cloning is the harness's to offer: it asks where a folder goes and makes a
+  # project of it.
+  - '!shell::repository::*'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -1000,6 +1003,7 @@ rules:
   - '!*::shell::pty::*'
   - '!*::shell::scm::*'
   - '!*::shell::worktree::*'
+  - '!*::shell::repository::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'

@@ -109,7 +109,7 @@ async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
 
 /// Inside `fs.host_roots` when they are set, and never a denied folder:
 /// nothing could work in a worktree placed anywhere else.
-pub(super) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
+pub(crate) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
     let (roots, denied) =
         crate::exec::policy::jail_inputs(cfg).map_err(|e| FsError::new("S216", e.message))?;
     crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied).map(|_| ())

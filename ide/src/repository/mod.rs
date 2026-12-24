@@ -1,0 +1,146 @@
+//! `shell::repository::*`: brings a repository onto this computer, in the
+//! background, with progress, a stop and another try.
+//!
+//! What is cloned is a stranger's. Nothing of it runs here, git goes nowhere
+//! but to the address it was given, over https or ssh, and never asks. It all
+//! happens in a folder of its own beside the goal, which gets its name last.
+
+mod address;
+mod clones;
+mod event;
+mod failure;
+mod guard;
+mod note;
+mod place;
+mod progress;
+mod restart;
+mod run;
+mod status;
+#[cfg(test)]
+mod testing;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
+use serde_json::json;
+
+#[allow(unused_imports)]
+pub use clones::Clones;
+#[allow(unused_imports)]
+pub use event::{ChangedArgs, ON_CHANGED_FN_ID};
+#[allow(unused_imports)]
+pub use failure::{Failure, Reason};
+#[allow(unused_imports)]
+pub use progress::Stage;
+#[allow(unused_imports)]
+pub use run::Found;
+#[allow(unused_imports)]
+pub use status::{
+    CloneId, CloneRequest, CloneResponse, CloneStatus, ForgetResponse, State, StatusRequest,
+    StatusResponse,
+};
+
+use crate::configuration::AppState;
+use crate::telemetry::record_call;
+
+pub const CLONE_FN_ID: &str = "shell::repository::clone";
+pub const STATUS_FN_ID: &str = "shell::repository::status";
+pub const STOP_FN_ID: &str = "shell::repository::stop";
+pub const RETRY_FN_ID: &str = "shell::repository::retry";
+pub const FORGET_FN_ID: &str = "shell::repository::forget";
+
+/// Registers `shell::repository::*` and brings back what this worker knew
+/// before. The clones are to be closed when the worker ends.
+pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
+    let dir = iii_worker_paths::resolve_path("data/shell/clones");
+    let clones = Clones::new(dir, event::Feed::new(Some(iii.clone())));
+    event::register(iii, &clones);
+    let (left, busy) = clones.read_back();
+    tokio::spawn(clones.clone().clear(left, busy));
+
+    let internal = json!({ "internal": true });
+    let (own, st) = (clones.clone(), state.clone());
+    iii.register_function(
+        CLONE_FN_ID,
+        RegisterFunction::new_async(move |req: CloneRequest| {
+            let (clones, st) = (own.clone(), st.clone());
+            record_call(CLONE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                clones.start(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: clone the repository at `url` (https or ssh, a page of it, or owner/name \
+             for GitHub) into `path`, a new or empty folder. Answers at once with { clone, \
+             created }; `clone.id` is for shell::repository::status, and \
+             shell::repository::on-changed tells when it moves on. A second call with the same \
+             `key` gives the same clone. Nothing of the repository runs, submodules and Git LFS \
+             files are not fetched, and a login in `url` is not used. S210: not such an address. \
+             S213: the folder is not empty. S226: it is this repository already. S225: too \
+             little disk space.",
+        )
+        .metadata(internal.clone()),
+    );
+    let own = clones.clone();
+    iii.register_function(
+        STATUS_FN_ID,
+        RegisterFunction::new_async(move |req: StatusRequest| {
+            let clones = own.clone();
+            record_call(STATUS_FN_ID, async move {
+                clones.status(&req).map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: how the clones of shell::repository::clone stand, the newest first, or \
+             the one with `id`. Returns { clones: [{ id, url, path, state, stage?, percent?, \
+             received_bytes?, bytes_per_second?, heard_at, failure?, found?, … }] }.",
+        )
+        .metadata(internal.clone()),
+    );
+    let own = clones.clone();
+    iii.register_function(
+        STOP_FN_ID,
+        RegisterFunction::new_async(move |req: CloneId| {
+            let clones = own.clone();
+            record_call(STOP_FN_ID, async move {
+                clones.stop(&req.id).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: stop a clone. Git and everything it started ends, and what it fetched is \
+             deleted. Returns its status; one that has ended stays as it is.",
+        )
+        .metadata(internal.clone()),
+    );
+    let (own, st) = (clones.clone(), state.clone());
+    iii.register_function(
+        RETRY_FN_ID,
+        RegisterFunction::new_async(move |req: CloneId| {
+            let (clones, st) = (own.clone(), st.clone());
+            record_call(RETRY_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                clones.retry(&req.id, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: start a clone again, from the beginning, that failed, was stopped or was \
+             interrupted by the worker's end. Returns its status.",
+        )
+        .metadata(internal.clone()),
+    );
+    let own = clones.clone();
+    iii.register_function(
+        FORGET_FN_ID,
+        RegisterFunction::new_async(move |req: CloneId| {
+            let clones = own.clone();
+            record_call(FORGET_FN_ID, async move {
+                clones.forget(&req.id).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: take a clone that has ended off the list. The folder of a finished one \
+             stays. Returns { forgotten }.",
+        )
+        .metadata(internal),
+    );
+    clones
+}
