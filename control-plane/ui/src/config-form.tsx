@@ -43,7 +43,7 @@ function Limit({ label, hint, value, unit, onChange }: { label: string; hint?: s
   )
 }
 
-/** The limits and rules of this machine (A7, "Edit limits"). Everything left empty is no limit. */
+/** The budget and rules of this machine (A7, "Edit budget"). Everything left empty is no limit. */
 export function PoliciesForm({ value, onChange }: ConfigFormProps) {
   const config = obj(value)
   const budgets = obj(config.budgets)

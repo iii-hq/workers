@@ -252,7 +252,7 @@ describe('the line of fixes', () => {
     const list = await place('deployments', [h1()])
     const card = el.querySelector('.iii-cloud-dnotice')
     expect(card?.textContent).toContain('#43 failed at')
-    expect(list.buttons(card)[0]).toBe('Ask your agent to fix it')
+    expect(list.buttons(card)[0]).toBe('Fix with your agent')
     expect(card?.textContent).not.toContain('Deploy the fix')
     expect(list.part('Fixes in line')?.textContent).toContain('Fix #41Ready · 2 filesDeploy the fix')
   })
@@ -267,7 +267,7 @@ describe('the line of fixes', () => {
 
   it('with the line not read, what waits in Needs you says what it fixes (D-158)', async () => {
     const unread = await place('deployments', [])
-    expect(unread.buttons(el.querySelector('.iii-cloud-dnotice'))[0]).toBe('Ask your agent to fix it')
+    expect(unread.buttons(el.querySelector('.iii-cloud-dnotice'))[0]).toBe('Fix with your agent')
   })
 
   it('the newest failure is offered beside the agent at work on another, until it has its turn (D-158)', async () => {

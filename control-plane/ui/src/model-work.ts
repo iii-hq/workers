@@ -99,7 +99,7 @@ const KIND_WORDS: Record<RowKind, string> = {
   shell: 'Shell job',
   devserver: 'Dev server',
   browser: 'Browser session',
-  schedule: 'Scheduled task',
+  schedule: 'Schedule',
   worker: 'Worker',
   ticket: 'Ticket',
   terminal: 'Terminal agent',

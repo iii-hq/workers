@@ -7,6 +7,7 @@ import type {
   ConfigFormProps,
   ConsoleApi,
   DecisionChatHandle,
+  Host,
   SetupFn,
   UiAssetsEvent,
 } from '../types/injectable-ui'
@@ -35,6 +36,8 @@ import {
   getExtProviderConfigForm,
   getUiAssetsStatus,
   setUiAssetsStatus,
+  useMachine,
+  usePageNeeds,
 } from './ui-slots'
 
 const wakeLockMocks = vi.hoisted(() => ({ acquire: vi.fn() }))
@@ -876,6 +879,48 @@ describe('injectable UI script updates', () => {
 
     harness.stop()
     expect(getExtObserverActivityRenderers()).toEqual([])
+  })
+})
+
+describe('host.pages.needs and host.machine', () => {
+  function Said() {
+    const machine = useMachine()
+    return <p>{`${usePageNeeds().get('page-a') ?? 0} on ${machine?.name}`}</p>
+  }
+  const said = () => renderToStaticMarkup(<Said />)
+
+  it('keeps what the script that took over says, and forgets a script that is gone', async () => {
+    const hosts: Host[] = []
+    const says = (count: number): UiModule => ({
+      default(host) {
+        hosts.push(host)
+        host.pages.needs?.('page-a', count)
+        host.machine?.describe({ name: `Machine ${count}` })
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(says(1))
+      .mockResolvedValueOnce(says(2))
+    const harness = createHarness({ importModule })
+    const asset = { path: 'worker-a/page.js', kind: 'script' as const }
+
+    harness.emit({ op: 'sync', assets: [{ ...asset, hash: 'old' }] })
+    await vi.waitFor(() => expect(said()).toBe('<p>1 on Machine 1</p>'))
+    harness.emit({ op: 'set', asset: { ...asset, hash: 'new' } })
+    await vi.waitFor(() => expect(said()).toBe('<p>2 on Machine 2</p>'))
+
+    // A read of the old script's that ends late changes nothing.
+    hosts[0].pages.needs?.('page-a', 9)
+    hosts[0].machine?.describe({ name: 'Machine 9' })
+    expect(said()).toBe('<p>2 on Machine 2</p>')
+
+    hosts[1].pages.needs?.('page-a', 0)
+    hosts[1].machine?.describe(null)
+    expect(said()).toBe('<p>0 on undefined</p>')
+    hosts[1].pages.needs?.('page-a', 3)
+    harness.stop()
+    expect(said()).toBe('<p>0 on undefined</p>')
   })
 })
 

@@ -2476,8 +2476,17 @@
   --overlay-inset-top: 113px;
 }
 
+/* The phone's row of workspaces, where the header shows it. */
+:has(> [data-phone-tabs]) [data-ext-overlays] {
+  --overlay-inset-top: calc(114px + var(--spacing-control-touch));
+}
+
 @media (min-width: 640px) {
   [data-ext-overlays] {
+    --overlay-inset-top: 93px;
+  }
+
+  :has(> [data-phone-tabs]) [data-ext-overlays] {
     --overlay-inset-top: 93px;
   }
 }

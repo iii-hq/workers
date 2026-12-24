@@ -1,49 +1,33 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import type { SessionCronTask } from '../lib/api'
 
-vi.mock('@iii-dev/console-ui', async () => {
-  const { createElement } = await import('react')
-  const none = () => null
-  const known: Record<string, unknown> = {
-    Button: ({ variant, children }: { variant: string; children?: ReactNode }) =>
-      createElement('button', { type: 'button', 'data-variant': variant }, children),
-  }
-  return new Proxy(known, {
-    get: (t, k) => (k === 'then' ? undefined : (t[k as string] ?? none)),
-    has: (_, k) => k !== 'then',
-  })
-})
+vi.mock('@iii-dev/console-ui', () => ({
+  Button: ({ variant, children }: { variant: string; children: ReactNode }): ReactElement => (
+    <button type="button" data-variant={variant}>
+      {children}
+    </button>
+  ),
+  ConfirmDialog: () => null,
+  IconButton: ({ label }: { label: string }) => <button type="button" aria-label={label} />,
+  JsonHighlight: () => null,
+  StatusDot: () => null,
+  uiClasses: {},
+}))
 
-import { TaskDetail } from './detail'
+const { TaskDetail } = await import('./detail')
 
-it('Remove is the last button of a schedule and never its main one', () => {
-  const task: SessionCronTask = {
-    sessionId: 's',
-    observerId: 'o',
-    expression: '0 */5 * * * *',
-    label: 'Backup',
-    conditions: [],
-    once: false,
-    fires: 3,
-    createdAt: 0,
-  }
-  const none = () => undefined
+const task: SessionCronTask = { sessionId: 's', observerId: 'sub_1', expression: '0 0 3 * * *', label: 'Nightly copy', conditions: [], once: false, fires: 0, createdAt: 0 }
+
+it('Remove is the quietest thing a schedule offers, and the last', () => {
+  const nothing = () => undefined
   const html = renderToStaticMarkup(
-    <TaskDetail
-      task={task}
-      now={new Date(0)}
-      onReplace={none}
-      onRemove={none}
-      onCopyId={none}
-      onOpenConversation={none}
-    />,
+    <TaskDetail task={task} now={new Date(0)} onReplace={nothing} onRemove={nothing} onCopyId={nothing} onOpenConversation={nothing} />,
   )
-  const buttons = [...html.matchAll(/data-variant="(\w+)">([^<]+)</g)].map(([, variant, name]) => [name, variant])
+  const buttons = [...html.matchAll(/data-variant="(\w+)">([^<]+)</g)].map((m) => [m[2], m[1]])
   expect(buttons).toEqual([
-    ['Open conversation', 'ghost'],
-    ['Copy id', 'ghost'],
+    ['Open conversation', 'secondary'],
     ['Replace', 'ghost'],
     ['Remove', 'ghost'],
   ])

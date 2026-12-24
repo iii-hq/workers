@@ -541,7 +541,7 @@ function AcceptWork({ host, f, apply, onBack }: { host: Host; f: Federation; app
             ))}
           </ul>
           <ul className="cp-sh-chips">
-            {['Only shared projects', "This machine's limits and approvals", 'Encrypted for this machine'].map((w) => (
+            {['Only shared projects', "This machine's budget and approvals", 'Encrypted for this machine'].map((w) => (
               <li key={w} className="cp-ui-token">
                 <Lock size={16} />
                 {w}
@@ -568,10 +568,10 @@ function Budgets({ f, apply, onBack, onRetry }: { f: Federation; apply: Apply; o
       <Back onClick={onBack} />
       <h2 className="cp-sh-title">Budgets across machines</h2>
       <p className="cp-sh-sub">{GRANT_EFFECT.fleet_budgets}</p>
-      <GrantRow title="Count this machine in budgets across my machines" effect={state === 'off' ? "This machine's limits only." : 'Counted with your other machines.'} on={f.fleet_budgets} onChange={async (on) => setError(await apply({ fleet_budgets: on }))} />
+      <GrantRow title="Count this machine in budgets across my machines" effect={state === 'off' ? "This machine's budget only." : 'Counted with your other machines.'} on={f.fleet_budgets} onChange={async (on) => setError(await apply({ fleet_budgets: on }))} />
       {error && <StatusPanel variant="alert" role="alert" headline="Couldn't change that" detail={error} />}
-      {state === 'stale' && <StatusPanel variant="warn" headline="Out of date" detail="Using only this machine's limits: budgets across machines are out of date." action={<Retry onClick={onRetry} />} />}
-      {state === 'none' && <EmptyState icon={Cloud} title="No budgets across machines yet" description="Set them in iii cloud. Until then this machine's own limits apply." compact />}
+      {state === 'stale' && <StatusPanel variant="warn" headline="Out of date" detail="Using only this machine's budget: budgets across machines are out of date." action={<Retry onClick={onRetry} />} />}
+      {state === 'none' && <EmptyState icon={Cloud} title="No budgets across machines yet" description="Set them in iii cloud. Until then this machine's own budget applies." compact />}
       {(state === 'fresh' || state === 'stale') && (
         <>
           {age != null && <span className="cp-ui-meta">{`Updated ${formatRelative(new Date(Date.now() - age).toISOString())}`}</span>}

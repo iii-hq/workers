@@ -219,7 +219,7 @@ export function checkBar(x: {
       sub: rest,
       acts: others.length ? (
         <Button variant="secondary" disabled={!x.canAsk} onClick={() => x.ask(others)}>
-          {sendLabel(s, 'ready', `Ask your agent to fix ${others.length === 1 ? 'it' : 'them'}`)}
+          {sendLabel(s, 'ready', 'Fix with your agent')}
         </Button>
       ) : null,
     }

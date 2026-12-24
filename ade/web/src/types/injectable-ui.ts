@@ -345,9 +345,30 @@ export interface PageRegistration {
    * settings modal. Pages must not render a second configuration button.
    */
   configurationId?: string
+  /**
+   * The Console opens on this page, as its first tab, when there are no tabs
+   * to come back to. The first page registered with it wins; tabs a person
+   * already has are never touched.
+   */
+  opensFirst?: boolean
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
+}
+
+/** The computer the Console is on, from `host.machine.describe`. */
+export interface MachineDescription {
+  /** The name the person gave it. */
+  name: string
+  /** The person's other computers, as one row that leads to them. */
+  others?: {
+    label: string
+    detail: string
+    /** How many things on them need the person. */
+    needs?: number
+    /** An http(s) address, opened in a new tab; null when there is none yet. */
+    href: string | null
+  } | null
 }
 
 /** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
@@ -901,7 +922,20 @@ export interface Host {
      * clears it. Leave out the text of messages, commands and paths.
      */
     remember(pageId: string, page: RememberedPage | null): void
+    /**
+     * How many things on this page need the person, on every tab that shows it
+     * whatever the person is looking at; 0 or null takes the number off. It
+     * goes with the script. Absent on older consoles; feature-detect.
+     */
+    needs?(pageId: string, count: number | null): void
   }
+  /**
+   * Which computer this Console is, for a worker that knows it: the header
+   * says its name where the engine's address was. The last one said wins and
+   * goes with its script; null takes it back. Absent on older consoles;
+   * feature-detect.
+   */
+  machine?: { describe(machine: MachineDescription | null): void }
   commands: {
     /**
      * Palette rows for a page this script owns, alive exactly as long as the

@@ -95,7 +95,7 @@ describe('what the press of a fix allows', () => {
 
   const places = [
     ['next-failed', 'env', 'Fix with your agent'],
-    ['next-failed', 'deployments', 'Ask your agent to fix it'],
+    ['next-failed', 'deployments', 'Fix with your agent'],
     ['next-watching', 'env', 'Fix with your agent'],
   ] as const
   const each = places.flatMap((place) => [true, false].map((production) => [...place, production] as const))

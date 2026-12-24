@@ -63,7 +63,7 @@ async fn an_observer_is_a_schedule_until_it_is_removed() {
     let waiting = wait_for(&events, |a| a["observed_state"] == "waiting").await;
     eprintln!("schedule record = {waiting}");
     assert_eq!(waiting["kind"], "schedule");
-    assert_eq!(waiting["label"], "Scheduled task");
+    assert_eq!(waiting["label"], "Schedule");
     assert_eq!(waiting["provider"], "cron");
     assert_eq!(waiting["name"], "e2e::nightly");
     assert_eq!(waiting["attributes"]["expression"], EXPRESSION);

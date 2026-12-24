@@ -7,7 +7,7 @@ export default function setup(host: Host) {
   registerCronPalette(host)
   host.pages.register({
     id: 'cron',
-    title: 'cron',
+    title: 'Schedules',
     render: (props) => <CronSchedulesPage host={host} {...props} />,
   })
   host.observerRenderers?.register(createCronObserverActivityRenderer())

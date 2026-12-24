@@ -62,7 +62,7 @@ export const WORK_KINDS = [
 
 export const GRANT_EFFECT = {
   accept_work: 'iii cloud can send work of the kinds you tick, for shared projects only, through this machine\u2019s own policies.',
-  fleet_budgets: 'Limits you set in iii cloud for all your machines apply here too, and this machine\u2019s usage counts toward them. They only tighten.',
+  fleet_budgets: 'Budgets you set in iii cloud for all your machines apply here too, and this machine\u2019s usage counts toward them. They only tighten.',
   history_sync: 'History crosses with types, states and who did what; names go sealed. It starts from the moment you turn it on.',
 } as const
 

@@ -56,8 +56,8 @@ const policies = <PoliciesView host={host} configurationId="maquina-a-control-pl
 const resources = <ResourcesView host={host} configurationId="maquina-a-control-plane" active={[]} projects={[]} onOpen={none} onStop={none} />
 
 it.each([
-  ['Set limits', policies],
-  ['Edit limits', policies],
+  ['Set a budget', policies],
+  ['Edit budget', policies],
   ['Edit', policies],
   ['Change', resources],
 ])('%s opens the settings of this worker, wherever the page is (D-135)', (name, view) => {
@@ -68,12 +68,12 @@ it.each([
 
 it.each([['Policies', policies], ['Resources', resources]])('%s does not say there are no limits while the ones across machines hold (D-135)', (_, view) => {
   draw(view)
-  expect(budgets()).not.toContain('No limits are set')
-  expect(budgets()).toContain('This machine has no limits of its own. The limits across my machines still count. They change in iii cloud.')
+  expect(budgets()).not.toContain('No budget is set')
+  expect(budgets()).toContain('This machine has no budget of its own. The budgets across my machines still count. They change in iii cloud.')
 })
 
 it('with no limit anywhere it says so', () => {
   board.fleet = { on: false, at: null, stale: false, budgets: [] }
   draw(policies)
-  expect(budgets()).toContain('No limits are set. Agents start work as soon as they ask.')
+  expect(budgets()).toContain('No budget is set. Agents start work as soon as they ask.')
 })

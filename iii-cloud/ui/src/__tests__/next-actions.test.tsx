@@ -172,7 +172,7 @@ describe('Env8: retry #20', () => {
     for (const t of ['Not in it', 'Commits pushed after 2be71d0', 'The 4 uncommitted changes in your folder'])
       expect(d).toContain(t)
     expect(d).toContain(
-      'A retry runs the code again as it is. If #20 failed because of the code, it fails the same way: ask your agent to fix it instead.',
+      'A retry runs the code again as it is. If #20 failed because of the code, it fails the same way: fix it with your agent instead.',
     )
     expect(d).toContain("Only you can confirm this. Your agent can't.")
     expect(writes(h)).toEqual([])

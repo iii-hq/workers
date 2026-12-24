@@ -138,11 +138,11 @@ export function fleetOf(federation: { fleet_budgets?: boolean; fleet_allowance?:
   return { on: true, at, stale: allowance == null || (at != null && now - at > staleS * 1000), budgets }
 }
 
-/** What the Budgets say when this machine has no limit of its own: the ones across machines may still hold it (D-135). */
+/** What the Budgets say when this machine has no budget of its own: the ones across machines may still hold it (D-135). */
 export function noLimitsWords(fleet: Fleet): { title: string; description: string } {
-  if (fleet.budgets.length === 0) return { title: 'No limits are set', description: 'Agents start work as soon as they ask.' }
-  const title = 'This machine has no limits of its own'
-  return { title, description: fleet.stale ? 'Agents start work as soon as they ask.' : 'The limits across my machines still count. They change in iii cloud.' }
+  if (fleet.budgets.length === 0) return { title: 'No budget is set', description: 'Agents start work as soon as they ask.' }
+  const title = 'This machine has no budget of its own'
+  return { title, description: fleet.stale ? 'Agents start work as soon as they ask.' : 'The budgets across my machines still count. They change in iii cloud.' }
 }
 
 export interface NestedBudget {

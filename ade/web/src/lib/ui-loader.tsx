@@ -36,6 +36,8 @@ import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
+  describeMachine,
+  forgetSaid,
   getExtPage,
   registerExtComposerAction,
   registerExtComposerControl,
@@ -50,6 +52,7 @@ import {
   registerExtRenderer,
   registerExtSessionChip,
   registerExtSessionTurnSummary,
+  setPageNeeds,
   setUiAssetsStatus,
 } from '@/lib/ui-slots'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
@@ -181,6 +184,7 @@ function makeHost(
     cleanups.push(off)
     return off
   }
+  track(() => forgetSaid(entry))
   const decisionChat = decisionChatCapabilities(api.iii)
   const trackDecisionChat = async <T extends DecisionChatHandle | null>(
     pending: Promise<T>,
@@ -228,6 +232,15 @@ function makeHost(
         )
       },
       remember: rememberPage,
+      // `screenDisposed` is set before the teardown: a read that ends after it says nothing.
+      needs(pageId, count) {
+        if (!entry.screenDisposed) setPageNeeds(entry, pageId, count)
+      },
+    },
+    machine: {
+      describe(machine) {
+        if (!entry.screenDisposed) describeMachine(entry, machine)
+      },
     },
     commands: {
       register(pageId, commands) {

@@ -526,8 +526,8 @@ export function CronSchedulesPage({
       setFeedback({
         tone: removed ? 'success' : 'warn',
         message: removed
-          ? 'Scheduled task removed.'
-          : 'The task was already retired.',
+          ? 'Schedule removed.'
+          : 'The schedule had already ended.',
       })
       closeInspector()
       await refreshTasks()
@@ -546,7 +546,7 @@ export function CronSchedulesPage({
   const copyId = async (value: string) => {
     setFeedback(
       (await copyText(value))
-        ? { tone: 'success', message: 'Observer id copied.' }
+        ? { tone: 'success', message: 'Schedule id copied.' }
         : { tone: 'warn', message: 'Could not reach the clipboard.' },
     )
   }
@@ -666,14 +666,14 @@ export function CronSchedulesPage({
         {
           id: 'search',
           title: 'Search schedules',
-          detail: 'Filter schedules and system observers by name',
+          detail: 'Filter schedules by name, the system ones too',
           keywords: ['filter', 'find'],
           run: () => searchRef.current?.focus(),
         },
         {
           id: 'refresh',
           title: 'Refresh',
-          detail: 'Reload schedules and system observers',
+          detail: 'Reload schedules, the system ones too',
           keywords: ['reload'],
           run: () => void refreshAll(),
         },
@@ -719,8 +719,8 @@ export function CronSchedulesPage({
     <PageShell className="cron-ui-shell">
       <PageHeader
         icon={<Clock />}
-        title="Cron"
-        description="Schedules and system observers"
+        title="Schedules"
+        description="Work that starts at a time"
         actions={
           <div className="cron-ui-header-actions">
             <Button
@@ -892,7 +892,7 @@ export function CronSchedulesPage({
                       <span className="cron-ui-count">{tasks.length}</span>
                     </ShadcnTabsTrigger>
                     <ShadcnTabsTrigger value="observers">
-                      System observers
+                      System schedules
                       <span className="cron-ui-count">{observers.length}</span>
                     </ShadcnTabsTrigger>
                   </ShadcnTabsList>
@@ -1057,14 +1057,14 @@ export function CronSchedulesPage({
                   {observersError ? (
                     <StatusPanel
                       variant="alert"
-                      headline="Could not read system observers"
+                      headline="Could not read system schedules"
                       detail={observersError}
                     />
                   ) : null}
                   {orderedObservers.length === 0 ? (
                     <EmptyState
                       icon={Clock}
-                      title="No system observers"
+                      title="No system schedules"
                       description="Workers that schedule their own functions appear here."
                     />
                   ) : narrow ? (
@@ -1136,7 +1136,7 @@ export function CronSchedulesPage({
                   ? 'New schedule'
                   : inspector?.kind === 'task'
                     ? 'Schedule'
-                    : 'System observer'}
+                    : 'System schedule'}
               </Eyebrow>
               <IconButton label="Close details" onClick={closeInspector}>
                 <X className={uiClasses.icon} aria-hidden />
