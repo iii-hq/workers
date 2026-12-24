@@ -250,6 +250,32 @@ describe('a fix that waits in Needs you', () => {
     expect(btn('Deploy the fix')).toBeTruthy()
   })
 
+  it('one chat takes many fixes: on the page of another one, its button says which fix it deploys (D-200)', async () => {
+    windowOpen('ho-1')
+    const done = { ...agent('done'), handoff_id: 'ho-1', kind: 'deploy_fix' as const }
+    const commit = item({}, { about: 'd-16' })
+    const row = {
+      handoff_id: 'ho-1',
+      session_id: 'sess-1',
+      environment_id: ENV,
+      deployment_id: 'd-16',
+      deployment_number: 16,
+      incident_id: null,
+      state: 'ready',
+      why: null,
+      files: 3,
+      commit: ready.commit,
+    }
+    const other = { ...failedDeploy, id: 'd-13', number: 13, environment_id: ENV }
+    const status = { ...passed, agent: { ...done, last_activity_at: new Date().toISOString() }, deploys: [other] }
+    await show([commit], { at: 'env', tab: 'deploys', deployment: 'd-13' }, status, {
+      'iii-cloud::project::status': { fixes: [row] },
+    })
+    const window = el.querySelector('.iii-cloud-mini')
+    expect(window?.textContent).toContain('Fix #16 ready · 3 files')
+    expect(window?.textContent).not.toContain('check it again')
+  })
+
   it('without the control plane the page is as it was', async () => {
     const none = Object.assign(new Error('function not found'), { code: 'function_not_found' })
     await show([], { at: 'deploy' }, passed, { [LIST]: none })

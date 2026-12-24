@@ -26,7 +26,7 @@ pub mod asked;
 mod fix_ready;
 mod loss;
 pub use fix_ready::{PREFIX as FIX_ITEM, fixes};
-pub(crate) use fix_ready::{check_fix, put_live};
+pub(crate) use fix_ready::{check_fix, name_of, put_live};
 
 /// Whether an open item waits for the person, "Needs you": the one rule. The
 /// summary counts by it, `attention::list` and `attention::get` say it of each

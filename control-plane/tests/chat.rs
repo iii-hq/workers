@@ -4430,6 +4430,7 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
             "incident_id": null, "about": FAILED, "state": state, "why": null, "files": 3,
             "checked_at": "2026-12-22T09:41:07Z", "pull_url": null, "risk": null,
             "check_id": (state == "ready").then_some("c1"), "pull_request": null, "commit": commit,
+            "deployment_number": 42,
         }])
     };
     *linked.fixes.lock().unwrap() = fix("ready", "0c7a95e3");
@@ -4445,6 +4446,8 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     );
     let said = item["description"].as_str().unwrap();
     assert!(said.contains("live in production"), "{said}");
+    // D-200: its chat goes by the next fix, and the row still says which one is ready.
+    assert_eq!(item["name"], "Fix #42 · production");
     w.plane.kill();
     w.start_again().await;
     let reads = linked.asked.lock().unwrap().len();

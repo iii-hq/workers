@@ -122,6 +122,8 @@ export interface AttentionItem {
   state: string
   created_at: number | null
   activity_kind?: string | null
+  /** The work it is about, when that is one of many of its activity: "Fix #8 · production". */
+  name?: string | null
   /** The label stored with the activity, for when it is no longer in the snapshot. */
   activity_label?: string | null
   resolved_at?: number | null

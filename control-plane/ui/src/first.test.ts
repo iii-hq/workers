@@ -191,6 +191,12 @@ describe('a row of Needs you', () => {
     for (const title of ['Fix ready · 3 files', 'Ready to deploy · 1 file', 'Ready to deploy']) expect(nameOfWork(item(title), chat)).toBe('Fix #5 · production')
   })
 
+  it('a fix that is ready goes by its own name, not by the one of the fix its chat is at now (D-200)', () => {
+    const chat = activity({ name: 'Fix #10 · production' })
+    const ready = ask({ id: 'control-plane:fix:1', kind: 'action_required', title: 'Fix ready · 7 files', name: 'Fix #8 · production' })
+    expect([nameOfWork(ready, chat), nameOfWork(ask({}), chat)]).toEqual(['Fix #8 · production', 'Fix #10 · production'])
+  })
+
   it('offers the first two choices of a question and the way to write one', () => {
     const question = ask({ kind: 'question', actions: [{ id: 'answer', label: 'Answer', input: { type: 'choice', options: ['A', 'B', 'C'] } }] })
     expect(labels(question)).toEqual(['A', 'B', 'Answer…'])

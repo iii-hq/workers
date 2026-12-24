@@ -269,10 +269,11 @@ export function asOf(at: number, now = Date.now()): string {
 // --- a row of Needs you -------------------------------------------------------------------------------
 
 /** The name of what asks: never its kind. What is about the machine or a channel, and no work, says which one. */
-export function nameOfWork(item: Pick<AttentionItem, 'activity_kind' | 'activity_label' | 'subject'> & { id?: string; title?: string | null }, activity: ActivitySummary | null): string {
+export function nameOfWork(item: Pick<AttentionItem, 'activity_kind' | 'activity_label' | 'subject' | 'name'> & { id?: string; title?: string | null }, activity: ActivitySummary | null): string {
   // The chat that checked them may be of a fix that is live already.
   const commits = commitsOf(item)
   if (commits) return commits
+  if (item.name) return item.name
   const asking = askingOf(item)
   if (asking) return asking.who
   if (!activity && (item.subject?.type === 'machine' || item.subject?.type === 'channel')) return item.subject.value
