@@ -2703,7 +2703,8 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 - `source_cannot_switch`: the chat's harness does not advertise
   `switch_from`.
 - `turn_running`: a turn is running.
-- `queued_messages`: messages wait in the queue.
+- `queued_messages`: messages wait in the queue. A notification that a stop held is
+  not in the way.
 - `open_card`: a question card is open.
 - `observing`: an observer (one that notifies the chat, one that calls a
   function, or a child report) can still fire; the first three are named.

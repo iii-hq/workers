@@ -747,12 +747,13 @@ pub(crate) async fn inject(
     {
         return Ok(outcome(first.turn_id, false, true));
     }
-    // Told again while the first one is held: it waits on for the person.
-    if let Some(record) = &previous
-        && let Some(id) = entry_id
+    // Told again while the first one is held: it waits on for the person. After a
+    // switch to another harness there is no turn yet to name.
+    if let Some(id) = entry_id
         && crate::state::is_queued_held(&deps.iii, session_id, id, cfg.session_timeout_ms).await?
     {
-        return Ok(outcome(record.turn_id.clone(), true, false));
+        let last = previous.map(|record| record.turn_id).unwrap_or_default();
+        return Ok(outcome(last, true, false));
     }
     // Queued before the route is read: a worker that is briefly gone still
     // gets the message once its running turn ends.

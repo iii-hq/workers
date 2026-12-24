@@ -253,6 +253,38 @@ async fn a_stop_tells_apart_what_came_before_and_after_it() {
     assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k2"]);
 }
 
+// Prevents: the same when the turn it stops only starts while the stop waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_waits_for_the_start_holds_what_came_before_it() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "earlier", "k0").await;
+    let target = stack.record("s1").await.target();
+    end(&stack).await;
+    let tick = || stack.deps.cancels.tick(None);
+    let (before, asked_at) = (tick(), tick());
+    let guard = stack.deps.locks.guard("s1").await;
+    let starts = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let message = AgentMessage::user_text("running");
+        let (entry, opts) = ("e_idem_k1".to_string(), Default::default());
+        start_turn_locked(&stack.deps, &target, "s1", message, entry, opts, None)
+            .await
+            .unwrap();
+        drop(guard);
+    };
+
+    let request = stop_req(None);
+    let stop = stop_within(&stack.deps, &request, asked_at, 60_000);
+    let (stopped, ()) = tokio::join!(stop, starts);
+    assert!(stopped.unwrap().unwrap().stopping);
+    arrives_late(&stack, "before", "k2", before).await;
+
+    assert_eq!(held(&stack).await, 1);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
 // Prevents: a notice that is told again going out although a stop held it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_notice_that_is_told_again_stays_held() {

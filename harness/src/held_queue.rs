@@ -71,7 +71,7 @@ pub(crate) async fn hold_session(
     asked_at: i64,
 ) -> Result<(), HarnessError> {
     hold_those(deps, session_id, |row| {
-        row.hold_on_restart && came_before(row, asked_at)
+        row.hold_on_restart && came_before(deps, row, asked_at)
     })
     .await
 }
@@ -85,11 +85,13 @@ pub(crate) async fn hold_all(
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| came_before(row, asked_at)).await
+    hold_those(deps, session_id, |row| came_before(deps, row, asked_at)).await
 }
 
-/// Nothing says when a notification came: it counts as before.
-fn came_before(row: &QueuedMessage, asked_at: i64) -> bool {
+/// Nothing says when a notification came: it counts as before. So does a message with
+/// a stamp from before a restart that set the clock back.
+fn came_before(deps: &Deps, row: &QueuedMessage, asked_at: i64) -> bool {
+    let asked_at = deps.cancels.later_than(asked_at, row.written_at);
     row.written_at.is_none_or(|at| at < asked_at)
 }
 
@@ -270,7 +272,7 @@ pub(crate) fn deliver_first<'a>(
         drop_delivered(deps, session_id).await?;
         let released = release(deps, session_id, at).await?;
         // The new message is the one that Stop was for.
-        if held_by_a_stop(deps, session_id, at).await? {
+        if held_by_a_stop(deps, session_id, at, &released).await? {
             return Ok(());
         }
         let written = write(deps, session_id, &released).await;
@@ -393,11 +395,18 @@ fn stopped_since(deps: &Deps, session_id: &str, at: i64) -> bool {
 }
 
 /// After a release that the person asked for at `at`: whether they stopped the
-/// session since, and what was released is held again. The Stop notes itself
-/// before it holds the queue, so one of the two sees the other.
-async fn held_by_a_stop(deps: &Deps, session_id: &str, at: i64) -> Result<bool, HarnessError> {
+/// session since, and what was `released` is held again, whatever stamp the release
+/// gave it. The Stop notes itself before it holds the queue, so one of the two sees
+/// the other.
+async fn held_by_a_stop(
+    deps: &Deps,
+    session_id: &str,
+    at: i64,
+    released: &[QueuedMessage],
+) -> Result<bool, HarnessError> {
     let stopped = deps.cancels.stopped_since(session_id, Some(at));
     if let Some(asked_at) = stopped {
+        hold_again(deps, released.to_vec()).await;
         hold_session(deps, session_id, asked_at).await?;
     }
     Ok(stopped.is_some())
@@ -411,7 +420,7 @@ async fn resume_foreign(
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
     let resumed = ext_turn::resume_locked(deps, record, at).await?;
-    held_by_a_stop(deps, &session_id, at).await?;
+    held_by_a_stop(deps, &session_id, at, &[]).await?;
     Ok(resumed)
 }
 
@@ -453,7 +462,7 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
         // not over by then reads the queue once more when it ends.
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
         released = release(deps, session_id, at).await?;
-        if held_by_a_stop(deps, session_id, asked_at).await? {
+        if held_by_a_stop(deps, session_id, asked_at, &released).await? {
             return Ok(released.len());
         }
         if matches!(last_turn(deps, session_id).await, Ok(turn) if goes_on(&turn)) {
@@ -495,7 +504,10 @@ async fn answer(
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, at).await?);
-    if held_by_a_stop(deps, session_id, asked_at).await? || released.is_empty() || goes_on(&last) {
+    if held_by_a_stop(deps, session_id, asked_at, released).await?
+        || released.is_empty()
+        || goes_on(&last)
+    {
         return Ok(released.len());
     }
     // Promised before anything is written, as a turn that ends does: should
