@@ -216,7 +216,7 @@ In a hand-off, one call does it: `iii-cloud::handoff::push` (step 5 of the "Fix 
 
 ```
 git add <the files you changed> && git commit -m "<message>"
-git push --force-with-lease -u origin HEAD
+git push -u origin HEAD
 gh pr create --base <environment branch> --head <fix branch> \
   --title "<title>" --body "<check.report>
 

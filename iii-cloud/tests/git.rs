@@ -576,6 +576,7 @@ fn a_check(env: &str, commit: &str) -> Check {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        unsent: vec![],
         went_up: false,
     }
 }
@@ -1133,6 +1134,63 @@ async fn refresh_lists_the_checkouts_commits_the_environment_does_not_serve() {
     // A served commit origin does not have: unknown, not "everything".
     serve("0123456789abcdef0123456789abcdef01234567");
     assert_eq!(refresh().await, None);
+}
+
+/// D-194: what only the folder has is said beside a deploy that leaves it out, also when nothing is served
+/// yet. What GitHub has, in the same commit or in another, is not that.
+#[tokio::test]
+async fn the_page_knows_which_commits_only_the_folder_has() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let only_here = || async {
+        let request = StatusRequest {
+            refresh: Some(true),
+        };
+        let read = iii_cloud::status::status(&h.ctx, request).await.unwrap();
+        let unsent = read.project.unwrap().checkout.unsent?;
+        Some(unsent.into_iter().map(|c| c.message).collect::<Vec<_>>())
+    };
+    assert_eq!(only_here().await, Some(vec![]));
+    old_commit(&r.checkout, "sent.txt", "sent");
+    git(
+        &r.checkout,
+        &["push", "-q", "origin", "HEAD:refs/heads/other"],
+    );
+    let squashed = old_commit(&r.checkout, "squashed.txt", "squashed");
+    // This worker's own branch there is not the person's word that it was sent.
+    git(
+        &r.checkout,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/heads/iii-cloud/fix-production",
+        ],
+    );
+    old_commit(&r.checkout, "mine.txt", "mine");
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    assert_eq!(
+        only_here().await,
+        Some(vec!["mine".into(), "squashed".into()])
+    );
+    // GitHub has one of them now, in a commit of its own.
+    let main = git(&r.checkout, &["rev-parse", "origin/main"]);
+    let there = r.root.path().join("there");
+    let at = there.to_string_lossy().into_owned();
+    git(
+        &r.checkout,
+        &["worktree", "add", "-q", "--detach", &at, &main],
+    );
+    git(&there, &["cherry-pick", &squashed]);
+    git(
+        &there,
+        &["commit", "-q", "--amend", "-m", "squashed on GitHub"],
+    );
+    git(&there, &["push", "-q", "origin", "HEAD:main"]);
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    assert_eq!(only_here().await, Some(vec!["mine".into()]));
 }
 
 #[tokio::test]

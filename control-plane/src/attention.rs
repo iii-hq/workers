@@ -26,7 +26,7 @@ pub mod asked;
 mod fix_ready;
 mod loss;
 pub use fix_ready::{PREFIX as FIX_ITEM, fixes};
-pub(crate) use fix_ready::{check_fix, put_live};
+pub(crate) use fix_ready::{check_fix, name_of, put_live};
 
 /// Whether an open item waits for the person, "Needs you": the one rule. The
 /// summary counts by it, `attention::list` and `attention::get` say it of each
@@ -261,10 +261,14 @@ pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
         return None;
     };
     let arguments = &pending["arguments_excerpt"];
+    // The names of a sending's arguments are for the agent: the person reads what they hold.
+    let arguments = match asked::Sends::of(&pending["sends"]) {
+        Some(sends) => Some(sends.labelled()),
+        None => (!arguments.is_null() && arguments != &json!({})).then(|| arguments.to_string()),
+    };
     Some(Held {
         function_id: pending["function_id"].as_str().map(str::to_owned),
-        arguments: (!arguments.is_null() && arguments != &json!({}))
-            .then(|| arguments.to_string().chars().take(4_000).collect()),
+        arguments: arguments.map(|arguments| arguments.chars().take(4_000).collect()),
     })
 }
 

@@ -176,6 +176,7 @@ async fn setup(plan_value: Value) -> Setup {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        unsent: vec![],
         went_up: false,
     };
     h.ctx.store.update(|s| s.put_check_for(check.clone(), true));
@@ -2899,6 +2900,153 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         "the deploy pushed the checked commit"
     );
     assert!(!argv(&s).contains("pr merge"));
+}
+
+/// M14, the whole way of a first deploy: a commit of the person's that GitHub does not have, made before the
+/// copy, two problems, one asked for and then the other, and Deploy. The commit goes, and nobody is told to
+/// take it out.
+#[tokio::test]
+async fn a_first_deploy_takes_the_commit_the_person_never_sent() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    let (ctx, folder) = (&s.h.ctx, &s.repo.checkout);
+    // A project just added: no copy and nothing checked.
+    let copy = s.ws.to_string_lossy().into_owned();
+    git(folder, &["worktree", "remove", "--force", &copy]);
+    git(
+        folder,
+        &["branch", "-D", "iii-cloud/ready-production-0a1b2"],
+    );
+    ctx.store.update(|st| {
+        (st.checks, st.check) = (vec![], None);
+        st.worktree_started.clear();
+        st.worktree_base.clear();
+    });
+    std::fs::write(folder.join("trocas.md"), "Como trocar\n").unwrap();
+    git(folder, &["add", "."]);
+    let old = "2026-01-01T00:00:00Z";
+    let dated = [
+        "-c".to_owned(),
+        "user.name=Ada".into(),
+        "commit".into(),
+        "-qm".into(),
+        "Explica as trocas".into(),
+        format!("--date={old}"),
+    ];
+    let made = std::process::Command::new("git")
+        .args(&dated)
+        .current_dir(folder)
+        .env("GIT_COMMITTER_DATE", old)
+        .status();
+    assert!(made.unwrap().success());
+    let mine = git(folder, &["rev-parse", "HEAD"]);
+    // iii cloud asks for a file that only the agent adds.
+    let repo = folder.clone();
+    Mock::given(method("GET"))
+        .and(path_regex(r"/plan$"))
+        .respond_with(move |asked: &Request| {
+            let mut query = asked.url.query_pairs();
+            let commit = query.find(|(k, _)| k == "commit").unwrap().1.into_owned();
+            let has = git(&repo, &["ls-tree", "--name-only", &commit]).contains("requirements.txt");
+            let mut plan = plan(false);
+            if !has {
+                plan["issues"] = json!([{"code": "RUNTIME_LOCK_MISSING", "severity": "block",
+                    "kind": "fix_in_repo", "message": "guia has no lock."}]);
+            }
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"can_deploy": has, "fingerprint": commit, "plan": plan}))
+        })
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
+    let from_the_folder = UseRequest {
+        path: folder.to_string_lossy().into(),
+        environment_id: Some(ENV.into()),
+        mode: WorkspaceMode::Worktree,
+        cloud_project_id: None,
+        from: Some(UseFrom::Checkout),
+        source: None,
+    };
+    let as_who = |method: Method| {
+        let set = |st: &mut iii_cloud::store::State| {
+            st.connection.as_mut().unwrap().method = Some(method);
+        };
+        ctx.store.update(set);
+    };
+    as_who(Method::ApiKey);
+    use_project(ctx, from_the_folder).await.unwrap();
+    as_who(Method::Browser);
+    let of_the_page = CheckRequest {
+        from_page: true,
+        ..Default::default()
+    };
+    let first = iii_cloud::check::check(ctx, of_the_page).await.unwrap();
+    let blocks = |c: &Check| -> Vec<(String, String)> {
+        let mut all = c.problems.iter();
+        let mut found = vec![];
+        while let Some(p) = all.find(|p| p.severity == Severity::Block) {
+            found.push((p.code.clone(), p.id.clone()));
+        }
+        found
+    };
+    let codes = |c: &Check| -> Vec<String> { blocks(c).into_iter().map(|b| b.0).collect() };
+    assert_eq!(
+        codes(&first),
+        ["RUNTIME_LOCK_MISSING", "HEALTHCHECK_MISSING"]
+    );
+
+    let healthy = "containers: {}\ncloud:\n  healthcheck:\n    path: /hello\n";
+    let fixes = [
+        ("requirements.txt", "flask\n", vec!["HEALTHCHECK_MISSING"]),
+        ("worker-compose.yaml", healthy, vec![]),
+    ];
+    let mut last = first;
+    for (file, content, left) in fixes {
+        ctx.store.update(|st| {
+            let all = st.handoffs.iter_mut();
+            all.for_each(|h| h.agent.state = AgentPhase::Done)
+        });
+        let asked = HandoffRequest {
+            check_id: Some(last.id.clone()),
+            kind: HandoffKind::Ready,
+            problem_ids: Some(vec![blocks(&last)[0].1.clone()]),
+            ..Default::default()
+        };
+        let asked = iii_cloud::handoff::create(ctx, asked).await.unwrap();
+        let copy = ctx.store.read(|st| st.handoffs[0].workspace_path.clone());
+        let copy = std::path::Path::new(&copy);
+        std::fs::write(copy.join(file), content).unwrap();
+        git(copy, &["add", "."]);
+        git(copy, &["commit", "-qm", file]);
+        git(copy, &["push", "-q", "origin", "HEAD"]);
+        let of_the_agent = CheckRequest {
+            handoff_id: Some(asked.id),
+            ..Default::default()
+        };
+        last = iii_cloud::check::check(ctx, of_the_agent).await.unwrap();
+        assert_eq!(codes(&last), left);
+        let goes: Vec<&str> = last.unsent.iter().map(|c| &*c.message).collect();
+        assert_eq!(
+            (goes, &last.unsent[0].sha),
+            (vec!["Explica as trocas"], &mine)
+        );
+    }
+    // Its run here passed.
+    last.run = Some(passed_run(&last.commit));
+    (last.ready, last.deployable) = (true, true);
+    ctx.store.update(|st| st.put_check_for(last.clone(), true));
+    push_list(&s, "queued").await;
+    deploy(ctx, req(&last.id, None, None)).await.unwrap();
+    let live = git(&s.repo.origin, &["log", "--format=%s", "main"]);
+    assert_eq!(
+        live,
+        "worker-compose.yaml\nrequirements.txt\nExplica as trocas\nfirst"
+    );
+    assert_eq!(
+        git(folder, &["rev-parse", "HEAD"]),
+        mine,
+        "their folder is as it was"
+    );
 }
 
 #[tokio::test]

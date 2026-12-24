@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use iii_activity::{
-    AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject,
-    Authority, now_ms,
+    AttentionAction, AttentionOpen, AttentionRecord, AttentionSeverity, AttentionState,
+    AttentionSubject, Authority, now_ms,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,8 @@ struct Ready {
     environment: String,
     about: String,
     deployment: Option<String>,
+    /// The number of that deployment.
+    number: Option<u32>,
     incident: Option<String>,
     files: u32,
     commit: String,
@@ -51,6 +53,8 @@ struct Ready {
     refused: Option<String>,
     /// How many ready fixes go up with it.
     carries: u32,
+    /// "Do it for me": its button leads to the review on the cloud's page.
+    review: bool,
 }
 
 /// What an item knows of its fix, in its subject. Never in its id, which leaves the machine: iii
@@ -63,6 +67,18 @@ struct Of {
     commit: String,
     /// The number of what was live when it was raised.
     live: Option<u32>,
+    /// The fix, as its chat was called while it was at work: "Fix #8 · production". One chat takes many
+    /// fixes and goes by the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+/// The name of the fix that an item is about, from the item's subject.
+pub(crate) fn name_of(subject: &Value) -> Option<String> {
+    let value = subject["value"]
+        .as_str()
+        .filter(|_| subject["type"] == SUBJECT)?;
+    serde_json::from_str::<Of>(value).ok()?.name
 }
 
 struct Raised {
@@ -122,6 +138,19 @@ impl Ready {
         seen.iter().find(|e| e.id == self.environment)
     }
 
+    /// The words of the worker's own title of the chat. None while the environment's name is not known.
+    fn name(&self, seen: &[Environment]) -> Option<String> {
+        let place = &self.environment(seen)?.name;
+        let what = match self.number {
+            Some(number) => format!("Fix #{number}"),
+            None if self.unpublished() => "Publish commits".to_owned(),
+            None if self.incident.is_some() => "Fix the live app".to_owned(),
+            None if self.deployment.is_some() => return None,
+            None => "Fix errors".to_owned(),
+        };
+        Some(format!("{what} · {place}"))
+    }
+
     /// The commits that go, by the name of the newest.
     fn commits(&self, seen: &[Environment]) -> Option<String> {
         let not_live = self.environment(seen)?.not_live.as_ref()?;
@@ -155,6 +184,11 @@ impl Ready {
             return refusal(code, environment.and_then(|e| e.branch.as_deref())).words();
         }
         let place = environment.map_or("iii cloud", |e| &e.name);
+        if self.review {
+            return format!(
+                "Checked on this machine. Its review says what changes in {place} before anything goes live."
+            );
+        }
         if self.unpublished() {
             return format!(
                 "Checked on this machine. Deploy it to put your commits live in {place}."
@@ -191,6 +225,13 @@ impl Ready {
                 Some("primary"),
             )),
             Some(Next::Nothing) => None,
+            Some(Next::Deploy) | None if self.review => Some(AttentionAction {
+                open: Some(AttentionOpen {
+                    page_id: "iii-cloud".into(),
+                    context: json!({ "at": "deploy", "env": self.environment }),
+                }),
+                ..action("review", "Review and deploy", Some("primary"))
+            }),
             Some(Next::Deploy) | None => Some(action("deploy", &deploy, Some("primary"))),
         };
         first
@@ -205,6 +246,7 @@ impl Ready {
             about: self.about.clone(),
             commit: self.commit.clone(),
             live,
+            name: self.name(seen),
         };
         AttentionRecord {
             created_at: now,
@@ -384,7 +426,8 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
         "SELECT f.activity_id, a.project_id, f.environment_id, f.about, f.deployment_id, f.incident_id,
                 COALESCE(json_extract(f.last, '$.files'), 0), COALESCE(json_extract(f.last, '$.commit'), ''),
                 json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why'),
-                COALESCE(json_array_length(f.last, '$.carries'), 0)
+                COALESCE(json_array_length(f.last, '$.carries'), 0),
+                json_extract(f.last, '$.deployment_number'), COALESCE(json_extract(f.last, '$.review'), 0)
          FROM fixes f JOIN activities a ON a.id = f.activity_id
          WHERE f.closed_at IS NULL AND json_extract(f.last, '$.state') = 'ready'
            AND COALESCE(json_extract(f.last, '$.deploy.state'), 'refused') = 'refused'",
@@ -402,6 +445,8 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
             cause: r.get(8)?,
             refused: r.get(9)?,
             carries: r.get(10)?,
+            number: r.get(11)?,
+            review: r.get(12)?,
         })
     })?
     .collect()

@@ -228,7 +228,7 @@ pub(crate) fn waits_for(s: &State, env: &str, id: &str) -> Option<WaitsFor> {
 }
 
 /// Refused for now, and not for what the fix is about: it keeps its place and is tried again.
-fn for_now(e: &CloudError) -> bool {
+pub(crate) fn for_now(e: &CloudError) -> bool {
     let codes = [
         "AGENT_BUSY",
         "CHAT_NOT_STARTED",

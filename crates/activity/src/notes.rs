@@ -31,6 +31,23 @@ pub fn harness_wrote(origin: Option<&Value>) -> bool {
     })
 }
 
+/// `text` without the `iii-context` block on top of it (the control plane's, the Console's): what the
+/// person wrote.
+pub fn without_context(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("<iii-context ") else {
+        return text;
+    };
+    // The block they write, and the one-line form of older ones.
+    let end = rest
+        .find("\n</iii-context>")
+        .map(|at| at + "\n</iii-context>".len())
+        .or_else(|| rest.find("/>").map(|at| at + 2));
+    match end {
+        Some(end) => rest[end..].trim_start_matches(['\r', '\n']),
+        None => text,
+    }
+}
+
 /// The id of the entry that brings the chat the answer to a question (`harness::ask`). The harness keeps
 /// the key of that send for itself, so no message that somebody sends can have it.
 pub fn answer_entry_id(session_id: &str, question_id: &str) -> String {

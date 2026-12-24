@@ -2879,6 +2879,104 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
     }
 }
 
+/// A fix that asks to send its branch says what changes, where it goes and what can be taken back, in the
+/// machine and in the person's browser; the browser reads no name of a field. With Conversations off, the
+/// agent's words stay here: the files and what was tested go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sending_says_what_changes_and_never_that_nobody_knows_if_it_can_be_undone() {
+    let Some(mut w) = rig().await else { return };
+    let chat = |on: bool| json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": on });
+    w.share(chat(true)).await;
+    w.reads_back.store(true, Ordering::SeqCst);
+    let mut asking = session("s1", Some("p1"));
+    asking.started_at = Some(iii_activity::now_ms());
+    w.put(asking).await;
+    let a = w.a.clone();
+    w.keys(&[&a]).await;
+    let (what, message) = (sentinel("what"), sentinel("message"));
+    let title = "Send Fix #10 to GitHub and open its pull request";
+    let undo = "It makes a branch and a pull request, which can be closed. Nothing goes live.";
+    let sends = json!({
+        "title": title, "undo": undo, "repository": "ada/loja-api", "branch": "iii-cloud/ready-production",
+        "message": message,
+        "changes": [
+            { "what": what, "files": [{ "file": "brindes.py" }], "tested": "no" },
+            { "files": [{ "file": "extra.py" }], "tested": "tomorrow" },
+        ],
+    });
+    let id = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.c1@1700");
+    let mut held = attention(&id, "s1", "approval", &["approve", "deny"]);
+    held.subject = Some(AttentionSubject {
+        kind: "function_id".into(),
+        value: "iii-cloud::handoff::push".into(),
+        words: Some(title.into()),
+        words_cut: true,
+    });
+    *w.pending.lock().unwrap() = json!({ "pending": {
+        "function_id": "iii-cloud::handoff::push", "pending_at": 1700, "sends": sends,
+        "arguments_excerpt": { "handoff_id": "h1", "cause_found": true, "changes": [{ "tested": "no" }] } } });
+    w.raise(held).await;
+    let mut said = sends.clone();
+    said.as_object_mut().unwrap().remove("title");
+    // What this version does not know of a test is not known.
+    said["changes"][1].as_object_mut().unwrap().remove("tested");
+    let get = |id: String| {
+        let person = w.person.clone();
+        async move {
+            let request = json!({ "item_id": id });
+            let item = call(&person, "control-plane::attention::get", request)
+                .await
+                .ok()?;
+            Some(item.get("item").cloned().unwrap_or(item))
+        }
+    };
+    let item = until(10, || async {
+        let item = get(id.clone()).await?;
+        item["asked"]["sends"].is_object().then_some(item)
+    });
+    let item = item.await.expect("what it sends");
+    assert_eq!(
+        item["asked"],
+        json!({ "sends": said }),
+        "and no `undo` that is not known"
+    );
+    let arguments = item["call"]["arguments"].as_str().unwrap();
+    let arguments: Value = serde_json::from_str(arguments).unwrap();
+    assert_eq!(
+        arguments,
+        json!({
+            "What changes": format!("{what} · brindes.py · Not tested\nAlso changes, with no word of the agent · extra.py"),
+            "Repository": "ada/loja-api", "Branch": "iii-cloud/ready-production", "Commit message": message,
+        })
+    );
+
+    let mut bare = said.clone();
+    bare.as_object_mut().unwrap().remove("message");
+    bare["changes"][0].as_object_mut().unwrap().remove("what");
+    for (on, sends) in [(true, &said), (false, &bare)] {
+        w.share(chat(on)).await;
+        let told = json!({ "words": title, "cut": true, "sends": sends });
+        let view = until(10, || async {
+            let view = w.names(json!([])).await;
+            let (_, items) = w.open_names(&a, &view)?;
+            (items[&id] == told).then_some(view)
+        });
+        let view = view.await.expect("the same in the browser's set");
+        assert!(!view.to_string().contains(&what));
+    }
+
+    w.plane.kill();
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    for said in [&what, &message] {
+        assert!(!log.contains(said.as_str()), "the log has {said}");
+        for file in std::fs::read_dir(w.root.path().join("data")).unwrap() {
+            let file = file.unwrap().path();
+            let kept = std::fs::read(&file).unwrap_or_default();
+            assert!(!contains(&kept, said), "{} has it", file.display());
+        }
+    }
+}
+
 /// What was decided, by whom and from which browser, goes sealed; what the person wrote is on no disk of
 /// this machine, and comes back from the harness after a restart.
 #[tokio::test(flavor = "multi_thread")]
@@ -4306,6 +4404,57 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
     }
 }
 
+/// D-197: what "Do it for me" has ready waits in Needs you as commits that are ready to deploy do, and its
+/// button leads to the review on the cloud's page. iii cloud is told the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_do_it_for_me_has_ready_leads_to_its_review() {
+    let Some(mut w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let words = sentinel("words");
+    let linked = w.linked("ada/shop", "main", &words, "3f9d2c71");
+    w.put(session("s1", Some("p1"))).await;
+    let mut ready = json!({
+        "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": null,
+        "incident_id": null, "about": "unpublished", "state": "ready", "why": null, "files": 3,
+        "checked_at": "2026-12-22T09:41:07Z", "pull_url": "https://github.com/ada/shop/pull/7", "risk": null,
+        "check_id": "c1", "pull_request": 7, "commit": "0c7a95e3", "review": true,
+    });
+    *linked.fixes.lock().unwrap() = json!([ready]);
+    let item = w.fix_waits("ready").await;
+    let title = item["title"].as_str().unwrap();
+    assert!(title.starts_with("Ready to deploy · "), "{title}");
+    assert_eq!(
+        item["actions"][0],
+        json!({ "id": "review", "label": "Review and deploy", "style": "primary",
+            "open": { "page_id": "iii-cloud", "context": { "at": "deploy", "env": PRODUCTION } } })
+    );
+    let told = |view: &Value| Some(w.open_set(&a, view)?["fixes"][session_id("s1")][0].clone());
+    let view = w
+        .view_where("the fix", |v| {
+            told(v).is_some_and(|f| f["state"] == "ready")
+        })
+        .await;
+    let fix = told(&view).unwrap();
+    assert_eq!(
+        (&fix["review"], &fix["about"]),
+        (&json!(true), &json!("unpublished"))
+    );
+
+    // What a check asked for has its own press, as before.
+    ready.as_object_mut().unwrap().remove("review");
+    *linked.fixes.lock().unwrap() = json!([ready]);
+    w.moved().await;
+    let item = until(15, || async {
+        let item = w.fix_waits("with its press").await;
+        (item["actions"][0]["id"] == "deploy").then_some(item)
+    })
+    .await
+    .expect("its press");
+    assert_eq!(item["actions"][0]["label"], "Deploy");
+    w.plane.kill();
+}
+
 /// §6.2.5: a fix that is ready waits for the person in Needs you, once, whatever happens to this
 /// machine meanwhile, and ends with what ends it.
 #[tokio::test(flavor = "multi_thread")]
@@ -4332,6 +4481,7 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
             "incident_id": null, "about": FAILED, "state": state, "why": null, "files": 3,
             "checked_at": "2026-12-22T09:41:07Z", "pull_url": null, "risk": null,
             "check_id": (state == "ready").then_some("c1"), "pull_request": null, "commit": commit,
+            "deployment_number": 42,
         }])
     };
     *linked.fixes.lock().unwrap() = fix("ready", "0c7a95e3");
@@ -4347,6 +4497,8 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     );
     let said = item["description"].as_str().unwrap();
     assert!(said.contains("live in production"), "{said}");
+    // D-200: its chat goes by the next fix, and the row still says which one is ready.
+    assert_eq!(item["name"], "Fix #42 · production");
     w.plane.kill();
     w.start_again().await;
     let reads = linked.asked.lock().unwrap().len();

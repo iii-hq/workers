@@ -258,7 +258,7 @@ places:
 | `conflict` | independent root agent sessions work at the same moment in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path); one item for the place, with the id of each session in its own, separated by a vertical bar | all but one stop working, or move | Dismiss |
 | `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
 | `message` | a channel's worker reports a message addressed to the person (below); one item per thread while a message is unanswered, a burst updates it | answered (in the Console, in iii cloud or in the channel itself), dismissed | Reply, Draft a reply, Let the agent reply, Dismiss, Move |
-| `action_required` | an agent's fix for iii cloud passed its check and only the person puts it live ("Fix ready · 3 files"), or the commits that never went up are ("Ready to deploy · Add coupons"); one item per fix, and the same one after a restart or a refused deploy | it is on its way, the person stops the agent, or another deployment put it right ("Live again since #43"; a rollback does not) | Deploy the fix (Deploy both fixes, or Deploy 3 fixes, when it has the commits of others; Deploy, for commits), or, when the agent can solve why it was refused, Ask to check it again; Dismiss |
+| `action_required` | an agent's fix for iii cloud passed its check and only the person puts it live ("Fix ready · 3 files"), or the commits that never went up are ("Ready to deploy · Add coupons"); what "Do it for me" has ready is one of these, and its button opens its review on the cloud's page; one item per fix, and the same one after a restart or a refused deploy | it is on its way, the person stops the agent, or another deployment put it right ("Live again since #43"; a rollback does not) | Deploy the fix (Deploy both fixes, or Deploy 3 fixes, when it has the commits of others; Deploy, for commits), or, when the agent can solve why it was refused, Ask to check it again; Dismiss |
 
 
 A shell job that fails inside an agent's work raises nothing: the agent handles it. Only a person
@@ -417,7 +417,7 @@ the work was left undone, and, only with the chat on, `line`, the last sentence 
 approval does and to what (`items[id].words`, with `cut: true` when the call has more to it than the line). That
 line may carry a command or a path; what a person wrote and the whole arguments of a call are never in a set. An
 approval or a question also says the fields of the next paragraph. **What was said in a conversation goes only with the
-chat on:** `ends[id].line`, `why`, `question`, a fix's `changes[].what` and what a question was answered; the Console of the machine shows them always,
+chat on:** `ends[id].line`, `why`, `question`, the `changes[].what` of a fix and of its sending, that one's `message` and what a question was answered; the Console of the machine shows them always,
 and the switch makes another set at once. A set is made in memory when a name changes, in
 parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty
 set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract (`names-v1-details.json`
@@ -433,7 +433,9 @@ multiple}`, its options in the exact words the answer takes. All of it comes aft
 it, and an absent field is not known. The count is made once, when the call is held, and only when the gate is certain
 of the paths (`removes`): up to 100,000 entries in 10 seconds. It runs nothing of the call or of the repository: git
 lists the commit and the files are compared by their hash, since `git status` would run the filters and the file monitor
-the repository names. The agent's words lose the secrets of a known shape (`[redacted]`), and are in memory only. The
+the repository names. A fix's sending to GitHub comes with `sends {undo, changes, more_files, repository, branch,
+message}`, as the worker that makes it writes it, and with no `undo` beside it: what can be taken back is said there
+in one line, and never as not known. The agent's words lose the secrets of a known shape (`[redacted]`), and are in memory only. The
 Console reads the same in `attention::list` and `attention::get`, as `asked`; an agent of another conversation does not.
 
 **What was decided.** The set carries the last 50 answers given in the person's name, by the item: `decided[id] {at,

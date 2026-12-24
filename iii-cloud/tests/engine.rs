@@ -257,6 +257,7 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
                 changed_files: vec![],
                 ahead: 0,
                 not_served: None,
+                unsent: None,
                 branches: vec![],
             },
             team: None,
@@ -308,6 +309,7 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                unsent: vec![],
                 went_up: false,
             },
             true,
@@ -394,6 +396,13 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
     for id in ["session::list", "harness::stop"] {
         engine.function(&probe, id).await;
     }
+    let hooks = || async {
+        let listed = call(&probe, "engine::observers::list", json!({})).await;
+        let listed = listed.unwrap()["observers"].as_array().unwrap().clone();
+        let hears = |o: &Value| o["target"]["function_id"] == iii_cloud::heard::HEARD_FN;
+        listed.into_iter().filter(hears).collect::<Vec<Value>>()
+    };
+    assert!(hooks().await.is_empty(), "no fix has a chat yet");
     let out = call(
         &probe,
         "iii-cloud::handoff",
@@ -415,6 +424,14 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
         (agent["session_id"].as_str(), agent["current"].as_str()),
         (Some("s1"), Some("Reading the compose file"))
     );
+    // The harness asks this worker before each step of this chat, and of no other; with the ids alone,
+    // never what the chat says, and without waiting long for it.
+    let heard = hooks().await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(heard[0]["function_id"], "harness::hook::on-pre-generate");
+    let args =
+        json!({ "sessions": ["s1"], "input": [], "timeout_ms": 3000, "on_error": "fail_open" });
+    assert_eq!(heard[0]["args"], args);
     let stop = call(&probe, "iii-cloud::handoff::stop", json!({"id": out["id"]}))
         .await
         .unwrap();
@@ -517,6 +534,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             bound_session: None,
             fix: None,
             next: None,
+            aside: None,
             leave: Leave::default(),
             went_up: None,
         });
@@ -589,6 +607,7 @@ fn previous() -> iii_cloud::types::Handoff {
         bound_session: None,
         fix: None,
         next: None,
+        aside: None,
         leave: Leave::default(),
         went_up: None,
     }

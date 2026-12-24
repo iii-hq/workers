@@ -151,6 +151,9 @@
             ],
             "description": "What the call deletes, when its arguments leave no doubt of it. Absent says nothing: the call may delete all the same."
           },
+          "sends": {
+            "description": "Of a fix's sending to GitHub, what the person decides on, as the worker that makes it writes it (`iii-cloud::handoff::allows`): what changes, where it goes and what can be taken back. Its title is `words`. Like `why`, some of it is the agent's."
+          },
           "session_description": {
             "type": [
               "string",

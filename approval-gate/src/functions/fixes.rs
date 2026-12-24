@@ -15,6 +15,10 @@
 //! policy included), it goes back to the agent with the reason, and no person
 //! is asked. That only ever turns a hold into a refusal.
 //!
+//! Of a [`SENDS`] that a person decides, the same answer says what it would do
+//! ([`Answer::Asks`]): the number of the fix and its pull request are that
+//! worker's to know. Without it, the call's own arguments say it.
+//!
 //! A rule, a mode or the policy may let a fix's call go on before that
 //! question ([`did`]). Nobody was asked then either, so it is told as what the
 //! fix did, as the others are; the answer changes nothing of the call.
@@ -35,6 +39,8 @@ pub enum Answer {
     Covered(WithoutOk),
     /// Its arguments can't be read, and why, in words for the agent.
     Unreadable(String),
+    /// A sending that a person decides, as the worker that makes it writes it for them.
+    Asks(Value),
 }
 
 const ALLOWS: &str = "iii-cloud::handoff::allows";
@@ -85,10 +91,17 @@ pub async fn ask(
     {
         return Some(Answer::Unreadable(why.to_owned()));
     }
-    let handoff_id = answer["handoff_id"].as_str()?.to_owned();
-    (may_cover && answer["allowed"] == json!(true)).then_some(Answer::Covered(WithoutOk {
-        without_ok: FixDid { did, handoff_id },
-    }))
+    if may_cover
+        && answer["allowed"] == json!(true)
+        && let Some(handoff_id) = answer["handoff_id"].as_str()
+    {
+        let handoff_id = handoff_id.to_owned();
+        return Some(Answer::Covered(WithoutOk {
+            without_ok: FixDid { did, handoff_id },
+        }));
+    }
+    let sends = &answer["sends"];
+    (call.function_id == SENDS && sends["title"].is_string()).then(|| Answer::Asks(sends.clone()))
 }
 
 /// What a call that goes on with nobody asked is, when a fix makes it. `None`:

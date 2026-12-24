@@ -41,9 +41,8 @@ fn journey(ctx: &Ctx, page: Option<&str>) -> Res<Option<Handoff>> {
 
 /// The worker's own lines at the top of a message (the marker, the mode, where the person is, the
 /// pointer to the brief) are not the person's words.
-fn person_text(message: &Value) -> String {
-    first_text(message)
-        .lines()
+pub(crate) fn person_text(text: &str) -> String {
+    text.lines()
         .filter(|l| {
             !l.starts_with("iii-cloud hand-off ")
                 && !l.starts_with("iii-cloud mode: ")
@@ -76,7 +75,7 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
         match message.get("role").and_then(Value::as_str) {
             // What the harness put in the chat (an event, a list of skills) is not the person's words.
             Some("user") if is_sent(item) => {
-                let text = person_text(message);
+                let text = person_text(&first_text(message));
                 if !text.is_empty() {
                     out.push(line(id.to_string(), FeedRole::Person, text));
                 }
@@ -302,7 +301,7 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
     // The chat of a question holds no fix yet: one of a deployment begins there as every fix does.
     // So does the one of another deployment than the chat's, when they name it.
     let context = request.context.as_ref();
-    if intent == Intent::Fix && crate::handoff::is_of_a_deployment(ctx, &h, text, context) {
+    if intent == Intent::Fix && crate::handoff::is_of_a_deployment(ctx, &h, text, context).await {
         let fix = HandoffRequest {
             kind: HandoffKind::Ask,
             text: Some(text.to_owned()),

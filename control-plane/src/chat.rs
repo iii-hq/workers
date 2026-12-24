@@ -86,21 +86,7 @@ pub fn context_block(scope: &str, project: Option<&str>, activity: Option<&str>)
     block
 }
 
-/// `text` without the `iii-context` block on top of it: what the person wrote.
-pub fn without_context(text: &str) -> &str {
-    let Some(rest) = text.strip_prefix("<iii-context ") else {
-        return text;
-    };
-    // The block this control plane writes, and the one-line form of older ones.
-    let end = rest
-        .find("\n</iii-context>")
-        .map(|at| at + "\n</iii-context>".len())
-        .or_else(|| rest.find("/>").map(|at| at + 2));
-    match end {
-        Some(end) => rest[end..].trim_start_matches(['\r', '\n']),
-        None => text,
-    }
-}
+pub use iii_activity::without_context;
 
 /// Opens a conversation, in this order and without a race: mints the
 /// session id, writes the scope under the activity id the session will have,

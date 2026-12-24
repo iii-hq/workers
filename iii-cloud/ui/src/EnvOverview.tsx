@@ -7,7 +7,7 @@ import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
 import * as cl from './cloud'
-import { sameCommit } from './commits'
+import { leavesOut, sameCommit } from './commits'
 import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
 import { needsYou, valuesLine } from './findings'
@@ -337,9 +337,14 @@ export function nextAction(
       detail: `Sending ${sha7(sending)} to ${name}.${serves ? ` ${serves} until it's live.` : ''} Nothing to do: you can leave this screen.`,
     }
 
-  if (opts.fix) return { state: 'fix', wait: true, primary: true, title: opts.fix.title, detail: opts.fix.detail }
-
   const c = s.check?.environment_id === envId ? s.check : null
+  const left = leavesOut(s, c)
+  if (opts.fix) {
+    // What stays behind is known of the check on this page, and only when the fix is that one.
+    const its = left && c && sameCommit(c.commit, opts.fix.commit) ? ` ${left}.` : ''
+    return { state: 'fix', wait: true, primary: true, title: opts.fix.title, detail: `${opts.fix.detail}${its}` }
+  }
+
   const branch = p ? sourceLabel(s, name) : null
   // The same list the Deploy screen's title counts.
   const you = c && !c.ready && c.run?.status !== 'running' ? needsYou(s, opts.values ?? null) : null
@@ -442,7 +447,7 @@ export function nextAction(
       wait: true,
       primary: true,
       title: `${sha7(c.commit)} passed the check at ${when(c.checked_at)}`,
-      detail: `${facts.filter(Boolean).join(', ')}${facts.some(Boolean) ? '. ' : ''}It waits for you.`,
+      detail: `${facts.filter(Boolean).join(', ')}${facts.some(Boolean) ? '. ' : ''}${left ? `${left}. ` : ''}It waits for you.`,
       action: { label: 'Review and deploy', kind: 'go', to: { at: 'deploy', env: envId } },
     }
   }

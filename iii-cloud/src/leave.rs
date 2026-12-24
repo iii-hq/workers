@@ -346,6 +346,7 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
             allowed: false,
             handoff_id: at_work(ctx, &request),
             unreadable: None,
+            sends: None,
         });
     }
     let mut unreadable = why_unreadable(&request);
@@ -355,10 +356,12 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
         unreadable = why_nothing_goes(ctx, &request, handoff_id.is_some()).await;
         handoff_id = handoff_id.filter(|_| unreadable.is_none());
     }
+    let asks = request.function_id == HANDOFF_PUSH_ID && unreadable.is_none();
     Ok(HandoffAllows {
         allowed: handoff_id.is_some(),
         handoff_id,
         unreadable,
+        sends: asks.then(|| crate::sends::of(ctx, &request)).flatten(),
     })
 }
 

@@ -663,7 +663,7 @@ pub fn merged_variables(
 /// The folder's commits its environment does not serve yet: of the branch the worktree took (`use {source}`), else
 /// of the checkout's HEAD. Read with the checkout every time: a read that shows a moved HEAD without them says
 /// there is nothing to deploy.
-pub async fn folder_not_served(ctx: &Ctx, project: &Project) -> Option<Vec<CommitLine>> {
+async fn folder_not_served(ctx: &Ctx, project: &Project, tip: &str) -> Option<Vec<CommitLine>> {
     let env = project.environment.as_ref()?;
     let served = ctx.store.read(|s| {
         s.deploys
@@ -671,12 +671,21 @@ pub async fn folder_not_served(ctx: &Ctx, project: &Project) -> Option<Vec<Commi
             .find(|d| d.environment_id == env.id && d.outcome == Outcome::Ready)
             .map(|d| d.commit.sha.clone())
     })?;
-    let tip = project
-        .workspace
-        .as_ref()
-        .and_then(|w| w.source.as_deref())
-        .unwrap_or("HEAD");
     not_served(Path::new(&project.path), &served, tip).await
+}
+
+/// What the page says of the folder's commits: `not_served` and `unsent` of [`Checkout`].
+pub async fn folder_commits(
+    ctx: &Ctx,
+    project: &Project,
+) -> (Option<Vec<CommitLine>>, Option<Vec<CommitLine>>) {
+    let source = project.workspace.as_ref().and_then(|w| w.source.as_deref());
+    let tip = source.unwrap_or("HEAD");
+    let unsent = async {
+        let branch = format!("origin/{}", project.environment.as_ref()?.branch);
+        crate::check::only_here(Path::new(&project.path), tip, &branch).await
+    };
+    tokio::join!(folder_not_served(ctx, project, tip), unsent)
 }
 
 /// `served..<tip>` in the checkout; `None` when the served commit is not here
@@ -707,7 +716,7 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
         && let Ok(mut facts) = crate::project::checkout_facts(Path::new(&project.path)).await
     {
         facts.branches = crate::project::branches(Path::new(&project.path), &sel.env.branch).await;
-        facts.not_served = folder_not_served(ctx, &project).await;
+        (facts.not_served, facts.unsent) = folder_commits(ctx, &project).await;
         ctx.store.update(|s| {
             if let Some(p) = s.project.as_mut() {
                 p.checkout = facts;
@@ -920,10 +929,10 @@ async fn refresh(ctx: &Arc<Ctx>) {
     crate::watch::resume(ctx);
     // Again, with the deployments just read.
     if let Some(project) = ctx.store.read(|s| s.project.clone()) {
-        let not_served = folder_not_served(ctx, &project).await;
+        let (not_served, unsent) = folder_commits(ctx, &project).await;
         ctx.store.update(|s| {
             if let Some(p) = s.project.as_mut().filter(|p| p.path == project.path) {
-                p.checkout.not_served = not_served;
+                (p.checkout.not_served, p.checkout.unsent) = (not_served, unsent);
             }
         });
     }

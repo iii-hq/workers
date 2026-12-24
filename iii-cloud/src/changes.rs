@@ -72,6 +72,16 @@ fn tested(said: &str) -> Option<String> {
     })
 }
 
+/// Whether a change is said to be tested, and with what, before this machine looks for it.
+pub(crate) fn said(how: Option<&str>, secrets: &[String]) -> (Option<Tested>, Option<String>) {
+    match how.and_then(tested).as_deref() {
+        None => (None, None),
+        Some(NO) => (Some(Tested::No), None),
+        Some(YES) => (Some(Tested::Said), None),
+        Some(with) => (Some(Tested::Said), Some(clean(with, secrets, COMMAND_MAX))),
+    }
+}
+
 /// When each file was last changed, before the commit: a commit does not touch them, and what is done
 /// to one after its test makes the test older than it.
 pub(crate) fn changed_at(ws: &Path, changes: &[SaidChange]) -> BTreeMap<String, Option<i64>> {
@@ -79,7 +89,7 @@ pub(crate) fn changed_at(ws: &Path, changes: &[SaidChange]) -> BTreeMap<String, 
     files.map(|f| (named(f), touched(ws, &named(f)))).collect()
 }
 
-fn named(file: &str) -> String {
+pub(crate) fn named(file: &str) -> String {
     file.trim().trim_start_matches("./").to_owned()
 }
 
@@ -203,14 +213,20 @@ fn command(change: &ToldChange) -> Option<&str> {
     (![NO, RUN, YES].contains(&said)).then_some(said)
 }
 
-/// One line, with no secret this machine knows or of a known shape, cut at `max`.
-fn clean(text: &str, secrets: &[String], max: usize) -> String {
+/// The text with no secret this machine knows or of a known shape.
+pub(crate) fn hide(text: &str, secrets: &[String]) -> String {
     let mut text = crate::redact::redact(&crate::redact::redact_urls(text), secrets);
     for shape in SHAPES.iter() {
         for span in shape.find(&text).into_iter().rev() {
             text.replace_range(span, "[redacted]");
         }
     }
+    text
+}
+
+/// One line, with no secret this machine knows or of a known shape, cut at `max`.
+pub(crate) fn clean(text: &str, secrets: &[String], max: usize) -> String {
+    let text = hide(text, secrets);
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut line: String = line.chars().filter(|c| !c.is_control()).collect();
     if line.chars().count() > max {

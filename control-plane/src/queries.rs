@@ -285,6 +285,10 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "project_id": project, "activity_kind": r.get::<_, Option<String>>(15)?,
         "activity_label": r.get::<_, Option<String>>(16)?,
     });
+    // A chat goes by its last fix: a row says the one that waits.
+    if let Some(name) = crate::attention::name_of(&item["subject"]) {
+        item["name"] = Value::String(name);
+    }
     // What a message's brief warns of, so its row says it unopened (5.6.3).
     if let Some(risk) = r.get::<_, Option<String>>(18)? {
         item["risk"] = Value::String(risk);

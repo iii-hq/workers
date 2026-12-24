@@ -230,9 +230,11 @@ not say, because the target still works, was not there, or its trace is off or n
 longer kept. A schedule that notifies a chat is never `ok`: the message arrived, and
 how its agent did is in the chat (`session_id`).
 Where `III_DISABLE_TRACE_PAYLOADS` keeps answers out of the traces, a run ended as
-the span of the call did, with the error it has: `ok` or `failed` when the tick made
-one call of the function, never `skipped`, and `sent` when that call may be another
-schedule's.
+the span of the call did, with the error it has: `ok` or `failed` when the tick, or
+the harness for a chat, made one call of the function, never `skipped`, and `sent`
+when that call may be another schedule's. The call of a platform's function
+(`state::set`) goes through a span of the engine's own, which it counts as
+internal: both are read, and either is enough.
 
 **At most once.** While the computer's clock goes forward, a scheduled time
 never runs twice, whatever crashes. Before the target is called, the fire is

@@ -88,6 +88,7 @@ async fn a_restart_fails_the_running_run_and_cleans_up_its_files() {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                unsent: vec![],
                 went_up: false,
             },
             true,

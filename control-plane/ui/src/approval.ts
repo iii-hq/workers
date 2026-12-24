@@ -3,7 +3,7 @@
 import { isTerminalWait } from './company'
 import { deletesItem, type Group } from './confirm'
 import { rowKindOf } from './model-work'
-import type { ActivitySummary, AttentionAction, AttentionItem, PreviewItem } from './types'
+import type { ActivitySummary, AttentionAction, AttentionItem, PreviewItem, Sends } from './types'
 
 export interface Ask {
   /** "delete loja-api/testes/dist, with everything in it": what follows "wants to". */
@@ -19,6 +19,24 @@ export interface Ask {
 export const SEE_ALL: AttentionAction = { id: 'open_chat', label: 'See all of it', style: 'ghost' }
 /** No chat has it: the list of all it would touch opens in the row. */
 export const SEE_LIST: AttentionAction = { ...SEE_ALL, id: 'see_list' }
+/** Where a sending goes, and its whole message: open in the row too. */
+export const SEE_DETAILS: AttentionAction = { ...SEE_LIST, label: 'Details' }
+
+/** One line for each change of a sending, as the machine writes them for a channel: "Adds the comma · brindes.py · Not tested". */
+export function sendLines(sends: Sends): string[] {
+  const tested = ({ tested, with: how }: Sends['changes'][number]) => {
+    if (tested === 'no') return 'Not tested'
+    if (tested !== 'said') return null
+    if (!how) return 'Tested, the agent says'
+    return how === 'run' ? 'Tested when it runs here' : `Tested with ${how}, the agent says`
+  }
+  const lines = sends.changes.map((c) => {
+    const what = c.what ?? (sends.changes.length > 1 ? 'Also changes, with no word of the agent' : null)
+    return [what, c.files.map((f) => f.file).join(', '), tested(c)].filter(Boolean).join(' · ')
+  })
+  const more = sends.more_files ?? 0
+  return more > 0 ? [...lines, `${more} more ${more === 1 ? 'file' : 'files'}`] : lines
+}
 
 /** An agent asked for a command of the control plane. Its activity is the first thing the command would touch, not who asks. */
 const isCommand = (item: Pick<AttentionItem, 'source' | 'subject'>): boolean => item.source === 'control-plane' && item.subject?.type === 'command'
@@ -57,7 +75,7 @@ export function answersOf(item: AttentionItem): AttentionAction[] {
   if (isTerminalWait(item)) return [item.actions.find((a) => a.open) ?? PANE]
   const ask = askOf(item)
   if (ask?.blind) return [{ id: 'open_chat', label: 'Open chat' }, ...item.actions.filter((a) => a.id !== 'approve')]
-  const more = !item.call?.cut ? null : ask ? SEE_ALL : isCommand(item) ? SEE_LIST : null
+  const more = item.asked?.sends ? SEE_DETAILS : !item.call?.cut ? null : ask ? SEE_ALL : isCommand(item) ? SEE_LIST : null
   return more ? item.actions.flatMap((a) => (a.id === 'approve' ? [a, more] : [a])) : item.actions
 }
 

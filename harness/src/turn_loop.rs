@@ -8300,6 +8300,7 @@ mod tests {
         let english = super::ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let named = super::runtime_context_aid(
             "s_1",
@@ -8343,6 +8344,7 @@ mod tests {
         let english = super::ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let aid = |args: Option<&str>| {
             super::runtime_context_aid(
@@ -8397,6 +8399,7 @@ mod tests {
         let english = super::ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let label = |language: Option<&super::ResponseLanguage>| {
             super::provider_tools(super::ExposeMode::AgentCall, &[], language)[0].parameters

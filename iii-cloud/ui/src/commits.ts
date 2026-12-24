@@ -2,9 +2,33 @@
 
 import { hhmm } from './asked'
 import { shortDate } from './model'
-import type { CloudCommit, Status } from './types'
+import type { Check, CloudCommit, CommitLine, Status } from './types'
 
 export const sameCommit = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
+
+/** A check lists this many commits at most: with a full list, what is not in it is not known. */
+const LISTED = 50
+
+/** The person's commits that only their folder has and that `c` doesn't: they stay behind when it goes. */
+export function leftOut(s: Status, c: Check | null): CommitLine[] {
+  const has = c?.commits
+  if (!c || !has || has.length >= LISTED || c.went_up || c.environment_id !== s.project?.environment?.id) return []
+  return (s.project.checkout.unsent ?? []).filter((x) => !has.some((y) => sameCommit(x.sha, y.sha)))
+}
+
+/** "your commit Explain the swaps, not on GitHub yet", after "Includes" or "Leaves out". Null: none. */
+export function yours(all: readonly CommitLine[]): string | null {
+  if (all.length < 2) return all.length ? `your commit ${all[0].message}, not on GitHub yet` : null
+  const more = all.length > 3 ? ` and ${all.length - 3} more` : ''
+  const names = all.slice(0, 3).map((x) => x.message)
+  return `your ${all.length} commits, not on GitHub yet: ${names.join(', ')}${more}`
+}
+
+/** What a deploy of `c` leaves behind, as a sentence. */
+export const leavesOut = (s: Status, c: Check | null): string | null => {
+  const left = yours(leftOut(s, c))
+  return left && `Leaves out ${left}`
+}
 
 /**
  * The commits from `top` down to, not including, `bottom`: what a deployment of `top` has over one of `bottom`.

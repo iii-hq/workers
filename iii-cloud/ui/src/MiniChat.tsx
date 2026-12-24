@@ -62,6 +62,7 @@ import {
 } from './model'
 import { StepList, useNow } from './parts'
 import type { Route } from './route'
+import { SendsView } from './SendsView'
 import type {
   AgentFeed,
   AgentRun,
@@ -984,6 +985,7 @@ function OkCard({
       <div className="iii-cloud-mini-ask" role="status">
         <Eyebrow>Waits for your OK</Eyebrow>
         <p>{`Your agent ${wantsTo(held)}.`}</p>
+        {held.sends ? <SendsView sends={held.sends} /> : null}
         {decided !== null ? (
           <p className="iii-cloud-mini-note">
             {decided ? 'Approved. Your agent goes on.' : "Denied. Your agent is told, and doesn't do it."}
@@ -999,7 +1001,7 @@ function OkCard({
             ) : (
               chat('Open chat', 'primary')
             )}
-            {held.words && held.words_cut ? chat('See all of it', 'ghost') : null}
+            {held.words && held.words_cut && !held.sends ? chat('See all of it', 'ghost') : null}
             <Button variant="secondary" disabled={busy} onClick={() => onAnswer(false)}>
               Deny
             </Button>
@@ -1052,7 +1054,8 @@ function Active({
   const folder = useFolderNote(c?.id) ? FOLDER_NOTE : undefined
   const kind = a.kind ?? s.handoff_brief?.kind
   // What the person asks for in this chat about another deployment is a fix of its own, which waits for this one.
-  const { waiting, read: readLine } = useContext(MiniState).line
+  const { fix, line } = useContext(MiniState)
+  const { waiting, read: readLine } = line
   // A question, or a fix the person paused to ask one: the agent reads and changes nothing, so no fix steps show.
   const asking = kind === 'ask' || (!!a.intent && a.intent !== 'fix' && !a.studying)
   const held = heldCall(a)
@@ -1492,7 +1495,9 @@ function Active({
           ) : null}
           {made ? <DeployCard d={made} serving={servingDeploy(s)?.id ?? null} /> : null}
           <span className="iii-cloud-mini-next">
-            Next: {pr?.state === 'OPEN' ? 'merge it, then deploy' : made ? 'see how it went' : 'check it again'}
+            {fix?.next
+              ? fix.title
+              : `Next: ${pr?.state === 'OPEN' ? 'merge it, then deploy' : made ? 'see how it went' : 'check it again'}`}
           </span>
           <NextButton next={next} />
         </div>

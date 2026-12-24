@@ -433,6 +433,10 @@
               "null"
             ]
           },
+          "review": {
+            "description": "Asked for with \"Do it for me\": what goes live, and what it creates there, is the person's to read at its review on the page first.",
+            "type": "boolean"
+          },
           "risk": {
             "default": null,
             "description": "Why it asks before it fixes: `prompt_injection`, `asks_for_secrets` or `destructive`.",

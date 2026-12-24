@@ -144,7 +144,7 @@ the only contract.
 - `engine::functions::info { function_id }` also gives a function's `args_format` — the args its observers pass
 - `engine::observers::list` — every observer that exists
 
-**2. Call a function.** Use `agent_call` with `{ function: "<worker>::<fn>", description: "<short user-facing action>", payload: { ... } }`. The description is shown as the agent's activity in chat; keep it concise and in the session's response language (named in the runtime context, detected from the user's first message). The payload is a JSON object (never a stringified one), and you fetch the contract via `engine::functions::info` before the first call.
+**2. Call a function.** Use `agent_call` with `{ function: "<worker>::<fn>", description: "<short user-facing action>", payload: { ... } }`. The description is shown as the agent's activity in chat; keep it concise and in the session's response language (named in the runtime context, detected from what the user typed). The payload is a JSON object (never a stringified one), and you fetch the contract via `engine::functions::info` before the first call.
 
 **3. Need a capability that is not registered?**
 - `directory::registry::workers::list { search: "<capability>" }`
@@ -437,6 +437,14 @@ that may not start sub-agents (its policy denies `harness::spawn`, as a leaf
 child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
+
+The language a conversation is answered in comes from the first message with
+enough prose that a person typed (what a client puts around it, as
+`<iii-context …>`, is not theirs), and is kept as `response_language` in the
+session's metadata. What a worker, an agent or the harness sends sets none, and
+a language that was there before the person wrote gives way to theirs. A worker
+that sends a person's words inside a message of its own names them in
+`options.person_text` (`""`: none of it is a person's).
 
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a

@@ -696,6 +696,13 @@
               }
             ]
           },
+          "unsent": {
+            "description": "Those of `commits` that the person made in their folder and GitHub does not have yet: they go too.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
           "went_up": {
             "description": "This commit was deployed: it is not a next step any more.",
             "type": "boolean"
@@ -803,6 +810,16 @@
           "not_served": {
             "default": null,
             "description": "The checkout's commits the selected environment does not serve (`<served>..HEAD`, newest first, at most 50), read on refresh. Null when nothing is served yet or the served commit could not be fetched.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unsent": {
+            "description": "Of the same branch, the person's commits that only this folder has: neither GitHub nor the environment's branch does. Null when there are too many to say, or git did not answer.",
             "items": {
               "$ref": "#/definitions/CommitLine"
             },
@@ -1479,7 +1496,7 @@
               }
             ],
             "default": null,
-            "description": "The base branch and its sha when the worktree was made: reset to it to start again (`OLD_ATTEMPT_COMMITS`)."
+            "description": "The base branch and its sha when the worktree was made, with the person's commits: they go too."
           },
           "check_id": {
             "type": [

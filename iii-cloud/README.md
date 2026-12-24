@@ -248,6 +248,16 @@ environment itself and are in no queue. They leave a fix that is there in its pl
 
 A question about a ready fix changes nothing, so the fix is `ready` while the agent answers it and after.
 
+**"Fix #9 too"**, written in the chat of the fix of #8, is the fix of #9: it begins in its turn, and its sending asks for
+one OK, as for any fix asked for in words. It is the same wherever the person writes: on this worker's page, in the whole
+chat of the console, in iii cloud or in a channel. Off the page the message goes to the harness and not by this worker,
+which hears it before each step of the chat (`iii-cloud::on-pre-generate`, an observer of
+`harness::hook::on-pre-generate` for the chats of fixes alone, which waits 3 s at most) and tells the agent that the fix is
+taken and waits in line. Only what the person typed counts: not an option they picked, nor what a worker sent. A turn with nothing else in
+it is not of the fix of the chat: one that was `ready` stays so, and nothing is asked of its agent. Words that name no
+failed deployment, more than one, or this chat's own are the agent's, and so is a question. An agent that the harness runs
+in another program (Claude Code, for one) has no such step, and gets the words as they are.
+
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who
 or where. Only this machine's own branches are resumed. A `ready-<environment>` of an earlier version is resumed when
@@ -373,7 +383,10 @@ fix's own branch, checks that commit and, when nothing blocks it, runs the app h
 request, or leaves the open one, which the push updated. It deploys nothing.
 
 What the call says is what happens. It names the repository, the branch, every file, the commit's message and
-whether it opens a pull request. When the approval gate asks, it writes its line from that. The worker compares it with
+whether it opens a pull request. When the approval gate asks you, this worker writes the request from that, for a person: "Send
+Fix #10 to GitHub and open its pull request", a line for each change with its files and whether it was tested, and what
+can be taken back (a branch and a pull request, which can be closed: nothing goes live). The branch and the whole message
+are one press away. The Console, this page, the chat and iii cloud show the same words. The worker compares the call with
 the worktree and with GitHub before the first commit, whether a person was asked or not. Nothing is committed or sent when:
 
 - the call does not come from the chat the fix was handed to, or that chat only reads now (its first turn, a risk you

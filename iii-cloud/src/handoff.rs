@@ -11,6 +11,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::check::selected;
+use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res, cut};
 use crate::types::*;
@@ -123,6 +124,13 @@ const OURS: &str = "e_idem_iii-cloud-handoff-";
 /// itself. By its origin, never by its text.
 pub(crate) fn is_sent(entry: &Value) -> bool {
     entry["message"]["role"] == "user" && !iii_activity::harness_wrote(entry.get("origin"))
+}
+
+/// Whether an entry was sent by this worker, with words of its own or of the page's.
+pub(crate) fn is_ours(entry: &Value) -> bool {
+    entry["entry_id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with(OURS))
 }
 
 /// Whether it is somebody's word: sent, and not one that this worker wrote by itself, for any fix, and
@@ -507,7 +515,8 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
             .intent
             .unwrap_or_else(|| crate::minichat::intent_of(text, Intent::Ask));
         if intent == Intent::Fix {
-            let named = named(ctx, &sel.env.id, text, request.context.as_ref());
+            let at = request.context.as_ref();
+            let named = named(ctx, &sel.team_id, &sel.env.id, text, at).await;
             request.context = named.or(request.context);
             let (kind, check_id, deployment_id, problem_ids) =
                 fix_target(ctx, &sel.env.id, request.context.as_ref())?;
@@ -569,8 +578,11 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
     // A fix that is ready is over, and waits for the person's press: this request is not a word to it.
     // What the person publishes goes on where it was left.
     let ready = crate::kept::begins_over(ctx, &sel.env.id).await;
-    let ready =
-        ready.filter(|h| request.kind != HandoffKind::Ready || !crate::fix::asked_here(ctx, h));
+    let ready = ready.filter(|h| match request.kind {
+        HandoffKind::Ready => !crate::fix::asked_here(ctx, h),
+        HandoffKind::Auto => h.kind != HandoffKind::Auto,
+        _ => true,
+    });
     let gone = match &ready {
         Some(h) => crate::kept::is_over(ctx, h).await,
         None => false,
@@ -1023,6 +1035,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
         bound_session: None,
         fix: None,
         next: None,
+        aside: None,
         leave: Leave::default(),
         went_up: None,
     }
@@ -1427,28 +1440,42 @@ fn fix_target(ctx: &Ctx, env: &str, c: Option<&ChatContext>) -> Res<FixTarget> {
 }
 
 /// The one failed deployment of `env` that the words name ("Fix #8 too"), as the place the person
-/// is at. None when they name none, or more than one.
-pub(crate) fn named(
+/// is at. None when they name none, or more than one. One this machine never read is looked for in
+/// iii cloud.
+pub(crate) async fn named(
     ctx: &Ctx,
+    team: &str,
     env: &str,
     text: &str,
     at: Option<&ChatContext>,
 ) -> Option<ChatContext> {
     let numbers = crate::minichat::numbers(text);
-    let failed = |d: &&Deploy| {
-        d.environment_id == env
-            && matches!(d.outcome, Outcome::Failed | Outcome::NoRoute)
-            && numbers.contains(&d.number)
+    let (mut failed, unknown) = ctx.store.read(|s| {
+        let here = s.deploys.iter().filter(|d| d.environment_id == env);
+        let of = |n: &u64| here.clone().find(|d| d.number == *n);
+        let failed = |d: &&Deploy| matches!(d.outcome, Outcome::Failed | Outcome::NoRoute);
+        let failed = numbers.iter().filter_map(of).filter(failed);
+        let failed: Vec<String> = failed.map(|d| d.id.clone()).collect();
+        (failed, numbers.iter().any(|n| of(n).is_none()))
+    });
+    if unknown {
+        let route = format!("/teams/{team}/environments/{env}/deployments");
+        let all = ctx.call(&Req::get(route)).await.unwrap_or_default();
+        let named = all["deployments"].as_array().into_iter().flatten();
+        let named = named.filter(|d| d["number"].as_u64().is_some_and(|n| numbers.contains(&n)));
+        // Held for what its plan found, it is as good as failed.
+        let stopped = named.filter(|d| d["status"] == "failed" || d["status"] == "needs_action");
+        failed.extend(stopped.filter_map(|d| d["id"].as_str().map(str::to_owned)));
+    }
+    failed.sort();
+    failed.dedup();
+    let [id] = failed.as_slice() else {
+        return None;
     };
-    let id = ctx.store.read(|s| {
-        let mut all = s.deploys.iter().filter(failed);
-        all.next()
-            .filter(|_| all.next().is_none())
-            .map(|d| d.id.clone())
-    })?;
+    let id = Some(id.clone());
     Some(ChatContext {
         place: ChatPlace::Deployment,
-        deployment_id: Some(id),
+        deployment_id: id,
         check_id: None,
         problem_id: None,
         stage: None,
@@ -1458,13 +1485,13 @@ pub(crate) fn named(
 
 /// Words that say to fix it begin the fix of a deployment that failed: in the chat of a question, the
 /// one the person looks at; in any chat, the one they name, when that chat is not its fix's.
-pub(crate) fn is_of_a_deployment(
+pub(crate) async fn is_of_a_deployment(
     ctx: &Ctx,
     h: &Handoff,
     text: &str,
     context: Option<&ChatContext>,
 ) -> bool {
-    if let Some(at) = named(ctx, &h.environment_id, text, context) {
+    if let Some(at) = named(ctx, &h.team_id, &h.environment_id, text, context).await {
         return at.deployment_id != h.deployment_id;
     }
     let of = |(kind, ..): FixTarget| kind == HandoffKind::DeployFix;
@@ -1563,6 +1590,9 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
     if !h.workspace_path.is_empty() {
         metadata["fs_scope"] = json!({ "root": h.workspace_path });
     }
+    if let Some(project) = crate::fix::project_here(ctx, h).await {
+        metadata["project_id"] = json!(project);
+    }
     let title = h
         .env
         .as_ref()
@@ -1574,7 +1604,10 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
         "model": name,
         "idempotency_key": format!("iii-cloud-handoff-{}", h.id),
         "session": { "title": title, "metadata": metadata },
-        "options": { "functions": function_policy(h.agent.intent) },
+        "options": {
+            "functions": function_policy(h.agent.intent),
+            "person_text": typed(ctx, &h.id, message),
+        },
     });
     if !h.workspace_path.is_empty() {
         request["options"]["metadata"] = json!({ "fs_scope": { "root": h.workspace_path } });
@@ -1615,7 +1648,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 40] = [
+const DENY: [&str; 41] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1637,6 +1670,7 @@ const DENY: [&str; 40] = [
     "iii-cloud::on-config-change",
     "iii-cloud::on-federation",
     "iii-cloud::on-chat-frames",
+    "iii-cloud::on-pre-generate",
     "iii-cloud::ui-content",
     "iii-cloud::deploy",
     "iii-cloud::promote",
@@ -1720,6 +1754,19 @@ pub(crate) async fn deliver(
     deliver_turn(ctx, session, folder, &turn).await.is_some()
 }
 
+/// What the person typed of a message this worker sends: nothing of one it wrote by itself. The harness
+/// reads the language of the chat from it alone.
+pub(crate) fn typed(ctx: &Ctx, key: &str, message: &str) -> String {
+    if crate::leave::wrote(ctx, key, message) {
+        return String::new();
+    }
+    let own = [SET_ASIDE, crate::fix::STUDY_TEXT, crate::fix::FIX_TEXT];
+    let theirs = own
+        .iter()
+        .fold(message.to_owned(), |text, own| text.replace(own, ""));
+    crate::minichat::person_text(&theirs)
+}
+
 /// A turn the worker asks for.
 pub(crate) struct Turn {
     pub message: String,
@@ -1750,7 +1797,10 @@ pub(crate) async fn deliver_turn(
         "session_id": session,
         "message": turn.message,
         "idempotency_key": format!("iii-cloud-handoff-{}", turn.key),
-        "options": { "functions": turn.functions },
+        "options": {
+            "functions": turn.functions,
+            "person_text": typed(ctx, &turn.key, &turn.message),
+        },
     });
     if let Some(output) = &turn.output {
         request["options"]["output"] = output.clone();
@@ -2117,6 +2167,8 @@ struct Local {
     other: HashSet<String>,
     watermark: Option<String>,
     steps: u32,
+    /// The chat was looked at for the project it is filed under.
+    filed: bool,
     /// Since when this worker looks for the chat.
     looks_since_ms: Option<i64>,
     /// Reads of the agent's chat that failed in a row.
@@ -2491,11 +2543,21 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         }
         return Poll::Finished;
     }
+    if !std::mem::replace(&mut local.filed, true) {
+        crate::fix::file(ctx, &handoff, &session, &meta["meta"]).await;
+    }
     obs.status = meta
         .pointer("/meta/status")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    // A turn that only carries the words for another fix says nothing of this one, which stays as it was.
+    let Some(aside) = crate::heard::is_aside(ctx, &handoff, &session).await else {
+        return unread(ctx, id, local);
+    };
+    if aside && obs.status == "working" {
+        return Poll::Continue;
+    }
     obs.last_activity_ms = meta.pointer("/meta/updated_at").and_then(Value::as_i64);
     count_steps(ctx, &session, local).await;
     // The newest messages: when, and what the last call says it does.
@@ -2676,7 +2738,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let mut question = obs.question.clone();
     let mut phase = phase;
     // A fix asked for with a target has turns of its own before the rules below apply.
-    if phase == AgentPhase::Done {
+    if phase == AgentPhase::Done && (!aside || crate::fix::studying(&handoff)) {
         use crate::fix::Step;
         let (state, text, source) = match crate::fix::step(ctx, &handoff, &session).await {
             Step::Usual => (phase, None, None),
@@ -2739,7 +2801,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let unheard =
         handoff.person_check.is_some() && handoff.person_check != handoff.person_check_told;
     let rests = waiting_for.is_none() && !continuing && !local.idle_checked;
-    let look = fixing(&handoff) && !confirm_pending && (unheard || rests);
+    let look = fixing(&handoff) && !confirm_pending && (unheard || rests && !aside);
     let over = ended && crate::kept::went_up(ctx, id, &session, look).await;
     local.idle_checked |= over;
     // The agent ended its turn with no active observer, and the person's own check left something of the
@@ -2874,8 +2936,13 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             {
                 return Poll::Continue;
             }
-            // Judged before this worker started: a restart is no reason to wake its agent.
-            local.idle_checked = local.idle_checked || crate::fix::rests_ready(ctx, &handoff).await;
+            // Judged before this worker started, or before the turn for another fix: neither is a reason
+            // to wake its agent.
+            let mut was = handoff.clone();
+            if aside {
+                was.agent.state = AgentPhase::Done;
+            }
+            local.idle_checked = local.idle_checked || crate::fix::rests_ready(ctx, &was).await;
             if !local.idle_checked {
                 local.idle_checked = true;
                 ctx.store.update(|s| {

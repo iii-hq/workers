@@ -148,6 +148,11 @@ pub struct SendOptions {
     /// question of the agent: that takes a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// What the person typed, when a worker sends their words inside a message
+    /// of its own: the language the agent answers in comes from it, and never
+    /// from the rest. Empty when nothing in the message is a person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_text: Option<String>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -501,6 +506,17 @@ fn from_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool 
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
     !automated && written && req.idempotency_key.is_some() && command_of(req).is_none()
+}
+
+/// What the person typed of a message, which alone says the conversation's
+/// language: the part the worker that relays it names, else all of a message
+/// of their own. `None` for what a worker, an agent or the harness wrote, the
+/// answer to a question included: it repeats the agent's words.
+fn typed_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
+    let relayed = req.options.as_ref().and_then(|o| o.person_text.clone());
+    let answer = req.idempotency_key.as_deref();
+    let answer = answer.is_some_and(is_ask_idempotency_key);
+    relayed.or_else(|| (!answer && from_person(ctx, req)).then(|| message_text(&req.message)))
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
@@ -1162,14 +1178,16 @@ async fn start_with_delivery_lock(
     )
     .await?;
 
+    let typed = typed_text(iii_sdk::current_invocation().as_ref(), &req);
     // Normalise the incoming message and validate its role.
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
     let settings = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
-    options.response_language = resolve_response_language(
+    options.response_language = crate::language::pin(
         settings.and_then(crate::language::from_metadata),
-        prev.as_ref().map(|record| &record.options),
-        &message,
+        prev.as_ref()
+            .and_then(|record| record.options.response_language.as_ref()),
+        typed.as_deref(),
     );
     // Re-read on every send that seeds a turn; a merged send keeps the
     // running turn's (`seed_or_merge`), and `seed_new` never inherits it.
@@ -2590,21 +2608,6 @@ fn session_metadata_with_language(
     Some(Value::Object(object))
 }
 
-/// The session's response language for this send: the one its metadata pins,
-/// else the prior turn's, else detected from this message — the first one
-/// whose prose is long enough to tell (`None` waits for a later message).
-/// Once pinned it never changes here; an explicit "answer in Portuguese" is
-/// the prompt's rule to honor.
-fn resolve_response_language(
-    stored: Option<ResponseLanguage>,
-    prev: Option<&TurnOptions>,
-    message: &AgentMessage,
-) -> Option<ResponseLanguage> {
-    stored
-        .or_else(|| prev.and_then(|options| options.response_language.clone()))
-        .or_else(|| crate::language::detect(message))
-}
-
 /// The dispatch policy a send runs under — and the one its profile's
 /// preloaded contracts freeze against. An explicit `options.functions` (even
 /// `{ allow: [] }`, the deliberate strip) wins. A steer otherwise keeps the
@@ -3771,43 +3774,54 @@ mod tests {
         ResponseLanguage {
             code: code.into(),
             name: name.into(),
+            person: false,
         }
     }
 
+    // Prevents: a fix that iii cloud asks for, in English, holding its chat to
+    // English after the person wrote in Portuguese.
     #[test]
-    fn the_response_language_is_pinned_once_and_then_inherited() {
-        let long = normalize_message(MessageInput::Text(
-            "Explain this project and help me decide what to work on next.".into(),
-        ))
-        .unwrap();
-        let short = normalize_message(MessageInput::Text("ok".into())).unwrap();
-        let english = language("eng", "English");
-        let portuguese = language("por", "Portuguese");
-
-        // First message with enough prose: detected.
-        assert_eq!(
-            resolve_response_language(None, None, &long),
-            Some(english.clone())
-        );
-        // Too short: left unset, to be retried on the next message.
-        assert_eq!(resolve_response_language(None, None, &short), None);
-        // Pinned on the session: never re-detected from a later message.
-        let mut prev = options_with(None);
-        prev.response_language = Some(portuguese.clone());
-        assert_eq!(
-            resolve_response_language(None, Some(&prev), &long),
-            Some(portuguese.clone())
-        );
-        // Session metadata (the durable mirror) wins over the turn record.
-        assert_eq!(
-            resolve_response_language(Some(english.clone()), Some(&prev), &short),
-            Some(english.clone())
-        );
-        // A prior turn that never pinned one still lets this message pin it.
-        assert_eq!(
-            resolve_response_language(None, Some(&options_with(None)), &long),
-            Some(english)
-        );
+    fn only_what_the_person_typed_says_the_language() {
+        let by = |worker: Option<&str>, stamped: bool| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: stamped.then(|| crate::clients::engine::session_stamp("agent")),
+            traceparent: None,
+            baggage: None,
+        };
+        let send = |key: &str, options: Value| -> SendRequest {
+            let request = serde_json::json!({
+                "message": "Fix it", "idempotency_key": key, "options": options,
+            });
+            serde_json::from_value(request).unwrap()
+        };
+        let typed = |worker, stamped, request: &SendRequest| {
+            typed_text(Some(&by(worker, stamped)), request)
+        };
+        let plain = send("msg-1", serde_json::json!({}));
+        for client in ["iii-app", "slack", "control-plane"] {
+            let text = typed(Some(client), false, &plain);
+            assert_eq!(text.as_deref(), Some("Fix it"), "{client}");
+        }
+        assert_eq!(typed(Some("iii-cloud"), false, &plain), None);
+        assert_eq!(typed(Some("iii-app"), true, &plain), None, "an agent's");
+        // The answer to a question comes with the agent's own words.
+        let answer = send("ask:s/q", serde_json::json!({}));
+        assert_eq!(typed(Some("iii-app"), false, &answer), None);
+        // Who relays the person's words says which they are; empty: none.
+        for words in ["Conserte", ""] {
+            let relayed = send("msg-1", serde_json::json!({ "person_text": words }));
+            for worker in ["iii-cloud", "control-plane"] {
+                let text = typed(Some(worker), false, &relayed);
+                assert_eq!(text.as_deref(), Some(words), "{worker}");
+            }
+        }
     }
 
     #[test]

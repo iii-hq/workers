@@ -398,6 +398,10 @@ pub struct FixStatus {
     /// When `ready`, the commit that passed.
     #[serde(default)]
     pub commit: Option<String>,
+    /// Asked for with "Do it for me": what goes live, and what it creates there, is the person's to read at
+    /// its review on the page first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
     /// The worker of the app it is about, when it was asked for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
@@ -1501,6 +1505,9 @@ pub struct Handoff {
     /// goes into `State::fix_queue`.
     #[serde(default, skip_serializing)]
     pub next: Option<Box<QueuedFix>>,
+    /// The turn that only carried the person's words for another fix (`heard`): it says nothing of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<String>,
     /// What the fix does with no OK of the person's.
     #[serde(default)]
     pub leave: Leave,
@@ -1626,6 +1633,28 @@ pub struct HandoffAllows {
     /// Its arguments can't be read, or there is nothing new to send.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
+    /// Of any other sending: what it would do, for the person, if they are asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<Sends>,
+}
+
+/// What a sending of a fix would do, in the words of the request for the person's OK.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct Sends {
+    /// "Send Fix #10 to GitHub and open its pull request".
+    pub title: String,
+    /// What can be taken back, in one line.
+    pub undo: String,
+    /// What the agent says it changed and tested, with the files; without its word, the commit's first
+    /// line. Last, the files it said nothing of.
+    pub changes: Vec<FixChange>,
+    /// The files that are not in `changes`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+    pub repository: String,
+    pub branch: String,
+    /// The commit's message, with no e-mail address of a co-author.
+    pub message: String,
 }
 
 /// What a hand-off with a `target` keeps besides the usual.
@@ -1964,8 +1993,7 @@ pub struct HandoffBrief {
     /// When the check the problems below are of was made.
     #[serde(default)]
     pub checked_at: Option<String>,
-    /// The base branch and its sha when the worktree was made: reset to it to
-    /// start again (`OLD_ATTEMPT_COMMITS`).
+    /// The base branch and its sha when the worktree was made, with the person's commits: they go too.
     #[serde(default)]
     pub base: Option<BriefBase>,
     pub kind: HandoffKind,
@@ -2208,6 +2236,10 @@ pub struct Checkout {
     /// nothing is served yet or the served commit could not be fetched.
     #[serde(default)]
     pub not_served: Option<Vec<CommitLine>>,
+    /// Of the same branch, the person's commits that only this folder has: neither GitHub nor the
+    /// environment's branch does. Null when there are too many to say, or git did not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<Vec<CommitLine>>,
     /// Local branches and origin's, newest commit first, at most 30; a local
     /// branch hides its origin twin. Read on refresh, from the refs as they are.
     #[serde(default)]
@@ -2649,6 +2681,9 @@ pub struct Check {
     /// base was not read or the commit is not on this machine.
     #[serde(default)]
     pub commits: Vec<CommitLine>,
+    /// Those of `commits` that the person made in their folder and GitHub does not have yet: they go too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsent: Vec<CommitLine>,
     /// This commit was deployed: it is not a next step any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went_up: bool,

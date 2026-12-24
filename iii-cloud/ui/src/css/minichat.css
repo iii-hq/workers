@@ -227,6 +227,44 @@
   font-weight: var(--font-weight-normal);
   line-height: 1.5;
 }
+/* What a sending of a fix changes: one line each, whole. */
+[data-iii-ui='iii-cloud'] .iii-cloud-sends {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends :is(ul, p, dl, dd) {
+  margin: 0;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends ul {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends > p,
+[data-iii-ui='iii-cloud'] .iii-cloud-sends dt {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  padding-top: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends dd {
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sendcard {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-asklead {
   display: flex;
   align-items: center;

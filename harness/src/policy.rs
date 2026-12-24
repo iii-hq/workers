@@ -1444,6 +1444,7 @@ mod tests {
         let english = ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let named = agent_call_schema(Some(&english));
         assert_eq!(

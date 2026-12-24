@@ -17,7 +17,7 @@ import {
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Bot, ChevronDown, ChevronRight, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
+import { Bot, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
@@ -39,7 +39,7 @@ import { CheckHead, PipeLine } from './CheckHead'
 import { ConfigImportDialog } from './ConfigImport'
 import { useChatPick } from './chatContext'
 import * as cl from './cloud'
-import { sameCommit } from './commits'
+import { leavesOut, sameCommit, yours } from './commits'
 import { servingOf } from './EnvOverview'
 import {
   blockingCount,
@@ -128,7 +128,7 @@ import {
   wayOf,
   workingOnIds,
 } from './model'
-import { Dot, ErrorPanel, Mono, Notice, PageAction, PressNote, Spinner, useNow } from './parts'
+import { Dot, ErrorPanel, Mono, Notice, PageAction, PressNote, Spinner, Summary, useNow } from './parts'
 import type { Route } from './route'
 import type { AgentRun, ChatContext, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
@@ -325,16 +325,6 @@ export function NoChatNote() {
   )
 }
 
-/** The line of a `<details>`: the design system's chevron instead of the browser's marker. */
-function Summary({ children }: { children: ReactNode }) {
-  return (
-    <summary className="iii-cloud-cs-sum">
-      <ChevronRight className="iii-cloud-cs-sumchev" aria-hidden />
-      {children}
-    </summary>
-  )
-}
-
 /** A link to GitHub, as the canvas draws it: text, underlined, no button. */
 export function TextLink({ href, children, icon }: { href: string; children: ReactNode; icon?: boolean }) {
   return (
@@ -382,6 +372,12 @@ function commitsWords(s: Status, c: Check | null, env: string): { text: string; 
   return { text, agent: agent ?? 0, none: !!c.commits && !all.length }
 }
 
+/** The person's commits that only their folder has, by name: the ones that go, and the ones that stay behind. */
+function yourCommits(s: Status, c: Check): string[] {
+  const goes = yours(c.unsent ?? [])
+  return [goes && `Includes ${goes}`, leavesOut(s, c)].filter((x) => x != null)
+}
+
 /** What goes: "billing: 2 commits dev doesn't have, 1 by your agent" (the commits link to GitHub). */
 function CodeWords({ s, c, env, replaced }: { s: Status; c: Check | null; env: string; replaced?: boolean }) {
   const words = replaced ? null : commitsWords(s, c, env)
@@ -402,6 +398,7 @@ function CodeWords({ s, c, env, replaced }: { s: Status; c: Check | null; env: s
             words.text
           )}
           {whose ? `, ${whose}` : `, to ${env}`}
+          {!replaced && c ? yourCommits(s, c).map((line) => `. ${line}`) : null}
         </>
       ) : (
         `to ${env}`
@@ -1272,6 +1269,9 @@ function DeployFacts({
             See changes
           </TextLink>
         </li>
+        {yourCommits(s, c).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
         {resources.map((r) => (
           <li key={`${r.kind}:${r.alias}`}>
             Creates a shared {RESOURCE_KIND[r.kind] ?? r.kind} for <Mono>{r.binding ?? r.alias}</Mono>

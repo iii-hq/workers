@@ -2,7 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useState } from 'react'
 import { fetchItem } from './api'
-import { type Ask, commandGroup } from './approval'
+import { type Ask, commandGroup, sendLines } from './approval'
 import { GroupList } from './group-list'
 import { Button } from './held'
 import type { AttentionItem, PreviewItem } from './types'
@@ -18,6 +18,36 @@ export function AskWords({ ask }: { ask: Ask }) {
       wants to call <code>{ask.fn}</code>
       {ask.args && <code className="cp-ap-args">{ask.args}</code>}
     </>
+  )
+}
+
+/** What a sending changes and what can be taken back, in sight; where it goes and its message, on request. */
+export function SendsView({ item, whole }: { item: AttentionItem; whole: boolean }) {
+  const sends = item.asked?.sends
+  if (!sends) return null
+  return (
+    <div className="cp-ap-sends">
+      <ul>
+        {sendLines(sends).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      <p className="cp-ui-faint">{sends.undo}</p>
+      {whole && (
+        <dl>
+          <dt>Repository</dt>
+          <dd>{sends.repository}</dd>
+          <dt>Branch</dt>
+          <dd>{sends.branch}</dd>
+          {sends.message && (
+            <>
+              <dt>Commit message</dt>
+              <dd>{sends.message}</dd>
+            </>
+          )}
+        </dl>
+      )}
+    </div>
   )
 }
 

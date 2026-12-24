@@ -230,6 +230,13 @@
               "null"
             ]
           },
+          "person_text": {
+            "description": "What the person typed, when a worker sends their words inside a message of its own: the language the agent answers in comes from it, and never from the rest. Empty when nothing in the message is a person's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "provider_options": {
             "additionalProperties": true,
             "description": "Provider-native per-call options, namespaced by provider id.",

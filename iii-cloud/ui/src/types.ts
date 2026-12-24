@@ -190,6 +190,8 @@ export type Project = {
     ahead: number
     /** The checkout's commits the selected environment does not serve, newest first; null when unknown. */
     not_served?: CommitLine[] | null
+    /** The person's commits that only this folder has: not on GitHub, nor on the environment's branch. Absent: not known. */
+    unsent?: CommitLine[]
     /** Local branches and origin's, newest commit first, at most 30 (a local one hides its origin twin); read on refresh. */
     branches?: BranchRef[]
   }
@@ -314,6 +316,8 @@ export type Check = {
   handoff_id?: string | null
   /** `base..commit`, newest first, at most 50; empty when the base was not read or the commit is not here. */
   commits?: CommitLine[]
+  /** Those of `commits` the person made in their folder and GitHub doesn't have yet (absent: none, or an older worker). */
+  unsent?: CommitLine[]
 }
 
 export type PlanSummary = { workers: number; groups: string[] }
@@ -552,6 +556,21 @@ export type HeldCall = {
   words?: string | null
   /** The call does more than the words say. */
   words_cut?: boolean
+  /** Of a sending of a fix, all of what it would do. */
+  sends?: Sends | null
+}
+
+/** What a sending of a fix would do, as the worker writes it for the person. */
+export type Sends = {
+  title: string
+  /** What can be taken back, in one line. */
+  undo: string
+  /** In the agent's words, with the files and what was tested. Last, the files it said nothing of. */
+  changes: { what?: string; files: { file: string }[]; tested?: 'seen' | 'said' | 'no'; with?: string }[]
+  more_files?: number
+  repository: string
+  branch: string
+  message: string
 }
 
 export type AgentRun = {

@@ -94,7 +94,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
         s.project = Some(Project {
             path: ws.to_string_lossy().into(),
             repository: "ada/app".into(),
-            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, branches: vec![] },
+            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, unsent: None, branches: vec![] },
             team: None, teams: vec![], cloud_project: None, environment: Some(env), environments: vec![], importable: None, github_access: None, cloud_projects: vec![], other_cloud_projects: vec![], default_branch: None,
             workspace: Some(Workspace { mode: WorkspaceMode::Checkout, path: ws.to_string_lossy().into(), branch: "main".into(), from_head: None, source: None, source_sha: None }),
             fell_back_from: None,
@@ -105,7 +105,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
             here: HerePart { problems: 0, iii_version: Some(version.clone()), accepts_cloud_block: true },
             // The fixture's cloud runs 0.27.0: a newer engine here runs the project all the same.
-            problems: iii_cloud::local::engine_version(Some(&version), "0.27.0").into_iter().collect(), run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![], went_up: false,
+            problems: iii_cloud::local::engine_version(Some(&version), "0.27.0").into_iter().collect(), run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![], unsent: vec![], went_up: false,
         }, true);
     });
     start(&h.ctx, "chk".into()).await.unwrap();

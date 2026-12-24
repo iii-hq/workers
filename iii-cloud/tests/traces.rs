@@ -136,6 +136,7 @@ async fn a_secret_value_is_not_recorded_in_traces() {
                 changed_files: vec![],
                 ahead: 0,
                 not_served: None,
+                unsent: None,
                 branches: vec![],
             },
             team: None,

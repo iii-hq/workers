@@ -45,6 +45,16 @@ pub fn of_call(call: &HookCall, metadata: Option<&JsonMap>) -> Words {
     }
 }
 
+/// What a fix's sending does, as the worker that makes it says it. Who shows only this line offers the
+/// whole call beside it: the files are not in it.
+pub fn of_sending(sends: &Value) -> Words {
+    let title = sends["title"].as_str().unwrap_or_default();
+    Words {
+        line: clip(&visible(title), LINE_MAX),
+        cut: true,
+    }
+}
+
 /// What `call` does, held because it reaches a folder its session may not use.
 pub fn of_access(call: &HookCall, metadata: Option<&JsonMap>, access: &AccessRequest) -> Words {
     let cut = Cell::new(false);
@@ -506,31 +516,30 @@ fn github(function: &str, args: &Value, t: Told) -> Option<String> {
     })
 }
 
-/// `iii-cloud::handoff::push`, which refuses to do anything else than what its arguments say.
+/// `iii-cloud::handoff::push`, when the worker that makes it does not say what it would do: the
+/// commit's first line, and never all it has.
 fn fixes(function: &str, args: &Value, t: Told) -> Option<String> {
     if function != "iii-cloud::handoff::push" {
         return None;
     }
-    let files = strings(&args["files"])?;
-    let named = files.iter().map(|file| t.name(file)).collect();
-    let what = match files.len() {
-        0 => None,
-        1 => Some(format!("1 file ({})", t.several(named))),
-        many => Some(format!("{many} files ({})", t.several(named))),
-    };
+    t.cut.set(true);
+    let first = filled(&args["message"])?
+        .lines()
+        .find(|line| !line.trim().is_empty())?;
+    let first = clip(&visible(first.trim()), NAME_MAX);
     let then = match yes(args, "pull_request") {
-        true => "open or update its pull request if it passes",
-        false => "open no pull request",
+        true => " and open its pull request",
+        false => "",
     };
-    let branch = t.name(filled(&args["branch"])?);
-    let repository = t.name(filled(&args["repository"])?);
-    let message = t.quoted(filled(&args["message"])?);
-    let sends = match what {
-        Some(what) => format!("Push {what} to the branch {branch} of {repository}, as {message}"),
-        // All of it is committed already, and most often on GitHub too.
-        None => format!("Send the branch {branch} of {repository} as it is"),
-    };
-    Some(format!("{sends}, run it here to check it, and {then}"))
+    Some(format!("Send “{first}” to GitHub{then}"))
+}
+
+/// `text`, or its beginning, for a line that says elsewhere that it is not all.
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text.to_owned(),
+    }
 }
 
 fn worktrees(function: &str, args: &Value, t: Told) -> Option<String> {

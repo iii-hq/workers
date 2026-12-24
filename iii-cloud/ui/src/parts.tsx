@@ -53,6 +53,16 @@ import {
 import type { PathItem, Route } from './route'
 import type { Deploy, HandoffKind, Project, Status, WorkerError } from './types'
 
+/** The line of a `<details>`: the design system's chevron instead of the browser's marker. */
+export function Summary({ children }: { children: ReactNode }) {
+  return (
+    <summary className="iii-cloud-cs-sum">
+      <ChevronRight className="iii-cloud-cs-sumchev" aria-hidden />
+      {children}
+    </summary>
+  )
+}
+
 /**
  * Beside every button that starts a fix with `pressed`: what the press lets it do without asking. The worker holds the
  * fix to these words (`iii-cloud::handoff::allows`), so they change together. `kind` and `envId`: what the button hands

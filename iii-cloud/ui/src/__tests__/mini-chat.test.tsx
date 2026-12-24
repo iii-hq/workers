@@ -2,13 +2,15 @@
 // work: its steps, its last lines and the composer; asking: the question with its choices; done: what it made and
 // the next action. It hides while the full chat is open beside the page.
 
+import type { FunctionCallMessage } from '@iii-dev/console-ui'
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
+import { createCloudRenderer } from '../cards'
 import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, signedOut, T } from '../fixtures/base'
 import { hubOf } from '../hub'
-import { drafts } from '../model'
-import type { AgentFeed, AgentRun, HeldCall, Status } from '../types'
+import { drafts, PUSH_ID } from '../model'
+import type { AgentFeed, AgentRun, HeldCall, Sends, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
 import { btn, click, cloudAnswers, ctx, el, flush, mount, root, usePage, windowOpen } from './util'
@@ -867,6 +869,63 @@ describe("a call that waits for the person's OK (D-88)", () => {
     await settle()
     expect(region()?.textContent).toContain('It was already approved, and it ran.')
     expect(region()?.textContent).not.toContain('Nothing was decided')
+  })
+
+  const sends: Sends = {
+    title: 'Send Fix #10 to GitHub and open its pull request',
+    undo: 'It makes a branch and a pull request, which can be closed. Nothing goes live.',
+    changes: [
+      { what: 'Adds the comma', files: [{ file: 'workers/api/brindes.py' }], tested: 'no' },
+      { files: [{ file: 'extra.py' }] },
+    ],
+    repository: 'ada/loja-api',
+    branch: 'iii-cloud/ready-production-69164-3',
+    message: 'Add the comma\n\nSame cause.',
+  }
+
+  it('a sending says what changes and what can be taken back; where it goes is one press away', async () => {
+    const said = { ...pending, function_id: PUSH_ID, words: sends.title, words_cut: true, sends }
+    await mount(held({ function_id: PUSH_ID }), place, gate(said as never))
+    await settle()
+    const card = el.querySelector('.iii-cloud-mini-ask')
+    expect(card?.textContent).toContain('Your agent wants to send Fix #10 to GitHub and open its pull request.')
+    expect([...(card?.querySelectorAll('li') ?? [])].map((li) => li.textContent)).toEqual([
+      'Adds the comma · workers/api/brindes.py · Not tested',
+      'Also changes, with no word of the agent · extra.py',
+    ])
+    expect(card?.textContent).toContain(sends.undo)
+    const more = card?.querySelector('details')
+    expect(more?.open).toBe(false)
+    expect(more?.textContent).toContain('Branchiii-cloud/ready-production-69164-3')
+    expect(more?.textContent).toContain('Same cause.')
+    // All of it is here: nothing leads away to read the rest.
+    expect(labels()).toEqual(['Approve', 'Deny'])
+  })
+
+  it('the full chat shows the same in place of the arguments', async () => {
+    const message = { id: 'm1', role: 'function-call', functionId: PUSH_ID, pendingApproval: true, createdAt: 0 }
+    const input = { repository: 'ada/loja-api', branch: 'b', files: ['a.py'], message: 'Fix', handoff_id: 'h1' }
+    const shown = async (answer: unknown, id: string) => {
+      const h = fakeHost(held(), answers(feedOf(), { [GET]: answer }))
+      const m = { ...message, input, sessionId: 'sess-1', functionCallId: id } as unknown as FunctionCallMessage
+      await act(async () => root.render(createCloudRenderer(h.host).tryRenderPreview?.(m) as never))
+      await settle()
+      return el.textContent ?? ''
+    }
+    const text = await shown({ pending: { ...pending, sends } }, 'fc-1')
+    expect(text).toContain(sends.title)
+    expect(text).toContain('Adds the comma · workers/api/brindes.py · Not tested')
+    expect(text).not.toMatch(/handoff_id|cause_found|\{/)
+    // A machine from before does not write it: the call's own files, branch and message.
+    const older = await shown({ pending }, 'fc-2')
+    expect(older).toContain('Send a fix to GitHub')
+    expect(older).toContain('a.py')
+    expect(older).not.toContain('handoff_id')
+    const renderer = createCloudRenderer(fakeHost(held()).host)
+    expect(renderer.isMatch(PUSH_ID)).toBe(true)
+    expect(renderer.rowSummary?.({ ...message, input } as FunctionCallMessage)?.title).toBe('Send a fix to GitHub')
+    const other = { ...message, functionId: 'iii-cloud::check', input } as FunctionCallMessage
+    expect([renderer.tryRenderPreview?.(other), renderer.rowSummary?.(other)]).toEqual([null, null])
   })
 
   it('the chat has the rest: beside Approve when the words are not all of it, in its place when there are none', async () => {

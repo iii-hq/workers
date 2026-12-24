@@ -664,6 +664,33 @@ pub async fn commits_between(ws: &std::path::Path, base: &str, commit: &str) -> 
         .unwrap_or_default()
 }
 
+/// What GitHub has, as this folder last heard: this worker's own branches there are not the person's.
+const ON_GITHUB: [&str; 3] = ["--not", "--exclude=origin/iii-cloud/*", "--remotes=origin"];
+/// More than these are not a commit somebody forgot to send.
+const ONLY_HERE_MAX: usize = 50;
+
+/// The commits of `tip` that only this folder has: not on GitHub, and `branch` (the environment's, as
+/// `origin/<name>`) does not have them, nor the same change in another commit. None: not known.
+pub(crate) async fn only_here(dir: &Path, tip: &str, branch: &str) -> Option<Vec<CommitLine>> {
+    let has_branch = git(dir, &["rev-parse", "--verify", "-q", branch])
+        .await
+        .is_ok();
+    let most = (ONLY_HERE_MAX + 1).to_string();
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", &most, tip];
+    args.extend(ON_GITHUB);
+    args.extend(has_branch.then_some(branch));
+    let mut lines = commit_lines(&git(dir, &args).await.ok()?);
+    if lines.len() > ONLY_HERE_MAX {
+        return None;
+    }
+    if has_branch && !lines.is_empty() {
+        // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.
+        let same = git(dir, &["cherry", branch, tip]).await.ok()?;
+        lines.retain(|c| !same.lines().any(|l| l.strip_prefix("- ") == Some(&c.sha)));
+    }
+    Some(lines)
+}
+
 /// The commits of a `git log --format=%H%x1f%s`.
 pub fn commit_lines(log: &str) -> Vec<CommitLine> {
     log.lines()
@@ -1086,40 +1113,94 @@ pub(crate) async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> O
     Some(mine)
 }
 
-/// Commits of the worktree branch made before the worktree was started that are
-/// not on the base: an earlier try's. Only for a worktree this worker made. The
-/// commits it took from the person's checkout (`from_head`) are the base too.
-async fn old_attempt_commits(ctx: &Ctx, sel: &Selected, commit: &str) -> Option<usize> {
-    let (path, branch, from_head) = sel
-        .project
-        .as_ref()
-        .and_then(|p| p.workspace.as_ref())
-        .map(|w| (w.path.clone(), w.branch.clone(), w.from_head.clone()))?;
-    if std::path::Path::new(&path) != sel.workspace {
-        return None;
-    }
-    let started = ctx
-        .store
-        .read(|s| {
-            s.worktree_started
-                .get(&format!("{path}\n{branch}"))
-                .cloned()
-        })
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())?
-        .timestamp();
-    let range = match from_head {
-        Some(head) => format!("{head}..{commit}"),
-        None => format!("refs/remotes/origin/{}..{commit}", sel.env.branch),
+/// The newest commits of the person's that `commit` has, by what a copy took from their folder and by
+/// what that folder is on now: all under them is theirs, whenever they made it. None in the folder itself.
+async fn of_the_person(ctx: &Ctx, sel: &Selected, commit: &str) -> Vec<String> {
+    let Ok(folder) = crate::project::main_checkout(&sel.workspace).await else {
+        return vec![];
     };
-    let out = git(&sel.workspace, &["log", "--format=%ct", &range])
-        .await
-        .ok()?;
-    let old = out
-        .lines()
-        .filter_map(|l| l.trim().parse::<i64>().ok())
-        .filter(|ct| *ct < started)
-        .count();
-    (old > 0).then_some(old)
+    if crate::project::same_path(&folder, &sel.workspace) {
+        return vec![];
+    }
+    let copy = sel.workspace.to_string_lossy().into_owned();
+    let took = ctx
+        .store
+        .read(|s| s.worktree_source_sha.get(&copy).cloned());
+    let mut theirs = vec![];
+    if let Some(took) = took
+        && is_ancestor(&sel.workspace, &took, commit).await
+    {
+        theirs.push(took);
+    }
+    if let Ok(head) = git(&folder, &["rev-parse", "HEAD"]).await
+        && let Ok(both) = git(&sel.workspace, &["merge-base", head.trim(), commit]).await
+    {
+        theirs.push(both.trim().to_owned());
+    }
+    theirs
+}
+
+/// Of `commits`, the person's that GitHub does not have: this worker's own branches there say nothing of them.
+async fn unsent(ctx: &Ctx, sel: &Selected, commits: &[CommitLine]) -> Vec<CommitLine> {
+    let Some(newest) = commits.first() else {
+        return vec![];
+    };
+    let theirs = of_the_person(ctx, sel, &newest.sha).await;
+    if theirs.is_empty() {
+        return vec![];
+    }
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s"];
+    args.extend(theirs.iter().map(String::as_str));
+    args.extend(ON_GITHUB);
+    let log = git(&sel.workspace, &args).await.unwrap_or_default();
+    let mut lines = commit_lines(&log);
+    lines.retain(|c| commits.iter().any(|x| x.sha == c.sha));
+    lines
+}
+
+/// Whether the copy began again without the commits of an earlier request. The record proves them: the agent
+/// of that request had them checked before this copy began. A date proves nothing, and the person's stay.
+async fn left_an_earlier_try(ctx: &Ctx, sel: &Selected, id: &str, commit: &str) -> bool {
+    let copy = sel.workspace.to_string_lossy().into_owned();
+    if ctx.runs.lock().unwrap().contains_key(&copy) {
+        return false;
+    }
+    let Ok(branch) = git(&sel.workspace, &["rev-parse", "--abbrev-ref", "HEAD"]).await else {
+        return false;
+    };
+    let branch = branch.trim();
+    let before = ctx.store.read(|s| {
+        let time = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+        let began = time(s.worktree_started.get(&format!("{copy}\n{branch}"))?)?;
+        let theirs = s.checks.iter().filter(|c| {
+            c.environment_id == sel.env.id
+                && c.handoff_id.as_deref().is_some_and(|h| h != id)
+                && time(&c.checked_at).is_some_and(|at| at < began)
+        });
+        let mut all: Vec<String> = theirs.map(|c| c.commit.clone()).collect();
+        all.dedup();
+        Some(all)
+    });
+    let before = before.unwrap_or_default();
+    if before.is_empty() {
+        return false;
+    }
+    let theirs = of_the_person(ctx, sel, commit).await;
+    let origin = format!("refs/remotes/origin/{}", sel.env.branch);
+    let mut old = vec![];
+    for checked in before {
+        let mut stays = !is_ancestor(&sel.workspace, &checked, commit).await;
+        for has in theirs.iter().chain([&origin]) {
+            stays |= is_ancestor(&sel.workspace, &checked, has).await;
+        }
+        if !stays {
+            old.push(checked);
+        }
+    }
+    if old.is_empty() {
+        return false;
+    }
+    crate::project::without(&sel.workspace, branch, &origin, &theirs, &old).await
 }
 
 /// The cloud's 404 is about the commit (not planned yet), as opposed to an
@@ -1358,6 +1439,11 @@ pub(crate) async fn check_and(
             .trim()
             .to_string(),
     };
+    if let (Some(id), None) = (&request.handoff_id, &request.commit)
+        && left_an_earlier_try(ctx, &sel, id, &commit).await
+    {
+        return Box::pin(check_and(ctx, request, worth)).await;
+    }
     // The page leaves `push` out: its check pushes when the copy is a worktree on a fix branch
     // (the push's own rules below), so the page keeps no copy of them.
     let push = match request.push {
@@ -1664,25 +1750,6 @@ pub(crate) async fn check_and(
             None,
         ));
     }
-    if request.commit.is_none()
-        && let Some(count) = old_attempt_commits(ctx, &sel, &commit).await
-    {
-        let base = ctx.store.read(|s| {
-            s.worktree_base
-                .get(&sel.workspace.to_string_lossy().into_owned())
-                .map(|(b, sha)| format!("{b} ({sha})"))
-        });
-        here_problems.push(crate::local::here(
-            "OLD_ATTEMPT_COMMITS",
-            "These commits come from an earlier try".into(),
-            Some(format!(
-                "{count} commit(s) on this branch were made before this worktree started and are not on the base. Start from the base: `git reset --hard {}` and redo the fixes.",
-                base.as_deref().unwrap_or(&format!("origin/{}", sel.env.branch))
-            )),
-            Owner::Agent,
-            None,
-        ));
-    }
     // A reused or resumed fix branch may hold what an older worker brought from the
     // person's folder: a commit of copied uncommitted files. A deploy would push it.
     if !base_head.is_empty()
@@ -1890,6 +1957,7 @@ pub(crate) async fn check_and(
     problems.extend(here_problems);
     let base = base_head;
     let commits = commits_between(&sel.workspace, &base, &commit).await;
+    let unsent = unsent(ctx, &sel, &commits).await;
     let went_up = ctx.store.read(|s| {
         let mut before = s.check.iter().chain(&s.checks);
         before.any(|c| c.went_up && c.commit == commit && c.environment_id == sel.env.id)
@@ -1919,6 +1987,7 @@ pub(crate) async fn check_and(
             })
         }),
         commits,
+        unsent,
         went_up,
     };
     // A call the running run would refuse is refused before anything is stored: a refused check

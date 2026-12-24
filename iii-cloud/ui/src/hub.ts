@@ -469,6 +469,7 @@ export function useHeld(host: Host, status: Status | null): Status | null {
           function_id: p.function_id,
           words: p.words || null,
           words_cut: p.words_cut,
+          sends: p.sends,
           namespace: elsewhere,
         }
       })

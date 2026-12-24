@@ -138,20 +138,15 @@ fn a_call_with_a_rule_says_what_it_does_and_to_what() {
         (
             "iii-cloud::handoff::push",
             json!({ "handoff_id": "h_1", "repository": "ada/hello-iii", "branch": "iii-cloud/ready-production",
-                "files": ["src/release.ts", "package.json"], "message": "Fix the release", "pull_request": true }),
-            "Push 2 files (src/release.ts and package.json) to the branch iii-cloud/ready-production of ada/hello-iii, as “Fix the release”, run it here to check it, and open or update its pull request if it passes",
+                "files": ["src/release.ts", "package.json"], "pull_request": true,
+                "message": "Fix the release\n\nSame cause.\n\nCo-authored-by: Ana <ana@loja.com>" }),
+            "Send “Fix the release” to GitHub and open its pull request",
         ),
         (
             "iii-cloud::handoff::push",
             json!({ "handoff_id": "h_1", "repository": "ada/hello-iii", "branch": "iii-cloud/ready-dev",
                 "files": ["a.ts"], "message": "Fix" }),
-            "Push 1 file (a.ts) to the branch iii-cloud/ready-dev of ada/hello-iii, as “Fix”, run it here to check it, and open no pull request",
-        ),
-        (
-            "iii-cloud::handoff::push",
-            json!({ "handoff_id": "h_1", "repository": "ada/hello-iii", "branch": "iii-cloud/ready-production",
-                "files": [], "message": "Fix the release", "pull_request": true }),
-            "Send the branch iii-cloud/ready-production of ada/hello-iii as it is, run it here to check it, and open or update its pull request if it passes",
+            "Send “Fix” to GitHub",
         ),
         (
             "github::pr::merge",
@@ -435,12 +430,6 @@ fn a_line_that_leaves_something_out_says_so_in_a_field() {
             "fp::batch",
             json!({ "calls": [{ "function": "shell::fs::rm", "payload": { "path": "a" } }] }),
         ),
-        (
-            "iii-cloud::handoff::push",
-            json!({ "handoff_id": "h", "repository": "a/b", "branch": "iii-cloud/ready-dev", "files": ["a"],
-                "message": "Fix", "pull_request": true, "cause_found": true,
-                "changes": [{ "what": "Fixes it", "files": ["a.rs"], "tested": "no" }] }),
-        ),
     ] {
         assert!(!cut(function, arguments), "{function}: all of it is said");
     }
@@ -453,6 +442,12 @@ fn a_line_that_leaves_something_out_says_so_in_a_field() {
         ),
         ("vault::put", json!({ "note": "a".repeat(500) })),
         // What is written, sent or set is not in the line.
+        (
+            "iii-cloud::handoff::push",
+            json!({ "handoff_id": "h", "repository": "a/b", "branch": "iii-cloud/ready-dev", "files": ["a"],
+                "message": "Fix", "pull_request": true, "cause_found": true,
+                "changes": [{ "what": "Fixes it", "files": ["a.rs"], "tested": "no" }] }),
+        ),
         ("shell::fs::write", json!({ "path": "a", "content": "x" })),
         (
             "coder::create-file",

@@ -841,6 +841,16 @@
 [data-iii-ui='control-plane'] .cp-wk-need .cp-ap-list { padding: 4px 8px 12px 42px; }
 [data-iii-ui='control-plane'] .cp-wk-need.is-narrow .cp-ap-list { padding-left: 48px; }
 [data-iii-ui='control-plane'] .cp-co-nrow .cp-ap-list { grid-column: 2 / -1; }
+/* What a sending changes: one line each, whole, under the words of the request. */
+[data-iii-ui='control-plane'] .cp-ap-sends { display: grid; gap: 4px; padding: 4px 0 12px; font-size: 13px; overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] .cp-ap-sends :is(ul, p, dl, dd) { margin: 0; padding: 0; }
+[data-iii-ui='control-plane'] .cp-ap-sends ul { display: grid; gap: 4px; list-style: none; }
+[data-iii-ui='control-plane'] .cp-ap-sends dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin-top: 4px; }
+[data-iii-ui='control-plane'] .cp-ap-sends dt { color: var(--color-ink-faint); }
+[data-iii-ui='control-plane'] .cp-ap-sends dd { max-height: 200px; overflow: auto; white-space: pre-wrap; }
+[data-iii-ui='control-plane'] .cp-wk-need .cp-ap-sends { padding: 0 8px 12px 42px; }
+[data-iii-ui='control-plane'] .cp-wk-need.is-narrow .cp-ap-sends { padding-left: 48px; }
+[data-iii-ui='control-plane'] .cp-co-nrow .cp-ap-sends { grid-column: 2 / -1; }
 [data-iii-ui='control-plane'] .cp-wk-note { margin: 0 0 8px 42px; font-size: 12px; color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-wk-note.is-alert { color: var(--color-alert); }
 [data-iii-ui='control-plane'] .cp-wk-need.is-narrow .cp-wk-note { margin-left: 48px; }

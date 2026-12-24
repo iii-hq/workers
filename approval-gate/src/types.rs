@@ -210,6 +210,12 @@ pub struct PendingApprovalRecord {
     /// says nothing: the call may delete all the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removes: Option<Removes>,
+    /// Of a fix's sending to GitHub, what the person decides on, as the worker
+    /// that makes it writes it (`iii-cloud::handoff::allows`): what changes,
+    /// where it goes and what can be taken back. Its title is `words`. Like
+    /// `why`, some of it is the agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<Value>,
     /// ms epoch
     pub pending_at: i64,
 
@@ -844,6 +850,7 @@ mod tests {
             every_time: false,
             why: None,
             removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -888,6 +895,7 @@ mod tests {
             every_time: false,
             why: None,
             removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
