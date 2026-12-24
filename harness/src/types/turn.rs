@@ -684,6 +684,10 @@ pub struct TurnRecord {
     /// text beside that call is no final reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_refused_step: Option<u64>,
+    /// The step whose last held call was decided while a `post_call_batch` hook
+    /// waits for it: its delivery finishes the stored reply, which asks the hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_step: Option<u64>,
     /// Why a `completed` turn stopped when it was not the model's own
     /// end-of-turn: `max_turns` when the step cap ended it. Absent for an
     /// ordinary completion, so `status: completed` alone never hides an
@@ -995,6 +999,7 @@ pub(crate) mod tests {
             result: None,
             result_error: None,
             task_refused_step: None,
+            resolved_step: None,
             stop_reason: None,
             failure: None,
             account: None,

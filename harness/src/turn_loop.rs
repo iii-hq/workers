@@ -2124,7 +2124,9 @@ fn superseded_generation(entries: &[LoadedEntry], turn_id: &str, step: u64) -> O
 }
 
 /// This step's stored reply when one of its calls was dispatched and never
-/// returned (checkpoint still `Dispatched`). Calls are dispatched only after
+/// returned (checkpoint still `Dispatched`), or when the step is delivered
+/// again because its last held call was decided. A message queued meanwhile then
+/// stays queued, for the next step or the next turn. Calls are dispatched only after
 /// the final reply is written, so a partially streamed reply never matches:
 /// nothing of it ran, and the step regenerates as before. The checkpoints a
 /// rolled-back record lost come back first ([`restore_checkpoints`]).
@@ -2139,8 +2141,9 @@ async fn dispatched_reply(
             .get(id)
             .is_some_and(|c| c.state == CallState::Dispatched)
     };
+    let resolved = record.resolved_step == Some(step);
     // Spares every ordinary step the transcript read.
-    if !record.calls.keys().any(|id| dispatched(record, id)) {
+    if !resolved && !record.calls.keys().any(|id| dispatched(record, id)) {
         return Ok(None);
     }
     let own = ids::assistant_entry_id(&record.turn_id, step);
@@ -2148,7 +2151,7 @@ async fn dispatched_reply(
     let ran = entries.iter().any(|entry| {
         entry.entry_id == own
             && matches!(&entry.message, Some(AgentMessage::Assistant(message))
-                if message.content.iter().any(|block| matches!(block,
+                if resolved || message.content.iter().any(|block| matches!(block,
                     ContentBlock::FunctionCall { id, .. } if dispatched(record, id))))
     });
     Ok(if ran {
@@ -4059,6 +4062,10 @@ async fn retry_or_giveup_with(
     nudge_override: Option<String>,
 ) -> Result<TurnStepResult, HarnessError> {
     if record.validation_retries < record.options.max_validation_retries {
+        // The model reads the results of the calls beside its result too.
+        if let Some(ended) = Box::pin(after_call_batch(deps, session, record)).await? {
+            return Ok(ended);
+        }
         let attempt = record.validation_retries + 1;
         let nudge = AgentMessage::user_text(nudge_override.unwrap_or_else(|| {
             format!(
@@ -4103,45 +4110,30 @@ async fn retry_or_giveup_with(
 }
 
 /// Every call of the step is done and the model reads the results next: run
-/// the `post_call_batch` hook, then [`advance`], or end the turn it stopped.
-pub(crate) async fn go_on_after_calls(
+/// the `post_call_batch` hook, then [`advance`], unless the turn ended there.
+async fn go_on_after_calls(
     deps: &Deps,
     session: &SessionClient,
     record: &mut TurnRecord,
 ) -> Result<TurnStepResult, HarnessError> {
-    if let Err(reason) = Box::pin(after_call_batch(deps, session, record)).await? {
-        return finalize_failed(
-            deps,
-            session,
-            record,
-            &format!("post_call_batch hook denied: {reason}"),
-            FailureInfo {
-                code: "harness.post_call_batch_denied",
-                phase: "post_call_batch",
-                retryable: false,
-                kind: None,
-                detail: None,
-                provider: None,
-                model: None,
-                limit: None,
-            },
-        )
-        .await;
+    if let Some(ended) = Box::pin(after_call_batch(deps, session, record)).await? {
+        return Ok(ended);
     }
     advance(deps, record).await
 }
 
 /// The `post_call_batch` hook over the step's logged calls, which are read
 /// only when an observer judges this session. What it tells the model is
-/// logged after the results. The inner `Err` ends the turn.
+/// logged after the results. `Some`: it ended the turn, or the person stopped
+/// the turn while it ran.
 async fn after_call_batch(
     deps: &Deps,
     session: &SessionClient,
-    record: &TurnRecord,
-) -> Result<Result<(), String>, HarnessError> {
+    record: &mut TurnRecord,
+) -> Result<Option<TurnStepResult>, HarnessError> {
     let point = crate::hooks::HookPoint::PostCallBatch;
     if !deps.hooks.judges(point, &record.session_id) {
-        return Ok(Ok(()));
+        return Ok(None);
     }
     let own_reply = ids::assistant_entry_id(&record.turn_id, record.step);
     let view = crate::context_path::StepView {
@@ -4152,7 +4144,7 @@ async fn after_call_batch(
     let Some((_, reply, results)) = crate::window::logged_results(&context.entries, &own_reply)
     else {
         tracing::warn!(session_id = %record.session_id, %own_reply, "post_call_batch hook skipped: the step's reply is not on the path");
-        return Ok(Ok(()));
+        return Ok(None);
     };
     let expose = record
         .options
@@ -4166,7 +4158,10 @@ async fn after_call_batch(
     }
     let calls: Vec<crate::hooks::BatchCall> = results
         .iter()
-        .filter(|(_, result)| !crate::description::is_bookkeeping(&result.function_id))
+        .filter(|(_, result)| {
+            !crate::description::is_bookkeeping(&result.function_id)
+                && result.function_id != policy::SUBMIT_RESULT_NAME
+        })
         .map(|(_, result)| {
             let call = planned
                 .iter()
@@ -4185,11 +4180,38 @@ async fn after_call_batch(
         })
         .collect();
     if calls.is_empty() {
-        return Ok(Ok(()));
+        return Ok(None);
     }
-    let (messages, annotations) = match deps.hooks.run_post_call_batch(record, &calls).await {
-        Ok(told) => told,
-        Err(reason) => return Ok(Err(reason)),
+    let asked = deps.hooks.run_post_call_batch(record, &calls);
+    let answered = unless_stopped(deps, &record.turn_id, asked).await;
+    let (messages, annotations) = match answered {
+        Some(Ok(told)) => told,
+        Some(Err(reason)) => {
+            return finalize_failed(
+                deps,
+                session,
+                record,
+                &format!("post_call_batch hook denied: {reason}"),
+                FailureInfo {
+                    code: "harness.post_call_batch_denied",
+                    phase: "post_call_batch",
+                    retryable: false,
+                    kind: None,
+                    detail: None,
+                    provider: None,
+                    model: None,
+                    limit: None,
+                },
+            )
+            .await
+            .map(Some);
+        }
+        None => {
+            record.abort = true;
+            return finalize_cancelled(deps, session, record, "cancelled")
+                .await
+                .map(Some);
+        }
     };
     let messages = messages.iter().filter_map(crate::window::replayed);
     for (index, message) in messages.enumerate() {
@@ -4203,7 +4225,7 @@ async fn after_call_batch(
             )
             .await?;
     }
-    Ok(Ok(()))
+    Ok(None)
 }
 
 /// Persist the advanced step and re-enqueue the next `harness::turn`.

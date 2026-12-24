@@ -571,7 +571,8 @@ pub async fn resolve(
 }
 
 /// Persist the record; if no calls remain pending, resume the turn (bump step,
-/// re-enqueue) and report `true`, unless the `post_call_batch` hook ends it.
+/// re-enqueue) and report `true`. With a `post_call_batch` hook the same step is
+/// queued instead, which asks it.
 async fn persist_and_maybe_resume(
     deps: &Deps,
     cfg: &crate::config::WorkerConfig,
@@ -584,39 +585,42 @@ async fn persist_and_maybe_resume(
         crate::session_status::write_phase(deps, record, crate::session_status::PARKED_PHASE).await;
         return Ok(false);
     }
-    // The hook can take seconds, and the stored record still parks on the call
-    // that just ran. Stored as running with its calls done, a crash or an error
-    // from here on leaves a step that is delivered again and asks the hook again.
-    let step = record.step;
-    let judged = deps
+    if !deps
         .hooks
-        .judges(crate::hooks::HookPoint::PostCallBatch, &record.session_id);
-    if judged {
-        record.status = TurnStatus::Running;
-        record.updated_at = AgentMessage::now_ms();
-        let stored = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await;
-        if let Err(error) = stored {
-            // It may have landed all the same.
-            crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, step);
-            return Err(error);
-        }
-        crate::session_status::write_phase(deps, record, "running tools").await;
+        .judges(crate::hooks::HookPoint::PostCallBatch, &record.session_id)
+    {
+        crate::turn_loop::advance(deps, record).await?;
+        return Ok(true);
     }
-    let session = deps.session().await;
-    match Box::pin(crate::turn_loop::go_on_after_calls(deps, &session, record)).await {
-        Ok(next) => Ok(next.next_step.is_some()),
+    // The hook can take minutes, and whoever decided the call (the approval
+    // worker) waits seconds for this answer. So this step is delivered again:
+    // it finds its calls done and asks the hook.
+    let step = record.step;
+    record.resolved_step = Some(step);
+    record.status = TurnStatus::Running;
+    record.updated_at = AgentMessage::now_ms();
+    if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await {
+        // It may have landed all the same.
+        crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, step);
+        return Err(error);
+    }
+    crate::session_status::write_phase(deps, record, "queueing next step").await;
+    let queued = crate::turn_loop::enqueue_step(
+        &deps.iii,
+        &record.session_id,
+        &record.turn_id,
+        step,
+        record.message_preview.as_deref(),
+        record.depth,
+    )
+    .await;
+    if let Err(error) = &queued {
         // The call is resolved and stored so: an error would have the approval
-        // worker ask the person again about a call that ran.
-        Err(error) if judged => {
-            tracing::warn!(session_id = %record.session_id, %error, "a resolved call's turn could not go on; its step is delivered again");
-            // Past this step the enqueue itself is followed up.
-            if record.step == step {
-                crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, step);
-            }
-            Ok(false)
-        }
-        Err(error) => Err(error),
+        // worker ask the person again about a call that ran. `enqueue_step`
+        // noted the step, so it is delivered later.
+        tracing::warn!(session_id = %record.session_id, %error, "a resolved call's step could not be queued; it is delivered again");
     }
+    Ok(queued.is_ok())
 }
 
 /// Recover a held call's (unwrapped) arguments from the transcript — the
