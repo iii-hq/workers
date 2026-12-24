@@ -346,6 +346,7 @@ const SPAWN_LINK_KEYS = [
   'depth',
   'spawned_by',
   'root_session_id',
+  'started_by',
 ]
 
 /** Session metadata key naming the fork's copy of the entry it was cut at. */

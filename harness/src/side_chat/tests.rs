@@ -2014,13 +2014,12 @@ async fn root_subtree_excludes_side_chats() {
         metadata.insert("parent_session_id".into(), json!("s_root"));
         metadata.insert("parent_turn_id".into(), json!("t_root"));
         metadata.insert("depth".into(), json!(1));
+        metadata.insert("started_by".into(), json!({ "worker": "cron" }));
     }
     let sid = fake.open().await.session_id;
-    assert!(
-        fake.session(&sid)["metadata"]
-            .get("parent_session_id")
-            .is_none()
-    );
+    for dropped in ["parent_session_id", "started_by"] {
+        assert!(fake.session(&sid)["metadata"].get(dropped).is_none());
+    }
 
     let ids = |metrics: &crate::functions::metrics::SessionMetricsResponseV1| {
         metrics

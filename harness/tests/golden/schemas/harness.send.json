@@ -315,7 +315,9 @@
               "null"
             ]
           },
-          "metadata": true,
+          "metadata": {
+            "description": "Stored with the session. `started_by: { name?, id? }` says what in the calling worker started the conversation (a schedule, a report); the harness adds who that is."
+          },
           "title": {
             "type": [
               "string",

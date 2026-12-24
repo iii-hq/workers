@@ -2305,6 +2305,23 @@ through `session::create` / `session::ensure` (session-manager 1.4.0; an
 older one ignores the field). A session created without it reads as its
 `metadata.agent`, else `iii`.
 
+**Who started it.** A session a worker's own `harness::send` creates, in any
+harness, records `metadata.started_by: { kind, worker, name?, id? }`. `worker`
+is the caller's name as the engine stamps it. `kind` is `schedule` for the cron
+worker and `workflow` for the workflow worker, when the call comes from the
+connection that registered their functions in this harness's namespace, else
+`worker`. `name` and `id` say what in that worker started it (a schedule's name
+and id, say), taken from the `session.metadata.started_by` it sends; any other
+key there is dropped. What a person writes (in the ADE, the iii apps,
+`harness-tui`, Slack, Telegram, WhatsApp, a voice call, a Claude Code terminal
+or the CLI) leaves none, even when the request names one. Nor does an agent's
+send, also through `code-runner`, `sandbox-code-runner`, `mcp-server` or an
+`acp-client` task, a call that came through `queue`, `mesh` or `bridge`, an
+observer's delivery, or a client that gave itself no name.
+Side chats and forks don't keep it. It is a label for people to read, never
+proof: it grants nothing, a worker picks its own name, and any client can change
+a session's metadata.
+
 `harness::harnesses::list {}` (internal, for the console and the apps)
 answers the harnesses a conversation can run in:
 

@@ -603,6 +603,43 @@ async fn a_new_foreign_session_is_created_with_its_harness() {
     assert_eq!(stack.record("s-new").await.turn_id, response.turn_id);
 }
 
+// Prevents: a chat a worker starts not saying which one, or saying what the
+// request claims instead of what the engine knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_foreign_session_says_which_worker_started_it() {
+    let started_by = async |worker: Option<&str>| {
+        let stack = Stack::new().await.with_fake_worker().await;
+        let ctx = iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let send = request(json!({
+            "message": "hello", "harness": "acp-fake",
+            "session": { "metadata": { "keep": 1, "started_by": { "worker": "cron", "name": "Weekly" } } }
+        }));
+        iii_sdk::scope(ctx, Box::pin(handle(&stack.deps, send)))
+            .await
+            .unwrap();
+        let created = stack.calls("session::create")[0]["metadata"].clone();
+        assert_eq!(created["keep"], 1);
+        created["started_by"].clone()
+    };
+    assert_eq!(
+        started_by(Some("reports")).await,
+        json!({ "kind": "worker", "worker": "reports", "name": "Weekly" })
+    );
+    assert_eq!(started_by(None).await, Value::Null);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repeated_idempotency_key_answers_the_first_response() {
     let stack = Stack::new().await.with_fake_worker().await;
