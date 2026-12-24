@@ -4,13 +4,13 @@ mod stand_in;
 
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use stand_in::{hook_token, world};
 use tailscale::api::Api;
 use tailscale::functions::EmptyInput;
 use tailscale::functions::tailnet::{
-    self, DnsConfig, DnsSetInput, RoleInput, SettingsSetInput, TailnetSettings, UserInput,
-    UsersListInput,
+    self, DnsConfig, DnsSetInput, RoleInput, SettingsSetInput, UserInput, UsersListInput,
 };
 use wiremock::matchers::{body_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -64,15 +64,18 @@ fn user_answer() -> Value {
     })
 }
 
+/// An input as a worker's call delivers it: the engine adds `_caller_worker_id`.
+fn input<T: DeserializeOwned>(mut payload: Value) -> T {
+    payload["_caller_worker_id"] = json!("w1");
+    serde_json::from_value(payload).unwrap()
+}
+
 fn user() -> UserInput {
-    UserInput { user: "u1".into() }
+    input(json!({"user": "u1"}))
 }
 
 fn role(role: &str) -> RoleInput {
-    RoleInput {
-        user: "u1".into(),
-        role: role.into(),
-    }
+    input(json!({"user": "u1", "role": role}))
 }
 
 /// A write that reads its subject back: how to call it, what it sends, and what it reads.
@@ -130,23 +133,16 @@ async fn call(api: &Api, name: &str) -> Result<Value, String> {
     }
     match name {
         "dns_set" => {
-            let config = dns_config();
-            tailnet::dns_set(api, DnsSetInput { config })
-                .await
-                .map(wire)
+            let config = json!({"config": dns_config()});
+            tailnet::dns_set(api, input(config)).await.map(wire)
         }
         "users_approve" => tailnet::users_approve(api, user()).await.map(wire),
         "users_suspend" => tailnet::users_suspend(api, user()).await.map(wire),
         "users_restore" => tailnet::users_restore(api, user()).await.map(wire),
         "users_role_set" => tailnet::users_role_set(api, role("admin")).await.map(wire),
         "settings_set" => {
-            let settings = TailnetSettings {
-                devices_approval_on: Some(true),
-                ..Default::default()
-            };
-            tailnet::settings_set(api, SettingsSetInput { settings })
-                .await
-                .map(wire)
+            let settings = json!({"settings": {"devices_approval_on": true}});
+            tailnet::settings_set(api, input(settings)).await.map(wire)
         }
         other => panic!("no write called {other}"),
     }
@@ -329,21 +325,42 @@ async fn users_are_listed_with_the_filters_given() {
         .and(query_param("type", "all"))
         .and(query_param("role", "admin"))
         .respond_with(ok(json!({"users": [user_json()]})))
-        .expect(2)
+        .expect(1)
         .mount(&w.server)
         .await;
-    // `kind` is what an answer calls the type.
-    for input in [
-        json!({"type": "all", "role": "admin"}),
-        json!({"kind": "all", "role": "admin"}),
-    ] {
-        let input = serde_json::from_value(input).unwrap();
-        let listed = tailnet::users_list(&w.api, input).await.unwrap();
-        assert_eq!(
-            serde_json::to_value(listed).unwrap(),
-            json!({"users": [user_answer()]})
-        );
-    }
+    let listed = tailnet::users_list(&w.api, input(json!({"type": "all", "role": "admin"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(listed).unwrap(),
+        json!({"users": [user_answer()]})
+    );
+}
+
+/// `known` is taken, with and without what the engine adds; `known` with `extra` is not.
+fn refuses_beside<T: DeserializeOwned>(known: Value, extra: &str) {
+    let from = |payload: &Value| serde_json::from_value::<T>(payload.clone());
+    let mut payload = known;
+    assert!(from(&payload).is_ok(), "{payload}");
+    payload["_caller_worker_id"] = json!("w1");
+    assert!(from(&payload).is_ok(), "{payload}");
+    payload[extra] = json!(true);
+    assert!(from(&payload).is_err(), "{payload}");
+}
+
+#[test]
+fn an_unknown_field_is_refused_and_the_engines_own_is_not() {
+    // Dropped silently, a misspelled filter would answer the unfiltered list, and a
+    // setting beside `settings` would be reported as applied.
+    refuses_beside::<UsersListInput>(json!({"role": "admin"}), "roles");
+    refuses_beside::<UsersListInput>(json!({}), "kind");
+    refuses_beside::<SettingsSetInput>(
+        json!({"settings": {"devices_approval_on": true}}),
+        "users_approval_on",
+    );
+    refuses_beside::<DnsSetInput>(json!({"config": dns_config()}), "magic_dns");
+    refuses_beside::<UserInput>(json!({"user": "u1"}), "role");
+    refuses_beside::<RoleInput>(json!({"user": "u1", "role": "admin"}), "status");
 }
 
 #[tokio::test]
@@ -379,10 +396,7 @@ async fn deleting_a_user_needs_only_a_success() {
 #[tokio::test]
 async fn a_bad_request_is_refused_before_anything_is_sent() {
     let w = world(hook_token(), |_| {}).await;
-    let bad = || UserInput {
-        user: "../oauth/token".into(),
-    };
-    let settings = TailnetSettings::default();
+    let bad = || input(json!({"user": "../oauth/token"}));
     for error in [
         tailnet::users_get(&w.api, bad()).await.unwrap_err(),
         tailnet::users_suspend(&w.api, bad()).await.unwrap_err(),
@@ -390,7 +404,7 @@ async fn a_bad_request_is_refused_before_anything_is_sent() {
         tailnet::users_role_set(&w.api, role("root"))
             .await
             .unwrap_err(),
-        tailnet::settings_set(&w.api, SettingsSetInput { settings })
+        tailnet::settings_set(&w.api, input(json!({"settings": {}})))
             .await
             .unwrap_err(),
     ] {
@@ -463,8 +477,8 @@ async fn each_setting_is_read_and_sent_under_its_own_name() {
             .expect(1)
             .mount(&w.server)
             .await;
-        let input = serde_json::from_value(json!({"settings": {ours: value}})).unwrap();
-        let answer = tailnet::settings_set(&w.api, input).await.unwrap();
+        let given = input(json!({"settings": {ours: value}}));
+        let answer = tailnet::settings_set(&w.api, given).await.unwrap();
         assert_eq!(
             serde_json::to_value(answer.refreshed).unwrap(),
             json!({ours: value}),
