@@ -384,7 +384,10 @@ function CodeWords({ s, c, env, replaced }: { s: Status; c: Check | null; env: s
   const whose = words?.agent ? `${words.agent} by your agent` : null
   const linked = !replaced && !!c && !!s.project?.repository
   // Said plainly: "Nothing on main that dev doesn't have".
-  if (words?.none) return <>{`Nothing on ${sourceLabel(s, env)} that ${env} doesn't have`}</>
+  if (words?.none) {
+    const nothing = `Nothing on ${sourceLabel(s, env)} that ${env} doesn't have`
+    return <>{[nothing, ...(c ? yourCommits(s, c) : [])].join('. ')}</>
+  }
   return (
     <>
       {sourceLabel(s, env)}:{' '}
