@@ -295,6 +295,43 @@ pub(crate) fn writer_among(
     }
 }
 
+/// Where the catalogue begins a language with another, the voice of Piper that
+/// the iii app leads with too.
+const LEADS: [&str; 3] = [
+    "piper-en-us-amy-medium",
+    "piper-de-de-thorsten-medium",
+    "piper-fr-fr-siwis-medium",
+];
+
+/// The voice of Piper for `tag`: one that is there, the nearest tag, the
+/// configured one, one that leads, then the catalogue's order.
+pub(crate) fn voice_for(
+    cfg: &WorkerConfig,
+    tag: &str,
+    installed: impl Fn(&ModelSpec) -> bool,
+) -> Option<&'static ModelSpec> {
+    let configured = cfg.tts.piper.model.trim();
+    let mut best = None;
+    for spec in models::catalog() {
+        let close = closeness(spec.languages, tag);
+        if close == 0 || spec.kind != ModelKind::PiperOnnx {
+            continue;
+        }
+        let rank = (
+            installed(spec),
+            close,
+            spec.id == configured,
+            LEADS.contains(&spec.id),
+            // The size and speed a phone call wants.
+            spec.id.ends_with("-medium"),
+        );
+        if best.is_none_or(|(_, held)| rank > held) {
+            best = Some((spec, rank));
+        }
+    }
+    best.map(|(spec, _)| spec)
+}
+
 /// The configuration whose Piper voice answers `voice` and `language`.
 ///
 /// A catalogue id picks that voice. Without one, `language` keeps the
@@ -336,32 +373,14 @@ fn reader_among(
     if configured.is_some_and(|spec| closeness(spec.languages, tag) > 0 && installed(spec)) {
         return Ok(cfg.clone());
     }
-    // The nearest tag first, then the catalogue's order.
-    let nearest = |only_installed: bool| {
-        let voices = models::catalog()
-            .iter()
-            .filter(|m| m.kind == ModelKind::PiperOnnx);
-        let mut best: Option<(&ModelSpec, (u8, bool))> = None;
-        for spec in voices {
-            let close = closeness(spec.languages, tag);
-            if close == 0 || (only_installed && !installed(spec)) {
-                continue;
-            }
-            // Medium voices are the size and speed a phone call wants.
-            let rank = (close, spec.id.ends_with("-medium"));
-            if best.is_none_or(|(_, held)| rank > held) {
-                best = Some((spec, rank));
-            }
-        }
-        best.map(|(spec, _)| spec)
-    };
-    if let Some(spec) = nearest(true) {
+    let nearest = voice_for(cfg, tag, &installed);
+    if let Some(spec) = nearest.filter(|spec| installed(spec)) {
         return Ok(with(spec));
     }
     Err(
         match configured
             .filter(|s| closeness(s.languages, tag) > 0)
-            .or_else(|| nearest(false))
+            .or(nearest)
         {
             Some(spec) => nothing_does(&format!("reads {}", named(tag)), tag, spec),
             None => unsupported(format!("No voice of Piper reads {}.", named(tag)), tag),
@@ -588,7 +607,9 @@ mod tests {
             only(&["piper-en-us-amy-medium"]),
         )
         .unwrap_err();
-        assert!(refusal.model.unwrap().id.starts_with("piper-pt-br-"));
+        assert_eq!(refusal.model.unwrap().id, "piper-pt-br-faber-medium");
+        let refusal = reader_among(&cfg(), None, Some("en"), only(&[])).unwrap_err();
+        assert_eq!(refusal.model.unwrap().id, "piper-en-us-amy-medium");
         let refusal = reader_among(&cfg(), None, Some("tlh"), only(&[])).unwrap_err();
         assert_eq!(refusal.code, "language_unsupported");
     }

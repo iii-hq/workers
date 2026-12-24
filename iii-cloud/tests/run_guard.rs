@@ -1244,8 +1244,11 @@ fn a_graceful_stop_leaves_no_stage_id_in_run_json() {
         (h, run_json, child)
     });
     drop(rt);
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&run_json).unwrap()).unwrap();
+    // It isn't there when the run came to its own end meanwhile: that keeps no id either.
+    let saved = match std::fs::read(&run_json) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+        saved => serde_json::from_slice(&saved.unwrap()).unwrap(),
+    };
     assert!(saved["stage_group"].is_null(), "{saved}");
     assert!(!alive(child), "the stage's group went with the task");
     drop(h);

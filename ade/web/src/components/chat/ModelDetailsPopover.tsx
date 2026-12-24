@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ArrowLeftRight, Settings } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -114,6 +115,7 @@ export function ModelDetails({
   unavailable,
   onNavigate,
 }: ModelDetailsProps & { onNavigate?: () => void }) {
+  useDateTimeFormat()
   const kind = connectionKindOf(providerId, provider, account)
   const status = statusOf(provider, unavailable, kind)
   const claudeCode = providerId === 'claude-code'

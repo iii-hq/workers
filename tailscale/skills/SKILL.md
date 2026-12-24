@@ -14,9 +14,10 @@ The tailscale worker drives the installed `tailscale` CLI on the Console host
 and exposes its whole surface as typed functions, plus a Console page; its
 tailnet functions use Tailscale's admin API and act on every device. Every
 function returns structured data with keys, secrets, and capability maps
-stripped; every command that changes network reachability or node behaviour
-is approval-gated. Requires Tailscale installed on the host; most functions
-also need the node signed in and connected.
+stripped (`whois` returns the grants of the one capability it is asked for);
+every command that changes network reachability or node behaviour is
+approval-gated. Requires Tailscale installed on the host; most functions also
+need the node signed in and connected.
 
 Publishing has two visibilities. Serve is tailnet-only: reachable by devices
 signed into this tailnet, with Tailscale identity headers on every request.
@@ -48,6 +49,7 @@ unless `serve::reset` is called with `confirm=true`.
   `dns::status`, `prefs::get`, `serve::list`, …) are allowed by default.
   Everything else changes the node or the network and is approval-gated; do
   not chain approvals for a person, ask once per action.
+- `whois` with a `capability` goes to approval: it reads the tailnet policy.
 - Every `devices::*` and `keys::*` function goes to approval, reads included,
   unless an operator granted it: the admin API reads all the credential sees.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
@@ -80,7 +82,7 @@ Node and session:
 - `tailscale::ip` — Tailscale IPs of this node or of a peer.
 - `tailscale::netcheck` — UDP, IPv4/IPv6, NAT mapping, port mapping, preferred DERP and relay latencies.
 - `tailscale::ping` — ping a peer at the Tailscale layer; each reply says DERP or direct.
-- `tailscale::whois` — machine and user behind a Tailscale IP.
+- `tailscale::whois` — machine and user behind a Tailscale IP; with `capability`, what the tailnet policy grants that machine on this node under that app capability.
 - `tailscale::dns::status` / `tailscale::dns::query` — MagicDNS and split-DNS configuration; resolve a name through the forwarder.
 
 Peers and preferences:

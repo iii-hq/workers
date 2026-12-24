@@ -96,6 +96,10 @@ pub struct SessionRow {
     /// here has reached it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adopted: bool,
+    /// The agent session was opened with the iii note in its system prompt,
+    /// which every resume gives again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_in_system: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -117,6 +121,7 @@ impl SessionRow {
             fingerprint: String::new(),
             cwd: String::new(),
             adopted: false,
+            note_in_system: false,
             home: None,
             ..self
         }
@@ -433,6 +438,8 @@ pub(crate) struct Live {
     /// The folder `cwd` led to when the process started. What the level
     /// `edits` allows is in it, wherever `cwd` leads later.
     pub(crate) folder: Option<ChatFolder>,
+    /// The agent has the iii note in its system prompt.
+    pub(crate) note_in_system: bool,
     /// The session was opened new, or an adopted one was resumed, with the
     /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,

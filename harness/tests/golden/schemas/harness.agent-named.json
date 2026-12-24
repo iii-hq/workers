@@ -1,0 +1,51 @@
+{
+  "function_id": "harness::agent-named",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "description": {
+        "default": null,
+        "description": "What the agent says it is doing, cut to 140 characters.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "title": {
+        "default": null,
+        "description": "The agent's name for the conversation, cut to 60 characters.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "AgentNamedRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "description": {
+        "description": "The description was written.",
+        "type": "boolean"
+      },
+      "title": {
+        "description": "The title was written.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "description",
+      "title"
+    ],
+    "title": "AgentNamedResponse",
+    "type": "object"
+  }
+}

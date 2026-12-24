@@ -31,6 +31,11 @@ struct Tokens {
     reject_code: bool,
     hold_refresh: Option<Duration>,
     hold_metadata: Option<Duration>,
+    /// Like Google's: a code exchange gets a refresh token only when the authorize request
+    /// said `access_type=offline`.
+    refresh_only_offline: bool,
+    /// Whether the last authorize request said `access_type=offline`.
+    offline_asked: bool,
     metadata_gets: usize,
     registrations: usize,
     /// The body of every client registration.
@@ -161,6 +166,9 @@ impl AsMock {
                 if let Some(grant) = &t.grant {
                     reply["scope"] = json!(grant);
                 }
+                if !refresh && t.refresh_only_offline && !t.offline_asked {
+                    reply.as_object_mut().unwrap().remove("refresh_token");
+                }
                 let answer = ResponseTemplate::new(200).set_body_json(reply);
                 match t.hold_refresh.filter(|_| refresh) {
                     Some(by) => answer.set_delay(by),
@@ -176,7 +184,11 @@ impl AsMock {
     /// The callback URL a browser would end on after `authorize_url`.
     pub fn authorize_redirect(&self, authorize_url: &str) -> String {
         let asked = query(authorize_url);
-        let tag = self.tokens.lock().unwrap().tag.clone();
+        let tag = {
+            let mut t = self.tokens.lock().unwrap();
+            t.offline_asked = asked.get("access_type").map(String::as_str) == Some("offline");
+            t.tag.clone()
+        };
         let mut url = url::Url::parse(&asked["redirect_uri"]).unwrap();
         url.query_pairs_mut()
             .append_pair("code", &format!("code-{tag}{MARK}"))
@@ -189,6 +201,12 @@ impl AsMock {
     /// values are its own.
     pub async fn tag(&self, tag: &str) {
         self.tokens.lock().unwrap().tag = tag.into();
+    }
+
+    /// From now on a code exchange gets a refresh token only when the authorize request said
+    /// `access_type=offline`, as Google's authorization server does.
+    pub async fn refresh_only_when_offline(&self) {
+        self.tokens.lock().unwrap().refresh_only_offline = true;
     }
 
     /// The gate refuses the current access token until the next one is issued.

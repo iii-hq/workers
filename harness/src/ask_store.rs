@@ -58,7 +58,8 @@ pub struct Relay {
     /// The command that opens the agent's terminal, on `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<String>,
-    /// `allowed`, `denied`, `answered_in_terminal`, or the worker's words.
+    /// `allowed`, `denied`, `answered_in_terminal`, `delivered` or `declined`
+    /// for a held message, or the worker's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -73,6 +74,9 @@ pub enum WithdrawReason {
     TurnStopped,
     /// The agent stopped asking (it exited or restarted).
     HookGone,
+    /// Nobody answered before the agent's own deadline, and it went on
+    /// without an answer (a held message it dropped).
+    Expired,
     /// A reason this harness does not know, kept so the card still closes.
     #[serde(other)]
     Other,
@@ -83,7 +87,8 @@ pub enum WithdrawReason {
 pub struct Withdrawal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<WithdrawReason>,
-    /// `allowed` or `denied` for `answered_in_terminal`, when known.
+    /// `allowed` or `denied` for `answered_in_terminal` (`delivered` or
+    /// `declined` for a held message), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -237,10 +242,12 @@ pub struct WithdrawRequest {
     pub session_id: String,
     pub question_id: String,
     /// Why a harness worker withdraws its card: `answered_in_terminal`,
-    /// `turn_stopped` or `hook_gone`. Kept on the entry as `withdraw`.
+    /// `turn_stopped`, `hook_gone` or `expired`. Kept on the entry as
+    /// `withdraw`.
     #[serde(default)]
     pub reason: Option<WithdrawReason>,
-    /// `allowed` or `denied` with `answered_in_terminal`, when known.
+    /// `allowed` or `denied` with `answered_in_terminal` (`delivered` or
+    /// `declined` for a held message), when known.
     #[serde(default)]
     pub detail: Option<String>,
 }

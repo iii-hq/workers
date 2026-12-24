@@ -19,6 +19,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow;
 use crate::elicitation;
 use crate::manager::Manager;
+use crate::names;
 use crate::permission;
 use crate::rpc::Inbound;
 use crate::runtime::{CLOSE_TIMEOUT, Conversation, Live, lock};
@@ -394,6 +395,10 @@ pub(crate) async fn handle(
                     .options_reported(&live.session_id, key, &before, &after)
                     .await;
             }
+        }
+        // Codex names a session while its first turn runs, or after it.
+        Some(names::UPDATE) => {
+            (manager.names).pass_on(manager.host(), &live.session_id, &update);
         }
         Some("subagent_update" | "session_message" | "session_message_chunk") => {
             let mapper = &mut live.between.mapper;

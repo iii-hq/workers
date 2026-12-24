@@ -325,7 +325,7 @@ impl Sealed {
         let launched = match Self::start(&resolved.path, no_sandbox, turn).await {
             Err(error)
                 if !no_sandbox
-                    && crate::session::sandbox_abort_on_cache_copy(&resolved, &error) =>
+                    && crate::session::sandbox_abort_on_cache_copy(&resolved, &error, true) =>
             {
                 tracing::warn!(%error, "chromium has no usable sandbox here; relaunching without it");
                 Self::start(&resolved.path, true, turn).await
@@ -457,10 +457,14 @@ impl Sealed {
 
     /// A context of its own for a page.
     pub(super) async fn open_context(&self) -> Result<String, String> {
+        // With a pipe, the browser exits when the worker goes. But on macOS,
+        // full Chromium (seen in 149 to 160) stays if a page is open in a
+        // context with `disposeOnDetach`. Without a pipe a killed worker
+        // leaves its browser anyway, and this at least closes the page.
         let context = self
             .call(
                 "Target.createBrowserContext",
-                json!({ "disposeOnDetach": true }),
+                json!({ "disposeOnDetach": cfg!(not(unix)) }),
             )
             .await
             .map_err(|e| format!("failed: Chromium opened no context for the page: {e}"))?;
@@ -767,8 +771,13 @@ mod tests {
             for child in children {
                 libc::waitpid(child, std::ptr::null_mut(), 0);
             }
-            assert!((256..512).contains(&held), "{held} MiB");
-            assert!(in_each >= 768, "{in_each} MiB");
+            // The children also hold what this process did when it forked, which is as much as the tests beside this one
+            // had: so not how much it is, but how much less than in each of the three.
+            assert!(held >= 256, "{held} MiB");
+            assert!(
+                in_each >= held + 2 * 256,
+                "{in_each} MiB in each, {held} MiB"
+            );
         }
     }
 }

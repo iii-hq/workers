@@ -1,0 +1,44 @@
+{
+  "description": "Create a branch in a repository, without a checkout. It starts at the newest commit of the default branch, or at `from`. Returns the commit it points to, the `head_sha` that github::commit::create takes.",
+  "function_id": "github::branch::create",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "branch": {
+        "description": "Name of the new branch.",
+        "type": "string"
+      },
+      "from": {
+        "description": "Where it starts: a branch, or the whole id of a commit (the newest commit of the default branch when omitted).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "branch",
+      "repo"
+    ],
+    "title": "BranchRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "head_sha": {
+        "description": "The commit it points to, by its whole id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "head_sha"
+    ],
+    "title": "BranchResponse",
+    "type": "object"
+  }
+}
