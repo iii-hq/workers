@@ -3,6 +3,7 @@
 //! `canvas.json` says of it.
 
 pub mod agent;
+pub(crate) mod arriving;
 pub mod boards;
 pub mod bring;
 pub mod clock;
@@ -47,7 +48,7 @@ use names::{Rel, is_slug, slug};
 /// The largest file a canvas keeps: what the iii app shows of a picture.
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 /// `canvas.json` and a round. Far past what three hundred screens take.
-const MAX_JSON: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_JSON: u64 = 16 * 1024 * 1024;
 const CANVAS: &str = "canvas.json";
 /// Pages whose words are kept in memory.
 const MOST_FACTS: usize = 2_000;
@@ -102,6 +103,8 @@ pub struct Store {
     open: Mutex<watched::Table>,
     /// Added to the clock, by tests that can't wait.
     ahead: AtomicI64,
+    /// Canvases of other engines are taken in one at a time.
+    arriving: Mutex<()>,
 }
 
 /// What pages say, by their sha256: reading one again costs more than keeping
@@ -172,6 +175,7 @@ impl Store {
             hear: Box::new(hear),
             open: Mutex::default(),
             ahead: AtomicI64::new(0),
+            arriving: Mutex::default(),
         })
     }
 
@@ -236,6 +240,17 @@ impl Store {
         Ok(canvas)
     }
 
+    /// An id nobody has, that reads like the title.
+    fn free_id(&self, title: &str) -> String {
+        loop {
+            let end = uuid::Uuid::new_v4().simple().to_string();
+            let id = format!("{}-{}", slug(title, "canvas", 48), &end[..4]);
+            if self.root.folder(&id).is_none() {
+                return id;
+            }
+        }
+    }
+
     /// Starts a canvas, with what `work` puts in it.
     pub fn create<T>(
         &self,
@@ -243,13 +258,7 @@ impl Store {
         work: impl FnOnce(&mut Canvas) -> Res<T>,
     ) -> Res<(String, T)> {
         let title = title_from(title)?;
-        let id = loop {
-            let end = uuid::Uuid::new_v4().simple().to_string();
-            let id = format!("{}-{}", slug(&title, "canvas", 48), &end[..4]);
-            if self.root.folder(&id).is_none() {
-                break id;
-            }
-        };
+        let id = self.free_id(&title);
         let now = self.now();
         let file = CanvasFile {
             title,
@@ -337,7 +346,7 @@ pub fn line(words: &str, max: usize, what: &str) -> Res<String> {
     Ok(words)
 }
 
-fn title_from(title: &str) -> Res<String> {
+pub(crate) fn title_from(title: &str) -> Res<String> {
     let title = line(title, 120, "the title")?;
     if title.is_empty() {
         return Err(bad("a canvas needs a title"));
@@ -439,9 +448,9 @@ impl<'a> Canvas<'a> {
 }
 
 /// Of `agreed.md`: an agent reads all of it each time.
-const MAX_AGREED: u64 = 20_000;
+pub(crate) const MAX_AGREED: u64 = 20_000;
 
-fn json<T: Serialize>(value: &T) -> Vec<u8> {
+pub(crate) fn json<T: Serialize>(value: &T) -> Vec<u8> {
     let mut text = serde_json::to_vec_pretty(value).expect("a canvas is plain JSON");
     text.push(b'\n');
     text

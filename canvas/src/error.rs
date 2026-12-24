@@ -39,6 +39,8 @@ pub mod codes {
     pub const DROPPED: &str = "dropped";
     /// `canvas.json` can't be read.
     pub const BROKEN: &str = "broken_canvas";
+    /// What another engine sent isn't something this one can take in.
+    pub const PACKAGE: &str = "bad_package";
     /// The machine's disk said no.
     pub const DISK: &str = "disk";
     /// Another worker this needs isn't here, or failed.

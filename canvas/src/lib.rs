@@ -22,6 +22,7 @@ pub mod native_ui;
 pub mod page;
 pub mod pictures;
 pub mod ready;
+pub mod share;
 pub mod watch;
 pub mod words;
 pub mod worker;

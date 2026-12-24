@@ -88,7 +88,7 @@ fn nanoseconds() -> i64 {
 }
 
 /// A file a screen can be.
-fn is_board_name(name: &str) -> bool {
+pub(crate) fn is_board_name(name: &str) -> bool {
     let ext = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());

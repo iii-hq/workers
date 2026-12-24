@@ -21,6 +21,8 @@ path = "src/main.rs"
 iii-sdk = "=0.27.0"
 iii-config-client = { path = "../crates/config-client" }
 iii-worker-paths = { path = "../crates/worker-paths" }
+# What goes to another engine (src/share).
+iii-sealed-package = { path = "../crates/sealed-package" }
 # The screens in the iii app (src/native_ui.rs).
 iii-native-ui = { path = "../crates/native-ui" }
 async-trait = "0.1"

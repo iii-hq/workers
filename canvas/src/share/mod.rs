@@ -1,0 +1,126 @@
+//! A canvas that goes to another engine, and one that comes from there.
+//! Nothing here knows how it travels: what goes out is a sealed package
+//! (`crates/sealed-package`), and what comes in is one.
+//!
+//! What goes is a list ([`wire`]), and what isn't in it stays: the
+//! conversation, its id and its title, the project, the tags, notes that wait
+//! to be sent, who else wrote a note, every path. Pages, pictures and words go
+//! as they are, whatever they say.
+//!
+//! What comes is checked whole beside the library before any of it is moved in
+//! ([`receive`]).
+
+mod bundle;
+mod check;
+mod located;
+mod pack;
+mod receive;
+mod wire;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use iii_sealed_package::{Header, Refused};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Refusal, codes, refuse};
+
+pub use located::says_where;
+pub use pack::{pack, pack_rounds};
+pub use receive::receive;
+
+/// Bytes in one package, before it is sealed. More is neither sent nor taken.
+pub const MOST: u64 = 200_000_000;
+
+/// What an engine remembers of a canvas it sent to another one. It is made by
+/// [`pack`], and what the next package is made of: who keeps it replaces it
+/// once that one is on its way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    /// What the two engines call the canvas. The id of neither's.
+    pub canvas: String,
+    /// The number of the last package, from 1, and its id.
+    pub nth: u32,
+    pub package: String,
+    /// The rounds the other engine has, each with the sha256 of what went. A
+    /// round that is over may still be given a summary, or an answer.
+    pub rounds: BTreeMap<u32, String>,
+    /// The sha256 of every file it has.
+    pub objects: BTreeSet<String>,
+}
+
+/// A package that was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Packed {
+    pub header: Header,
+    pub sent: Sent,
+    /// Pictures whose own hidden data says where they were taken, which goes
+    /// with them: the file each is (`assets/mug.jpg`), or the id of the screen.
+    /// Not one written inside a page.
+    pub located: Vec<String>,
+}
+
+/// What became of a package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Arrived {
+    /// It is a canvas here now.
+    New { canvas_id: String },
+    /// The canvas that was here is up to date. The rounds it hadn't, or that
+    /// said something else.
+    Newer { canvas_id: String, rounds: Vec<u32> },
+    /// This very package had arrived. Nothing changed.
+    Already { canvas_id: String },
+    /// A later one had. Nothing changed. `have` is the number of the last.
+    Older { canvas_id: String, have: u32 },
+    /// It can't go on what is here. Nothing changed, and the way out is the
+    /// whole canvas once more: `Ask` is what to answer with.
+    Ask(Ask),
+}
+
+/// What the other engine is answered when it has to send the whole canvas:
+/// [`pack`], with the [`Sent`] of this canvas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    /// As in [`Sent::canvas`].
+    pub canvas: String,
+    /// The number of the last package that is here.
+    pub have: Option<u32>,
+    pub why: Why,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// There is no such canvas here: it never arrived, or was deleted.
+    Gone,
+    /// A package between the last one here and this one didn't arrive.
+    Missing,
+    /// Files this one goes without, because they were sent before, aren't here
+    /// any more.
+    Dropped,
+    /// It was drawn on here. The whole canvas arrives as another one, beside
+    /// it.
+    Changed,
+}
+
+/// Why a package wasn't opened, as this worker says things.
+pub fn refused(refused: Refused) -> Refusal {
+    let code = match refused {
+        Refused::TooBig { .. } => codes::TOO_BIG,
+        Refused::Io(_) => codes::DISK,
+        _ => codes::PACKAGE,
+    };
+    refuse(code, refused.to_string())
+}
+
+const WRONG: &str = "this package can't be taken in: ";
+
+fn wrong(what: impl std::fmt::Display) -> Refusal {
+    refuse(codes::PACKAGE, format!("{WRONG}{what}"))
+}
+
+/// What a refusal says, for one that says it of something larger.
+fn said(refusal: &Refusal) -> &str {
+    let said = &refusal.message;
+    said.strip_prefix(WRONG).unwrap_or(said)
+}

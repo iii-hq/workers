@@ -43,7 +43,7 @@ pub fn place(n: u32) -> Rel {
     super::rel(&format!("rounds/{n:03}.json"))
 }
 
-fn number(name: &str) -> Option<u32> {
+pub(crate) fn number(name: &str) -> Option<u32> {
     let n = name.strip_suffix(".json")?.parse().ok()?;
     (format!("{n:03}.json") == name).then_some(n)
 }
@@ -220,24 +220,30 @@ impl Canvas<'_> {
         Ok(numbers)
     }
 
+    /// A round as it is on the disk.
+    pub(crate) fn read_round(&self, n: u32) -> Res<Round> {
+        let read = self.dir.read(&place(n), MAX_JSON)?;
+        let (bytes, _) = read.ok_or_else(|| {
+            not_found(format!(
+                "there is no round {n}. canvas::rounds::list has them all"
+            ))
+        })?;
+        let mut round: Round = serde_json::from_slice(&bytes).map_err(|error| {
+            refuse(
+                codes::BROKEN,
+                format!(
+                    "{} can't be read: {error}. Correct it there, or take it away",
+                    self.path(&place(n)).display()
+                ),
+            )
+        })?;
+        round.n = n;
+        Ok(round)
+    }
+
     fn load(&mut self, n: u32) -> Res<&mut Round> {
         if !self.rounds.contains_key(&n) {
-            let read = self.dir.read(&place(n), MAX_JSON)?;
-            let (bytes, _) = read.ok_or_else(|| {
-                not_found(format!(
-                    "there is no round {n}. canvas::rounds::list has them all"
-                ))
-            })?;
-            let mut round: Round = serde_json::from_slice(&bytes).map_err(|error| {
-                refuse(
-                    codes::BROKEN,
-                    format!(
-                        "{} can't be read: {error}. Correct it there, or take it away",
-                        self.path(&place(n)).display()
-                    ),
-                )
-            })?;
-            round.n = n;
+            let round = self.read_round(n)?;
             self.rounds.insert(n, round);
         }
         Ok(self.rounds.get_mut(&n).expect("it was just put there"))
