@@ -179,7 +179,7 @@ Besides problems, a call can fail with a code:
 - `NOW_PRODUCTION`: the environment became production after it was read: it deploys by pull request now, and nothing was pushed. Check again.
 - `NOT_FILLED`: `iii-cloud::auto::fill` stopped part way. The message names the names already written (they are marked on the page) and why it stopped: the environment became production, the person set a name meanwhile, or iii cloud or the run's `.env` did not take a write. Do not fill the rest; say it in your report.
 - `NOT_TEST_MODE`, `ALREADY_SET`, `RESERVED_NAME`, `NOT_READ_BY_FILE`: `iii-cloud::auto::fill` refuses the whole call (nothing is written) when the person did not choose test mode, a name already has a value (the person's stays), a name is iii's own, or the compose file does not read it.
-- `HANDOFF_ENDED` after you were done: what you could do ended with it, whatever woke your chat. Say what you would do and ask with `harness::ask`.
+- `HANDOFF_ENDED` after you were done: what you could do ended with it, whatever started your turn. Say what you would do and ask with `harness::ask`.
 - `NOT_KEPT`: the worker can't write down what it does, and in production it does nothing it can't write down. Nothing was sent. Tell the person: this machine's disk may be full.
 - `CHAT_CANT_ACT`: the person asked for `production`, and this hand-off's chat can't use it (it runs in Claude Code or another agent, or nobody can say that it is theirs). Prepare everything; production stays the person's.
 - `CONFIRM_AGAIN`: the page's or the app's second call for `production` came too late, or the hand-off changed meanwhile. Nothing changed. It is the person's to press again, never yours.
