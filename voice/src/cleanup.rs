@@ -26,7 +26,7 @@ use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
 use crate::problem::{Problem, Service};
-use crate::rewrite::{MOST_WORDS, accept, words};
+use crate::rewrite::{MOST_WORDS, accept, compared_words};
 use crate::router::{self, RouterProvider};
 use crate::steps::Steps;
 
@@ -383,7 +383,7 @@ pub fn max_output_tokens(raw: &str) -> u64 {
 /// ([`MAX_CHARS`]) or would not be compared with it ([`MOST_WORDS`]).
 pub fn too_long(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    (raw.chars().count() > MAX_CHARS || words(raw).len() > MOST_WORDS).then(|| {
+    (raw.chars().count() > MAX_CHARS || compared_words(raw).len() > MOST_WORDS).then(|| {
         format!(
             "the text is too long to clean up in one go: at most {MAX_CHARS} characters and \
              {MOST_WORDS} words. Send it in parts"
@@ -605,6 +605,14 @@ mod tests {
         // A script without spaces: each character is compared as a word.
         assert_eq!(too_long(&"字".repeat(MOST_WORDS)), None);
         assert!(too_long(&"字".repeat(MOST_WORDS + 1)).is_some());
+        // Counted as they are compared: "5%" is "5 percent" there, so this many
+        // would be sent and then always refused.
+        let signs = "5% ".repeat(MOST_WORDS / 2 + 1);
+        assert!(signs.len() < MAX_CHARS && crate::rewrite::words(&signs).len() < MOST_WORDS);
+        assert!(too_long(&signs).is_some());
+        let fits = "5% ".repeat(MOST_WORDS / 2);
+        assert_eq!(too_long(&fits), None);
+        assert!(accept(&fits, &fits, &[]).is_some());
     }
 
     #[test]

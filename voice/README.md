@@ -727,11 +727,12 @@ iii call voice::cleanup text="um send it to Ana I mean to Paul today"
 the same settings, model and [comparison](#what-the-clean-up-may-change). `text`
 can always be used: when the clean-up is off, fails, takes too long or is
 refused, and for fewer than four words, it is the text you sent. A text of over
-5952 characters or 3000 words is not sent, because its rewrite could be cut:
-`cleanup_error` says so, and you send it in parts. In Chinese, Japanese and Thai
-each character counts as a word, and a model may need more room for it: send
-shorter parts when `cleanup_error` says that the reply was cut. A step of
-`fp::pipe` or `fp::batch` gets a model on the engine's own machine only.
+5952 characters or 3000 words ("5%" is two) is not sent, because its rewrite
+could be cut: `cleanup_error` says so, and you send it in parts. In Chinese,
+Japanese and Thai each character counts as a word, and a model may need more
+room for it: send shorter parts when `cleanup_error` says that the reply was
+cut. A step of `fp::pipe` or `fp::batch` gets a model on the engine's own
+machine only.
 
 ## Calls: the live side chat
 

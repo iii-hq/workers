@@ -412,6 +412,12 @@ const TIMES: &[(u64, &[&str])] = &[
     ),
 ];
 
+/// The words of `text` as [`accept`] compares them, with signs, amounts and
+/// decimals spelled out. [`FEW_WORDS`] and [`MOST_WORDS`] are limits on these.
+pub fn compared_words(text: &str) -> Vec<String> {
+    with_days(with_points(words(&spoken(text))))
+}
+
 /// `cleaned` when every difference from `raw` has a reason. `hints` may stand
 /// for words that were misheard.
 pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
@@ -420,9 +426,9 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         return None;
     }
     let ratio = cleaned.chars().count() as f64 / raw.chars().count().max(1) as f64;
-    let said = with_days(with_points(words(&spoken(raw))));
+    let said = compared_words(raw);
     let (text, markers) = without_markers(cleaned);
-    let kept = with_days(with_points(words(&spoken(&text))));
+    let kept = compared_words(&text);
     if ratio > MAX_LENGTH_RATIO
         || said.len() < FEW_WORDS
         || said.len().max(kept.len()) > MOST_WORDS

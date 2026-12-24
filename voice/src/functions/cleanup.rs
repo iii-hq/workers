@@ -8,7 +8,7 @@ use super::AppState;
 use crate::cleanup::{Leave, by_a_step, too_long};
 use crate::config::WorkerConfig;
 use crate::problem::Problem;
-use crate::rewrite::{FEW_WORDS, words};
+use crate::rewrite::{FEW_WORDS, compared_words, words};
 
 pub const ID: &str = "voice::cleanup";
 pub const DESC: &str = "Clean up a dictated text that an app already has, as voice::dictation::stop \
@@ -105,8 +105,13 @@ pub(super) async fn tidied(
 ) -> Response {
     let mut done = Response::as_it_was(text);
     // A few words are written as they were heard: a model has too little to go
-    // by, and one word more or less is another sentence.
-    if words(&done.text).len() < FEW_WORDS {
+    // by, and one word more or less is another sentence. Few as they were written
+    // ("$1.50"), or as they would be compared ("9:00 10:00").
+    if words(&done.text)
+        .len()
+        .min(compared_words(&done.text).len())
+        < FEW_WORDS
+    {
         return done;
     }
     let session_id = session_id.map(tracing::field::display);
