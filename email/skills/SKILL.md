@@ -64,6 +64,7 @@ every IMAP login and every `email::send` calls `auth::get_token` against
 
 - `email::send` — deliver a message via the account's SMTP transport
   (STARTTLS, or plain on a trusted network for a password login only).
+  Returns `header_message_id`, the `Message-ID` replies refer to.
 - `email::accounts::list` — enumerate configured accounts with
   `provider`, `from`, `can_send`, `can_read`, and `folders`.
 - `email::list` — page recent UIDs in a folder, newest first, with

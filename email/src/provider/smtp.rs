@@ -35,13 +35,21 @@ pub enum AttachmentSource {
     Base64(String),
 }
 
+/// What became of a mail that was sent.
+pub struct Sent {
+    /// The server's answer to it, often with the id it queued the mail under.
+    pub reply: String,
+    /// The `Message-ID` header the mail carries.
+    pub header_message_id: String,
+}
+
 pub async fn send(
     from: &str,
     cfg: &SmtpConfig,
     cred: &Credential,
     req: &SendReq,
     timeout_ms: u64,
-) -> Result<String, LoginError> {
+) -> Result<Sent, LoginError> {
     // `starttls: false` is plain text end to end: a bearer token would cross
     // the network readable. A password keeps working there as before.
     if cred.is_oauth() && !cfg.starttls {
@@ -54,6 +62,11 @@ pub async fn send(
         )));
     }
     let message = build_message(from, req)?;
+    let header_message_id = message
+        .headers()
+        .get_raw("Message-ID")
+        .unwrap_or_default()
+        .to_string();
     let builder = if cfg.starttls {
         AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host).map_err(|e| {
             Error::Handler(json!({"code":"E609","message":e.to_string()}).to_string())
@@ -64,7 +77,11 @@ pub async fn send(
         // trusted network (loopback / VPN / private VLAN).
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host)
     };
-    deliver(builder.port(cfg.port), cred, message, timeout_ms).await
+    let reply = deliver(builder.port(cfg.port), cred, message, timeout_ms).await?;
+    Ok(Sent {
+        reply,
+        header_message_id,
+    })
 }
 
 /// Builds the MIME message `email::send` describes.
@@ -76,7 +93,17 @@ pub fn build_message(from: &str, req: &SendReq) -> Result<Message, Error> {
         )
     })?;
 
+    // Replies name the mail by this header, so it is ours rather than one the
+    // server may add and never tell.
+    // With a letter outside ASCII the header would be sent encoded, which is
+    // no Message-ID and not the one the caller gets.
+    let domain = match from_mb.email.domain() {
+        domain if domain.is_ascii() => domain,
+        _ => "email.invalid",
+    };
+    let message_id = format!("<{}@{domain}>", uuid::Uuid::new_v4());
     let mut builder = Message::builder()
+        .message_id(Some(message_id))
         .from(from_mb)
         .subject(req.subject.clone());
 

@@ -93,6 +93,11 @@ worker.call({
 })
 ```
 
+It returns `message_id`, the mail server's answer to the mail, and
+`header_message_id`, the `Message-ID` header the mail carries: the one that
+replies refer to. Some services, such as Amazon SES and Microsoft 365, put
+their own `Message-ID` in its place.
+
 Other entry points: `email::accounts::list`, `email::list`, `email::get`,
 `email::search`, `email::flag`, `email::move`, `email::attachment::get`.
 
