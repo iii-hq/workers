@@ -1052,11 +1052,7 @@ async fn chain_pre_generate(
                 crate::clients::router::generation_capture::message_digest(v).is_some()
             })
         });
-        let outcome = match result {
-            Ok(value) => parse_output(value),
-            Err(error) => on_error(binding, error),
-        };
-        match outcome {
+        match settle("pre_generate", binding, result) {
             HookOutcome::Continue(m) => {
                 if m.system_prompt.is_some() {
                     system_prompt = m.system_prompt;
@@ -1274,8 +1270,24 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
         Some(paths) => project(&input, paths),
         None => input,
     };
-    match invoker.invoke_value(binding, &point, input).await {
-        Ok(value) => parse_output(value),
+    let result = invoker.invoke_value(binding, &point, input).await;
+    settle(&point, binding, result)
+}
+
+/// What an observer's `result` means at `point`. A `hold` where nothing can be
+/// held is a failed hook: read as `continue` it would let pass what the
+/// observer wanted to stop.
+fn settle(point: &str, binding: &HookBinding, result: Result<Value, String>) -> HookOutcome {
+    let can_hold = || {
+        HookPoint::all()
+            .any(|p| p.input_name() == point && p.answers().contains(&super::HookAnswer::Hold))
+    };
+    match result.map(parse_output) {
+        Ok(HookOutcome::Hold(_)) if !can_hold() => on_error(
+            binding,
+            format!("{point} cannot hold: answer `deny` or `continue`"),
+        ),
+        Ok(outcome) => outcome,
         Err(message) => on_error(binding, message),
     }
 }
@@ -2083,6 +2095,38 @@ mod tests {
             "depth": 0,
             "call": { "id": "c_1", "function_id": function_id, "arguments": arguments },
         })
+    }
+
+    #[tokio::test]
+    async fn a_hold_where_nothing_can_be_held_is_a_failed_hook() {
+        let invoker = Scripted::new(&[("wait", Ok(json!({ "decision": "hold" })))]);
+        for point in HookPoint::all() {
+            let holds = point.answers().contains(&super::super::HookAnswer::Hold);
+            let denies = point.answers().contains(&super::super::HookAnswer::Deny);
+            for fail_closed in [true, false] {
+                let observer = HookBinding {
+                    functions: None,
+                    fail_closed,
+                    ..binding("wait", 0)
+                };
+                let input = json!({
+                    "point": point.input_name(), "session_id": "s_1",
+                    "call": { "id": "c_1", "function_id": "shell::exec", "arguments": {} },
+                    "calls": [{ "namespace": "default", "function_id": "shell::exec" }],
+                });
+                let outcome = run_chain(point, &invoker, vec![observer], input).await;
+                let expected = match (holds, denies && fail_closed) {
+                    (true, _) => ChainDecision::Hold,
+                    (_, true) => ChainDecision::Deny,
+                    _ => ChainDecision::Continue,
+                };
+                assert_eq!(outcome.decision, expected, "{point:?} {fail_closed}");
+                if expected == ChainDecision::Deny {
+                    let reason = outcome.reason.unwrap();
+                    assert!(reason.contains("cannot hold"), "{point:?}: {reason}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

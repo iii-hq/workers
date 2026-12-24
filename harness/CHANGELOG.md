@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **A `hold` no hook point can keep is a failed hook.** Only `on-pre-call` and
+  `on-post-call` can hold. Anywhere else the answer was read as `continue`; now
+  it follows the observer's `on_error`, which denies at the points that gate
+  something, `on-pre-turn`, `on-pre-generate` and `on-post-turn` included.
+
 ### Added
 
 - **A hook before a compaction.** `harness::hook::on-pre-compact` runs before

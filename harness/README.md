@@ -2849,7 +2849,8 @@ sessions (omit for every session), `payload` + `result_into` call a plain
 composition function as an `on-post-turn` validator, `timeout_ms` bounds each
 call (default 5000), and `on_error` is `fail_closed` (default for the `pre`
 points and `on-post-turn`) or `fail_open`. A call that fails, times out, or is
-refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists the
+refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`, and so does a
+`hold` answered to a point that cannot hold. `input` lists the
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those
 plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`,
