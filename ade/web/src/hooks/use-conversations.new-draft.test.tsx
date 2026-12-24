@@ -3,17 +3,22 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { getIiiClient } from '@/lib/iii-client'
+import { onDraftReplaced } from '@/lib/live-drafts'
 import {
   ensureSession,
   fetchTranscriptTail,
   getSession,
   listSessions,
   patchSessionMeta,
+  setSessionDraft,
   setSessionMeta,
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import { isOnlyInTab } from '@/lib/unsent-chats'
+import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -24,12 +29,36 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   fetchTranscriptTail: vi.fn(),
   ensureSession: vi.fn(),
   patchSessionMeta: vi.fn(),
+  setSessionDraft: vi.fn(),
   setSessionMeta: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
   subscribeSessionTranscript: () => () => {},
 }))
+
+const files = vi.hoisted(() => new Map<string, Map<string, File>>())
+vi.mock('@/lib/unsent-files', async (original) => {
+  const real = await original<typeof import('@/lib/unsent-files')>()
+  return {
+    ...real,
+    keepUnsentFiles: async (chat: string, list: Attachment[]) => {
+      const old = files.get(chat)
+      const next = new Map<string, File>()
+      for (const { id, file } of list) {
+        const bytes = file ?? old?.get(id)
+        if (bytes) next.set(id, bytes)
+      }
+      files.set(chat, next)
+      real.markKept(list)
+      return true
+    },
+    loadUnsentFiles: async (chat: string) =>
+      new Map([...(files.get(chat) ?? [])].map(([id, file]) => [id, { file }])),
+    forgetUnsentFiles: async (chat: string) => void files.delete(chat),
+    sweepUnsentFiles: async () => {},
+  }
+})
 
 let api: ConversationsApi
 let root: Root | null = null
@@ -76,6 +105,443 @@ beforeEach(() => {
 afterEach(async () => {
   if (root) await act(async () => root?.unmount())
   root = null
+})
+
+describe('unsent chats', () => {
+  const drafts = () => api.conversations.filter((c) => c.draft)
+
+  it('starts a fresh chat beside a written one, and keeps both over a restart', async () => {
+    await boot()
+    const first = newChat().id
+    await act(async () => api.setDraftText(first, 'first thought'))
+    await act(async () => void api.createNew())
+    const second = api.activeId as string
+    expect(second).not.toBe(first)
+    await act(async () => api.setDraftText(second, 'second thought'))
+    await boot()
+    expect(api.getDraftText(first)).toBe('first thought')
+    expect(api.getDraftText(second)).toBe('second thought')
+    expect(api.activeId).toBe(second)
+  })
+
+  it('hands back a blank chat instead of piling up empty ones', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => void api.createNew())
+    expect(api.activeId).toBe(id)
+    expect(drafts()).toHaveLength(1)
+  })
+
+  it('keeps what an unsent chat was set up with', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'fix the build'))
+    await act(async () => {
+      api.setModel(id, 'openai::gpt-6-astra')
+      api.setWorkingDir(id, '/work/acme')
+    })
+    await boot()
+    expect(drafts().find((c) => c.id === id)).toMatchObject({
+      model: 'openai::gpt-6-astra',
+      workingDir: '/work/acme',
+    })
+  })
+
+  it('discards one, leaves an empty chat open, and brings it back whole', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    let discarded: ReturnType<ConversationsApi['discardDraft']> = null
+    await act(async () => {
+      discarded = api.discardDraft(id)
+    })
+    expect(drafts().map((c) => c.id)).not.toContain(id)
+    expect(api.getDraftText(api.activeId as string)).toBeUndefined()
+    await act(async () => discarded?.undo())
+    expect(api.activeId).toBe(id)
+    expect(api.getDraftText(id)).toBe('half a thought')
+    await boot()
+    expect(api.getDraftText(id)).toBe('half a thought')
+  })
+
+  it('brings back a chat that holds only a file, bytes and all', async () => {
+    await boot()
+    const { id } = newChat()
+    const file = new File(['a,b'], 'numbers.csv', { type: 'text/csv' })
+    const chip = { id: 'chip', name: file.name, size: 3, type: file.type, file }
+    await act(async () => api.setDraftAttachments(id, [chip]))
+    await boot()
+    await act(async () => {})
+    const [back] = api.getDraftAttachments(id) ?? []
+    expect(back).toMatchObject({ id: 'chip', name: 'numbers.csv' })
+    expect(await back.file?.text()).toBe('a,b')
+    await act(async () => api.setDraftAttachments(id, [], { reason: 'remove' }))
+    await boot()
+    expect(drafts().map((c) => c.id)).not.toContain(id)
+  })
+
+  it('lets go of the files once a discard stands', async () => {
+    await boot()
+    const { id } = newChat()
+    const file = new File(['x'], 'x.txt', { type: 'text/plain' })
+    const chip = { id: 'chip-2', name: 'x.txt', size: 1, type: file.type, file }
+    await act(async () => api.setDraftAttachments(id, [chip]))
+    let discarded: ReturnType<ConversationsApi['discardDraft']> = null
+    await act(async () => {
+      discarded = api.discardDraft(id)
+    })
+    expect(files.get(id)?.size).toBe(1)
+    await act(async () => discarded?.commit())
+    expect(files.has(id)).toBe(false)
+  })
+
+  it('stays gone after a restart when nobody took the discard back', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'never mind'))
+    await act(async () => void api.discardDraft(id))
+    await boot()
+    expect(drafts().map((c) => c.id)).not.toContain(id)
+  })
+
+  it('leaves the person where they went when a discard is undone', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    let discarded: ReturnType<ConversationsApi['discardDraft']> = null
+    await act(async () => {
+      discarded = api.discardDraft(id)
+    })
+    let other = ''
+    await act(async () => {
+      other = api.createNew({ text: 'something else' })
+    })
+    await act(async () => discarded?.undo())
+    expect(api.activeId).toBe(other)
+    expect(drafts().map((c) => c.id)).toContain(id)
+  })
+
+  it('takes over the text kept before unsent chats were kept one by one', async () => {
+    localStorage.setItem('iii-chat-new-draft', 'from the old slot')
+    await boot()
+    expect(api.getDraftText(newChat().id)).toBe('from the old slot')
+    await boot()
+    expect(
+      drafts().filter((c) => api.getDraftText(c.id) === 'from the old slot'),
+    ).toHaveLength(1)
+    expect(localStorage.getItem('iii-chat-new-draft')).toBeNull()
+  })
+
+  const KEY = 'iii-unsent-chat:'
+  const record = (id: string) =>
+    JSON.parse(localStorage.getItem(KEY + id) ?? 'null')
+  /** Another tab of the browser writes (or removes) a chat's record. */
+  const otherTab = async (id: string, chat: object | null) => {
+    if (chat) localStorage.setItem(KEY + id, JSON.stringify(chat))
+    else localStorage.removeItem(KEY + id)
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: KEY + id,
+          newValue: chat ? JSON.stringify(chat) : null,
+        }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    })
+  }
+
+  it('follows what another tab writes, and never writes back what it sent', async () => {
+    await boot()
+    const chat = { id: 'console-other', text: 'typed elsewhere', createdAt: 5 }
+    await otherTab(chat.id, chat)
+    expect(api.getDraftText(chat.id)).toBe('typed elsewhere')
+    await otherTab(chat.id, null)
+    expect(drafts().map((c) => c.id)).not.toContain(chat.id)
+    expect(record(chat.id)).toBeNull()
+  })
+
+  it('empties a chat that is open here once another tab sent it', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'only once'))
+    let close = () => {}
+    await act(async () => {
+      close = api.watchConversation(id)
+    })
+    const refill = vi.fn()
+    const off = onDraftReplaced(id, refill)
+    await otherTab(id, null)
+    expect(api.getDraftText(id)).toBeUndefined()
+    expect(refill).toHaveBeenCalled()
+    expect(record(id)).toBeNull()
+    off()
+    await act(async () => close())
+  })
+
+  it("keeps another tab's words as a chat of their own instead of writing over them", async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'mine'))
+    // Written there, and this tab has not heard of it yet.
+    localStorage.setItem(
+      KEY + id,
+      JSON.stringify({ ...record(id), text: 'theirs' }),
+    )
+    await act(async () => api.setDraftText(id, 'mine too'))
+    const texts = Object.keys(localStorage)
+      .filter((key) => key.startsWith(KEY))
+      .map((key) => JSON.parse(localStorage.getItem(key) as string).text)
+    expect(texts.sort()).toEqual(['mine too', 'theirs'])
+  })
+
+  it('keeps the chat, its words and its row when the first send fails', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'send me'))
+    vi.mocked(ensureSession).mockRejectedValue(new Error('offline'))
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      // The composer empties itself into the send.
+      api.setDraftText(id, '')
+    })
+    expect(record(id)?.text).toBe('send me')
+    await act(async () => api.ensureSession(id, 'send me').catch(() => {}))
+    await act(async () => {
+      api.setDraftText(id, 'send me')
+      api.appendMessage(id, {
+        id: 'n',
+        role: 'system',
+        content: 'could not create the session',
+        createdAt: 1,
+      })
+    })
+    await boot()
+    expect(api.getDraftText(id)).toBe('send me')
+  })
+
+  it('gives words left behind to the session that came all the same', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'the answer was lost'))
+    const handlers = vi.mocked(subscribeSessionDirectory).mock.calls[0]?.[1]
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    vi.mocked(getSession).mockReturnValue(new Promise(() => {}))
+    await act(async () => {
+      handlers?.onCreated?.({
+        session_id: id,
+        title: 'x',
+        status: 'idle',
+        created_at: 1,
+      } as never)
+    })
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 1_600)))
+    expect(vi.mocked(setSessionDraft).mock.calls[0]?.slice(0, 2)).toEqual([
+      id,
+      'the answer was lost',
+    ])
+    expect(api.getDraftText(id)).toBe('the answer was lost')
+    expect(record(id)).toBeNull()
+  })
+
+  /** `session::created`, as this tab hears it. */
+  const created = (id: string) =>
+    act(async () => {
+      const handlers = vi.mocked(subscribeSessionDirectory).mock.calls.at(-1)
+      vi.mocked(getSession).mockReturnValue(new Promise(() => {}))
+      handlers?.[1].onCreated?.({
+        session_id: id,
+        title: 'x',
+        status: 'idle',
+        created_at: 1,
+      } as never)
+    })
+  const settle = () =>
+    act(async () => new Promise((resolve) => setTimeout(resolve, 1_600)))
+  const chipOf = (id: string) => {
+    const file = new File([id], `${id}.txt`, { type: 'text/plain' })
+    return { id, name: file.name, size: 1, type: file.type, file }
+  }
+
+  it('never offers again what another tab sent, typed here or not', async () => {
+    // Typed in the other tab: this one only opened it.
+    const chat = { id: 'console-both', text: 'only once', createdAt: 5 }
+    localStorage.setItem(KEY + chat.id, JSON.stringify(chat))
+    await boot()
+    await act(async () =>
+      api.setDraftAttachments(chat.id, [chipOf('sent-there')]),
+    )
+    const refill = vi.fn()
+    const off = onDraftReplaced(chat.id, refill)
+    // The session comes first, the other tab clears the record right after.
+    await created(chat.id)
+    localStorage.removeItem(KEY + chat.id)
+    await settle()
+    expect(setSessionDraft).not.toHaveBeenCalled()
+    expect(api.getDraftText(chat.id)).toBeUndefined()
+    expect(api.getDraftAttachments(chat.id)).toBeUndefined()
+    expect(refill).toHaveBeenCalled()
+    off()
+  })
+
+  it('takes over what the other tab wrote after its send, without the files it sent', async () => {
+    const chat = { id: 'console-on', text: 'first message', createdAt: 5 }
+    localStorage.setItem(KEY + chat.id, JSON.stringify(chat))
+    await boot()
+    await act(async () =>
+      api.setDraftAttachments(chat.id, [chipOf('sent-already')]),
+    )
+    await created(chat.id)
+    localStorage.setItem(
+      KEY + chat.id,
+      JSON.stringify({ ...chat, text: 'and the next one' }),
+    )
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await settle()
+    expect(api.getDraftText(chat.id)).toBe('and the next one')
+    expect(api.getDraftAttachments(chat.id)).toBeUndefined()
+  })
+
+  it('leaves the composer alone when its own next words are handed over', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'typed right after'))
+    const refill = vi.fn()
+    const off = onDraftReplaced(id, refill)
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await created(id)
+    await settle()
+    expect(setSessionDraft).toHaveBeenCalled()
+    expect(refill).not.toHaveBeenCalled()
+    off()
+  })
+
+  it("follows another tab's words after its own change of the folder", async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'mine'))
+    localStorage.setItem(
+      KEY + id,
+      JSON.stringify({ ...record(id), text: 'mine, longer now' }),
+    )
+    await act(async () => api.setWorkingDir(id, '/work/acme'))
+    expect(record(id)).toMatchObject({
+      text: 'mine, longer now',
+      workingDir: '/work/acme',
+    })
+    await otherTab(id, record(id))
+    expect(api.getDraftText(id)).toBe('mine, longer now')
+  })
+
+  it('writes nothing over another tab that took the last file away and types on', async () => {
+    const chip = chipOf('taken-away')
+    const { file, ...named } = chip
+    const chat = { id: 'console-gone', text: 'one', createdAt: 5 }
+    files.set(chat.id, new Map([[chip.id, file]]))
+    localStorage.setItem(
+      KEY + chat.id,
+      JSON.stringify({ ...chat, files: [named] }),
+    )
+    await boot()
+    await act(async () => {})
+    const clear = vi.spyOn(files, 'set').mockImplementationOnce(() => {
+      // The next letter there, while this tab would clear its file.
+      localStorage.setItem(
+        KEY + chat.id,
+        JSON.stringify({ ...chat, text: 'one two' }),
+      )
+      return files
+    })
+    await otherTab(chat.id, { ...chat, text: 'one t' })
+    expect(clear).not.toHaveBeenCalled()
+    expect(record(chat.id).text).toBe('one t')
+    expect(api.getDraftAttachments(chat.id)).toBeUndefined()
+    clear.mockRestore()
+  })
+
+  it('hands the next words over at once in the tab that sent', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'first'))
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, '')
+      api.setDraftText(id, 'second')
+    })
+    await created(id)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(vi.mocked(setSessionDraft).mock.calls[0]?.slice(0, 2)).toEqual([
+      id,
+      'second',
+    ])
+    expect(record(id)).toBeNull()
+  })
+
+  it('writes nothing over another tab when it only reads files back', async () => {
+    const chip = chipOf('back')
+    const { file, ...named } = chip
+    const chat = { id: 'console-files', text: 'one', createdAt: 5 }
+    const write = (text: string) =>
+      localStorage.setItem(
+        KEY + chat.id,
+        JSON.stringify({ ...chat, text, files: [named] }),
+      )
+    write('one')
+    // Typed there in the moment this tab reads the bytes.
+    vi.spyOn(files, 'get').mockImplementationOnce(() => {
+      write('one two')
+      return new Map([['back', file]])
+    })
+    await boot()
+    await act(async () => {})
+    expect(record(chat.id).text).toBe('one two')
+    expect(
+      Object.keys(localStorage).filter((key) => key.startsWith(KEY)),
+    ).toHaveLength(1)
+    expect(api.getDraftAttachments(chat.id)?.[0].file).toBe(file)
+  })
+
+  it("keeps the first send's account and worker settings over a restart", async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => {
+      api.setDraftText(id, 'with my account')
+      api.setSessionMetadata(id, { claude_account: 'work' })
+    })
+    await boot()
+    expect(drafts().find((c) => c.id === id)?.sessionMetadata).toMatchObject({
+      claude_account: 'work',
+    })
+  })
+
+  it('says so when the browser has no room, and keeps the old text slot', async () => {
+    localStorage.setItem('iii-chat-new-draft', 'from the old slot')
+    const setItem = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new Error('QuotaExceededError')
+      })
+    await boot()
+    const { id } = newChat()
+    expect(isOnlyInTab(id)).toBe(true)
+    setItem.mockRestore()
+    expect(localStorage.getItem('iii-chat-new-draft')).toBe('from the old slot')
+  })
+
+  it('voids a send that waits in a chat the person left', async () => {
+    await boot()
+    const { id } = newChat()
+    let leave = () => {}
+    await act(async () => {
+      leave = api.watchConversation(id)
+    })
+    sendDraftWhenReady(id, 'later')
+    await act(async () => {
+      leave()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    })
+    expect(claimDraftSend(id)).toBeUndefined()
+  })
 })
 
 describe('the new chat across a browser restart', () => {

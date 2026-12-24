@@ -20,6 +20,9 @@
 
 ### Added
 
+- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
+  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
+  The X on its row discards it, with five seconds to undo.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
