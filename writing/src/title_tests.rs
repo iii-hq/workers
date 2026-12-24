@@ -1,82 +1,8 @@
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use iii_sdk::errors::Error;
+use serde_json::json;
 
 use super::*;
-
-/// The router's lists, then one answer per completion.
-struct Fake {
-    answers: Mutex<VecDeque<Result<Value, Error>>>,
-    asked: Mutex<Vec<Value>>,
-    /// Each with the number of completions asked before it.
-    aborted: Mutex<Vec<(usize, Value)>>,
-    lists: bool,
-}
-
-impl Fake {
-    fn new(answers: impl IntoIterator<Item = Result<Value, Error>>) -> Self {
-        Self {
-            answers: Mutex::new(answers.into_iter().collect()),
-            asked: Mutex::default(),
-            aborted: Mutex::default(),
-            lists: true,
-        }
-    }
-
-    fn asked(&self) -> Vec<String> {
-        let asked = self.asked.lock().unwrap();
-        asked
-            .iter()
-            .map(|p| p["model"].as_str().unwrap().to_string())
-            .collect()
-    }
-}
-
-impl Router for Fake {
-    async fn call(&self, id: &str, payload: Value, _: u64) -> Result<Value, Error> {
-        if id == COMPLETE_ID {
-            self.asked.lock().unwrap().push(payload);
-            return self.answers.lock().unwrap().pop_front().expect("an answer");
-        }
-        if id == ABORT_ID {
-            let asked = self.asked.lock().unwrap().len();
-            self.aborted.lock().unwrap().push((asked, payload));
-            return Ok(json!({ "aborted": true }));
-        }
-        if !self.lists {
-            return Err(remote("function_not_found"));
-        }
-        let ids = ["codex", "claude"];
-        Ok(json!({
-            "providers": ids.map(|id| json!({ "id": id, "available": true, "configured": true })),
-            "models": [
-                { "provider": "codex", "id": "codex/gpt-6-luna" },
-                { "provider": "claude", "id": "claude-haiku-5-5" },
-            ],
-        }))
-    }
-}
-
-fn remote(code: &str) -> Error {
-    Error::Remote {
-        code: code.into(),
-        message: "secret text".into(),
-        stacktrace: None,
-    }
-}
-
-fn says(text: &str) -> Result<Value, Error> {
-    Ok(json!({ "message": {
-        "stop_reason": "end",
-        "content": [{ "type": "thinking", "text": "{" }, { "type": "text", "text": text }],
-    } }))
-}
-
-fn limit() -> Result<Value, Error> {
-    Ok(
-        json!({ "message": { "stop_reason": "error", "error_kind": "rate_limited",
-        "error_message": "secret text", "content": [] } }),
-    )
-}
+use crate::fake_router::{Fake, limit, remote, says};
 
 async fn title(router: &Fake, config: &WritingConfig) -> Result<TitleResponse, WritingError> {
     let request = parse(json!({ "kind": "capture", "text": "Call the dentist" })).unwrap();
@@ -174,4 +100,65 @@ fn a_wrong_call_is_named_as_one() {
     }
     let unknown = json!({ "kind": "x", "text": "x", "_caller_worker_id": "w" });
     assert!(parse(unknown).is_ok());
+}
+
+#[tokio::test]
+async fn what_was_spent_is_added_up_over_every_answer() {
+    let with = |answer: Result<Value, Error>, usage: Value| -> Result<Value, Error> {
+        let mut answer = answer.unwrap();
+        answer["usage"] = usage;
+        Ok(answer)
+    };
+    let failed = with(limit(), json!({ "input": 5, "cost_usd": 0.25 }));
+    let mut unusable = with(says("Dentist"), json!({ "input": 10, "output": 1 }));
+    unusable.as_mut().unwrap()["retried_usage"] = json!({ "input": 100, "cache_read": null });
+    let used = with(
+        says(r#"{"title":"Dentist call"}"#),
+        json!({ "input": 10, "output": 2, "cost_usd": 0.5, "reasoning": 1 }),
+    );
+    let router = Fake::new([failed, unusable, used]);
+    let written = title(&router, &WritingConfig::default()).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&written).unwrap()["usage"],
+        json!({ "input": 125, "output": 3, "cost_usd": 0.75 })
+    );
+
+    let router = Fake::new([says(r#"{"title":"Dentist call"}"#)]);
+    let written = title(&router, &WritingConfig::default()).await.unwrap();
+    let written = serde_json::to_value(&written).unwrap();
+    assert!(written.get("usage").is_none(), "{written}");
+}
+
+#[tokio::test]
+async fn a_scope_and_a_shorter_limit_count_for_titles() {
+    let config = WritingConfig::from_json(&json!({
+        "kinds": { "title": { "max_chars": 500 }, "capture": { "max_chars": 5 } },
+        "scopes": { "project:p": { "style": "No jargon", "model": "local::tiny" } },
+    }))
+    .unwrap();
+    let long = format!(r#"{{"title":"{}"}}"#, "word ".repeat(30));
+    let router = Fake::new([says(&long)]);
+    let call = json!({ "kind": "capture", "text": "x", "scope": ["project:p"] });
+    let written = write(&router, &config, &parse(call).unwrap(), 7)
+        .await
+        .unwrap();
+    assert_eq!(written.model, "local::tiny");
+    let length = written.title.chars().count();
+    assert!((50..=60).contains(&length), "{length}");
+    let asked = router.asked.lock().unwrap();
+    let system = asked[0]["system_prompt"].as_str().unwrap();
+    assert!(system.ends_with("No jargon"));
+}
+
+#[tokio::test]
+async fn a_previous_title_is_sent_along_with_the_conversation() {
+    let router = Fake::new([says(r#"{"title":"Old"}"#)]);
+    let call = json!({ "kind": "chat", "text": "USER: hi", "previous_title": "Old" });
+    let written = write(&router, &WritingConfig::default(), &parse(call).unwrap(), 7)
+        .await
+        .unwrap();
+    assert_eq!(written.title, "Old");
+    let asked = router.asked.lock().unwrap();
+    let system = asked[0]["system_prompt"].as_str().unwrap();
+    assert!(system.contains(r#"The previous title was "Old"."#));
 }

@@ -1,0 +1,80 @@
+use super::*;
+
+fn system(rules: &Rules, change: Option<Change>, has_previous: bool) -> String {
+    DraftPrompt {
+        label: "Commit message",
+        kind: Some("KIND"),
+        rules,
+        once: Some("ONCE"),
+        has_previous,
+        change,
+    }
+    .system()
+}
+
+#[test]
+fn the_parts_go_from_weak_to_strong() {
+    let rules = Rules {
+        style: Some("STYLE".into()),
+        instructions: Some("OWN".into()),
+        template: Some("TEMPLATE".into()),
+        max_chars: Some(72),
+        ..Rules::default()
+    };
+    let prompt = system(&rules, None, false);
+    let at = |part: &str| prompt.find(&format!(":\n{part}")).expect(part);
+    assert!(at("KIND") < at("STYLE") && at("STYLE") < at("OWN"));
+    assert!(at("OWN") < at("TEMPLATE") && at("TEMPLATE") < at("ONCE"));
+    assert!(prompt.contains("more than 72 characters"));
+
+    let bare = system(&Rules::default(), None, false);
+    assert!(!bare.contains("template") && !bare.contains("general style"));
+    assert!(!bare.contains("previous draft"));
+}
+
+#[test]
+fn a_change_says_what_to_do_with_the_previous_draft() {
+    let rules = Rules::default();
+    assert!(system(&rules, Some(Change::Shorter), true).contains("clearly shorter"));
+    assert!(system(&rules, Some(Change::Again), true).contains("another version"));
+    assert!(system(&rules, None, true).contains("Change it to follow"));
+    let message = draft_message("diff", Some("Old draft"), 100);
+    assert!(message.ends_with("The previous draft:\n<<<\nOld draft\n>>>"));
+}
+
+#[test]
+fn the_material_is_cut_at_the_limit_of_its_kind() {
+    let whole = "€".repeat(60_000);
+    assert!(draft_message(&whole, None, 60_000).contains(&whole));
+    let message = draft_message(&whole, None, 1_000);
+    assert!(message.contains("[Content truncated]"));
+    assert!(message.chars().count() < 1_050);
+}
+
+#[test]
+fn only_a_whole_draft_is_read() {
+    let read = |answer| read_draft(answer, None);
+    assert_eq!(
+        read("Sure:\n<draft>\nFix \"login\"\n\n- why\n</draft>").as_deref(),
+        Some("Fix \"login\"\n\n- why")
+    );
+    for answer in [
+        "",
+        "I can't help with that.",
+        "<draft> </draft>",
+        "<draft>cut off",
+        "</draft><draft>",
+        "I'll put it between <draft> and </draft>.\n<draft>Fix login</draft>",
+        "<draft>Fix login</draft> or <draft>Repair login</draft>",
+    ] {
+        assert_eq!(read(answer), None, "{answer}");
+    }
+}
+
+#[test]
+fn a_draft_keeps_to_its_limit() {
+    let read = |answer, max| read_draft(answer, Some(max)).unwrap();
+    assert_eq!(read("<draft>one two three</draft>", 9), "one two…");
+    assert_eq!(read("<draft>feat/add-search</draft>", 8), "feat/add");
+    assert_eq!(read("<draft>one two</draft>", 7), "one two");
+}

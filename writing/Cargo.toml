@@ -7,7 +7,7 @@ edition = "2024"
 publish = false
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
-description = "Short texts written by one small model: a title for any text, for every worker."
+description = "Short texts written by one small model: titles and drafts, for every worker."
 
 [lib]
 name = "writing"

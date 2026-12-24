@@ -1,4 +1,5 @@
-//! The calls to `llm-router`, behind a seam so tests run without an engine.
+//! The calls to `llm-router` and the engine, behind a seam so tests run
+//! without either.
 use std::future::Future;
 
 use iii_sdk::errors::Error;
@@ -9,6 +10,7 @@ pub const MODELS_ID: &str = "router::models::list";
 pub const PROVIDERS_ID: &str = "router::provider::list";
 pub const COMPLETE_ID: &str = "router::complete";
 pub const ABORT_ID: &str = "router::abort";
+pub const FUNCTIONS_ID: &str = "engine::functions::list";
 
 pub trait Router: Send + Sync {
     fn call(
@@ -34,5 +36,14 @@ impl Router for IIIClient {
             },
         )
         .await
+    }
+}
+
+/// An error's code, without a message that could repeat the text.
+pub fn reason(error: &Error) -> String {
+    match error {
+        Error::Remote { code, .. } => code.clone(),
+        Error::Timeout => "timeout".into(),
+        _ => "the call failed".into(),
     }
 }

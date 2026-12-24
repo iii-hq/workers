@@ -1,14 +1,15 @@
 ---
 name: writing
 description: >-
-  Write a short title for any text (a note, a capture, an email) with the
-  project's one small writing model, without a conversation and without choosing
-  a model.
+  Write a short title for any text (a note, a capture, an email), or give a
+  worker drafts of its own kind of text (a commit message, a reply) in the
+  person's style, with the project's one small writing model, without a
+  conversation and without choosing a model.
 ---
 
 # writing
 
-`writing::title` names a text the way a person would label it, so they recognize it weeks later. The worker picks the model: the one chosen in its settings, else the first small model the router has from a fallback order. It stores nothing, so a call can be repeated.
+One small model writes the short texts of a project: `writing::title` names a text, and `writing::draft` writes one from its material in the person's style. Their registered descriptions say how to call them.
 
 It needs `llm-router` with a provider that is signed in.
 
@@ -16,13 +17,14 @@ It needs `llm-router` with a provider that is signed in.
 
 - A worker saves something a person wrote or said and needs a title for it.
 - A list shows texts that have no name of their own.
+- A worker has a box a person writes in, such as a commit message, and offers to draft it.
 
 ## Boundaries
 
-- It only returns the title. Saving it is the caller's job.
-- It does not answer, summarize or translate a text. Use `router::complete` for other model calls.
-- An error code of `writing/no_model` means try again later; `writing/bad_answer` means keep your own title.
+- It only returns the text. Saving or sending it is the caller's job, and sending is the person's decision.
+- `writing::draft` is for workers. The default permissions deny it to agents, because it spends the person's model budget; write the text yourself.
+- It does not answer a text. Use `router::complete` for other model calls of a worker.
 
-## Functions
+## Add a kind of text
 
-- `writing::title` — write a title for a text of a given kind.
+Put `writing_kind` into the metadata of a function your worker registers anyway: `{ id, label, instructions, template?, max_chars?, max_input_chars? }`. Then call `writing::draft` with that `id` as `kind`. Send `scope`, from general to specific, such as `["project:prj_1", "repo:owner/name"]`, so the person can have other settings per project or repository.
