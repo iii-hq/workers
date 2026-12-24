@@ -353,11 +353,7 @@ pub struct DeadMessage {
 
 impl DeadMessage {
     fn new(mut message: DlqMessage, payload: bool, short: bool) -> Self {
-        let cut = match payload && short {
-            true => shorten(&mut message.payload),
-            false => Vec::new(),
-        };
-        let payload = payload && fits_a_reply(&message.payload);
+        let (payload, cut) = for_a_reply(&mut message.payload, payload, short);
         let function_id = (!payload && is_envelope(&message.payload))
             .then(|| message.payload["function_id"].as_str().map(str::to_owned))
             .flatten();
@@ -852,6 +848,19 @@ fn fits_a_reply(payload: &Value) -> bool {
     depth_of(payload) <= MAX_DATA_DEPTH + 1
 }
 
+/// Whether a reply has the payload, shortened when `short`, and what was cut
+/// from it: nothing when the reply goes without it.
+fn for_a_reply(payload: &mut Value, wanted: bool, short: bool) -> (bool, Vec<Cut>) {
+    let cut = match wanted && short {
+        true => shorten(payload),
+        false => Vec::new(),
+    };
+    match wanted && fits_a_reply(payload) {
+        true => (true, cut),
+        false => (false, Vec::new()),
+    }
+}
+
 fn handler_error(error: anyhow::Error) -> Error {
     Error::Handler(format!("{error:#}"))
 }
@@ -1236,16 +1245,16 @@ pub async fn waiting(
         messages: waiting
             .jobs
             .into_iter()
-            .map(|mut job| WaitingMessage {
-                cut: match input.payloads && input.shorten {
-                    true => shorten(&mut job.payload),
-                    false => Vec::new(),
-                },
-                id: job.id,
-                sent_at: job.enqueued_at_ms,
-                tries: job.attempts,
-                next_at: job.ready_at_ms,
-                payload: (input.payloads && fits_a_reply(&job.payload)).then_some(job.payload),
+            .map(|mut job| {
+                let (payload, cut) = for_a_reply(&mut job.payload, input.payloads, input.shorten);
+                WaitingMessage {
+                    id: job.id,
+                    sent_at: job.enqueued_at_ms,
+                    tries: job.attempts,
+                    next_at: job.ready_at_ms,
+                    payload: payload.then_some(job.payload),
+                    cut,
+                }
             })
             .collect(),
     })
@@ -2368,13 +2377,13 @@ mod tests {
         serde_json::from_str::<Message>(&message.to_string()).is_ok()
     }
 
-    /// A named queue's messages, one dead and one waiting, with data this deep.
-    async fn stored(depth: usize) -> Arc<SwappableAdapter> {
+    /// A named queue's messages, one dead and one waiting, with this data.
+    async fn stored(data: Value) -> Arc<SwappableAdapter> {
         use crate::adapters::builtin::BuiltinAdapter;
         use crate::store::{InMemoryStore, QueueStore};
 
         let store = Arc::new(InMemoryStore::new());
-        let envelope = json!({"function_id": "f", "data": nested(depth), "message_id": "r"});
+        let envelope = json!({"function_id": "f", "data": data, "message_id": "r"});
         store
             .enqueue_call("emails", envelope.clone())
             .await
@@ -2401,7 +2410,7 @@ mod tests {
     #[tokio::test]
     async fn data_at_the_limit_fits_each_reply_and_delivery() {
         assert!(reads(nested(MAX_DATA_DEPTH), true));
-        for reply in replies(stored(MAX_DATA_DEPTH).await).await {
+        for reply in replies(stored(nested(MAX_DATA_DEPTH)).await).await {
             assert!(reply.to_string().contains("[[1]]"));
             assert!(reads(reply, false));
         }
@@ -2414,9 +2423,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_leaves_out_data_it_could_not_carry() {
-        for reply in replies(stored(MAX_DATA_DEPTH + 3).await).await {
+        for reply in replies(stored(nested(MAX_DATA_DEPTH + 3)).await).await {
             assert!(!reply.to_string().contains("[[1]]"), "{reply}");
             assert!(reads(reply, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_payload_that_is_left_out_has_no_cuts() {
+        // `deep` is one level further in than the data.
+        for (depth, there) in [(MAX_DATA_DEPTH - 1, true), (MAX_DATA_DEPTH, false)] {
+            let data = json!({"deep": nested(depth), "text": "x".repeat(100_000)});
+            let adapter = stored(data).await;
+            let input = dead_input(json!({"topic": "emails", "shorten": true}));
+            let dead = dead(adapter.clone(), input).await.unwrap().remove(0);
+            assert_eq!(
+                (dead.payload.is_some(), !dead.cut.is_empty()),
+                (there, there)
+            );
+            let input = json!({"queue": "emails", "payloads": true, "shorten": true});
+            let input = serde_json::from_value(input).unwrap();
+            let waits = waiting(adapter, input).await.unwrap().messages.remove(0);
+            assert_eq!(
+                (waits.payload.is_some(), !waits.cut.is_empty()),
+                (there, there)
+            );
         }
     }
 

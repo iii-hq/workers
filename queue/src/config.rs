@@ -30,7 +30,12 @@ pub(crate) fn broker_address(url: &str) -> String {
     let address = url
         .into_connection_info()
         .ok()
-        .map(|info| info.addr().to_string());
+        .map(|info| match info.addr() {
+            redis::ConnectionAddr::Tcp(host, port) if host.contains(':') => {
+                format!("[{host}]:{port}")
+            }
+            address => address.to_string(),
+        });
     #[cfg(feature = "rabbitmq")]
     let address = address.or_else(|| {
         let uri = url.parse::<lapin::uri::AMQPUri>().ok()?;
@@ -228,6 +233,12 @@ mod tests {
             "--config seed adapter (none) ignored; the stored configuration is authoritative \
              (builtin)"
         );
+    }
+
+    #[test]
+    fn an_ipv6_host_is_in_brackets() {
+        let url = "redis://user:made-up@[::1]:6380/2";
+        assert_eq!(broker_address(url), "[::1]:6380");
     }
 
     #[test]
