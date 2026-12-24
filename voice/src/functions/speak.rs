@@ -75,7 +75,7 @@ pub struct Request {
     /// The reading configuration revision from voice::doctor.
     #[serde(default)]
     pub if_tts_revision: Option<u64>,
-    /// For queued speech, the implicit default shown by voice::doctor.
+    /// For queued speech, the router default provider shown by voice::doctor.
     /// Only an exact match for that report can be used.
     #[serde(default)]
     pub if_router_provider: Option<String>,
