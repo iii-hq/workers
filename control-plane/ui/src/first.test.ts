@@ -69,8 +69,11 @@ describe('the projects strip', () => {
     expect(projectChip('x', 'Project X', counts({ waiting_on_you: wait(1) })).label).toBe('Project X: 1 waits for you, $0.00 today')
     expect(projectChip('v', 'Project V', counts({ idle: 2 })).label).toBe('Project V: idle, $0.00 today')
   })
-  it('no spend is $0.00, never a dash', () => {
-    expect(projectChip('v', 'V', counts()).spend).toBe('$0.00')
+  it('no spend is $0.00 today, never a dash', () => {
+    expect(projectChip('v', 'V', counts()).spend).toBe('$0.00 today')
+  })
+  it('what was spent says it is of today: at midnight it starts again', () => {
+    expect(projectChip('u', 'Project U', counts({ spend: { cost_usd: 5.45, input_tokens: 0, output_tokens: 0 } })).spend).toBe('$5.45 today')
   })
   it('a cost nobody said is "not measured", never $0.00', () => {
     const chip = projectChip('v', 'Project V', counts({ spend: { cost_usd: null, input_tokens: 900, output_tokens: 20 } }))

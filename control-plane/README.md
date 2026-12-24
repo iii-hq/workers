@@ -211,8 +211,9 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
   level emits `on-resource-pressure` and, for `warning`/`critical`, opens a `resource_warning` item with
   **Pause background work** (a preview).
 * **Usage**: the harness reports cumulative tokens and cost; the control plane stores the increases in
-  `usage_events` (an activity first seen long after it started counts from there). The budget day starts
-  at `resources.day_offset_minutes` east of UTC.
+  `usage_events` (an activity first seen long after it started counts from there). The day of
+  the costs and their budgets starts at midnight on this machine's clock, or at
+  `resources.day_offset_minutes` east of UTC when that is set.
 * **Without `system`**: `resources::summary.system_worker` is `missing`, `memory_in_use_bytes` stays
   null and ticks back off to 30 s. Everything else works.
 * `resources::summary.capabilities` is `system::capabilities` with `admission_control: true`.
