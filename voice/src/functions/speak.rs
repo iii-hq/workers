@@ -75,6 +75,10 @@ pub struct Request {
     /// The reading configuration revision from voice::doctor.
     #[serde(default)]
     pub if_tts_revision: Option<u64>,
+    /// For queued speech, the implicit default shown by voice::doctor.
+    /// Only an exact match for that report can be used.
+    #[serde(default)]
+    pub if_router_model: Option<String>,
     /// Require an explicit provider on every possible router attempt.
     #[serde(default)]
     pub require_provider: bool,
@@ -227,6 +231,17 @@ async fn read(
     let format = std::mem::take(&mut req.text_format);
     let text = crate::speech_text::prepare(&req.text, format, cfg.tts.max_speak_chars)?;
     let resolved = reader.preset(&cfg, &req, &text)?;
+    let mut cfg = cfg;
+    if resolved.is_none()
+        && req.require_provider
+        && cfg.tts.backend == TtsBackend::Router
+        && let Some(expected) = &req.if_router_model
+    {
+        // Never let a request supply its own destination. Check the worker's
+        // selection, then send that exact model and provider for this chunk.
+        let model = state.settings.chat.pinned(cfg.tts_revision, expected)?;
+        Arc::make_mut(&mut cfg).tts.router.model = model;
+    }
     check_route(&req, &cfg, resolved.as_ref())?;
     if cfg.tts.backend == TtsBackend::Off {
         return Err(Problem::off(Side::Reading).into());

@@ -8,6 +8,7 @@
 
 pub mod call;
 pub mod catalog;
+mod chat_route;
 pub mod choices;
 pub mod dictation;
 pub mod doctor;

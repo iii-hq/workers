@@ -689,12 +689,19 @@ speech:
   30 seconds per view. An idle page waits for an event or a refresh.
   Queued chat also limits attempts. It checks the worker instance and
   reading route so a speed edit can take effect without interrupting a reply.
-  Queued chat sets `require_provider: true`. Every reachable router model,
-  including a fallback or a router default, must use `provider::model`.
-  Voice refuses a bare ID before the first attempt because a catalog change
-  can change its owner without changing the reading revision. Manual playback
-  still accepts bare IDs without provider settings. Voice sends the provider
-  explicitly for qualified models in presets and queued router requests.
+  Queued chat sets `require_provider: true`. When the router default
+  can read and `tts.router.model` is empty or bare, `voice::doctor` picks
+  the first matching model in the speech catalog, as for `agreed`.
+  The chat row shows that choice before playback. Each chunk echoes
+  `chat_router_model` as `if_router_model`. Voice checks it against the
+  last reported choice for that route and sends the model and provider
+  explicitly. It does not resolve the model again for each sentence.
+  A report that changes or loses the choice invalidates the old queue.
+  If no provider can be identified, the button is disabled and
+  `chat_problem` explains why. Choose `provider::model` to avoid relying
+  on catalog order. Each automatic preset needs a worker voice and
+  qualified IDs for all reachable attempts, including fallbacks.
+  Manual playback still accepts bare IDs without provider settings.
   A report showing only Host or Piper sets `local_only: true`, which
   refuses provider synthesis even if the version is unchanged. The worker
   checks these optional fields against the snapshot used for synthesis.
@@ -769,9 +776,9 @@ speech:
 - **Upgrades and rollback.** Before the first upgrade, fix or remove a
   stale `--config`. Earlier versions ignored a broken seed. This version
   stops with a broken seed if the speech record is missing, even if inline or
-  preview settings exist. For Voice chat, change any empty or bare
-  `tts.router.model` to `provider::model` if the router reads without a
-  preset. Manual playback can still use the router's choice.
+  preview settings exist. Voice chat can still use an empty or bare
+  router default when the catalog identifies a provider. If it cannot,
+  choose `provider::model` or use manual reading.
   The inline and preview imports are for
   people who ran preview builds of speech settings before their first
   release. A deployment upgrading from a version without speech settings
@@ -1026,7 +1033,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
-| `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. Voice chat needs `provider::model` when this route reads. A call's `language` and `speed` go to the router with the text. |
+| `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. Voice chat pins the reported provider for an empty or bare default. A call's `language` and `speed` go to the router with the text. |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers, and open calls. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |

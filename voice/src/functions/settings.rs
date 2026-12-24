@@ -38,6 +38,7 @@ pub const PRESETS_REMOVE_DESC: &str = "Remove one speech preset. Refused while a
 #[derive(Default)]
 pub struct SettingsStore {
     write: tokio::sync::Mutex<()>,
+    pub(super) chat: super::chat_route::ChatRoute,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
