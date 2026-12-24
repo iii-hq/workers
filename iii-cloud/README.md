@@ -643,6 +643,11 @@ project on this machine it answers `NO_FOLDER`. What the page has an agent do in
 that environment is stopped first; the fixes asked for with a `target` go on
 beside it.
 
+Its chat is called "Fix the live app · production" (or the environment's name), and
+that is how Activity and iii cloud show it, as an agent at work. Stopped there, or in the
+chat, it is `stalled`: its agent goes on only when you write in its chat. What you let it
+do stays as it was; `iii-cloud::handoff::stop` ends that too.
+
 You say how far it goes, with `reach` when you start it or later with
 `iii-cloud::handoff::reach`:
 

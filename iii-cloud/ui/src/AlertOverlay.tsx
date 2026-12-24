@@ -249,7 +249,13 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [over, phone, top, dismiss])
-  // Who may act on production is never folded: Stop stays in reach, beside the tab of the rest.
+  // Who may act on production is never folded: Stop stays in reach, beside the tab of the rest. On a phone the rest is the
+  // band's last row: several of them reach down to where the tab is, and it would be over their buttons.
+  const inBand = phone && !!first && !over && alerts.length > 0
+  const show = () => {
+    byHand.current = true
+    unfold()
+  }
   const alone = first ? (
     <section
       className="iii-cloud-alerts"
@@ -258,9 +264,15 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
       aria-label="From iii cloud"
     >
       {first}
+      {inBand ? (
+        <Button ref={take} size="lg" variant="ghost" className="iii-cloud-alerts-rest" onClick={show}>
+          <Dot tone={tone(top)} />
+          {`Show ${plural(alerts.length, 'alert')}`}
+        </Button>
+      ) : null}
     </section>
   ) : null
-  if (alerts.length === 0) return alone
+  if (alerts.length === 0 || inBand) return alone
   if (!over) {
     const words = alerts.length === 1 ? top.title : `${plural(alerts.length, 'alert')} from iii cloud`
     return (
@@ -274,10 +286,7 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
           data-phone={phone ? '' : undefined}
           aria-label={`Show ${words}`}
           title={words}
-          onClick={() => {
-            byHand.current = true
-            unfold()
-          }}
+          onClick={show}
         >
           <Dot tone={tone(top)} />
         </button>

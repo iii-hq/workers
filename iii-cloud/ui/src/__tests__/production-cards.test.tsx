@@ -116,6 +116,32 @@ describe('an agent that may act on production', () => {
     expect(cards[0].textContent?.indexOf('may act')).toBeLessThan(cards[0].textContent?.indexOf('could act') ?? 0)
   })
 
+  it('on a phone has the folded alerts as its last row, never over its buttons', async () => {
+    window.matchMedia = ((q: string) => ({
+      matches: q.includes('639'),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia
+    localStorage.setItem('iii-cloud:alerts:shown', JSON.stringify(alerts.map((a) => a.id)))
+    const many = [1, 2, 3].map((n) => ({ ...given, handoff_id: `h-${n}` }))
+    const h = await mount(many, { 'iii-cloud::alerts': { alerts } })
+    const tab = () => document.querySelector('.iii-cloud-alerttab')
+    const rows = () => document.querySelectorAll('.iii-cloud-alerts .iii-cloud-alert')
+    expect(tab()).toBeNull()
+    expect(rows()).toHaveLength(3)
+    expect(text().endsWith(`Show ${alerts.length} alerts`)).toBe(true)
+    await press(`Show ${alerts.length} alerts`)
+    expect(rows()).toHaveLength(4)
+    expect(document.querySelectorAll('.iii-cloud-alerts')).toHaveLength(1)
+    await press('Hide')
+    expect(rows()).toHaveLength(3)
+    expect(document.activeElement).toBe(button(`Show ${alerts.length} alerts`))
+    // Nobody may act there any more, and the person put them away: the tab is back in the gutter.
+    push(h, [])
+    expect(tab()).toBeTruthy()
+    expect(document.querySelector('.iii-cloud-alerts')).toBeNull()
+  })
+
   it('drops an event older than the last one', async () => {
     const h = await mount([])
     push(h, [over], 20)

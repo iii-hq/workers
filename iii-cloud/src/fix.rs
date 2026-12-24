@@ -1306,13 +1306,18 @@ pub(crate) enum Step {
     /// It waits for the person's answer to this.
     Asks(String),
     Failed(String),
+    /// The person stopped its turn, and may still go on with it in its chat: until then it hears nothing.
+    Halted,
     /// The person stopped it.
     Stopped,
 }
 
 pub(crate) async fn step(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
     let Some(fix) = &h.fix else {
-        return Step::Usual;
+        return match crate::live::halted(ctx, h, session).await {
+            true => Step::Halted,
+            false => Step::Usual,
+        };
     };
     let asked = json!({ "session_id": session, "verbose": true });
     let status = match ctx.plat.call("harness::status", asked).await {

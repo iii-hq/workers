@@ -192,6 +192,17 @@
   border-radius: 0;
   background: var(--color-panel-raised);
 }
+/* The alerts that are folded, under who may act on production. */
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alerts-rest {
+  flex-shrink: 0;
+  justify-content: flex-start;
+  gap: 12px;
+  min-height: 44px;
+  padding-inline: 16px;
+  border-bottom: 1px solid var(--color-edge);
+  border-radius: 0;
+  background: var(--color-panel-raised);
+}
 [data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert-title {
   font-size: 14px;
 }

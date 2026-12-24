@@ -310,6 +310,26 @@ async fn one_the_person_stopped_is_told_nothing() {
     );
 }
 
+/// Its turn was stopped in the chat, in Activity or in iii cloud: the row says that the problem is back, and nobody
+/// wakes its agent.
+#[tokio::test]
+async fn one_whose_turn_the_person_stopped_is_told_nothing() {
+    let b = back().await;
+    b.s.h.fake.on("harness::status", |_| {
+        Ok(json!({"status": "cancelled", "turn_id": "t"}))
+    });
+    b.says("orders", "no connection in the pool after 7 s");
+    assert_eq!(b.over().await.state, VerifyState::CameBack);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(b.news().is_empty());
+    // It is not over: they may write in its chat.
+    let row = row(&b.s.handoff(&b.id));
+    assert_eq!(
+        (row.open, row.verify.unwrap().state),
+        (true, VerifyState::CameBack)
+    );
+}
+
 #[tokio::test]
 async fn what_cannot_be_read_is_not_known() {
     let b = back().await;

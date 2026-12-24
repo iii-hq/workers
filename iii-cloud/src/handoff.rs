@@ -2192,11 +2192,15 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
     if let Some(project) = crate::fix::project_here(ctx, h).await {
         metadata["project_id"] = json!(project);
     }
-    let title = h
-        .env
-        .as_ref()
-        .map(|e| format!("iii cloud · {}", e.name))
-        .unwrap_or_else(|| "iii cloud".into());
+    // Activity and iii cloud know a chat by its title alone.
+    let what = match h.kind {
+        HandoffKind::LiveFix => "Fix the live app",
+        _ => "iii cloud",
+    };
+    let title = match &h.env {
+        Some(env) => format!("{what} · {}", env.name),
+        None => what.to_string(),
+    };
     let mut request = json!({
         "message": message,
         "provider": provider,
@@ -3517,6 +3521,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 Some(QuestionSource::Agent),
             ),
             Step::Failed(text) => (AgentPhase::Stalled, Some(text), Some(QuestionSource::Check)),
+            Step::Halted => (
+                AgentPhase::Stalled,
+                Some(HALTED_TEXT.to_string()),
+                Some(QuestionSource::Agent),
+            ),
             Step::Stopped => (AgentPhase::Stopped, None, None),
         };
         if state != phase {
@@ -4051,6 +4060,7 @@ fn awaiting_late_chat(h: &Handoff) -> bool {
 const CONFIRM_TEXT: &str =
     "Confirm the worktree folder in the chat (Use for chat), then the agent continues.";
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
+const HALTED_TEXT: &str = "Your agent was stopped. Write in its chat for it to go on.";
 pub(crate) const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
 const PROPOSE_FN: &str = "ade::working-directory::propose";
 

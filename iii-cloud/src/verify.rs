@@ -1369,6 +1369,9 @@ async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: Option<String>) {
     let Some(session) = h.live.chat.as_deref().or(h.agent.session_id.as_deref()) else {
         return;
     };
+    if crate::live::halted(ctx, &h, session).await {
+        return;
+    }
     let id8 = &h.id[..8.min(h.id.len())];
     crate::handoff::deliver(
         ctx,
