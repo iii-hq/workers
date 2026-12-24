@@ -262,7 +262,7 @@ async fn only_a_marked_worktree_is_removed() {
     let web = made(&r, "b").await.join("web");
     fs::create_dir(&web).unwrap();
     for (path, why) in [
-        (&folder, "not made by shell::worktree::create"),
+        (&folder, "not made by this worker's"),
         (&r.repo, "main checkout"),
         (&web, "not a worktree's own folder"),
     ] {

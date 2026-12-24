@@ -7,7 +7,7 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
-use super::base::{default_branch, exists};
+use super::elsewhere::{Remotes, left_behind, only_here, stash};
 use super::git::{At, LOOK_LIMIT, QUICK, git};
 use super::ignored::ignored;
 use super::list::{Listed, gone, real};
@@ -48,6 +48,7 @@ pub async fn losses(
     all: &[Listed],
     wt: &Listed,
     admin: &Path,
+    remotes: &Remotes,
 ) -> Result<Vec<String>, FsError> {
     let folder = real(&wt.path);
     let mut lost = Vec::new();
@@ -67,6 +68,13 @@ pub async fn losses(
             other.path.display()
         ));
     }
+    let twin = |other: &&Listed| other.branch.is_some() && other.branch == wt.branch;
+    if let Some(other) = all.iter().filter(|o| o.path != wt.path).find(twin) {
+        lost.push(format!(
+            "has its branch checked out in another worktree too, {}",
+            other.path.display()
+        ));
+    }
     let Some(head) = &wt.head else {
         lost.push("has no commit checked out, so nobody can tell what it held".into());
         return Ok(lost);
@@ -80,62 +88,16 @@ pub async fn losses(
         };
         lost.extend(in_folder(worktree, repo.dir, admin).await?);
     }
-    match only_here(repo, head).await? {
+    match only_here(repo, head, remotes).await? {
         0 => {}
         1 => lost.push("has a commit that is neither on a remote nor on the default branch".into()),
         n => lost.push(format!(
             "has {n} commits that are neither on a remote nor on the default branch"
         )),
     }
-    lost.extend(stash(repo, wt.branch.as_deref()).await?);
+    lost.extend(left_behind(repo, admin, remotes).await?);
+    lost.extend(stash(repo, wt.branch.as_deref(), remotes).await?);
     Ok(lost)
-}
-
-/// A stash belongs to the repository and stays, but it says which branch it
-/// was made on, and that one goes. Made on no branch, it only says on which
-/// commit: one no branch has can be from here.
-async fn stash(repo: At<'_>, branch: Option<&str>) -> Result<Option<String>, FsError> {
-    if !exists(repo, "refs/stash").await? {
-        return Ok(None);
-    }
-    let args = [
-        "rev-list",
-        "--walk-reflogs",
-        "--no-commit-header",
-        "--format=%P%x09%s",
-        "refs/stash",
-        "--",
-    ];
-    let out = git(repo, &args, QUICK).await?;
-    for line in out.all()?.lines() {
-        let Some((parents, message)) = line.split_once('\t') else {
-            continue;
-        };
-        let from_here = match branch {
-            Some(branch) => {
-                let on = message.strip_prefix("WIP on ");
-                let on = on.or_else(|| message.strip_prefix("On "));
-                on.and_then(|on| on.strip_prefix(branch))
-                    .is_some_and(|rest| rest.starts_with(':'))
-            }
-            None => {
-                let base = parents.split(' ').next().unwrap_or_default();
-                let contains = format!("--contains={base}");
-                let args = [
-                    "for-each-ref",
-                    "--count=1",
-                    &contains,
-                    "refs/heads",
-                    "refs/remotes",
-                ];
-                git(repo, &args, LOOK_LIMIT).await?.all()?.is_empty()
-            }
-        };
-        if from_here {
-            return Ok(Some(format!("has a stash made on it, \"{message}\"")));
-        }
-    }
-    Ok(None)
 }
 
 /// The folder was deleted by hand, but git still has what was staged there.
@@ -226,88 +188,4 @@ fn empty(dir: &Path) -> bool {
         Ok(mut entries) => entries.next().is_none(),
         Err(e) => e.kind() == ErrorKind::NotFound,
     }
-}
-
-/// How many commits of `tip` neither a remote-tracking branch nor the default
-/// branch has. 0 as well when the default branch, here or on a remote, has
-/// all their changes: a squash-merged pull request.
-async fn only_here(repo: At<'_>, tip: &str) -> Result<u64, FsError> {
-    let defaults = default_refs(repo).await?;
-    let mut args = vec!["rev-list", "--count", tip, "--not", "--remotes"];
-    args.extend(defaults.iter().map(String::as_str));
-    let out = git(repo, &args, LOOK_LIMIT).await?;
-    let count = out.line().and_then(|count| count.parse().ok());
-    let count: u64 = count.ok_or_else(|| out.failure())?;
-    if count > 0 {
-        for default in &defaults {
-            if merged(repo, default, tip).await? {
-                return Ok(0);
-            }
-        }
-    }
-    Ok(count)
-}
-
-/// The default branch here and on every remote, as full refs. The local one
-/// can be far behind the one a pull request was merged into.
-async fn default_refs(repo: At<'_>) -> Result<Vec<String>, FsError> {
-    let Some(name) = default_branch(repo).await? else {
-        return Ok(Vec::new());
-    };
-    let name = name.strip_prefix("origin/").unwrap_or(&name);
-    let (here, remote) = (
-        format!("refs/heads/{name}"),
-        format!("refs/remotes/*/{name}"),
-    );
-    let args = ["for-each-ref", "--format=%(refname)", &here, &remote];
-    let out = git(repo, &args, QUICK).await?;
-    if !out.ok() {
-        return Err(out.failure());
-    }
-    Ok(out.stdout.lines().map(str::to_string).collect())
-}
-
-/// Merging `tip` into `target` would change nothing there. The page's
-/// `integrated` asks the same. Any doubt is a no.
-async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> {
-    // `merge.default` would name a driver for files without the attribute.
-    let plain = ["-c", "merge.default=text", "merge-tree", "--write-tree"];
-    let merge = git(repo, &[&plain[..], &[target, tip]].concat(), LOOK_LIMIT).await?;
-    let tree = format!("{target}^{{tree}}");
-    let tree = git(repo, &["rev-parse", &tree], QUICK).await?;
-    if !merge.ok() || tree.line().is_none() || merge.stdout.lines().next() != tree.line() {
-        return Ok(false);
-    }
-    // That only counts where git's own merge decided: a driver such as
-    // `merge=ours` drops the branch's side and would pass for merged.
-    let base = git(repo, &["merge-base", target, tip], QUICK).await?;
-    let Some(base) = base.line() else {
-        return Ok(false);
-    };
-    let how = ["diff-tree", "-r", "--name-only", "-z", "--no-renames"];
-    let changed = git(repo, &[&how[..], &[base, tip]].concat(), LOOK_LIMIT).await?;
-    if !changed.ok() {
-        return Ok(false);
-    }
-    let changed = changed.stdout;
-    // Commits that change nothing between them are in no other branch.
-    if !changed.ends_with('\0') || changed.contains(char::REPLACEMENT_CHARACTER) {
-        return Ok(false);
-    }
-    let files: Vec<&str> = changed.split_terminator('\0').collect();
-    // As many as fit on any system's command line.
-    for files in files.chunks(100) {
-        let ask = ["check-attr", "-z", "merge", "--"];
-        let out = git(repo, &[&ask[..], files].concat(), QUICK).await?;
-        // `<file> merge <value>`, for each file or it was not all read.
-        let fields: Vec<&str> = out.stdout.split_terminator('\0').collect();
-        let by_git = |value: &&str| matches!(*value, "unspecified" | "set" | "text");
-        if !out.ok()
-            || fields.len() != files.len() * 3
-            || !fields.iter().skip(2).step_by(3).all(by_git)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }

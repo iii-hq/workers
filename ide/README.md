@@ -385,20 +385,24 @@ It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` 
 
 ### Removing worktrees
 
-`shell::worktree::create` leaves a mark, `iii-worktree.json`, in git's own folder for the worktree (`.git/worktrees/<id>`): the branch it was made for and the commit that branch started at. Git deletes it with the worktree. The two functions below only touch a worktree that has this mark. One made by hand, or by an older version of this worker, is never removed.
+`shell::worktree::create` leaves a mark, `iii-worktree.json`, in git's own folder for the worktree (`.git/worktrees/<id>`): the branch it was made for, the commit that branch started at, and whose it is, as a digest of this worker's data folder. Git deletes it with the worktree. The two functions below only touch a worktree with a mark of this very worker. One made by hand, by an older version, or by the worker of another engine on the same computer is never removed: this one cannot know who uses it.
 
 `shell::worktree::remove` takes the worktree's own folder as `path` and removes it with its branch. It refuses with `S224` and says in one sentence what would be lost, and there is no `force`:
 
 - uncommitted changes or untracked files, also changes git was told not to show (`assume-unchanged`, `skip-worktree`);
 - ignored files that are nowhere else, such as `.env` or a local database. These go without a question, because nothing is lost with them: a folder `node_modules`, a folder with a valid [`CACHEDIR.TAG`](https://bford.info/cachedir/) in it (Cargo writes one into `target`), a symbolic link (not what it points to), and a file whose content is the same as that of the file at the same path in the main checkout. A file over 4 MiB is not compared, so it keeps the worktree;
-- commits that neither a remote-tracking branch nor the default branch has. A squash-merged branch counts as merged once the default branch, here or as last fetched, has all its changes. Nothing is fetched for this;
+- commits that neither a remote nor the default branch has. A squash-merged branch counts as merged once the default branch, here or on a remote, has all its changes. When the default branch as it is known here does not have the commits, every remote is fetched first, once per call and with `--prune`, also for a dry run: a branch that was deleted there no longer holds them. A remote that cannot be reached, or that is set up to fetch only some branches, does not count;
+- a commit made while no branch was checked out and then left (`git switch` to a branch), if no branch and no remote has it: only the worktree's own log knows it. Amended and rebased commits do not count;
 - a stash made on its branch. Stashes belong to the repository and would stay, but the branch they name would be gone. For a worktree on no branch: a stash made on a commit that no branch has;
 - something that still runs in it: a background job this worker started there, or a terminal it opened there. On Linux also any other process of the same user that works in the folder. macOS does not tell this here, so there a program started in another way does not keep the worktree;
 - a lock (`git worktree lock`), or another git at work there;
-- another worktree inside it, or a submodule that is checked out or was;
+- another worktree inside it, or one that has the same branch checked out (`git worktree add --force`);
+- a submodule that is checked out in it, or was;
 - an unfinished rebase, merge, cherry-pick, revert or bisect.
 
 Build output in an ignored folder without a `CACHEDIR.TAG`, such as `dist`, keeps the worktree too: nobody can tell it from data. Ignored files and running programs are looked at once more right before the folder is deleted.
+
+An edit deep inside an ignored folder that may go (a `node_modules`, a `target` with its tag) leaves no trace that is looked at, and goes with the folder. That includes a git clone in there with commits of its own.
 
 The answer is `{ path, branch? }`. `branch` is the one that went too: the branch `create` made, while it is still checked out there and is not the default branch. A branch that was there before the worktree stays, and so does one that got a commit in the meantime. A worktree whose folder was deleted by hand goes as well, unless git still has staged changes of it, or the folder was not beside the main checkout: it may be on a disk that is not connected.
 
@@ -407,12 +411,12 @@ The answer is `{ path, branch? }`. `branch` is the one that went too: the branch
 | Field | Meaning |
 |-------|---------|
 | `path` | Any folder in the repository, or in one of its worktrees. |
-| `in_use` | Required: every folder a chat still works in, as absolute paths. A worktree that is one of them, or has one inside, stays. A folder further up, such as the home folder, keeps nothing. |
+| `in_use` | Required: every folder a chat still works in, as absolute paths. A worktree that is one of them, or has one inside, stays. A folder further up, such as the home folder, keeps nothing: a worktree can vanish under a chat up there that only reads in it. |
 | `unused_days` | At least 1. Only a worktree last used longer ago than this goes. |
 
 It answers `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. Worktrees without the mark are in neither list. The last use is the newest time of: git's files for the worktree (`HEAD`, its log, the index, the last fetch and commit message), the mark, which `create` renews when it hands out a worktree that is there already, the worktree's folder, and the files and folders directly in it. A worktree that cannot be read, or whose times cannot be told, stays.
 
-With `dry_run: true` both give the same answer and change nothing.
+With `dry_run: true` both give the same answer and remove nothing.
 
 ## Two surfaces, one contract
 

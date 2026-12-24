@@ -750,15 +750,15 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
             })
         })
         .description(
-            "Console-only: remove the git worktree at `path`, one that shell::worktree::create \
-             made, with the branch it made for it. Only when nothing gets lost: S224 names \
-             uncommitted or untracked files, commits that neither a remote nor the default \
-             branch has, a stash made on its branch, a lock, a worktree or submodule inside, an \
-             unfinished rebase, merge or bisect, a job or terminal still running in it, or \
-             ignored files that are nowhere else. `node_modules`, folders tagged as a cache and \
-             copies of the main checkout's ignored files go. There is no force. `dry_run: true` gives the same \
-             answer and changes nothing. Returns { path, branch? }; `branch` is the one that \
-             went too.",
+            "Console-only: remove the git worktree at `path`, one that this worker's \
+             shell::worktree::create made, with the branch it made for it. Only when nothing gets \
+             lost: S224 names uncommitted or untracked files, commits that neither a remote \
+             (fetched first when it matters) nor the default branch has, a stash made on its \
+             branch, a lock, a worktree or submodule inside, an unfinished rebase, merge or \
+             bisect, a job or terminal still running in it, or ignored files that are nowhere \
+             else. `node_modules`, folders tagged as a cache and copies of the main checkout's \
+             ignored files go. There is no force. `dry_run: true` gives the same answer and \
+             removes nothing. Returns { path, branch? }; `branch` is the one that went too.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
@@ -777,7 +777,7 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              shell::worktree::create made, that was last used more than `unused_days` days ago \
              and that nothing gets lost with, as shell::worktree::remove judges it. `in_use` \
              lists every folder a chat still works in, as absolute paths: a worktree that \
-             is one of them, or has one inside, stays. `dry_run: true` changes nothing. Returns \
+             is one of them, or has one inside, stays. `dry_run: true` removes nothing. Returns \
              { removed: [{ path, branch? }], kept: [{ path, why }] }.",
         )
         .metadata(serde_json::json!({ "internal": true })),

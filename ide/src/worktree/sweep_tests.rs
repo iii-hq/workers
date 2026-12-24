@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::super::create::create;
+use super::super::remove::remove;
 use super::super::testing::*;
 use super::*;
 
@@ -228,4 +229,32 @@ async fn a_folder_that_is_gone_goes_only_where_its_disk_is_there() {
     let (path, why) = only_kept(&answer);
     assert_eq!(path, away);
     assert!(why.contains("a disk that is not connected"), "{why}");
+}
+
+/// Another engine on this computer has its own chats, and one from before the
+/// marks had an owner could be anybody's.
+#[tokio::test]
+async fn a_worktree_of_another_worker_is_left_alone() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let file = admin(&folder).join(mark::FILE);
+    let ours = fs::read_to_string(&file).unwrap();
+    let mut mark: serde_json::Value = serde_json::from_str(&ours).unwrap();
+    // It says nothing of where that is.
+    let owner = mark["owner"].as_str().unwrap();
+    assert!(owner.len() == 16 && owner.bytes().all(|b| b.is_ascii_hexdigit()));
+    for owner in [
+        serde_json::json!("0123456789abcdef"),
+        serde_json::Value::Null,
+    ] {
+        mark["owner"] = owner;
+        fs::write(&file, mark.to_string()).unwrap();
+        let answer = sweep_in(31, unused(&r.repo, &[], false)).await;
+        assert_eq!(answer, SweepResponse::default());
+        let err = remove(take(&folder, false), cfg(), None).await.unwrap_err();
+        assert_eq!(err.code, "S210", "{}", err.message);
+    }
+    fs::write(&file, ours).unwrap();
+    let answer = sweep_in(31, unused(&r.repo, &[], false)).await;
+    assert_eq!(paths(&answer.removed), [folder.as_path()]);
 }

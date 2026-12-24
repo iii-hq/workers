@@ -8,10 +8,11 @@ use std::time::{Duration, SystemTime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::elsewhere::Remotes;
 use super::git::{At, hold};
 use super::list::{cannot, listed, real, refuse};
 use super::mark;
-use super::remove::{Fate, Removed, take_away};
+use super::remove::{Fate, Order, Removed, take_away};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -28,7 +29,7 @@ pub struct SweepRequest {
     pub in_use: Vec<String>,
     /// Only worktrees last used longer ago than this many days go.
     pub unused_days: NonZeroU32,
-    /// Only say what would happen.
+    /// Only say what would happen. Remotes can be fetched for that.
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -54,6 +55,7 @@ struct Rule {
     in_use: Vec<PathBuf>,
     unused_days: u32,
     now: SystemTime,
+    remotes: Remotes,
     terminals: Option<PtyManager>,
     dry_run: bool,
 }
@@ -87,6 +89,7 @@ async fn sweep_at(
             .collect(),
         unused_days: req.unused_days.get(),
         now,
+        remotes: Remotes::default(),
         terminals,
         dry_run: req.dry_run,
     };
@@ -152,10 +155,13 @@ async fn look_at(
             days => format!("it was used in the last {days} days"),
         })));
     }
-    let terminals = rule.terminals.as_ref();
-    take_away(repo, &all, wt, &marked, terminals, rule.dry_run)
-        .await
-        .map(Some)
+    let order = Order {
+        remotes: &rule.remotes,
+        terminals: rule.terminals.as_ref(),
+        dry_run: rule.dry_run,
+    };
+    let fate = take_away(repo, &all, wt, &marked, &order).await?;
+    Ok(Some(fate))
 }
 
 /// Without links, and in lower case: on many disks two spellings are the same

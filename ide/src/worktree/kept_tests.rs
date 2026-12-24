@@ -93,12 +93,14 @@ async fn a_stash_on_a_commit_no_branch_has_keeps_a_detached_one() {
     sh(&folder, &["stash", "push", "-q"]);
     let dry = remove(take(&folder, true), cfg(), None).await.unwrap();
     assert_eq!(dry.branch, None);
-    commit(&folder, "lone.txt", "lone");
+    let lone = commit(&folder, "lone.txt", "lone");
     edit();
     sh(&folder, &["stash", "push", "-q"]);
     sh(&folder, &["switch", "-q", "--detach", "origin/main"]);
     stays(&folder, "it has a stash made on it, \"WIP on (no branch): ").await;
     sh(&folder, &["stash", "drop", "-q"]);
+    // The commit itself is a reason too, until a branch has it.
+    sh(&r.repo, &["branch", "rescued", &lone]);
     goes(&folder).await;
 }
 

@@ -8,6 +8,7 @@
 mod base;
 mod clone_dir;
 mod create;
+mod elsewhere;
 mod fast_checkout;
 mod git;
 mod ignored;

@@ -181,10 +181,8 @@ pub async fn create(
         Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
     };
     let hook_note = add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
-    let made = Mark {
-        branch: branch.clone(),
-        start: start.as_ref().map(|start| start.commit.clone()),
-    };
+    let made_at = start.as_ref().map(|start| start.commit.clone());
+    let made = Mark::new(branch.clone(), made_at);
     mark::write(at(&folder), &made).await;
     if let Some(cache) = cache {
         // Writes a whole checkout the first time: nobody waits for it.

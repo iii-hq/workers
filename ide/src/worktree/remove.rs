@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::base::default_branch;
 use super::create::allowed;
+use super::elsewhere::Remotes;
 use super::git::{At, git, hold};
 use super::ignored::ignored;
 use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
@@ -29,7 +30,7 @@ const REMOVE_LIMIT: Duration = Duration::from_secs(600);
 pub struct RemoveRequest {
     /// The worktree's own folder.
     pub path: String,
-    /// Only say what would happen.
+    /// Only say what would happen. Remotes can be fetched for that.
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -47,6 +48,13 @@ pub(super) enum Fate {
     Goes(Removed),
     /// Why, as a sentence that starts with "it".
     Stays(String),
+}
+
+/// What a removal goes by, besides the worktree itself.
+pub(super) struct Order<'a> {
+    pub remotes: &'a Remotes,
+    pub terminals: Option<&'a PtyManager>,
+    pub dry_run: bool,
 }
 
 /// With `terminals`, one that is open in the worktree keeps it.
@@ -79,10 +87,15 @@ pub async fn remove(
     let repo = at(&main.path);
     let Some(marked) = mark::of(&mark::common_dir(repo).await?, &folder) else {
         return Err(refuse(format!(
-            "{shown} was not made by shell::worktree::create; remove it with git worktree remove"
+            "{shown} was not made by this worker's shell::worktree::create; remove it with git worktree remove"
         )));
     };
-    match take_away(repo, &all, wt, &marked, terminals.as_ref(), req.dry_run).await? {
+    let order = Order {
+        remotes: &Remotes::default(),
+        terminals: terminals.as_ref(),
+        dry_run: req.dry_run,
+    };
+    match take_away(repo, &all, wt, &marked, &order).await? {
         Fate::Goes(removed) => Ok(removed),
         Fate::Stays(why) => Err(FsError::new("S224", format!("{shown} stays: {why}"))),
     }
@@ -121,13 +134,12 @@ pub(super) async fn take_away(
     all: &[Listed],
     wt: &Listed,
     marked: &Marked,
-    terminals: Option<&PtyManager>,
-    dry_run: bool,
+    order: &Order<'_>,
 ) -> Result<Fate, FsError> {
     allowed(&wt.path, repo.cfg)?;
     let folder = real(&wt.path);
-    let mut lost = losses(repo, all, wt, &marked.admin).await?;
-    lost.extend(running(&folder, terminals).await);
+    let mut lost = losses(repo, all, wt, &marked.admin, order.remotes).await?;
+    lost.extend(running(&folder, order.terminals).await);
     if let Some((last, others)) = lost.split_last() {
         let why = match others {
             [] => last.clone(),
@@ -136,15 +148,15 @@ pub(super) async fn take_away(
         return Ok(Fate::Stays(format!("it {why}")));
     }
     let path = wt.path.to_string_lossy().into_owned();
-    let mut branch = own_branch(repo, all, wt, marked).await?;
-    if !dry_run {
+    let mut branch = own_branch(repo, wt, marked).await?;
+    if !order.dry_run {
         // Once more, as the checks above can take a while. Without --force git
         // does the same for all but these two.
         let worktree = At {
             dir: &wt.path,
             ..repo
         };
-        let mut late = running(&folder, terminals).await;
+        let mut late = running(&folder, order.terminals).await;
         if late.is_none() && !gone(&wt.path) {
             late = ignored(worktree, repo.dir).await?;
         }
@@ -181,18 +193,11 @@ pub(super) async fn take_away(
 }
 
 /// The branch the worker made for this worktree, while it still is the one
-/// checked out there and no other worktree has it.
-async fn own_branch(
-    repo: At<'_>,
-    all: &[Listed],
-    wt: &Listed,
-    marked: &Marked,
-) -> Result<Option<String>, FsError> {
+/// checked out there.
+async fn own_branch(repo: At<'_>, wt: &Listed, marked: &Marked) -> Result<Option<String>, FsError> {
     let ours = Some(&marked.mark.branch);
-    let holders = all.iter().filter(|wt| wt.branch.as_ref() == ours).count();
     let goes = marked.mark.start.is_some()
         && wt.branch.as_ref() == ours
-        && holders == 1
         && default_branch(repo).await?.as_ref() != ours;
     Ok(goes.then(|| marked.mark.branch.clone()))
 }

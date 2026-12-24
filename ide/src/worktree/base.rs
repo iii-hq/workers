@@ -7,7 +7,7 @@ use super::git::{At, QUICK, git, hold};
 use crate::fs::error::FsError;
 
 /// A remote that does not answer by then is treated as unreachable.
-const FETCH_LIMIT: Duration = Duration::from_secs(30);
+pub const FETCH_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Start {
