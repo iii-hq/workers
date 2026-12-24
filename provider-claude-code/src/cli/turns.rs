@@ -3437,7 +3437,11 @@ impl Worker {
             let dialog = pane::open_dialog(&screen);
             if dialog.is_none() && pane::shows_prompt(&screen) {
                 let since = *deaf_since.get_or_insert_with(now_ms);
-                if reads_input || now_ms().saturating_sub(since) >= INPUT_WAIT_MS {
+                if reads_input {
+                    return Ok(());
+                }
+                if now_ms().saturating_sub(since) >= INPUT_WAIT_MS {
+                    tracing::warn!(session = %id, waited_ms = INPUT_WAIT_MS, "Claude Code shows its prompt but never turned bracketed paste on: the message is typed all the same, and may stay unsent in the input line");
                     return Ok(());
                 }
                 sleep_ms(50).await;
