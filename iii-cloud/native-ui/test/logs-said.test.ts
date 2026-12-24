@@ -1,7 +1,7 @@
 /** The log said once, on a phone, a fold and a desk: what is new, what stopped, and each sentence's lines. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, PHONE, read, tagged, type Worker, worker } from './fake'
 import { answerLines, answerLog, answerSaid, LOGS, show } from './logs'
 import { answer, at, HOUR, iso, type Json, MINUTE, NOW, world } from './world'
 
@@ -200,6 +200,35 @@ describe('what it says', () => {
     expect(read(host, 'in-part')).toEqual(['45 more things it said aren’t here'])
     await host.press('in-part')
     expect(read(host, 'rest')[0]).toContain('45 more things it said, 1,200 lines in all, aren’t listed.')
+  })
+  it('is told again as soon as another version serves, also the very first one, and once for each', async () => {
+    const cloud = world()
+    const all = cloud.deployments['cour-prod']
+    for (const d of all) d.current = false
+    const told = (p: Json): Json => {
+      const now = all.find((d) => d.current)
+      const said = answerSaid(p, now ? undefined : null)
+      const compared = now ? { ...(said.compared as Json), deployment_id: now.id, number: now.number } : null
+      return { ...said, compared }
+    }
+    await open(worker(cloud, { without: new Set(), more: { ...LOGS, [SAID]: told } }), { env: PHONE })
+    await host.tick(20_000)
+    const news = () => read(host, 'said-head')[1]
+    expect([news(), called(host, SAID).length]).toEqual(['No version serves here: what is new can’t be told.', 1])
+    let n = 1
+    for (const number of [56, 57]) {
+      for (const d of all) d.current = d.number === number
+      await host.emitObserved('iii-cloud::on-change', { kind: 'deploy' })
+      await host.tick(2000)
+      expect(news()).toContain(`new since #${number}`)
+      // The page reads it by itself: it opens nothing that nobody asked for.
+      expect(called(host, SAID).slice(n)).toEqual([expect.objectContaining({ unasked: true })])
+      n++
+      // The same version again is no news to it.
+      await host.emitObserved('iii-cloud::on-change', { kind: 'deploy' })
+      await host.tick(20_000)
+      expect(called(host, SAID).length).toBe(n)
+    }
   })
 })
 

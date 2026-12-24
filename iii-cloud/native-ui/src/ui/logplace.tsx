@@ -120,6 +120,13 @@ export function useLogPlace(
     againLog(of())
     setOwed(Date.now())
   })
+  // Another version serves: what is new is told from that one on.
+  let served: readonly [string, string | undefined] | null = null
+  createEffect(() => {
+    const now = [of(), env().current?.id] as const
+    if (served && served[0] === now[0] && served[1] !== now[1]) againLog(of())
+    served = now
+  })
   const wanted = createMemo(
     () =>
       folds() &&
