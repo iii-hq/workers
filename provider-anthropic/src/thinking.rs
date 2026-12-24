@@ -152,8 +152,12 @@ fn effort_for(
     model: Option<&Model>,
     warnings: &mut Vec<String>,
 ) -> Result<Option<String>, String> {
-    // Anthropic has no `minimal`; low is the closest depth.
-    let want = if want == "minimal" {
+    let lists = |name: &str| {
+        let listed = model.and_then(|m| m.reasoning_efforts.as_ref());
+        listed.into_iter().flatten().any(|e| e.effort == name)
+    };
+    // No Claude model has `minimal` so far; low is the closest depth.
+    let want = if want == "minimal" && !lists("minimal") {
         "low".to_string()
     } else {
         want
@@ -383,6 +387,19 @@ mod tests {
                 refused.ends_with("minimal, low, medium, high, xhigh, max"),
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn minimal_is_low_unless_the_model_has_it() {
+        for (efforts, sent) in [
+            (&["low", "high"][..], "low"),
+            (&["minimal", "low"], "minimal"),
+        ] {
+            let m = with_efforts("claude-next", efforts);
+            let built = build_thinking_config(level(ThinkingLevel::Minimal), Some(&m));
+            assert_eq!(built.effort.as_deref(), Some(sent));
+            assert!(built.warnings.is_empty());
         }
     }
 

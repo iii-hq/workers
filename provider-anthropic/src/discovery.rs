@@ -38,7 +38,10 @@ fn cap_supported(row: &Value, path: &[&str]) -> Option<bool> {
 /// The efforts a live row reports, least first: every level under
 /// `capabilities.effort` marked supported, by the API's own names, so a level
 /// it adds later needs no release. `None` when the row does not say (the
-/// router's model file may), empty when it says there are none.
+/// router's model file may), empty when it says there are none. A row that only
+/// rules levels out leaves the three every model with efforts has, less those:
+/// filled from the file, a level it ruled out would be offered again. (`xhigh`
+/// alone is no such case, `supports_xhigh` carries it.)
 fn reported_efforts(row: &Value) -> Option<Vec<ReasoningEffort>> {
     let effort = row.pointer("/capabilities/effort")?.as_object()?;
     if effort.get("supported").and_then(Value::as_bool) == Some(false) {
@@ -49,8 +52,23 @@ fn reported_efforts(row: &Value) -> Option<Vec<ReasoningEffort>> {
         .filter(|(_, level)| level.get("supported").and_then(Value::as_bool) == Some(true))
         .map(|(name, _)| name)
         .collect();
+    let rules_out = |level: &Value| level.get("supported").and_then(Value::as_bool) == Some(false);
+    let common = ["low", "medium", "high"].map(String::from);
+    if levels.is_empty() {
+        let mut others = effort
+            .iter()
+            .filter(|(name, _)| !["xhigh", "minimal"].contains(&name.as_str()));
+        if !others.any(|(_, level)| rules_out(level)) {
+            return None;
+        }
+        levels.extend(
+            common
+                .iter()
+                .filter(|name| !effort.get(*name).is_some_and(rules_out)),
+        );
+    }
     levels.sort_by_key(|name| crate::thinking::effort_rank(name));
-    (!levels.is_empty()).then(|| {
+    Some(
         levels
             .into_iter()
             .map(|name| ReasoningEffort {
@@ -58,8 +76,8 @@ fn reported_efforts(row: &Value) -> Option<Vec<ReasoningEffort>> {
                 description: None,
                 default: false,
             })
-            .collect()
-    })
+            .collect(),
+    )
 }
 
 /// Whether the row takes the `thinking` value this worker would send to turn
@@ -466,6 +484,23 @@ mod tests {
         ));
         assert_eq!(names(&m), Some(vec![]));
         assert_eq!(m.supports_thinking_off, Some(false));
+
+        // Only some ruled out: the common ones stay, and `max` does not come back.
+        let left = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
+        for (denied, want) in [
+            (&["max"][..], left(&["low", "medium", "high"])),
+            (&["max", "low"], left(&["medium", "high"])),
+            (&["low", "medium", "high"], left(&[])),
+            (&["xhigh"], None),
+            (&["minimal"], None),
+        ] {
+            let mut effort = serde_json::json!({ "supported": true });
+            for name in denied {
+                effort[*name] = no.clone();
+            }
+            let m = read(row("claude-opus-5-6", effort, serde_json::json!({})));
+            assert_eq!(names(&m), want, "{denied:?}");
+        }
 
         // A row that does not say leaves both open, for the router's model file.
         let m = read(serde_json::json!({ "data": [{ "id": "claude-opus-5-6" }] }));
