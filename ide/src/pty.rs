@@ -2757,6 +2757,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_browser_has_a_minute_to_come_back() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        let detached = || *session.status.lock().unwrap() == SessionStatus::Detached;
+
+        tokio::time::pause();
+        let waiting = tokio::spawn(
+            harness
+                .manager
+                .clone()
+                .let_go_later(harness.caller_worker_id.clone(), |_| async { false }),
+        );
+        // Its first turn starts the clock.
+        tokio::task::yield_now().await;
+        tokio::time::advance(presence::GRACE - StdDuration::from_secs(1)).await;
+        assert!(!detached());
+        tokio::time::advance(StdDuration::from_secs(1)).await;
+        waiting.await.unwrap();
+        assert!(detached());
+
+        tokio::time::resume();
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn another_workers_page_keeps_its_terminal() {
+        // It may go on without attaching again, and would sit there frozen.
+        let harness = PtyTestHarness::unpinned().await;
+        let opened = harness
+            .open_request(Some("/bin/sh"), None, None)
+            .await
+            .unwrap();
+
+        harness
+            .manager
+            .let_go_of(&harness.caller_worker_id, |_| async { false })
+            .await;
+
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        assert_ne!(*session.status.lock().unwrap(), SessionStatus::Detached);
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
     async fn a_terminal_somebody_looks_at_is_never_let_go_of() {
         let harness = PtyTestHarness::new("/bin/sh").await;
         let opened = harness.open().await;

@@ -15,7 +15,12 @@
 //!    handler for the output any more. A page that came back registers it
 //!    again, also one that goes on without attaching.
 //!
-//! Neither is a judgement about silence: a slow or frozen page answers late or
+//! Only the IDE page's terminals are let go of ([`UI`]). It attaches again
+//! after every drop. The pages of other workers may go on without, and one of
+//! those would sit frozen in front of somebody: a detached terminal sends
+//! nothing that could tell the page it missed something.
+//!
+//! Neither proof is a judgement about silence: a slow or frozen page answers late or
 //! not at all, and keeps its terminal. A page let go of by mistake would still
 //! hold its reconnect token, and gets the terminal back with it unless another
 //! one has taken it.
@@ -36,7 +41,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{OutputEvent, PtyManager, detach_failed_output, output_target};
+use super::{OutputEvent, PtyManager, detach_failed_output, output_target, output_ui_name};
 use crate::observed::{Delivered, delivered_event};
 
 const ON_WORKERS_CHANGED_FN: &str = "shell::pty::on-workers-changed";
@@ -44,7 +49,10 @@ const ON_WORKERS_CHANGED_FN: &str = "shell::pty::on-workers-changed";
 /// How long a browser may be away. A page tries to reconnect every few seconds
 /// (the console every 5 at most, the SDK every 30), but a background tab may
 /// run its timers only once a minute.
-const GRACE: Duration = Duration::from_secs(60);
+pub(super) const GRACE: Duration = Duration::from_secs(60);
+
+/// The IDE page, as `output_ui_name` calls it.
+const UI: &str = "shell";
 
 /// How long the output handler has to answer. No answer proves nothing.
 const PROBE_TIMEOUT_MS: u64 = 10_000;
@@ -77,15 +85,13 @@ pub(super) fn register(iii: &IIIClient, manager: PtyManager) {
             let manager = manager.clone();
             let client = client.clone();
             async move {
-                if let Some(worker_id) = gone {
-                    tokio::spawn(async move {
-                        tokio::time::sleep(GRACE).await;
-                        manager
-                            .let_go_of(&worker_id, |function_id| {
-                                is_served(client.clone(), function_id)
-                            })
-                            .await;
-                    });
+                // Every `iii call` is a connection that ends, too.
+                if let Some(worker_id) = gone
+                    && manager.has_terminals_of(&worker_id).await
+                {
+                    tokio::spawn(manager.let_go_later(worker_id, move |function_id| {
+                        is_served(client.clone(), function_id)
+                    }));
                 }
                 Ok::<_, Error>(WorkersChangedAck { ok: true })
             }
@@ -120,7 +126,7 @@ fn gone_worker(
 }
 
 /// Whether anybody may still show what goes to `function_id`. Asked with an
-/// event of no session, which every page ignores.
+/// event of no session, which no pane shows.
 async fn is_served(iii: IIIClient, function_id: String) -> bool {
     let Ok(payload) = serde_json::to_value(OutputEvent {
         session_id: String::new(),
@@ -151,7 +157,28 @@ fn proves_nobody_serves(error: &Error) -> bool {
 }
 
 impl PtyManager {
-    /// Detach the terminals still attached over the connection `worker_id`
+    /// Whether a terminal was last attached over the connection `worker_id`.
+    async fn has_terminals_of(&self, worker_id: &str) -> bool {
+        let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
+        for session in sessions {
+            if session.control.lock().await.owner_worker_id() == worker_id {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// [`Self::let_go_of`], once the browser had [`GRACE`] to come back.
+    pub(super) async fn let_go_later<F, Fut>(self, worker_id: String, is_served: F)
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = bool>,
+    {
+        tokio::time::sleep(GRACE).await;
+        self.let_go_of(&worker_id, is_served).await;
+    }
+
+    /// Detach the IDE page's terminals still attached over the connection `worker_id`
     /// whose output nobody serves.
     pub(super) async fn let_go_of<F, Fut>(&self, worker_id: &str, is_served: F)
     where
@@ -166,6 +193,9 @@ impl PtyManager {
             let Some((output_function_id, access_key)) = output_target(&session).await else {
                 continue;
             };
+            if output_ui_name(&output_function_id) != Some(UI) {
+                continue;
+            }
             if is_served(output_function_id.clone()).await {
                 continue;
             }

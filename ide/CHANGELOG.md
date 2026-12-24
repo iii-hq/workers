@@ -19,7 +19,8 @@
   this chat, in others and in none.
 - **A terminal whose browser crashed can be taken back.** It read as attached
   for ever. The worker now lets go of it a minute after the engine sees the
-  browser's connection end, unless the page is back by then.
+  browser's connection end, unless the page is back by then. Only the IDE
+  page's terminals: other workers' pages may not attach again after a drop.
   `shell::pty::adopt` takes a `request_id`, and a refused adoption no longer
   resizes the terminal of whoever has it on screen.
 - **A `worker-compose.yaml` an agent writes is checked on the spot

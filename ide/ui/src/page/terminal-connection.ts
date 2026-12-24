@@ -97,7 +97,14 @@ export function backendConfirmedSessionMissing(error: unknown): boolean {
     // lease saved by the previous process authenticates as another worker's.
     // The session is gone either way: recover it like any lost session
     // instead of leaving the pane on a credential error it cannot act on.
-    message.includes('terminal session credentials are invalid')
+    terminalCredentialsRefused(error)
+  )
+}
+
+/** The worker restarted, or another window has the terminal now. */
+export function terminalCredentialsRefused(error: unknown): boolean {
+  return errorMessage(error).includes(
+    'terminal session credentials are invalid',
   )
 }
 
@@ -384,7 +391,11 @@ export async function reclaimTerminalLease(
     return warning
   } catch (error) {
     const openElsewhere = terminalOpenElsewhere(error)
-    if (!backendConfirmedSessionMissing(error) && !openElsewhere) throw error
+    // Its token is spent, and nobody asked to end the terminal it was for.
+    const spent = !byHand && terminalTakenElsewhere(error)
+    if (!backendConfirmedSessionMissing(error) && !openElsewhere && !spent) {
+      throw error
+    }
     try {
       lease.remove()
       return openElsewhere ? `${OPEN_ELSEWHERE} It keeps running there.` : null

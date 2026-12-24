@@ -46,8 +46,7 @@ import {
 import {
   type LocalTerminalLease,
   loadRecoverableTerminalLeases,
-  removeRecoverableTerminalLease,
-  saveRecoverableTerminalLease,
+  reclaimableLease,
 } from './terminal-leases'
 import {
   type TerminalOutputRouter,
@@ -548,13 +547,7 @@ export const TerminalWorkspace = forwardRef<
       return reclaimTerminalLease(
         terminalOutputRouterHost(router),
         router,
-        {
-          ...lease,
-          update: (updated) =>
-            saveRecoverableTerminalLease(leaseStore, storageKey, updated),
-          remove: () =>
-            removeRecoverableTerminalLease(leaseStore, storageKey, paneId),
-        },
+        reclaimableLease(leaseStore, storageKey, lease),
         { byHand: true },
       )
     },
@@ -573,17 +566,11 @@ export const TerminalWorkspace = forwardRef<
     void reconcileTerminalWorkspaceLeases(leases, paneIds, (lease) => {
       const existing = orphanReclaimsRef.current.get(lease.sessionId)
       if (existing) return existing
-      const reclaim = reclaimTerminalLease(host, router, {
-        ...lease,
-        update: (updated) =>
-          saveRecoverableTerminalLease(leaseStore, storageKey, updated),
-        remove: () =>
-          removeRecoverableTerminalLease(
-            leaseStore,
-            storageKey,
-            lease.paneId,
-          ),
-      }).finally(() => {
+      const reclaim = reclaimTerminalLease(
+        host,
+        router,
+        reclaimableLease(leaseStore, storageKey, lease),
+      ).finally(() => {
         orphanReclaimsRef.current.delete(lease.sessionId)
       })
       orphanReclaimsRef.current.set(lease.sessionId, reclaim)
@@ -651,17 +638,24 @@ export const TerminalWorkspace = forwardRef<
   // tab is not disconnected: only a pane whose session says so is (or one
   // with no session, which never attached).
   const closeDisconnected = useCallback(async () => {
-    const disconnected = Object.keys(state.panes).filter((paneId) => {
-      const status = sessionsRef.current.get(paneId)?.status
-      return (
-        status === undefined ||
-        status === 'disconnected' ||
-        status === 'error' ||
-        status === 'exited'
-      )
-    })
-    await closePanes(disconnected)
-  }, [closePanes, state.panes])
+    const ended: string[] = []
+    for (const paneId of Object.keys(state.panes)) {
+      const session = sessionsRef.current.get(paneId)
+      if (session?.status === 'disconnected') {
+        // Its program may run on in another pane: only the pane goes, as with
+        // its own X.
+        session.forget()
+        removePane(paneId)
+      } else if (
+        session === undefined ||
+        session.status === 'error' ||
+        session.status === 'exited'
+      ) {
+        ended.push(paneId)
+      }
+    }
+    await closePanes(ended)
+  }, [closePanes, removePane, state.panes])
 
   useImperativeHandle(ref, () => ({ closeDisconnected }), [closeDisconnected])
 

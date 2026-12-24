@@ -348,7 +348,9 @@ Closing the window lets go of its terminals at once. When a browser crashes or
 drops off the network, the worker lets go a minute after the engine sees its
 connection end, if nothing serves that page's output by then. A machine that
 vanishes without closing its connection can take the network much longer to
-notice.
+notice. This is for the IDE page's terminals: another worker's page, such as
+Claude Code's, may not attach again after a drop, so its terminals stay
+attached.
 
 The chat decides what is shown, never what is allowed: any caller can write
 any chat id, so `attach`, `adopt`, `write` and `close` do not look at it. A
@@ -358,9 +360,12 @@ turned into the chat it works for: only the console page opens these terminals,
 and it names the chat on screen.
 
 The worker keeps at most 16 terminals, over all chats, ended ones included.
-When a new one finds no place, the oldest ended one that no pane shows and that
-left no program behind gives up its own. With none to clear, the refusal says
-how many there are in this chat, in other chats and outside any chat.
+When a new one finds no place, the oldest ended one that no pane shows gives up
+its own, unless a program it left behind still runs in the shell's process group
+or in the foreground one. A background job of an interactive shell has a group
+of its own: its terminal can be cleared, and the job runs on. With none to
+clear, the refusal says how many there are in this chat, in other chats and
+outside any chat.
 
 ## Commit messages (`shell::scm::*`)
 

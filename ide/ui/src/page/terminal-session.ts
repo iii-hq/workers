@@ -17,6 +17,7 @@ import {
   disposeTerminalConnection,
   legacyTerminalStorageKey,
   reclaimTerminalLease,
+  terminalCredentialsRefused,
   terminalOpenElsewhere,
   terminalTakenElsewhere,
   type TerminalConnection,
@@ -350,8 +351,14 @@ export function useTerminalSession(
   )
 
   const removeLease = useCallback(() => {
+    const reconnectToken = leaseRef.current?.reconnectToken
     leaseRef.current = null
-    removeRecoverableTerminalLease(leaseStore, storageKey, paneId)
+    removeRecoverableTerminalLease(
+      leaseStore,
+      storageKey,
+      paneId,
+      reconnectToken,
+    )
   }, [leaseStore, paneId, storageKey])
 
   const appendOutput = useCallback((data: Uint8Array) => {
@@ -1050,6 +1057,7 @@ export function useTerminalSession(
       }
     }
     const active = activeRef.current
+    let refused = false
     if (active && host) {
       try {
         await host.iii.call('shell::pty::close', {
@@ -1057,6 +1065,7 @@ export function useTerminalSession(
           access_key: active.accessKey,
         })
       } catch (error) {
+        refused = terminalCredentialsRefused(error)
         if (!backendConfirmedSessionMissing(error)) {
           connectionCoordinator.closing = false
           dispatch({ type: 'failed', error: errorMessage(error) })
@@ -1066,6 +1075,10 @@ export function useTerminalSession(
       active.unsubscribe()
       router?.drain(active.sessionId)
       activeRef.current = null
+    }
+    // Refused is not closed: another window may have the terminal, and the
+    // lease finds out below.
+    if (active && host && !refused) {
       let warning: string | null = null
       try {
         removeLease()

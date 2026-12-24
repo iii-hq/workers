@@ -155,14 +155,18 @@ export function saveTerminalLease(
   writeStorageItem(storage, key, serialized)
 }
 
+/** With `reconnectToken`, only while the stored lease still has that one. */
 export function removeTerminalLease(
   storage: Storage,
   key: string,
   paneId: string,
+  reconnectToken?: string,
 ): void {
   if (!isNonEmptyString(paneId)) return
   const leases = readStoredLeases(readStorageItem(storage, key)).filter(
-    (entry) => entry.paneId !== paneId,
+    (entry) =>
+      entry.paneId !== paneId ||
+      (reconnectToken !== undefined && entry.reconnectToken !== reconnectToken),
   )
   if (leases.length === 0) {
     deleteStorageItem(storage, key)
@@ -200,13 +204,41 @@ export function saveRecoverableTerminalLease(
   if (storage) saveTerminalLease(storage, key, nextLease)
 }
 
+/**
+ * Two windows of one browser share the storage. With `reconnectToken`, a lease
+ * the other window has renewed since stays there for it.
+ */
 export function removeRecoverableTerminalLease(
   storage: Storage | null,
   key: string,
   paneId: string,
+  reconnectToken?: string,
 ): void {
   const leases = inMemoryTerminalLeases.get(key)
   leases?.delete(paneId)
   if (leases?.size === 0) inMemoryTerminalLeases.delete(key)
-  if (storage) removeTerminalLease(storage, key, paneId)
+  if (storage) removeTerminalLease(storage, key, paneId, reconnectToken)
+}
+
+/** A stored lease that keeps itself up to date while it is reclaimed. */
+export function reclaimableLease(
+  storage: Storage | null,
+  key: string,
+  lease: LocalTerminalLease,
+) {
+  let { reconnectToken } = lease
+  return {
+    ...lease,
+    update: (updated: LocalTerminalLease) => {
+      reconnectToken = updated.reconnectToken
+      saveRecoverableTerminalLease(storage, key, updated)
+    },
+    remove: () =>
+      removeRecoverableTerminalLease(
+        storage,
+        key,
+        lease.paneId,
+        reconnectToken,
+      ),
+  }
 }

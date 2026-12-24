@@ -50,7 +50,7 @@ afterEach(() => {
 })
 
 /** The first attach waits for the test; any later one finds the shell gone. */
-function mountPane(storageKey: string, options: { closing?: boolean; chat?: string } = {}) {
+function mountPane(storageKey: string, options: { closing?: boolean; chat?: string; refusals?: Record<string, string> } = {}) {
   const calls: string[] = []
   let failFirstAttach: (error: Error) => void = () => undefined
   let finishFirstAttach: () => void = () => undefined
@@ -62,9 +62,11 @@ function mountPane(storageKey: string, options: { closing?: boolean; chat?: stri
       addConnectionStateListener: () => () => undefined,
       call: async (id: string) => {
         calls.push(id)
+        if (id === 'shell::pty::attach') attaches += 1
+        const refusal = options.refusals?.[id]
+        if (refusal && (id !== 'shell::pty::attach' || attaches > 1)) throw new Error(refusal)
         if (id === 'shell::pty::detach') return {}
         if (id !== 'shell::pty::attach') throw new Error(`unexpected ${id}`)
-        attaches += 1
         if (attaches > 1) throw new Error('terminal session is closed')
         return new Promise((resolve, reject) => {
           finishFirstAttach = () =>
@@ -130,6 +132,26 @@ describe('a closing terminal pane', () => {
     await settle()
     expect(hooks.restart?.mock.calls).toEqual([])
     expect(calls).not.toContain('shell::pty::open')
+  })
+
+  it('says so when another window of this browser has the terminal', async () => {
+    const { calls, session, finishFirstAttach } = mountPane('two-windows', {
+      refusals: {
+        'shell::pty::close': 'terminal session credentials are invalid',
+        'shell::pty::attach': 'terminal reconnect token is invalid',
+        'shell::pty::adopt': 'terminal session is attached',
+      },
+    })
+    finishFirstAttach()
+    await settle()
+
+    await expect(session.close()).resolves.toContain('It keeps running there.')
+    expect(calls).toEqual([
+      'shell::pty::attach',
+      'shell::pty::close',
+      'shell::pty::attach',
+      'shell::pty::adopt',
+    ])
   })
 
   it('still replaces a lost shell when it is not closing', async () => {

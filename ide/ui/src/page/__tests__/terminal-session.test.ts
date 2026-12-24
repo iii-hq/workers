@@ -700,9 +700,11 @@ describe('a terminal and its chat', () => {
   })
 
   it('ends no terminal of somebody else when only tidying up', async () => {
-    const { calls, closed } = close(false)
-    await expect(closed).rejects.toThrow('reconnect token is invalid')
+    const { calls, leases, closed } = close(false)
+    expect(await closed).toBeNull()
     expect(calls.map((call) => call.id)).toEqual(['attach'])
+    // Kept, the spent lease would fail again on every change of the panes.
+    expect(leases.removed).toBe(true)
   })
 })
 
