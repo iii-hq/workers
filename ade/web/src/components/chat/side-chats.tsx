@@ -100,7 +100,11 @@ export function lockPresentation(
   return { label, short, meta, ...(key ? { model: option?.id ?? key } : {}) }
 }
 
-/** The fork strip's words: where it was forked, and that it reuses the cache. */
+/**
+ * The fork strip's words: where it was forked, that it reuses the cache, and
+ * what goes back: no words, but it is locked to the folder of the chat it
+ * came from, so the files it changes there are that chat's too.
+ */
 export function forkStripText({
   at,
   fromUser,
@@ -117,8 +121,8 @@ export function forkStripText({
   // it never starts one.
   const time = clockTime(at).replace(/\s/g, '\u00a0')
   return compact
-    ? `Forked from ${point} at ${time}\u00a0· same model and effort, cached`
-    : `Knows the conversation up to ${point} at ${clockTime(at)} and runs on its model and effort, so it reuses its cache. Nothing here goes into ${parentTitle}.`
+    ? `Forked from ${point} at ${time}\u00a0· same model, effort and folder, cached`
+    : `Knows the conversation up to ${point} at ${clockTime(at)} and runs on its model and effort, so it reuses its cache. Nothing said here goes into ${parentTitle}, but it works in the same folder: files it changes there can.`
 }
 
 /**
