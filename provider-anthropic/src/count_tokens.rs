@@ -256,16 +256,22 @@ mod tests {
     #[tokio::test]
     async fn a_forced_call_on_a_refusing_model_is_refused_before_any_request() {
         let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
-        let req: CountTokensRequest = serde_json::from_value(json!({
-            "model": "claude-opus-5-5",
-            "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
-            "tool_choice": "required",
-            "messages": [user("hi")],
-        }))
-        .unwrap();
-        match handle(&iii, &reqwest::Client::new(), &ScaffoldCache::new(), req).await {
-            Err(Error::Remote { code, .. }) => assert_eq!(code, "provider/invalid_request"),
-            other => panic!("expected provider/invalid_request, got {other:?}"),
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"] {
+            for choice in [json!("required"), json!({ "function_id": "todo::add" })] {
+                let req: CountTokensRequest = serde_json::from_value(json!({
+                    "model": model,
+                    "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
+                    "tool_choice": choice,
+                    "messages": [user("hi")],
+                }))
+                .unwrap();
+                match handle(&iii, &reqwest::Client::new(), &ScaffoldCache::new(), req).await {
+                    Err(Error::Remote { code, .. }) => {
+                        assert_eq!(code, "provider/invalid_request", "{model} {choice}");
+                    }
+                    other => panic!("{model} {choice}: expected a refusal, got {other:?}"),
+                }
+            }
         }
     }
 

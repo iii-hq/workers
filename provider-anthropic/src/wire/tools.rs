@@ -49,9 +49,9 @@ pub fn tool_choice_to_wire(choice: &ToolChoice) -> Value {
 }
 
 /// Refuses a forced call (`required`, a named function) on a model that
-/// cannot take one, before any request is sent. Opus 5.5, Sonnet 5.5 and
-/// Fable / Mythos 5.1 and 5.2 refuse `any` and `tool` with a 400 whatever the
-/// thinking setting, on the Messages API and count_tokens alike; sending
+/// cannot take one, before any request is sent. Opus and Sonnet 5.5 and 5.6
+/// and Fable / Mythos 5.1 and 5.2 refuse `any` and `tool` with a 400 whatever
+/// the thinking setting, on the Messages API and count_tokens alike; sending
 /// `auto` instead would drop the caller's forced call in silence. The
 /// upstream API decides which thinking settings other models accept.
 pub fn refuse_unforceable(choice: Option<&ToolChoice>, model: &str) -> Result<(), Error> {
@@ -126,7 +126,9 @@ mod tests {
     fn a_forced_choice_is_refused_on_models_that_refuse_it() {
         for model in [
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "claude-fable-5-1",
             "claude-fable-5-2",
             "claude-mythos-5-1",
@@ -139,6 +141,14 @@ mod tests {
             "anthropic.claude-opus-5-5-20260901-v1:0",
             "claude-opus-5-5@20260901",
             "Claude-Opus-5-5",
+            "claude-opus-5-6-20261201",
+            "claude-sonnet-5-6@20261201",
+            "global.anthropic.claude-opus-5-6",
+            "us.anthropic.claude-sonnet-5-6-20261201-v1:0",
+            // The dotted 5.6 spelling some gateways use.
+            "anthropic/claude-opus-5.6",
+            "anthropic/claude-sonnet-5.6-20261201",
+            "Claude-Sonnet-5.6",
         ] {
             for choice in [ToolChoice::REQUIRED, ToolChoice::function("todo::add")] {
                 match refuse_unforceable(Some(&choice), model) {
@@ -175,6 +185,16 @@ mod tests {
             "claude-fable-5@20261101",
             "claude-fable-5-20",
             "claude-opus-5-55",
+            "claude-opus-5-60",
+            "claude-sonnet-5-60",
+            "anthropic/claude-opus-5.60",
+            "anthropic/claude-sonnet-5.60",
+            "claude-opus-5-7",
+            "claude-sonnet-5.7",
+            "claude-opus-6",
+            "claude-opus-5-20261201",
+            "claude-sonnet-5@20261201",
+            "claude-haiku-5-6",
         ] {
             for choice in [ToolChoice::REQUIRED, ToolChoice::function("todo::add")] {
                 assert!(refuse_unforceable(Some(&choice), model).is_ok(), "{model}");

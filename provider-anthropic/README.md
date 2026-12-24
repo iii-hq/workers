@@ -164,13 +164,19 @@ The router's `tool_choice` becomes the Messages API's: `auto` is
 and `{function_id}` is `{type: "tool", name}` with the function's encoded
 tool name. It is sent only with tools, and `count_tokens` sends it too,
 since a forced call lengthens the tool-use preamble Anthropic bills.
-Opus 5.5, Sonnet 5.5, and Fable and Mythos 5.1 and 5.2 refuse a forced call
-(`any`, `tool`) whatever the thinking setting, so there `required` or a
-named function is refused as `provider/invalid_request` naming the model,
-before any request: sending `auto` would drop the forced call in silence.
-For other models the provider sends the requested choice. If the upstream
-API rejects that choice for the model or thinking setting, the caller
-receives the upstream error.
+
+Anthropic [rejects forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
+on Opus and Sonnet 5.5 and 5.6 and on Fable and Mythos 5.1 and 5.2,
+regardless of thinking settings. For those models, both streaming and
+`count_tokens` return `provider/invalid_request` for `required` or a named
+function before sending a request. Neither substitutes `auto`.
+
+On models that support forced calls, [adaptive thinking works with
+`any` and `tool`](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use#tool-choice).
+The response starts with the tool call and has no thinking block. The
+provider keeps its usual adaptive default when the caller omits
+`thinking_level` on a thinking-capable model. It never sends the manual
+extended thinking mode (`type: "enabled"`) that conflicts with forced calls.
 
 ## Notes
 

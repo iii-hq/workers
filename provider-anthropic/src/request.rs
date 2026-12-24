@@ -320,6 +320,28 @@ mod tests {
     }
 
     #[test]
+    fn forced_calls_keep_adaptive_thinking_on_supported_models() {
+        for model in ["claude-opus-4-8", "claude-sonnet-4-6"] {
+            let mut a = args();
+            a.model = model.into();
+            a.tools = vec![tool("todo::add")];
+            a.thinking = Some(crate::thinking::ADAPTIVE);
+            for (choice, expected) in [
+                (ToolChoice::REQUIRED, json!({"type": "any"})),
+                (
+                    ToolChoice::function("todo::add"),
+                    json!({"type": "tool", "name": "todo__add"}),
+                ),
+            ] {
+                a.tool_choice = Some(choice);
+                let body = build_body(&a, &mut vec![]);
+                assert_eq!(body["tool_choice"], expected, "{model}");
+                assert_eq!(body["thinking"]["type"], "adaptive", "{model}");
+            }
+        }
+    }
+
+    #[test]
     fn standard_speed_sends_no_speed_field() {
         let mut w = vec![];
         let body = build_body(&args(), &mut w);

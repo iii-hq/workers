@@ -700,15 +700,14 @@ function's `tools` entry:
 | OpenAI (Chat Completions), xAI | `"required"` | `{type: "function", function: {name}}` |
 | OpenAI (Responses) | `"required"` | `{type: "function", name}` |
 
-`auto` and `none` keep their names (Anthropic wraps them as `{type}`). A
-model that cannot force a call is refused one as `provider/invalid_request`,
-before any request (Anthropic's Opus 5.5, Sonnet 5.5, and Fable and Mythos
-5.1 and 5.2: a fixed list, so a model not on it is sent the forced choice
-and a refusal comes back as Anthropic's own error); sending `auto` instead
-would drop the forced call in silence. A path that cannot apply a choice
-refuses it the same way: xAI's Agent Tools route, which has no client
-functions and cannot steer its server-side tools, refuses anything but
-`"auto"`.
+`auto` and `none` keep their names (Anthropic wraps them as `{type}`).
+Anthropic's Opus and Sonnet 5.5 and 5.6 and Fable and Mythos 5.1 and 5.2
+reject forced calls regardless of thinking settings. The provider returns
+`provider/invalid_request` for those models before sending a request. It
+forwards the requested choice for other models and reports any upstream
+refusal. On models that support forced calls, adaptive thinking can stay on.
+xAI's Agent Tools route cannot steer its server-side tools and refuses
+any choice other than `"auto"` with the same error.
 
 Register a Rust provider's stream with
 `provider_scaffold::registration::typed_stream`, passing its declaration,

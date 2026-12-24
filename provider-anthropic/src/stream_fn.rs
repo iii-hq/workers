@@ -366,17 +366,23 @@ mod tests {
             ScaffoldCache::new(),
             StreamAborts::new(),
         );
-        let input: ProviderStreamInput = serde_json::from_value(json!({
-            "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
-            "model": "claude-sonnet-5-5",
-            "messages": [],
-            "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
-            "tool_choice": { "function_id": "todo::add" },
-        }))
-        .unwrap();
-        match stream(input).await {
-            Err(Error::Remote { code, .. }) => assert_eq!(code, "provider/invalid_request"),
-            other => panic!("expected provider/invalid_request, got {other:?}"),
+        for model in ["claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"] {
+            for choice in [json!("required"), json!({ "function_id": "todo::add" })] {
+                let input: ProviderStreamInput = serde_json::from_value(json!({
+                    "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
+                    "model": model,
+                    "messages": [],
+                    "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
+                    "tool_choice": choice,
+                }))
+                .unwrap();
+                match stream(input).await {
+                    Err(Error::Remote { code, .. }) => {
+                        assert_eq!(code, "provider/invalid_request", "{model} {choice}");
+                    }
+                    other => panic!("{model} {choice}: expected a refusal, got {other:?}"),
+                }
+            }
         }
     }
 
