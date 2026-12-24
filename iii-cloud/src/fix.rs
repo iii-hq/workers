@@ -421,6 +421,29 @@ async fn project_of(ctx: &Ctx, path: &str, main: &Path) -> Option<String> {
     of(Path::new(path.trim())).or_else(|| of(main))
 }
 
+/// The machine's project a hand-off is of: the one it was asked for in, else the one of the
+/// repository its copy is of.
+pub(crate) async fn project_here(ctx: &Ctx, h: &Handoff) -> Option<String> {
+    let asked = h.fix.as_ref().and_then(|f| f.project_id.clone());
+    if asked.is_some() || h.workspace_path.is_empty() {
+        return asked;
+    }
+    let main = crate::project::main_checkout(Path::new(&h.workspace_path)).await;
+    project_of(ctx, &h.workspace_path, &main.ok()?).await
+}
+
+/// Files the chat of a hand-off under its project: the page opens one in the copy, which is in no
+/// project's folder. One the person filed, or keeps out of every project, stays where it is.
+pub(crate) async fn file(ctx: &Ctx, h: &Handoff, session: &str, chat: &Value) {
+    if !chat["metadata"]["project_id"].is_null() {
+        return;
+    }
+    if let Some(project) = project_here(ctx, h).await {
+        let to = json!({ "session_id": session, "set": { "project_id": project } });
+        let _ = ctx.plat.call("session::patch-meta", to).await;
+    }
+}
+
 /// The project and environment a target names, read from iii cloud and from the folder. The
 /// selection of the page is neither read nor changed.
 async fn at(ctx: &Arc<Ctx>, target: &HandoffTarget, kind: HandoffKind) -> Res<Selected> {

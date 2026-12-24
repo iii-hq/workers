@@ -5661,13 +5661,17 @@ fn hello_check(h: &Harness) -> Problem {
 
 #[tokio::test]
 async fn a_first_question_gets_its_chat_from_the_worker_read_only_on_the_persons_model() {
-    let (h, _s, _r, _ws) = setup().await;
+    let (h, _s, r, _ws) = setup().await;
     hello_check(&h);
     h.fake.on("session::list", |_| {
         Ok(json!({"sessions": [{"session_id": "s-old", "status": "done", "created_at": 1, "metadata": {"model": "anthropic::claude-opus-5-5"}}]}))
     });
     h.fake.on("harness::send", |_| {
         Ok(json!({"session_id": "s-new", "turn_id": "t"}))
+    });
+    let folder = r.checkout.to_string_lossy().into_owned();
+    h.fake.on("harness::projects::list", move |_| {
+        Ok(json!({ "projects": [{"id": "prj_shop", "folders": [folder]}] }))
     });
     let out = create(
         &h.ctx,
@@ -5684,6 +5688,7 @@ async fn a_first_question_gets_its_chat_from_the_worker_read_only_on_the_persons
     );
     let p = sends(&h).pop().unwrap();
     assert!(p.get("session_id").is_none(), "a new chat: {p}");
+    assert_eq!(p["session"]["metadata"]["project_id"], "prj_shop");
     assert_eq!(
         (p["provider"].as_str(), p["model"].as_str()),
         (Some("anthropic"), Some("claude-opus-5-5"))
@@ -5704,6 +5709,72 @@ async fn a_first_question_gets_its_chat_from_the_worker_read_only_on_the_persons
     assert!(brief.problem_ids.is_empty());
     // A question never touches the check.
     assert_eq!(h.ctx.store.read(|s| s.checks.len()), 1);
+}
+
+/// D-188: the chat of what the page asks for works in a copy that is in no project's folder. It is of the
+/// project of the repository, so what waits in it is found there, unless the person filed it themselves.
+#[tokio::test]
+async fn the_chat_of_a_hand_off_is_filed_under_its_project() {
+    let auto = || HandoffRequest {
+        kind: HandoffKind::Auto,
+        mode: Some(AutoMode::Test),
+        ..ready_req()
+    };
+    let cases = [
+        (ready_req(), json!({"model": "m"}), true),
+        (auto(), json!({}), true),
+        // Kept out of every project on purpose, and filed under another.
+        (ready_req(), json!({"project_id": "none"}), false),
+        (ready_req(), json!({"project_id": "prj_other"}), false),
+    ];
+    for (request, chat, filed) in cases {
+        let (h, _s, r, ws) = setup().await;
+        let (folder, copy) = (r.checkout.to_string_lossy().into_owned(), ws);
+        assert!(!copy.starts_with(&folder), "{copy:?}");
+        h.fake.on("harness::projects::list", move |_| {
+            Ok(json!({ "projects": [{"id": "prj_shop", "folders": [folder]}] }))
+        });
+        h.ctx.store.update(|s| {
+            let of = &mut s.project.as_mut().unwrap().cloud_project;
+            of.get_or_insert(CloudProject {
+                id: "p".into(),
+                name: "p".into(),
+                slug: "p".into(),
+                created_at: None,
+                last_deployment_at: None,
+            });
+        });
+        let out = create(&h.ctx, request).await.unwrap();
+        let to = HandoffBindRequest {
+            handoff_id: out.id,
+            session_id: "console-1".into(),
+        };
+        iii_cloud::handoff::bind(&h.ctx, to).await.unwrap();
+        h.fake.on("session::get", move |req| {
+            Ok(
+                json!({"meta": {"session_id": req["session_id"], "status": "working",
+                "updated_at": NOW_FN(), "metadata": chat}}),
+            )
+        });
+        h.fake.on("session::patch-meta", |_| Ok(json!({})));
+        let read = Arc::new(Mutex::new(0));
+        let reads = read.clone();
+        h.fake.on("session::messages-tail", move |_| {
+            *reads.lock().unwrap() += 1;
+            Ok(json!({"messages": [], "has_more": false}))
+        });
+        h.fake
+            .on("harness::ask::list", |_| Ok(json!({"entries": []})));
+        until(&h, "bound", |a| a.session_id.is_some()).await;
+        while *read.lock().unwrap() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let calls = h.fake.calls.lock().unwrap().clone();
+        let filings = calls.into_iter().filter(|c| c.0 == "session::patch-meta");
+        let once = json!({"session_id": "console-1", "set": {"project_id": "prj_shop"}});
+        let expected = if filed { vec![once] } else { vec![] };
+        assert_eq!(filings.map(|c| c.1).collect::<Vec<_>>(), expected);
+    }
 }
 
 #[tokio::test]

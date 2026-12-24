@@ -1587,6 +1587,9 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
     if !h.workspace_path.is_empty() {
         metadata["fs_scope"] = json!({ "root": h.workspace_path });
     }
+    if let Some(project) = crate::fix::project_here(ctx, h).await {
+        metadata["project_id"] = json!(project);
+    }
     let title = h
         .env
         .as_ref()
@@ -2161,6 +2164,8 @@ struct Local {
     other: HashSet<String>,
     watermark: Option<String>,
     steps: u32,
+    /// The chat was looked at for the project it is filed under.
+    filed: bool,
     /// Since when this worker looks for the chat.
     looks_since_ms: Option<i64>,
     /// Reads of the agent's chat that failed in a row.
@@ -2534,6 +2539,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             emit(ctx, &agent);
         }
         return Poll::Finished;
+    }
+    if !std::mem::replace(&mut local.filed, true) {
+        crate::fix::file(ctx, &handoff, &session, &meta["meta"]).await;
     }
     obs.status = meta
         .pointer("/meta/status")
