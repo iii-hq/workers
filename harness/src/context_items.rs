@@ -1826,6 +1826,12 @@ fn supersedes(newer: &Value, older: &Value) -> bool {
 /// run of a check. An earlier one that passed or was cancelled gives way to
 /// the later one. One that failed counts: the rollup does not say which event
 /// each ran for, so it may still stand.
+///
+/// The same doubt holds for a cancelled one, and there it is left aside on
+/// purpose: with a workflow that runs on `push` and `pull_request`, a cancelled
+/// push run gives way to a later pull request run that passed. Being cancelled
+/// says nothing about the code, and nearly always a newer run is the reason.
+/// Without a later run it still counts as failed.
 pub fn count_checks(rollup: &[Value]) -> Option<CheckCounts> {
     if rollup.is_empty() {
         return None;
