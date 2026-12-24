@@ -769,8 +769,9 @@ impl Worker {
         // No turn runs while a card waits: one that ended as Claude Code
         // goes on would take the other cards with it, and a sub-agent that
         // waits on one would be stopped. Before the answer, for that end may
-        // come right after it.
-        if open.len() > 1 {
+        // come right after it. Also for a card only the harness shows: its
+        // hook may be about to pick it up (a restart).
+        if in_tree.is_some_and(|tree| tree.len() > 1) {
             self.end_turn(id, "completed", json!({}), true).await;
         }
         // Picks read from the person's words; what was attached (or could
@@ -1805,6 +1806,23 @@ mod tests {
         assert_eq!(w.with("c1", waits), Some(true));
         assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
         hook.abort();
+
+        // The other card known from the harness alone.
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        tests_support::reply(&w, "harness::ask::list", |_| {
+            json!({ "entries": [{
+                "question_id": "cc_p_back", "state": "open",
+                "questions": [{ "header": "Permission", "question": "Run ls" }],
+            }] })
+        });
+        let (tx, _rx) = oneshot::channel();
+        w.await_card("c1", "cc_q_toolu_1", &region.1, tx).unwrap();
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        w.answer_by_message("c1", &message).await;
+        assert_eq!(calls_to(&w, "harness::ask::answer").len(), 1);
+        let ended = tests_support::turn_reports(&w);
+        assert!(ended.iter().any(|(t, s)| t == "t2" && s == "completed"));
     }
 
     // Prevents: a message answering this worker's one card while the
