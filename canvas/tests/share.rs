@@ -552,6 +552,36 @@ fn a_photograph_that_says_where_it_was_taken_is_told() {
     );
 }
 
+/// Who sends is told, and not only who receives.
+#[test]
+fn what_the_other_engine_would_refuse_isnt_packed() {
+    let a = Engine::new();
+    let there = checkout(&a);
+    let refused = || {
+        let mut package = Vec::new();
+        let keys = (&a.key, a.key.public());
+        let refused = a
+            .store
+            .look(&there, |canvas| pack(canvas, keys, None, &mut package));
+        assert!(package.is_empty());
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.message.starts_with("this canvas can't be sent: "),
+            "{refused}"
+        );
+        refused.message
+    };
+    // As a person may leave them, with an editor.
+    let agreed = std::fs::read(a.path(&there, "agreed.md")).unwrap();
+    a.file(&there, "agreed.md", "x".repeat(20_001));
+    assert!(refused().contains("agreed.md is over 20000 bytes"));
+    a.file(&there, "agreed.md", agreed);
+    let round = std::fs::read_to_string(a.path(&there, "rounds/003.json")).unwrap();
+    let long = round.replace("Is there Pix?", &"x".repeat(4_001));
+    a.file(&there, "rounds/003.json", long);
+    assert!(refused().contains("round 3: a note has more than 4000 letters"));
+}
+
 #[test]
 fn a_canvas_over_the_limit_isnt_packed() {
     let a = Engine::new();

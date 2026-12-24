@@ -30,7 +30,7 @@ pub enum Entry {
 }
 
 impl Entry {
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self {
             Self::Canvas => "canvas.json".to_string(),
             Self::Agreed => "agreed.md".to_string(),
@@ -53,7 +53,8 @@ impl Entry {
         }
     }
 
-    fn most(&self) -> u64 {
+    /// Bytes it may have.
+    pub fn most(&self) -> u64 {
         match self {
             Self::Canvas | Self::Round(_) => MAX_JSON,
             Self::Agreed => MAX_AGREED,

@@ -123,6 +123,13 @@ fn send(
     let news = needs.files.iter().filter(|(sha, _)| !had(sha));
     files.extend(news.map(|(sha, size)| (Entry::Object(sha.clone()), *size)));
     files.sort_unstable();
+    if let Some((entry, _)) = files.iter().find(|(entry, size)| *size > entry.most()) {
+        let (name, most) = (entry.name(), entry.most());
+        return Err(refuse(
+            codes::TOO_BIG,
+            format!("this canvas can't be sent: {name} is over {most} bytes"),
+        ));
+    }
     let index = index(&files);
     let size = index.len() as u64 + files.iter().map(|(_, size)| size).sum::<u64>();
     if size > MOST {
