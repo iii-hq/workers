@@ -452,7 +452,12 @@ loop reads the held ones first and the new one last, in one turn; another
 harness takes one message per turn, so there the new one starts at once when no
 turn runs, and the held ones follow. The field
 is ignored on words said aloud and on any send that is not a person's (no
-`idempotency_key`, or an agent's). Send it only from a client that shows held
+`idempotency_key`, or an agent's). `harness::stop_and_hold { session_id,
+on_their_way? }` (internal) is a person's Stop that holds the same messages
+instead of writing them to the transcript, also when the turn had already ended;
+`on_their_way` names the entry ids of sends that have not answered yet, which
+are held when they arrive (for ten minutes). A plain `harness::stop` is
+unchanged. Send the option only from a client that shows held
 messages and can release them; without it a message goes on after a restart by
 itself, as before.
 

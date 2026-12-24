@@ -9,6 +9,9 @@
   harness starts again is held (`harness::status` → `queued[].held`): no turn
   reads it until `harness::resume_queued { session_id }`, new and internal, or
   the person's next message. Without the option nothing changes.
+- **A Stop can leave the queue where it is.** `harness::stop_and_hold
+  {session_id, on_their_way?}`, internal, holds those messages the same way and
+  then stops the turn. `harness::stop` is unchanged.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

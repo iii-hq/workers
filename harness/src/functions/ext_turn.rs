@@ -617,10 +617,20 @@ pub async fn send(
     let was_running = last
         .as_ref()
         .is_some_and(|r| r.status == TurnStatus::Running);
-    let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
+    // Sent before a Stop that held the queue: it joins it, whether a turn
+    // runs or not.
+    let arrives_held = options.hold_on_restart
+        && last.is_some()
+        && keyed_entry
+            .as_deref()
+            .is_some_and(|id| deps.expected_held.has(&session_id, id));
+    let behind = match &last {
+        Some(record) if arrives_held => Some(record.turn_id.clone()),
+        _ => wait_behind(deps, &target, &session_id, &mut last).await?,
+    };
     let steered = match last
         .as_ref()
-        .filter(|r| was_running && behind.as_ref() == Some(&r.turn_id))
+        .filter(|r| was_running && !arrives_held && behind.as_ref() == Some(&r.turn_id))
     {
         Some(record) => {
             let entry_id = keyed_entry
@@ -652,7 +662,7 @@ pub async fn send(
                 turn_opts: Some(opts),
                 voice: None,
                 hold_on_restart: options.hold_on_restart,
-                held: false,
+                held: arrives_held,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;

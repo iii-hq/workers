@@ -1,0 +1,100 @@
+//! `harness::stop_and_hold` — a person's Stop that leaves their queue where it
+//! is: what waits is held ([`crate::held_queue`]), then the turn is stopped.
+//! In one call, so no lost answer in between can take a message out of the
+//! queue, and a function of its own, so a client sees whether it is there: a
+//! plain `harness::stop` writes what waits to the transcript, unanswered.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::stop::{StopRequest, handle as stop};
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::types::message::AgentMessage;
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct StopAndHoldRequest {
+    pub session_id: String,
+    /// The transcript entry ids of messages sent before the Stop whose send
+    /// has not answered yet: they arrive after it, and are held too.
+    #[serde(default)]
+    pub on_their_way: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StopAndHoldResponse {
+    /// False when no turn was running any more: the queue is held all the
+    /// same.
+    pub stopping: bool,
+}
+
+/// Safe to repeat. Holds only what was sent with `options.hold_on_restart`,
+/// the client's word that it shows held messages.
+pub async fn handle(
+    deps: &Deps,
+    req: StopAndHoldRequest,
+) -> Result<StopAndHoldResponse, HarnessError> {
+    deps.expected_held
+        .note(&req.session_id, &req.on_their_way, AgentMessage::now_ms());
+    // Before the turn hears of the stop: it reads the queue once more as it
+    // ends. The person wants it to stop, whatever becomes of the queue.
+    if let Err(error) = crate::held_queue::hold_session(deps, &req.session_id).await {
+        tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
+    }
+    let stopped = stop(
+        deps,
+        StopRequest {
+            session_id: req.session_id,
+            turn_id: None,
+            quiet_deadlines: true,
+        },
+    );
+    Ok(StopAndHoldResponse {
+        stopping: Box::pin(stopped).await?.stopping,
+    })
+}
+
+/// How long a message that never came is waited for.
+const EXPECTED_MS: i64 = 600_000;
+
+/// Messages that a [`handle`] expects after it, by session and entry id.
+#[derive(Clone, Default)]
+pub struct ExpectedHeld(Arc<Mutex<HashMap<(String, String), i64>>>);
+
+impl ExpectedHeld {
+    fn note(&self, session_id: &str, entry_ids: &[String], now: i64) {
+        let mut expected = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        expected.retain(|_, noted| now - *noted < EXPECTED_MS);
+        for entry_id in entry_ids {
+            expected.insert((session_id.to_string(), entry_id.clone()), now);
+        }
+    }
+
+    pub fn has(&self, session_id: &str, entry_id: &str) -> bool {
+        let expected = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        expected
+            .get(&(session_id.to_string(), entry_id.to_string()))
+            .is_some_and(|noted| AgentMessage::now_ms() - noted < EXPECTED_MS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A send that never arrives must not hold a later one for ever.
+    #[test]
+    fn an_expected_message_is_forgotten_after_a_while() {
+        let expected = ExpectedHeld::default();
+        let now = AgentMessage::now_ms();
+        expected.note("s", &["old".into()], now - EXPECTED_MS);
+        expected.note("s", &["new".into()], now);
+        assert!(!expected.has("s", "old"));
+        assert!(expected.has("s", "new"));
+        assert!(!expected.has("other", "new"));
+        assert_eq!(expected.0.lock().unwrap().len(), 1);
+    }
+}

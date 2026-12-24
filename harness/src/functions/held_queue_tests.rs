@@ -315,3 +315,84 @@ async fn resume_does_not_wait_for_the_step_that_runs() {
 
     assert_eq!(resumed.await.expect("does not wait").unwrap(), 2);
 }
+
+async fn stop_and_hold(stack: &Stack, on_their_way: &[&str]) -> bool {
+    use crate::functions::stop_and_hold::{StopAndHoldRequest, handle};
+    let req = StopAndHoldRequest {
+        session_id: "s".into(),
+        on_their_way: on_their_way.iter().map(|id| id.to_string()).collect(),
+    };
+    handle(&stack.deps, req).await.unwrap().stopping
+}
+
+/// Two messages wait behind a turn that runs.
+async fn waiting() -> Stack {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    stack
+}
+
+// Prevents: a Stop writing what waits into the chat, where nothing answers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_leaves_the_queue_where_it_is() {
+    let stack = waiting().await;
+
+    assert!(stop_and_hold(&stack, &[]).await);
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+
+    assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
+    assert!(after_a_stop::started(&stack).is_empty());
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    // Pressed again, or its answer was lost and it is sent twice.
+    assert!(!stop_and_hold(&stack, &[]).await);
+    assert_eq!(held(&stack).await.len(), 2);
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+}
+
+// Prevents: the queue going out after all, because the turn had just ended by
+// itself when the Stop came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_the_queue_of_a_turn_that_has_ended() {
+    let stack = waiting().await;
+    stack.reset("s", TurnStatus::Completed).await;
+
+    assert!(!stop_and_hold(&stack, &[]).await);
+
+    assert_eq!(held(&stack).await.len(), 2);
+}
+
+// Prevents: a message sent just before the Stop arriving after it and starting
+// a turn, or taking the held ones along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_on_its_way_at_the_stop_is_held_too() {
+    for after in [TurnStatus::Running, TurnStatus::Cancelled] {
+        let stack = waiting().await;
+        stop_and_hold(&stack, &["e_idem_k3"]).await;
+        stack.reset("s", after).await;
+
+        let late = write(&stack, "third", "k3").await;
+
+        assert_eq!(late.queued, Some(true), "{after:?}");
+        let all = ["e_idem_k1", "e_idem_k2", "e_idem_k3"];
+        assert_eq!(held(&stack).await, all, "{after:?}");
+        assert_eq!(turn(&stack).await.turn_id, "t-s");
+        // One written after the Stop takes them all along, as ever.
+        write(&stack, "fourth", "k4").await;
+        assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}
+
+// Prevents: a message stuck for a client that has no Resume.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_nothing_of_a_client_that_cannot_resume() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let other = request("s", "other client", Some("k1"), None);
+    handle_call(&stack.deps, other).await.unwrap();
+
+    stop_and_hold(&stack, &[]).await;
+
+    assert!(held(&stack).await.is_empty());
+}

@@ -107,3 +107,25 @@ async fn the_persons_next_message_starts_at_once_and_they_follow() {
     end(&stack).await;
     assert_eq!(given(&stack)[2..], ["e_idem_k1", "e_idem_k2"]);
 }
+
+// Prevents: the end of a stopped turn starting the queue, or a message on its
+// way at the Stop starting a turn or releasing the held ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_the_queue_and_what_was_on_its_way() {
+    use crate::functions::stop_and_hold::{StopAndHoldRequest, handle};
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    let req = StopAndHoldRequest {
+        session_id: "s1".into(),
+        on_their_way: vec!["e_idem_k2".into()],
+    };
+
+    assert!(handle(&stack.deps, req).await.unwrap().stopping);
+    end(&stack).await;
+    write(&stack, "second", "k2").await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}

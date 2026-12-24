@@ -7,6 +7,9 @@
 //! takes it in. A turn the restart cut goes on by itself, and the held ones
 //! still wait after it.
 //!
+//! A person's Stop holds them the same way
+//! ([`crate::functions::stop_and_hold`]).
+//!
 //! Two things release them: [`resume`] (`harness::resume_queued`, a client's
 //! Resume button), and the person's next message. An agent's message, a
 //! notification or the answer to a card leaves them held.
@@ -50,6 +53,16 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
         hold(deps, rows).await
     })
     .await
+}
+
+/// Hold what waits in `session_id` ([`crate::functions::stop_and_hold`]).
+pub(crate) async fn hold_session(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
+    rows.retain(|row| row.hold_on_restart && !row.held);
+    let held = hold(deps, rows).await?;
+    announce(deps, &held).await;
+    Ok(())
 }
 
 /// Tell clients to read the queue of each session again.

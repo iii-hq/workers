@@ -592,9 +592,13 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
+        let arrives_held = match (&req.session_id, &req.idempotency_key) {
+            (Some(id), Some(key)) => deps.expected_held.has(id, &ids::idem_user_entry_id(key)),
+            _ => false,
+        };
         let response = super::ext_turn::send(deps, req, target, stored).await?;
         // One message per turn there: what was held follows the new one.
-        if let Some(at) = written_at.filter(|_| writes)
+        if let Some(at) = written_at.filter(|_| writes && !arrives_held)
             && response.deduplicated.is_none()
         {
             let session_id = &response.session_id;
@@ -1806,7 +1810,13 @@ async fn try_enqueue(
         return Ok(None);
     };
     check_hold(&existing, options)?;
+    // Sent before a Stop that held the queue: it joins it, whether a turn
+    // runs or not.
+    let arrives_held = d.hold_on_restart
+        && d.entry_id
+            .is_some_and(|id| deps.expected_held.has(session_id, id));
     if existing.status != TurnStatus::Running
+        && !arrives_held
         && !crate::side_chat::voice::parks(d.voice, existing.status)
     {
         return Ok(None);
@@ -1842,7 +1852,7 @@ async fn try_enqueue(
         turn_opts: None,
         voice: d.voice.cloned(),
         hold_on_restart: d.hold_on_restart,
-        held: false,
+        held: arrives_held,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1855,7 +1865,7 @@ async fn try_enqueue(
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
     // Before the new one is there, so the turn cannot read that one first.
-    let released = match d.releases_held().map(after_stop) {
+    let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
         Some(at) => crate::held_queue::release(deps, session_id, at).await?,
         None => Vec::new(),
     };
@@ -1870,6 +1880,17 @@ async fn try_enqueue(
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
+    if arrives_held {
+        let outcome = StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: existing.turn_id,
+            merged: false,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        };
+        return Ok(Some((outcome, entry_id)));
+    }
     // It began to wait while the row was written: whoever announced it may
     // have looked at the queue before.
     if crate::side_chat::voice::refuse_waiting(deps, session_id, d.voice).is_err() {

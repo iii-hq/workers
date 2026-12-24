@@ -586,8 +586,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // queued message, or disposing a whole session tree's observers.
         || function_id == crate::functions::UNQUEUE_ID
         || function_id == crate::functions::MOVE_QUEUED_ID
-        // Only the person sends what a restart held.
+        // Only the person holds their queue, and sends what is held.
         || function_id == crate::functions::RESUME_QUEUED_ID
+        || function_id == crate::functions::STOP_AND_HOLD_ID
         || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
@@ -3229,6 +3230,7 @@ pub(crate) mod tests {
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
         crate::functions::RESUME_QUEUED_ID,
+        crate::functions::STOP_AND_HOLD_ID,
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",
