@@ -63,14 +63,14 @@ impl Veiled {
         plain.and(spans)
     }
 
-    /// With more of it hidden. A marker inside one of `spans` goes with it.
+    /// With more of it hidden. A marker that one of `spans` has a part of goes with it.
     pub fn and(self, spans: &[(usize, usize)]) -> Self {
         let mut marks = Vec::with_capacity(self.marks.len() + spans.len());
         let mut before = self.marks.into_iter().peekable();
         // What was taken out so far, and what stands there.
         let (mut out, mut put) = (0, 0);
         for &(start, end) in spans {
-            while let Some(mark) = before.next_if(|mark| *mark < start) {
+            while let Some(mark) = before.next_if(|mark| *mark + HIDDEN.len() <= start) {
                 marks.push(mark - out + put);
             }
             while before.next_if(|mark| *mark < end).is_some() {}
@@ -314,6 +314,12 @@ mod tests {
             assert_eq!(all.text, vec!["[redacted]"; count].join(", "));
             assert_eq!((all.hidden(21), all.hidden(22)), (1, 2), "{text}");
         }
+        // A value that is a part of the marker breaks it: one is left to be seen.
+        let first = Veiled::new("xyz, abc", &[(0, 3)]);
+        let spans = Hider::new(&["red".to_string(), "abc".to_string()]).spans(&first.text);
+        let all = first.and(&spans);
+        let seen = all.text.matches("[redacted]").count();
+        assert_eq!((all.hidden(all.text.len()), seen), (2, 2), "{}", all.text);
     }
 
     #[test]
