@@ -23,6 +23,8 @@ pub struct Bus {
     /// Messages of the stream that is written here.
     pub words: Mutex<Vec<Value>>,
     pub words_ended: tokio::sync::Notify,
+    /// Whoever reads that stream is told to go away.
+    pub reader_leaves: tokio::sync::Notify,
 }
 
 impl Bus {
@@ -34,6 +36,7 @@ impl Bus {
             asked: Mutex::default(),
             words: Mutex::default(),
             words_ended: tokio::sync::Notify::new(),
+            reader_leaves: tokio::sync::Notify::new(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -63,7 +66,18 @@ impl Bus {
         };
         match path.as_str() {
             "/ws/channels/words" => {
-                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                loop {
+                    let message = tokio::select! {
+                        message = ws.next() => message,
+                        // The engine closes it at once then.
+                        () = self.reader_leaves.notified() => {
+                            let _ = ws.close(None).await;
+                            break;
+                        }
+                    };
+                    let Some(Ok(Message::Text(text))) = message else {
+                        break;
+                    };
                     let message = serde_json::from_str(&text).unwrap();
                     self.words.lock().unwrap().push(message);
                 }

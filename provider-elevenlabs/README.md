@@ -62,6 +62,10 @@ the live list.
   they do not begin in 10 seconds, stop taking the sound for 10, do not write
   the last text in 15, or write more than anybody says (256 KiB); and after 30
   minutes, whatever still comes.
+- Sound that its caller gives up is not sent any more, and no text is asked
+  for, also while the connection still opens. Its caller aborted `audio`; or
+  `audio` ended, and whoever read `partials` left. So read those until the
+  reply. The call ends with `provider/cancelled`.
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
 - `voices` lists the account's voices, the person's own and cloned ones
