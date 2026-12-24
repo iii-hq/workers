@@ -548,8 +548,8 @@ pub struct ProviderStreamInput {
     pub messages: Vec<AgentMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<AgentFunction>>,
-    /// The caller's tool choice, verbatim; the router has checked it against
-    /// `tools`. Absent leaves the choice to the model.
+    /// The caller's tool choice, checked against `tools` and the provider's
+    /// capabilities. Absent leaves the choice to the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<ToolChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]

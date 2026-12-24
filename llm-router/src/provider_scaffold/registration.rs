@@ -16,7 +16,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::types::router::{ProviderDeclaration, ProviderStreamInput, ProviderStreamOutput};
+use crate::types::model::AgentFunction;
+use crate::types::router::{
+    ProviderDeclaration, ProviderStreamInput, ProviderStreamOutput, ToolChoice,
+};
 
 /// Register a provider stream. Direct calls skip the router. Check media
 /// before decoding, then check tool choice before opening the writer.
@@ -48,21 +51,37 @@ fn check_tool_choice(
     provider: &ProviderDeclaration,
     input: &ProviderStreamInput,
 ) -> Result<(), Error> {
-    let Some(choice) = &input.tool_choice else {
-        return Ok(());
-    };
-    let tools = input.tools.as_deref().unwrap_or_default();
-    if let Some(message) = choice
-        .unsupported_by(provider, !tools.is_empty())
-        .or_else(|| choice.problem(tools.iter().map(|tool| tool.name.as_str())))
-    {
-        return Err(Error::Remote {
-            code: "provider/invalid_request".into(),
-            message,
-            stacktrace: None,
-        });
+    let choice = input.tool_choice.as_ref();
+    let tools = input.tools.as_deref();
+    let has_tools = tools.is_some_and(|tools| !tools.is_empty());
+    if let Some(message) = choice.and_then(|c| c.unsupported_by(provider, has_tools)) {
+        return Err(invalid_choice(message));
     }
-    Ok(())
+    check_offered_tools(choice, tools)
+}
+
+/// Check a direct stream or token count against the caller's functions.
+/// A named choice must still select exactly that function on the wire.
+pub fn check_offered_tools(
+    choice: Option<&ToolChoice>,
+    tools: Option<&[AgentFunction]>,
+) -> Result<(), Error> {
+    let names = tools
+        .unwrap_or_default()
+        .iter()
+        .map(|tool| tool.name.as_str());
+    match choice.and_then(|c| c.problem(names)) {
+        Some(message) => Err(invalid_choice(message)),
+        None => Ok(()),
+    }
+}
+
+fn invalid_choice(message: String) -> Error {
+    Error::Remote {
+        code: "provider/invalid_request".into(),
+        message,
+        stacktrace: None,
+    }
 }
 
 /// Register a typed async handler with a caller-owned deserialization error.
@@ -280,7 +299,6 @@ mod media_guard_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::router::ToolChoice;
     use serde_json::json;
 
     #[test]

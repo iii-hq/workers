@@ -85,6 +85,7 @@ const StreamRegistrationSchema = z
     model: z.string().min(1),
     messages: z.array(z.record(z.string(), z.unknown())),
     tools: z.array(z.unknown()).optional(),
+    tool_choice: z.literal('auto').nullish(),
     response_format: z.record(z.string(), z.unknown()).optional(),
     thinking_level: z.string().optional(),
     max_output_tokens: z.number().int().positive().optional(),

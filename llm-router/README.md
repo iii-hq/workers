@@ -687,8 +687,8 @@ More than four nested results cause a refusal even for text alone.
 
 ### Tool choice
 
-`provider::<id>::stream` receives the caller's `tool_choice` verbatim, already
-checked against `tools`: `"auto"`, `"none"`, `"required"` or
+The router checks `tool_choice` against `tools` and forwards it verbatim to
+`provider::<id>::stream`. The choices are `"auto"`, `"none"`, `"required"` or
 `{"function_id": "<id>"}`. Absent means the provider's default, the request
 it sent before the field existed. A provider maps it onto its own field and
 sends it only with tools, encoding a named function the way it encodes that
@@ -716,7 +716,8 @@ handler and error mapper. Direct callers can skip the router. The registration
 checks the choice against the serving build's declaration and the offered
 tools before the handler opens the writer. An unsupported choice, a forced
 call without tools or an invalid function selection returns
-`provider/invalid_request`.
+`provider/invalid_request`. The Anthropic, OpenAI and xAI token counters
+also check forced calls against the offered tools on direct calls.
 
 A provider that maps the field declares `supports_tool_choice: true` at
 registration. Today that is `provider-anthropic`, `provider-openai` and
@@ -725,7 +726,8 @@ registration. Today that is `provider-anthropic`, `provider-openai` and
 Set `runs_own_tools: true` if the provider can use tools without a caller's
 `tools` list. Set it to `false` if it only uses the caller's tools. This is
 independent of tool choice support. Cursor declares its own tools but cannot
-enforce a per-request tool list, so the router refuses `"none"`. xAI declares
+enforce a per-request tool list, so the router refuses `"none"`. Cursor's
+stream accepts only an omitted choice, `null` or `"auto"`. xAI declares
 both flags and refuses the choice on its Agent Tools route.
 
 An absent or null `runs_own_tools` means the provider's own tool use is

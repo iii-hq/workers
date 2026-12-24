@@ -134,6 +134,10 @@ pub async fn handle(
     cache: &ScaffoldCache,
     req: CountTokensRequest,
 ) -> Result<CountTokensResponse, Error> {
+    llm_router::provider_scaffold::registration::check_offered_tools(
+        req.tool_choice.as_ref(),
+        req.tools.as_deref(),
+    )?;
     let messages = count_messages(&req.messages)?;
     crate::wire::format::refuse_unsendable(req.response_format.as_ref())?;
     refuse_unforceable(req.tool_choice.as_ref(), &req.model)?;

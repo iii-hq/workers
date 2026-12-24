@@ -35,7 +35,7 @@ iii call provider::cursor::refresh_models --json '{}'
 
 The provider runs each request in Cursor `ask` mode inside a fresh empty temporary workspace and denies permission requests. Cursor exposes a coding-agent ACP rather than a raw chat-completions API, so this compatibility provider streams text and thinking but does not claim router tool calling, images, structured output, exact token limits, token usage, or per-token cost. Those catalog capabilities are marked unsupported instead of invented. Use `cursor::run` when Cursor should work directly on a repository.
 
-The provider declares `runs_own_tools: true` because Cursor ACP cannot enforce a per-request tool list. The router therefore refuses `tool_choice: "none"` even when the caller supplies no tools. Omit the choice or use `"auto"` for the usual text response.
+The provider declares `runs_own_tools: true` because Cursor ACP cannot enforce a per-request tool list. The router therefore refuses `tool_choice: "none"` even when the caller supplies no tools. Direct calls to `provider::cursor::stream` also reject `"none"`, `"required"` and named functions before opening a session. Omit the choice or use `"auto"` for the usual text response.
 
 ## Quickstart
 

@@ -619,6 +619,26 @@ describe('Cursor LLM Router provider', () => {
     await provider.close();
   });
 
+  it('refuses direct tool choices Cursor cannot enforce before using the writer', async () => {
+    const iii = new MockIII();
+    installRouter(iii, []);
+    const cli = new FakeCursorCliFactory();
+    const provider = new CursorProvider(iii.asClient(), testConfig, cli, fakeWorkspace());
+    provider.register();
+    const stream = iii.functions.get('provider::cursor::stream')?.handler;
+    const writer = new FakeWriter();
+    const input = { writer_ref: writer, model: 'cursor/auto', messages: [] };
+    for (const choice of ['none', 'required', { function_id: 'todo::add' }]) {
+      await expect(stream?.({ ...input, tool_choice: choice })).rejects.toThrow('tool_choice');
+    }
+    expect(writer.frames).toEqual([]);
+    expect(writer.closed).toBe(false);
+    expect(cli.clients).toHaveLength(0);
+    await expect(stream?.({ ...input, tool_choice: 'auto' })).resolves.toEqual({ ok: true });
+    expect(writer.closed).toBe(true);
+    await provider.close();
+  });
+
   it('uses the advertised message-object contract at runtime', async () => {
     const iii = new MockIII();
     installRouter(iii, []);

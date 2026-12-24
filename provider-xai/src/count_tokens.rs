@@ -82,6 +82,10 @@ pub async fn handle(
     cell: &ConfigCell,
     req: CountTokensRequest,
 ) -> Result<CountTokensResponse, Error> {
+    llm_router::provider_scaffold::registration::check_offered_tools(
+        req.tool_choice.as_ref(),
+        req.tools.as_deref(),
+    )?;
     // Dumb pipe: an empty request is a caller bug, never padded into a
     // countable one with placeholder messages.
     if req.messages.is_empty() {

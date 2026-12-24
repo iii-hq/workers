@@ -1369,7 +1369,7 @@
             "type": "null"
           }
         ],
-        "description": "The caller's tool choice, verbatim; the router has checked it against `tools`. Absent leaves the choice to the model."
+        "description": "The caller's tool choice, checked against `tools` and the provider's capabilities. Absent leaves the choice to the model."
       },
       "tools": {
         "items": {
