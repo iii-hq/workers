@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import type { ExtensionIii, ObserveSource } from './index.js'
+import type { ExtensionIii, JsonValue, ObserveSource } from './index.js'
 
 /**
  * Container-driven narrow state: attach `ref` to the pane root; `narrow`
@@ -66,6 +66,17 @@ export interface WorkerLiveOptions<T> {
   pollMs?: number
   /** Tab-scoped handler id, e.g. `iii::<worker>-ui::events`; the host appends `::<browserId>`. */
   handlerId: string
+  /**
+   * Keeps the last answer in this tab's memory, so the next visit shows it at
+   * once (`fresh: false`) while it reads again. Name the read and everything
+   * its answer depends on: `['orders::list', { shop, status }]`. Reads with
+   * the same key share an answer; a changed key reads again by itself.
+   *
+   * Leave it out for secrets, sign-in links and codes, and a running
+   * sign-in's state: nothing is kept then. With it, disable what acts on the
+   * data until `fresh`.
+   */
+  remember?: readonly JsonValue[]
 }
 export interface WorkerLive<T> {
   data: T | null
@@ -74,6 +85,15 @@ export interface WorkerLive<T> {
   /** True while updates arrive through the observers. */
   live: boolean
   refresh: () => void
+  /**
+   * True once this page has read `data` itself, under the key it has now. It
+   * stays true while it reads again, and when that read reaches nobody. False
+   * without data, and while `data` comes from the tab's memory: say so on the
+   * page (`loading`: updating; not `loading`: it could not be updated).
+   */
+  fresh: boolean
+  /** When `data` was read, in epoch milliseconds; null without data. */
+  readAt: number | null
 }
 /** `fetch` once, re-fetch on every observed call; without observers, re-read on tab focus. */
 export declare function useWorkerLive<T>(options: WorkerLiveOptions<T>): WorkerLive<T>

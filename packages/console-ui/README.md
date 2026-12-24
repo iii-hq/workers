@@ -291,6 +291,33 @@ const live = useWorkerLive({
 })
 ```
 
+Every visit starts empty unless the read has a key. `remember` names the read
+and everything its answer depends on; the last answer then stays in the tab's
+memory (never on disk, at most 200 per page script, gone an hour after its
+last page closed) and the next visit shows it at once while it reads again:
+
+```tsx
+const live = useWorkerLive({
+  iii: host.iii,
+  handlerId: 'iii::orders-ui::events',
+  sources: ['orders::on-changed'],
+  fetch: () => host.iii.call('orders::list', { shop, status }),
+  remember: ['orders::list', { shop, status }],
+})
+```
+
+- `fresh` is false while `data` comes from the tab's memory, and `readAt` says
+  when it was read. Say so on the page, and disable what acts on the data
+  until `fresh`.
+- A changed key reads again by itself and never shows another key's data.
+- A read that reached nobody (a timeout, a worker that is away) changes
+  nothing: old data stays old, and what the page has read itself stays
+  `fresh` beside the `error`. Any other failure clears the data, for this
+  visit and the next. A `fetch` that wraps a failure in an error of its own
+  must carry the `code` over, or it counts as a refusal.
+- Leave `remember` out for secrets, sign-in links and codes, and the state of
+  a running sign-in: nothing is kept then.
+
 Full authoring guide: `workers/docs/sops/injectable-console-ui.md`.
 
 ## Building a worker UI

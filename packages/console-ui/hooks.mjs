@@ -4,9 +4,18 @@
  * Console's single React copy). Bundleable: `@iii-dev/console-ui/hooks`.
  */
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { getDateTimeFormat, subscribeDateTimeFormat } from './date-time.mjs'
 import { copyText, errorMessage } from './format.mjs'
+import { isUnanswered, memoryOf } from './remembered.mjs'
 
 /**
  * Container-driven "is this pane narrow?" — a ResizeObserver on the node,
@@ -143,6 +152,8 @@ export function useCopyFlash(text, ms = 1400) {
   return { state, copy }
 }
 
+const NOT_SETTLED = { memory: null, key: undefined, answer: undefined, error: null }
+
 /**
  * Live worker data: `fetch()` once, re-fetch on every call of the observed
  * `sources` (a function id, or `{ function_id, args?, filters? }` for one
@@ -152,11 +163,23 @@ export function useCopyFlash(text, ms = 1400) {
  * becomes visible or focused again, and on `refresh()`. Stale responses are
  * dropped by a monotonic token; every observer is disposed on cleanup.
  * `pollMs` is accepted for compatibility and ignored.
+ *
+ * With `remember` (the read's name and everything its answer depends on) the
+ * last answer stays in the tab's memory: the next visit shows it at once with
+ * `fresh: false` and its `readAt`, while the page reads again. A changed key
+ * reads again too, and never shows another key's data. A refused read clears
+ * what was kept and what is shown; one that reached nobody changes neither.
  */
-export function useWorkerLive({ iii, sources, fetch, handlerId }) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
+export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
+  const key = remember === undefined ? undefined : JSON.stringify(remember)
+  const memory = key === undefined ? null : memoryOf(iii)
+  // What an earlier read, of this visit or one before, left for this key.
+  const earlier = useMemo(() => memory?.recall(key) ?? null, [memory, key])
+  // What the last settled read of this key came to.
+  // `answer`: undefined until one came, null once a refusal cleared it.
+  const [settled, setSettled] = useState(NOT_SETTLED)
+  const current = settled.memory === memory && settled.key === key ? settled : NOT_SETTLED
+  const [reading, setReading] = useState(true)
   const [live, setLive] = useState(false)
   const [token, setToken] = useState(0)
   const seq = useRef(0)
@@ -164,6 +187,16 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
   const fetchRef = useRef(fetch)
   fetchRef.current = fetch
   const refresh = useCallback(() => setToken((t) => t + 1), [])
+
+  // Going back to a key starts from the memory, which heard how its reads ended.
+  useEffect(() => (memory ? () => setSettled(NOT_SETTLED) : undefined), [memory, key])
+  // What the page on screen asks for: a render that was given up asks nothing.
+  const askedRef = useRef(null)
+  useLayoutEffect(() => {
+    askedRef.current = { memory, key, earlier }
+  }, [memory, key, earlier])
+
+  useEffect(() => memory?.hold(), [memory])
 
   // Keyed on the source list's contents so an inline array literal does
   // not observe again every render.
@@ -196,24 +229,41 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: token is a re-run token (events, poll, manual refresh)
   useEffect(() => {
     const mine = ++seq.current
-    setLoading(true)
+    const order = memory?.begin()
+    setReading(true)
     void Promise.resolve()
-      .then(() => fetchRef.current())
+      // A keyed read uses the fetch of the render its key comes from, so an
+      // answer is never filed under another read's key.
+      .then(() => (memory ? fetch() : fetchRef.current()))
       .then(
-        (next) => {
+        (data) => {
+          const answer = { data, order, at: Date.now() }
+          memory?.settle(key, order, answer)
           if (mine !== seq.current) return
-          setData(next)
-          setError(null)
+          setSettled({ memory, key, answer, error: null })
         },
         (err) => {
-          if (mine !== seq.current) return
-          setError(errorMessage(err))
+          const refused = memory !== null && !isUnanswered(err)
+          if (refused) memory.settle(key, order, null)
+          const overtaken = mine !== seq.current
+          if (overtaken && !refused) return
+          const asked = askedRef.current
+          if (overtaken && (asked.memory !== memory || asked.key !== key)) return
+          setSettled((was) => {
+            const own = was.memory === memory && was.key === key ? was.answer : undefined
+            // A refusal counts also when a newer read has begun: that one may
+            // reach nobody, and would leave what was refused on screen. What a
+            // newer read did answer stands.
+            const onScreen = own === undefined ? asked.earlier : own
+            if (overtaken && onScreen?.order > order) return was
+            return { memory, key, answer: refused ? null : own, error: errorMessage(err) }
+          })
         },
       )
       .finally(() => {
-        if (mine === seq.current) setLoading(false)
+        if (mine === seq.current) setReading(false)
       })
-  }, [iii, token])
+  }, [iii, key, token])
 
   // Without live observers, catch up when the person comes back to the tab
   // instead of re-reading on a timer.
@@ -231,7 +281,17 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
     }
   }, [live, refresh])
 
-  return { data, loading, error, live, refresh }
+  const shown = current.answer === undefined ? earlier : current.answer
+  return {
+    data: shown ? shown.data : null,
+    // A key that just changed is loading before its read has begun.
+    loading: reading || current !== settled,
+    error: current.error,
+    live,
+    refresh,
+    fresh: Boolean(current.answer),
+    readAt: shown ? shown.at : null,
+  }
 }
 
 export function useDateTimeFormat() {
