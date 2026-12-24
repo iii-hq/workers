@@ -36,6 +36,8 @@ const POLL = 5 * SECOND
 const CHECK = 30 * SECOND
 /** Two workers are so much out of step at most. */
 const STEP = 5 * SECOND
+/** A line may come to iii cloud's log so late: its own stream reads that far back too. */
+const LATE = 20 * SECOND
 const LOST = 'Some lines may be missing here'
 /** A list is at its end so long after it opened, or it isn't going there. */
 const OPENING = 3 * SECOND
@@ -482,6 +484,8 @@ export function useFeed(
   const [round, setRound] = createSignal(0)
   /** What was listened to until nobody did. */
   let left: string | null = null
+  /** So many streams in a row were over within a minute: each waits twice as long as the one before it. */
+  let short = 0
   createEffect(() => {
     const mark = `${key()} ${at().turn}`
     round()
@@ -499,6 +503,7 @@ export function useFeed(
     let held: LogLine[] = []
     let soon: ReturnType<typeof setTimeout> | undefined
     let poll: ReturnType<typeof setTimeout> | undefined
+    let next: ReturnType<typeof setTimeout> | undefined
     const missed = (at: number, text: string) => {
       if (untrack(live) && !away()) setHoles((all) => [...all, { at, text }])
     }
@@ -518,13 +523,16 @@ export function useFeed(
       if (over) return
       setHow('asked')
       poll = setTimeout(() => {
-        void page(e, { ...queryOf(untrack(filter)), since: iso(heard), until: iso(Date.now() + SECOND) })
+        void page(e, { ...queryOf(untrack(filter)), since: iso(heard - LATE), until: iso(Date.now() + SECOND) })
           .then((got) => {
             if (over) return
-            const fresh = got.lines.filter((l) => !seen.has(l.key))
-            if (got.cursor && fresh.length) missed(fresh[0].at, 'Some lines were missed here')
+            const here = new Set(untrack(lines).map((l) => l.key))
+            const fresh = got.lines.filter((l) => !seen.has(l.key) && !here.has(l.key))
+            // Where the page begins with one that is known, it reaches back to all the others.
+            if (got.cursor && fresh.length && fresh[0] === got.lines[0])
+              missed(fresh[0].at, 'Some lines were missed here')
             heard = got.lines[got.lines.length - 1]?.at ?? heard
-            seen = new Set(got.lines.filter((l) => l.at === heard).map((l) => l.key))
+            seen = new Set(got.lines.map((l) => l.key))
             arrive(fresh)
           })
           .catch(() => undefined)
@@ -547,6 +555,15 @@ export function useFeed(
         )
       alive = setTimeout(look, CHECK)
     }
+    let stood = 0
+    /** iii cloud ends each after five minutes, the worker after half an hour or when nobody answers it: another is opened. */
+    const reopen = () => {
+      short = Date.now() - stood < MINUTE ? short + 1 : 0
+      const go = () => setRound((n) => n + 1)
+      if (!short) return go()
+      ask()
+      next = setTimeout(go, Math.min(5 * MINUTE, POLL * 2 ** (short - 1)))
+    }
     const stop = () => iii.call(LOG.unfollow, { follow_id: id }).catch(() => undefined)
     const off = iii.on(LOG.onLog, { filters: { 'input.follow_id': { $eq: id } } }, (raw) => {
       const event = obj(raw)
@@ -554,15 +571,18 @@ export function useFeed(
       if (event.type === 'end') {
         open = false
         clearTimeout(alive)
-        // It ends by itself after half an hour, and is opened again; for any other reason asking goes on.
-        return event.reason === 'time_limit' ? void setRound((n) => n + 1) : ask()
+        // For any other reason there is none to have, and asking goes on.
+        return /^(stream_ended|time_limit|unreachable)$/.test(String(event.reason)) ? void reopen() : ask()
       }
       if (event.type === 'gap') {
         const n = typeof event.missed === 'number' ? event.missed : 0
         return missed(Date.now(), `${n ? many(n, 'line') : 'Some lines'} ${n === 1 ? 'was' : 'were'} missed here`)
       }
       const l = readLogLine(event.line)
-      if (l) held.push(l)
+      if (l) {
+        held.push(l)
+        heard = l.at
+      }
       if (l && `${l.text}${l.body}`.includes('[redacted]')) setVeiled(true)
       soon ??= setTimeout(flush, 300)
     })
@@ -573,6 +593,7 @@ export function useFeed(
         if (!answer) return
         open = true
         if (over) return void stop()
+        stood = Date.now()
         setHow('stream')
         setStreams((n) => n + 1)
         check()
@@ -582,6 +603,7 @@ export function useFeed(
       over = true
       clearTimeout(soon)
       clearTimeout(poll)
+      clearTimeout(next)
       clearTimeout(alive)
       off()
       left = mark

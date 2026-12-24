@@ -548,6 +548,106 @@ describe('as it is written', () => {
     await host.tick(600)
     expect(rows().some((r) => /lines went by too fast to show$/.test(String(r.text)))).toBe(true)
   })
+  it('is opened again each time iii cloud ends it, for hours: live, the same list, and no line lost or told twice', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    const [list, had] = [host.find('lines').id, asked().length]
+    const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve']
+    for (const word of words) {
+      await host.tick(5 * MINUTE - 3000)
+      const heard = written(host.clock - NOW, `heard ${word}`)
+      // This one came to the log as the stream was over.
+      log.more.push(heard, written(host.clock - NOW + 500, `missed ${word}`))
+      await say(heard)
+      await host.tick(500)
+      log.open = new Set()
+      const [foot, n] = [read(host, 'live-bar'), rows().length]
+      await event({ type: 'end', reason: 'stream_ended' })
+      // Nobody sees it.
+      for (let i = 0; i < 25; i++) {
+        await host.tick(100)
+        expect([word, read(host, 'live-bar'), rows().length >= n]).toEqual([word, foot, true])
+      }
+      expect([word, read(host, 'follows')]).toEqual([word, ['Live']])
+    }
+    expect(texts().filter((t) => /^(heard|missed) /.test(t))).toEqual(
+      words.flatMap((w) => [`heard ${w}`, `missed ${w}`]),
+    )
+    expect([host.find('lines').id, streams()[0], log.open?.size]).toEqual([list, 13, 1])
+    // Two readings for each new stream, and none in between.
+    expect(asked().length - had).toBeLessThanOrEqual(2 * 12)
+  })
+  it.each([
+    'stream_ended',
+    'time_limit',
+    'unreachable',
+  ])('asks for a stream less and less where each ends at once (%s), and has every line all the same', async (reason) => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    const opened: number[] = []
+    let said = 0
+    const second = async (ends: boolean) => {
+      if (streams()[0] > opened.length) opened.push(host.clock)
+      else if (ends && host.clock - opened[opened.length - 1] === 1000) {
+        log.open = new Set()
+        await event({ type: 'end', reason })
+      }
+      if (host.clock % 60_000 === 0)
+        log.more.push(written(host.clock - NOW, `minute ${'abcdefghijklmnopqrstuvwxyz'[said++]}`))
+      await host.tick(1000)
+    }
+    for (let i = 0; i < 20 * 60; i++) await second(true)
+    const pauses = opened.slice(1).map((t, i) => Math.round((t - opened[i]) / 1000))
+    // Each about twice the one before it, five minutes at most.
+    expect(pauses.slice(0, 7).map((s, i) => s >= Math.min(300, 5 * 2 ** i))).toEqual(Array(7).fill(true))
+    expect(pauses.length).toBeLessThanOrEqual(10)
+    expect(read(host, 'follows')).toEqual(['Live, every 5 s'])
+    const told = texts().filter((t) => t.startsWith('minute '))
+    expect([told.length, new Set(told).size]).toEqual([said, said])
+    // One that stays is live again, and what comes after it begins with no pause.
+    for (let i = 0; i < 6 * 60; i++) await second(false)
+    expect(read(host, 'follows')).toEqual(['Live'])
+    const n = streams()[0]
+    log.open = new Set()
+    await event({ type: 'end', reason })
+    await host.tick(500)
+    expect([streams()[0], read(host, 'follows')]).toEqual([n + 1, ['Live']])
+  })
+  it('asks from the last line it heard on, counts none of the ones that are there, and waits for nothing it left', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    await host.tick(2 * MINUTE)
+    const last = written(host.clock - NOW, 'the last one heard')
+    log.more.push(last)
+    await say(last)
+    await host.tick(500)
+    await host.press('pause')
+    await event({ type: 'end', reason: 'not_allowed' })
+    await host.tick(6000)
+    expect(asked().slice(-1)[0].since).toBe(iso(Date.parse(String(last.time)) - 20_000))
+    expect(tagged(host, 'waits')).toEqual([])
+    host.dispose()
+    // The pause before another stream is over with the page: coming back opens one, and no second.
+    await open(speaking({}, { more: [], down: false }))
+    await event({ type: 'end', reason: 'stream_ended' })
+    await host.env({ visible: false })
+    await host.tick(500)
+    await host.env({ visible: true })
+    await host.tick(20_000)
+    expect(streams()[0]).toBe(2)
+  })
+  it('finds a line that came late to the log, where it is asked for every few seconds', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    await event({ type: 'end', reason: 'not_allowed' })
+    log.more.push(written(3000, 'on time'))
+    await host.tick(6000)
+    expect(texts().slice(-1)).toEqual(['on time'])
+    log.more.push(written(2000, 'of another worker, and late'))
+    await host.tick(12_000)
+    expect(texts().slice(-2)).toEqual(['of another worker, and late', 'on time'])
+    expect(JSON.stringify(rows())).not.toContain('missed here')
+  })
   it('is asked for every few seconds where the worker can’t stream it, or stops', async () => {
     const log: Log = { more: [], down: false }
     const w = speaking({}, log)
@@ -566,10 +666,11 @@ describe('as it is written', () => {
   })
   it('is opened again when half an hour is over', async () => {
     await open(speaking())
+    await host.tick(30 * MINUTE)
     await event({ type: 'end', reason: 'time_limit' })
     await host.tick(500)
     await landed(host)
-    expect(called(host, FOLLOW)).toHaveLength(2)
+    expect(streams()[0]).toBe(2)
     expect(read(host, 'follows')).toEqual(['Live'])
   })
   it('holds no stream while nobody looks, nor for a stopped one', async () => {
