@@ -61,7 +61,7 @@
       },
       "language": {
         "default": null,
-        "description": "ISO 639-1 language to enforce; ignored by models that pick it from the text.",
+        "description": "ISO 639-1 language to enforce, or a BCP-47 tag, of which the language goes out (`pt-BR` as `pt`); ignored by models that pick it from the text.",
         "type": [
           "string",
           "null"

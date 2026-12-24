@@ -11,6 +11,11 @@
 
 ### Fixed
 
+- **`speak` and `transcribe` take a language with a region.** `pt-BR` went to
+  ElevenLabs as it came, which refuses it (HTTP 400): nothing was read aloud
+  with Flash v2.5 or v3, nor written down. Now `pt` goes, as in
+  `transcribe_live`.
+
 - **Sound that is given up while the connection to ElevenLabs opens stays
   here.** An aborted `audio` was noticed only once the connection was open, after
   what had been said was sent. Now nothing of it is sent, and the connection is
