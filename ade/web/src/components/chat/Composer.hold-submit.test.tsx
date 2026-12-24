@@ -29,7 +29,8 @@ async function render(
     holdSubmit = false,
     model = 'anthropic::claude-sonnet-5-5' as string | null,
     catalogLoading = false,
-    harness = 'iii',
+    /** `null`: the chat does not know it yet. */
+    harness = 'iii' as string | null,
   } = {},
 ) {
   await act(async () =>
@@ -37,7 +38,7 @@ async function render(
       <Composer
         model={model}
         catalogLoading={catalogLoading}
-        harness={harness}
+        harness={harness ?? undefined}
         modelOptions={[]}
         permissionMode="manual"
         thinkingLevel="default"
@@ -262,6 +263,22 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(onSubmit).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain(PROMPT)
   })
+
+  it.each(['iii', 'codex'])(
+    'is still held when the chat learns that its harness is %s',
+    async (harness) => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, { ...noModelsYet, harness: null })
+      await pressEnter()
+      await render(onSubmit, { ...noModelsYet, harness })
+      expect(onSubmit).not.toHaveBeenCalled()
+      await render(onSubmit, { harness })
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+        text: PROMPT,
+        attachments: [],
+      })
+    },
+  )
 
   it('is not sent when the text changed while the models loaded', async () => {
     const onSubmit = vi.fn()

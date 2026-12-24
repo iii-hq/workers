@@ -1324,9 +1324,15 @@ export function Composer({
     )
     return () => clearTimeout(timer)
   }, [waitsForModel, submitDisabled, model, catalogLoading])
-  // Another harness has other models: the person looks at them first.
+  // Another harness has other models: the person looks at them first. Not when
+  // the chat only learns which one it has, a moment after the page opened.
+  const knownHarnessRef = useRef(harness)
   // biome-ignore lint/correctness/useExhaustiveDependencies: only a change of harness ends the wait.
   useEffect(() => {
+    if (!harness) return
+    const known = knownHarnessRef.current
+    knownHarnessRef.current = harness
+    if (!known || known === harness) return
     if (pendingSubmitRef.current === waitsForModel) {
       pendingSubmitRef.current = null
     }
