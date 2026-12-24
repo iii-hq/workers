@@ -14,11 +14,15 @@
 //! Such a call would do nothing, so whatever held it (`always_ask` and the
 //! policy included), it goes back to the agent with the reason, and no person
 //! is asked. That only ever turns a hold into a refusal.
+//!
+//! A rule, a mode or the policy may let a fix's call go on before that
+//! question ([`did`]). Nobody was asked then either, so it is told as what the
+//! fix did, as the others are; the answer changes nothing of the call.
 
 use std::time::{Duration, Instant};
 
 use iii_sdk::CallRequest;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Deps, gate};
 use crate::config::WorkerConfig;
@@ -42,6 +46,11 @@ const CHANGES: [&str; 4] = [
     "coder::move",
 ];
 
+/// Changes files too, wherever they are: never what the press covers.
+const CHANGES_ANYWHERE: &str = "shell::fs::write";
+
+/// How long a call that goes on anyway waits for whose it is.
+const NOTE_BUDGET: Duration = Duration::from_millis(500);
 /// How long the gate waits: the worker reads its own records, the copy and,
 /// for a send, the chat.
 const ANSWER_BUDGET: Duration = Duration::from_secs(2);
@@ -56,32 +65,21 @@ pub async fn ask(
     undecided: bool,
     started: Instant,
 ) -> Option<Answer> {
-    let did = match call.function_id {
-        SENDS => Did::SentByTheFix,
-        function if CHANGES.contains(&function) => Did::FileChangedByTheFix,
-        _ => return None,
-    };
+    let did = what(call.function_id)?;
     // A `rules` list that is not valid as a whole might have decided the call.
     let may_cover = undecided && cfg.rules_if_valid().is_some();
     // Another namespace is another machine.
     if call.namespace != call.implicit_namespace || !(may_cover || call.function_id == SENDS) {
         return None;
     }
-    let budget = gate::time_left(started).min(ANSWER_BUDGET);
-    let request = CallRequest {
-        function_id: ALLOWS.into(),
-        payload: json!({
-            "session_id": call.session_id,
-            "turn_id": input.turn_id,
-            "parent": input.parent,
-            "function_id": call.function_id,
-            "arguments": call.arguments,
-        }),
-        action: None,
-        timeout_ms: Some(budget.as_millis() as u64),
-    };
-    let answer = tokio::time::timeout(budget, deps.iii.call(request)).await;
-    let answer = answer.ok()?.ok()?;
+    let question = json!({
+        "session_id": call.session_id,
+        "turn_id": input.turn_id,
+        "parent": input.parent,
+        "function_id": call.function_id,
+        "arguments": call.arguments,
+    });
+    let answer = answer(deps, question, ANSWER_BUDGET, started).await?;
     if let Some(why) = answer["unreadable"].as_str()
         && call.function_id == SENDS
     {
@@ -91,4 +89,54 @@ pub async fn ask(
     (may_cover && answer["allowed"] == json!(true)).then_some(Answer::Covered(WithoutOk {
         without_ok: FixDid { did, handoff_id },
     }))
+}
+
+/// What a call that goes on with nobody asked is, when a fix makes it. `None`:
+/// it is no change and no sending, it is not a fix's, or that is not known.
+pub async fn did(
+    deps: &Deps,
+    input: &HookInput,
+    call: &CallView<'_>,
+    started: Instant,
+) -> Option<WithoutOk> {
+    let did = match call.function_id {
+        CHANGES_ANYWHERE => Did::FileChangedByTheFix,
+        function => what(function)?,
+    };
+    if call.namespace != call.implicit_namespace {
+        return None;
+    }
+    let question = json!({
+        "session_id": call.session_id,
+        "turn_id": input.turn_id,
+        "parent": input.parent,
+        "function_id": call.function_id,
+        "arguments": {},
+        "decided": true,
+    });
+    let answer = answer(deps, question, NOTE_BUDGET, started).await?;
+    let handoff_id = answer["handoff_id"].as_str()?.to_owned();
+    Some(WithoutOk {
+        without_ok: FixDid { did, handoff_id },
+    })
+}
+
+fn what(function_id: &str) -> Option<Did> {
+    match function_id {
+        SENDS => Some(Did::SentByTheFix),
+        function if CHANGES.contains(&function) => Some(Did::FileChangedByTheFix),
+        _ => None,
+    }
+}
+
+async fn answer(deps: &Deps, question: Value, budget: Duration, started: Instant) -> Option<Value> {
+    let budget = gate::time_left(started).min(budget);
+    let request = CallRequest {
+        function_id: ALLOWS.into(),
+        payload: question,
+        action: None,
+        timeout_ms: Some(budget.as_millis() as u64),
+    };
+    let answer = tokio::time::timeout(budget, deps.iii.call(request)).await;
+    answer.ok()?.ok()
 }

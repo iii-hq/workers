@@ -260,7 +260,7 @@
         "type": "object"
       },
       {
-        "description": "The call goes on because a fix the person began covers it.",
+        "description": "The call of a fix goes on with nobody asked.",
         "properties": {
           "annotations": {
             "$ref": "#/definitions/WithoutOk"
@@ -345,7 +345,7 @@
         "type": "object"
       },
       "WithoutOk": {
-        "description": "Why a call went on with no approval, kept with its result (its entry's `origin.without_ok`): the person's press of a fix covers it. It is what the fix did, never what they approved.",
+        "description": "A call of a fix that went on with nobody asked, kept with its result (its entry's `origin.without_ok`): the person's press covers it, or a rule, a mode or the policy let it. It is what the fix did, never what they approved.",
         "properties": {
           "without_ok": {
             "$ref": "#/definitions/FixDid"

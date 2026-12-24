@@ -153,7 +153,12 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
     match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
-        Outcome::Allow => Ok(HookOutput::Continue),
+        // One that a person approved is theirs. Of any other nobody was asked.
+        Outcome::Allow if call.released || asker == Asker::Approved => Ok(HookOutput::Continue),
+        Outcome::Allow => Ok(match fixes::did(deps, &input, &view, started).await {
+            Some(annotations) => HookOutput::ContinueFor { annotations },
+            None => HookOutput::Continue,
+        }),
         Outcome::Deny(denial) => {
             let floor = matches!(
                 denial,

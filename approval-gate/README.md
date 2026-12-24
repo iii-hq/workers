@@ -191,7 +191,12 @@ hook denies the call with that reason, and the agent goes on from it. It holds f
 
 A call that goes on this way is what the fix did, not what the person
 approved: the hook answers `continue` with `annotations.without_ok`
-(`{ did, handoff_id }`), which the harness keeps with the result.
+(`{ did, handoff_id }`), which the harness keeps with the result. So is a
+change of files (these four functions and `shell::fs::write`) or a sending
+that a rule, the conversation's mode, a grant or the `policy` let go on: nobody
+was asked about it either. The gate asks the same worker, with `decided: true`,
+only whose fix it is. That never holds or denies the call: with no answer in
+half a second it goes on without the annotation.
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).

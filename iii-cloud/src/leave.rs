@@ -341,6 +341,13 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
             "Only the machine's approval gate asks this.",
         ));
     }
+    if request.decided {
+        return Ok(HandoffAllows {
+            allowed: false,
+            handoff_id: at_work(ctx, &request),
+            unreadable: None,
+        });
+    }
     let mut unreadable = why_unreadable(&request);
     let mut handoff_id = None;
     if unreadable.is_none() {
@@ -353,6 +360,21 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
         handoff_id,
         unreadable,
     })
+}
+
+/// The fix that makes the call, itself or by a sub-agent, whatever its press allows.
+fn at_work(ctx: &Ctx, call: &HandoffAllowsRequest) -> Option<String> {
+    let parent = call.parent.as_ref().map(|parent| &parent.session_id);
+    let chat = parent.unwrap_or(&call.session_id);
+    let fixes = |h: &&Handoff| {
+        let kind = matches!(
+            h.kind,
+            HandoffKind::DeployFix | HandoffKind::LiveFix | HandoffKind::Ready
+        );
+        kind && h.agent.session_id.as_ref() == Some(chat) && (goes_on(h) || !has_ended(h))
+    };
+    ctx.store
+        .read(|s| s.handoffs.iter().find(fixes).map(|h| h.id.clone()))
 }
 
 /// What `iii-cloud::handoff::push` would say of arguments it can't read, by its own reading of them:

@@ -1590,7 +1590,8 @@ pub struct HandoffCheckAgain {
     pub sent: bool,
 }
 
-/// `iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided.
+/// `iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided, or, with
+/// `decided`, of one that goes on whatever this says.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffAllowsRequest {
@@ -1602,6 +1603,10 @@ pub struct HandoffAllowsRequest {
     pub parent: Option<ParentTurn>,
     pub function_id: String,
     pub arguments: Value,
+    /// A rule, a mode or a policy let it: only whose fix makes it is asked, for the history of what was
+    /// done with nobody asked. It changes nothing of what the press allows.
+    #[serde(default)]
+    pub decided: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -1614,7 +1619,7 @@ pub struct ParentTurn {
 pub struct HandoffAllows {
     /// The person's press covers this call: it needs no OK.
     pub allowed: bool,
-    /// The fix it is part of, when it is allowed.
+    /// The fix it is part of, when it is allowed, or `decided`.
     pub handoff_id: Option<String>,
     /// Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent.
     /// Its arguments can't be read, or there is nothing new to send.

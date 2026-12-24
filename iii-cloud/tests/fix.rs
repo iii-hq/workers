@@ -6066,6 +6066,7 @@ impl World {
             parent: None,
             function_id: function.into(),
             arguments,
+            decided: false,
         }
     }
 
@@ -6337,6 +6338,34 @@ async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on(button: AskedFrom)
         ))
         .await
     );
+
+    // Of a call that goes on anyway, only whose it is: also one that its press would not cover.
+    let made_by = |session: &'static str, parent: Option<&'static str>| {
+        let theirs = json!({ "path": "/etc/hosts" });
+        let call = HandoffAllowsRequest {
+            decided: true,
+            ..from(session, parent, w.call("shell::fs::write", theirs))
+        };
+        async {
+            let answer = iii_cloud::leave::allows(&w.h.ctx, call).await.unwrap();
+            assert_eq!((answer.allowed, answer.unreadable), (false, None));
+            answer.handoff_id
+        }
+    };
+    let id = Some(w.handoff().id);
+    assert_eq!(made_by("chat-1", None).await, id);
+    assert_eq!(made_by("child", Some("chat-1")).await, id);
+    assert_eq!(made_by("chat-2", None).await, None);
+    let change = |to: fn(&mut Handoff)| {
+        let of_the_fix = |h: &&mut Handoff| Some(&h.id) == id.as_ref();
+        let ctx = &w.h.ctx;
+        ctx.store
+            .update(|s| s.handoffs.iter_mut().find(of_the_fix).map(to));
+    };
+    change(|h| h.leave.over = true);
+    assert_eq!(made_by("chat-1", None).await, id, "it asks, and works on");
+    change(|h| h.agent.state = AgentPhase::Stopped);
+    assert_eq!(made_by("chat-1", None).await, None, "it ended");
 
     // An agent does not ask on the gate's behalf.
     let stamp = json!({ "__harness_session": "chat-1" });

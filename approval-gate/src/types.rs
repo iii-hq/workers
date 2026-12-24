@@ -411,9 +411,9 @@ pub struct ParentTurn {
     pub turn_id: String,
 }
 
-/// Why a call went on with no approval, kept with its result (its entry's
-/// `origin.without_ok`): the person's press of a fix covers it. It is what
-/// the fix did, never what they approved.
+/// A call of a fix that went on with nobody asked, kept with its result (its
+/// entry's `origin.without_ok`): the person's press covers it, or a rule, a
+/// mode or the policy let it. It is what the fix did, never what they approved.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct WithoutOk {
     pub without_ok: FixDid,
@@ -474,7 +474,7 @@ pub enum HookOutput {
     ContinueWith {
         mutations: ArgumentsMutation,
     },
-    /// The call goes on because a fix the person began covers it.
+    /// The call of a fix goes on with nobody asked.
     #[serde(rename = "continue")]
     ContinueFor {
         annotations: WithoutOk,

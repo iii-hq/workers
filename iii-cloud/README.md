@@ -272,7 +272,8 @@ you deploy it on the page. Two kinds of call then go on without asking:
   `coder::update-file`, `coder::move`, `coder::delete-file`);
 - `iii-cloud::handoff::push` of that fix, which in production opens its pull request too.
 
-Each of these calls is in the activity's history as done by the fix, not as approved by the person. Beside the button of
+Each of these calls is in the activity's history as done by the fix, not as approved by the person. So is every change
+of files, or sending, that a rule or a mode of the person's approval gate let the fix make: nobody was asked. Beside the button of
 this machine the person reads what the press allows there. An environment whose kind is not known counts as production.
 
 A fix handed to a chat of Claude Code changes the files of its copy the same way; what it sends from its terminal asks.
