@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::base::{self, Start};
-use super::git::{QUICK, git, hold};
+use super::git::{At, QUICK, git, hold};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -95,7 +95,7 @@ fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path) -> String {
     folder.to_string_lossy().into_owned()
 }
 
-async fn listed(cwd: &Path) -> Result<Vec<Listed>, FsError> {
+async fn listed(cwd: At<'_>) -> Result<Vec<Listed>, FsError> {
     let out = git(cwd, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
     if out.code == Some(129) {
         return Err(cannot("worktrees need git 2.36 or newer"));
@@ -105,7 +105,7 @@ async fn listed(cwd: &Path) -> Result<Vec<Listed>, FsError> {
     if out.stderr.contains("not a git repository") {
         return Err(cannot(format!(
             "{} is not in a git repository",
-            cwd.display()
+            cwd.dir.display()
         )));
     }
     if !out.ok() {
@@ -138,7 +138,7 @@ fn folder_for(main: &Path, branch: &str) -> PathBuf {
 
 /// Only names that stand for themselves: git expands `@{-1}` and the like
 /// into another branch's name.
-async fn plain_name(repo: &Path, name: &str) -> Result<String, FsError> {
+async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
     let name = name.trim();
     let out = git(repo, &["check-ref-format", "--branch", name], QUICK).await?;
     if out.line() == Some(name) {
@@ -160,7 +160,8 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
     let path = req.path.clone();
     let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
     let cwd = PathBuf::from(cwd.path);
-    let worktrees = listed(&cwd).await?;
+    let at = |dir| At { dir, cfg: &cfg };
+    let worktrees = listed(at(&cwd)).await?;
     let main = worktrees
         .first()
         .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;
@@ -168,7 +169,7 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
     if main.path.to_string_lossy().contains("/.git/") {
         return Err(cannot("worktrees of a submodule are not supported"));
     }
-    let repo = main.path.as_path();
+    let repo = at(&main.path);
     let branch = match &req.branch {
         Some(name) => plain_name(repo, name).await?,
         None => format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -193,7 +194,7 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
             note: None,
         });
     }
-    let folder = folder_for(repo, &branch);
+    let folder = folder_for(repo.dir, &branch);
     let _one_at_a_time = hold(&folder).await;
     if folder.symlink_metadata().is_ok() {
         return Err(FsError::new(
@@ -230,7 +231,7 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
 }
 
 /// The worktree that has `branch` checked out.
-async fn holder(repo: &Path, branch: &str) -> Result<Option<PathBuf>, FsError> {
+async fn holder(repo: At<'_>, branch: &str) -> Result<Option<PathBuf>, FsError> {
     let all = listed(repo).await?;
     let has = |wt: &Listed| wt.branch.as_deref() == Some(branch);
     Ok(all.into_iter().find(has).map(|wt| wt.path))
@@ -240,7 +241,7 @@ async fn holder(repo: &Path, branch: &str) -> Result<Option<PathBuf>, FsError> {
 /// in git's list, no new branch. A `post-checkout` hook that failed is not a
 /// failure, since every file is there by then; it comes back as a note.
 async fn add(
-    repo: &Path,
+    repo: At<'_>,
     folder: &Path,
     branch: &str,
     start: Option<&Start>,

@@ -113,6 +113,16 @@ async fn an_unreachable_remote_still_gives_a_worktree_and_says_so() {
     let note = made.note.unwrap();
     assert!(note.contains("Fetching from origin failed"), "{note}");
     assert!(!note.contains("hunter2"), "{note}");
+
+    // Offline with local commits: the note names those as well.
+    commit(&r.repo, "mine.txt", "not pushed");
+    let made = create(ask(&r.repo, Some("b")), cfg()).await.unwrap();
+    let note = made.note.unwrap();
+    assert!(note.contains("Fetching from origin failed"), "{note}");
+    assert!(
+        note.contains("a commit here that is not in origin/main"),
+        "{note}"
+    );
 }
 
 #[tokio::test]
@@ -353,7 +363,12 @@ async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
         commit: sh(&r.repo, &["rev-parse", "origin/main"]),
         note: None,
     };
-    assert!(add(&r.repo, &folder, "a", Some(&start)).await.is_err());
+    let cfg = cfg();
+    let repo = At {
+        dir: &r.repo,
+        cfg: &cfg,
+    };
+    assert!(add(repo, &folder, "a", Some(&start)).await.is_err());
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
     let merge = ["config", "--default", "", "branch.a.merge"];
     assert_eq!(sh(&r.repo, &merge), "");
@@ -373,4 +388,29 @@ async fn a_process_a_hook_leaves_behind_holds_nothing_up() {
     let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
     assert_eq!((made.created, made.note), (true, None));
     assert!(began.elapsed() < Duration::from_secs(20));
+}
+
+/// `env.inherit` and `env.allow` hold for a hook as they do for `shell::exec`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_sees_the_environment_shell_exec_gives() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos();
+    let hook = r.repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nenv > seen.txt\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Cargo sets this for every test; it stands in for the worker's own keys.
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    for (branch, inherit) in [("a", false), ("b", true)] {
+        let mut cfg = ShellConfig::default();
+        cfg.fs.allow_unjailed = true;
+        cfg.env.inherit = inherit;
+        let made = create(ask(&r.repo, Some(branch)), Arc::new(cfg))
+            .await
+            .unwrap();
+        let seen = std::fs::read_to_string(Path::new(&made.path).join("seen.txt")).unwrap();
+        assert_eq!(seen.contains("CARGO_PKG_NAME="), inherit, "{seen}");
+        assert!(seen.contains("PATH="), "{seen}");
+    }
 }

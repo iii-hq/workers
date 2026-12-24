@@ -1,10 +1,9 @@
 //! Where a new worktree's branch starts: the newest commit the remote has of
 //! the base branch, or the local one.
 
-use std::path::Path;
 use std::time::Duration;
 
-use super::git::{QUICK, git, hold};
+use super::git::{At, QUICK, git, hold};
 use crate::fs::error::FsError;
 
 /// A remote that does not answer by then is treated as unreachable.
@@ -29,7 +28,7 @@ struct Tracking {
 /// The branch `origin/HEAD` names (`origin/<name>` while there is no local
 /// one), or the first local one of `init.defaultBranch`, `main` and `master`.
 /// Never just what is checked out: that can be any side branch.
-async fn default_branch(repo: &Path) -> Result<Option<String>, FsError> {
+async fn default_branch(repo: At<'_>) -> Result<Option<String>, FsError> {
     const REMOTE_HEAD: &str = "refs/remotes/origin/HEAD";
     let args = ["symbolic-ref", "--quiet", "--short", REMOTE_HEAD];
     let head = git(repo, &args, QUICK).await?;
@@ -50,12 +49,12 @@ async fn default_branch(repo: &Path) -> Result<Option<String>, FsError> {
     Ok(None)
 }
 
-pub async fn exists(repo: &Path, full_ref: &str) -> Result<bool, FsError> {
+pub async fn exists(repo: At<'_>, full_ref: &str) -> Result<bool, FsError> {
     let out = git(repo, &["show-ref", "--verify", "--quiet", full_ref], QUICK).await?;
     out.yes()
 }
 
-async fn commit_of(repo: &Path, rev: &str) -> Result<Option<String>, FsError> {
+async fn commit_of(repo: At<'_>, rev: &str) -> Result<Option<String>, FsError> {
     let spec = format!("{rev}^{{commit}}");
     let args = [
         "rev-parse",
@@ -72,7 +71,7 @@ async fn commit_of(repo: &Path, rev: &str) -> Result<Option<String>, FsError> {
 /// same name on `origin`, or `<remote>/<branch>` spelled out. `None` for a
 /// tag, a commit, an expression such as `origin/main~2`, or a branch that
 /// tracks another local one.
-async fn tracking(repo: &Path, name: &str) -> Result<Option<Tracking>, FsError> {
+async fn tracking(repo: At<'_>, name: &str) -> Result<Option<Tracking>, FsError> {
     let remotes = git(repo, &["remote"], QUICK).await?.stdout;
     if exists(repo, &format!("refs/heads/{name}")).await? {
         let key = |what: &str| format!("branch.{name}.{what}");
@@ -123,7 +122,11 @@ async fn tracking(repo: &Path, name: &str) -> Result<Option<Tracking>, FsError> 
 /// The start of a new branch. With `from_remote`, the base branch is fetched
 /// first and the remote's commit is used; a remote that cannot be fetched
 /// leaves what is known here, and the note says so.
-pub async fn resolve(repo: &Path, base: Option<&str>, from_remote: bool) -> Result<Start, FsError> {
+pub async fn resolve(
+    repo: At<'_>,
+    base: Option<&str>,
+    from_remote: bool,
+) -> Result<Start, FsError> {
     let name = match base {
         Some(base) => base.to_string(),
         None => default_branch(repo).await?.unwrap_or_else(|| "HEAD".into()),
@@ -155,14 +158,14 @@ pub async fn resolve(repo: &Path, base: Option<&str>, from_remote: bool) -> Resu
 }
 
 /// `None` when the remote has no such branch and none was known here.
-async fn fetched(repo: &Path, name: &str, on: &Tracking) -> Result<Option<Start>, FsError> {
+async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Option<Start>, FsError> {
     let Tracking { remote, branch } = on;
     let tracking_ref = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("+refs/heads/{branch}:{tracking_ref}");
     let out = {
         // Chats started at once fetch the same branch, and one would trip
         // over the other's ref lock.
-        let _one_at_a_time = hold(repo).await;
+        let _one_at_a_time = hold(repo.dir).await;
         let args = ["fetch", "--quiet", "--no-tags", "--", remote, &refspec];
         git(repo, &args, FETCH_LIMIT).await?
     };
@@ -174,14 +177,15 @@ async fn fetched(repo: &Path, name: &str, on: &Tracking) -> Result<Option<Start>
         return Ok(None);
     };
     let shown = format!("{remote}/{branch}");
-    let note = if out.ok() {
-        unpushed(repo, name, &tracking_ref, &shown).await?
-    } else {
-        // Not git's own words: a remote's address can hold a password.
-        Some(format!(
+    // Not git's own words: a remote's address can hold a password.
+    let old = (!out.ok()).then(|| {
+        format!(
             "Fetching from {remote} failed, so this starts from {shown} as it was last fetched."
-        ))
-    };
+        )
+    });
+    let left_out = unpushed(repo, name, &tracking_ref, &shown).await?;
+    let notes: Vec<String> = [old, left_out].into_iter().flatten().collect();
+    let note = (!notes.is_empty()).then(|| notes.join(" "));
     Ok(Some(Start {
         rev: commit.clone(),
         name: shown,
@@ -193,7 +197,7 @@ async fn fetched(repo: &Path, name: &str, on: &Tracking) -> Result<Option<Start>
 /// Commits of the local base branch the remote does not have stay out of the
 /// new worktree; whoever made them should hear it.
 async fn unpushed(
-    repo: &Path,
+    repo: At<'_>,
     name: &str,
     tracking_ref: &str,
     shown: &str,

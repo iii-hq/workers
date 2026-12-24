@@ -1,14 +1,17 @@
 //! Running git for the worktree functions: no inherited `GIT_*` pointers, no
-//! prompt, killed when it takes too long. And one lock per path.
+//! prompt, killed with all it started when it takes too long. And one lock
+//! per path.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use crate::config::ShellConfig;
+use crate::exec::host::build_command;
+use crate::exec::policy::ExecOverrides;
 use crate::fs::error::FsError;
 
 pub struct Output {
@@ -47,25 +50,30 @@ impl Output {
 /// Reading refs and config takes milliseconds; a slow disk gets a while.
 pub const QUICK: Duration = Duration::from_secs(30);
 
-pub async fn git(cwd: &Path, args: &[&str], limit: Duration) -> Result<Output, FsError> {
-    let mut cmd = tokio::process::Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
+/// The folder git runs in, under the worker's exec settings.
+#[derive(Clone, Copy)]
+pub struct At<'a> {
+    pub dir: &'a Path,
+    pub cfg: &'a ShellConfig,
+}
+
+/// Started the way `shell::exec` starts a command, so that a hook or a
+/// credential helper sees no more of the worker's environment than there.
+pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
+    let argv: Vec<String> = std::iter::once("git")
+        .chain(args.iter().copied())
+        .map(str::to_string)
+        .collect();
+    let mut cmd = build_command(&argv, at.cfg, &ExecOverrides::default())
+        .map_err(|e| FsError::new("S216", e))?;
+    cmd.current_dir(at.dir)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
         .env("GIT_TERMINAL_PROMPT", "0")
         // The messages this module reads; hooks keep the person's locale.
-        .env("LANGUAGE", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    // A group of its own: `git worktree add` writes the files in a child,
-    // which would go on writing after git alone was killed.
-    #[cfg(unix)]
-    cmd.process_group(0);
+        .env("LANGUAGE", "C");
     let failed = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
         _ => FsError::new("S216", format!("git failed to start: {e}")),
