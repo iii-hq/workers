@@ -357,9 +357,14 @@ async fn what_a_person_decides_on_an_agents_card_is_told_to_the_control_plane() 
     // Each of them, whatever it decided, is told as answered by a person before its item closes (D-141).
     for question in ["allow", "deny", "older", "terminal", "closed"] {
         let told = told.lock().unwrap();
-        let ops: Vec<&str> = told
+        let mut of: Vec<&Value> = told
             .iter()
             .filter(|event| event["attention_id"] == item(question))
+            .collect();
+        // Two sent together may land in either order: `seq` is the one they were told in.
+        of.sort_by_key(|event| event["seq"].as_u64().expect("a seq"));
+        let ops: Vec<&str> = of
+            .iter()
             .filter_map(|event| event["op"].as_str())
             .filter(|op| ["attention_answered", "attention_clear"].contains(op))
             .collect();
