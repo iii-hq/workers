@@ -770,19 +770,24 @@ async fn a_random_value_leaves_what_the_run_here_needs_to_be_given() {
     assert_eq!(read(&tree), "SIGNING_KEY=typed\n");
     assert_eq!(read(&w.folder), "SIGNING_KEY=mine\n");
     // That worktree is gone: what is here counts.
-    let w = world().await;
-    variables(&w, TEST, vec![]).await;
-    std::fs::write(w.folder.join("worker-compose.yaml"), &compose).unwrap();
-    std::fs::write(w.folder.join(".env"), "SIGNING_KEY=mine\n").unwrap();
-    w.used(TEST, WorkspaceMode::Checkout);
-    ask(&w);
-    w.h.ctx.store.update(|s| {
-        s.secrets[0].target.as_mut().unwrap().workspace = "/nowhere/courier-iii-cloud".into();
-    });
-    generate(&w.h.ctx, random(TEST, "SIGNING_KEY"))
-        .await
-        .unwrap();
-    assert_eq!(w.requests()[0].state, SecretState::Set);
+    for (own, state) in [
+        ("SIGNING_KEY=mine\n", SecretState::Set),
+        ("", SecretState::Waiting),
+    ] {
+        let w = world().await;
+        variables(&w, TEST, vec![]).await;
+        std::fs::write(w.folder.join("worker-compose.yaml"), &compose).unwrap();
+        std::fs::write(w.folder.join(".env"), own).unwrap();
+        w.used(TEST, WorkspaceMode::Checkout);
+        ask(&w);
+        w.h.ctx.store.update(|s| {
+            s.secrets[0].target.as_mut().unwrap().workspace = "/nowhere/courier-iii-cloud".into();
+        });
+        generate(&w.h.ctx, random(TEST, "SIGNING_KEY"))
+            .await
+            .unwrap();
+        assert_eq!(w.requests()[0].state, state, "{own:?}");
+    }
     // Nothing runs it here: it is answered.
     let w = world().await;
     variables(&w, TEST, vec![]).await;
@@ -1230,6 +1235,10 @@ async fn values_are_saved_in_the_environment_they_name() {
         "`.env` was read, and hasn't got it"
     );
     assert_eq!(read(&w.folder), "STRIPE_KEY=the-persons-own\n");
+    // With no file there, nothing keeps another value.
+    std::fs::remove_file(w.folder.join(".env")).unwrap();
+    let out = save(&w.h.ctx, request(&items)).await.unwrap();
+    assert_eq!((out.results[0].ok, &out.results[0].error), (true, &None));
     // And nothing about the account.
     w.refuses(402, "PLAN_LIMIT_REACHED", "No.");
     let out = save(&w.h.ctx, request(&items)).await.unwrap();

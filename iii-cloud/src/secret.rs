@@ -505,15 +505,13 @@ pub async fn write_value(
             None => Some(LocalSkip::NoRepository),
         }
     };
-    // Looked at again now: the folder may have been put to another environment while iii cloud answered.
-    let anothers = place::runs_another(ctx, &sel.env.id, manifest, &sel.workspace);
-    let skip = match skip {
-        None => anothers.await.then_some(LocalSkip::NoRunHere),
-        why => why,
-    };
+    if skip.is_none() {
+        place::know_owners(ctx, &sel.env.id, &sel.workspace).await;
+    }
     let (local, skipped, local_error) = match skip {
         Some(why) => (LocalOutcome::Skipped, Some(why), None),
-        // Inside the records: nobody puts the folder to another environment between the look and the write.
+        // Looked at again now: the folder may have been put to another environment while iii cloud answered. Inside the
+        // records: nobody does that between the look and the write.
         None => ctx.store.read(|s| {
             if place::is_anothers(s, &sel.env.id, manifest, &sel.workspace) {
                 return (LocalOutcome::Skipped, Some(LocalSkip::NoRunHere), None);
