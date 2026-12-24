@@ -2,10 +2,8 @@
 //! engine delivers session-manager's events to the registered observer targets,
 //! and a local stand-in for Slack shows what reached the thread.
 
-#[allow(dead_code)]
 #[path = "../../judge-typesafe/tests/support/fake_engine.rs"]
 mod fake_engine;
-#[allow(dead_code)]
 mod support;
 
 use std::collections::VecDeque;
