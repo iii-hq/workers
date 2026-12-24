@@ -1045,7 +1045,9 @@ Lexical/Hybrid ranking pipeline:
 
 1. **Corpus**: the live engine catalog (boot snapshot + push refresh; until the
    snapshot is loaded a search returns no candidates and says in `guidance` that
-   it is still loading, or that loading failed),
+   it is still loading, or that loading failed; if the engine stops answering
+   during the first load, what was read is searched and `guidance` says that it
+   is only a part),
    slimmed to name + first description sentence + argument names. `engine::`
    ids, functions published with `metadata.internal`, and the search itself
    never participate — the worker's own public `directory::*` functions are

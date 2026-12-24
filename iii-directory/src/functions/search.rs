@@ -153,6 +153,17 @@ pub struct CatalogCell {
     tools: Arc<RwLock<Arc<Vec<ToolSchema>>>>,
     /// The last refresh failed; the rows are those of the one before it.
     failed: Arc<AtomicBool>,
+    /// The rows are what a round read before the engine stopped answering:
+    /// no round has read them all yet. Read it together with the rows.
+    partial: Arc<AtomicBool>,
+}
+
+/// What a round read.
+pub struct FetchedCatalog {
+    tools: Vec<ToolSchema>,
+    /// Whether it asked about every listed function. False when the engine
+    /// stopped answering before that.
+    complete: bool,
 }
 
 impl CatalogCell {
@@ -160,6 +171,7 @@ impl CatalogCell {
         Self {
             tools: Arc::new(RwLock::new(Arc::new(tools))),
             failed: Arc::default(),
+            partial: Arc::default(),
         }
     }
 }
@@ -391,6 +403,11 @@ const SEARCH_FAILED_GUIDANCE: &str = "Loading the function catalog failed, so no
 searched: this result does NOT mean that no function matches, and says nothing about what is \
 installed. Use engine::functions::list now. Loading is tried again when a function of the engine \
 changes.";
+
+/// Before the guidance while the rows are those of a round that broke off.
+const SEARCH_PARTIAL_NOTE: &str = "The function catalog is loaded only in part: a function \
+missing here may still exist. Use engine::functions::list to look for it. Loading is tried again \
+when a function of the engine changes.";
 
 const SEARCH_INSTALL_GUIDANCE: &str = "No INSTALLED function matched these capabilities. The \
 `installable` entries are registry workers whose functions WOULD match, \
@@ -1436,7 +1453,10 @@ pub async fn search_functions(
         return Err(Error::Handler("capabilities must not be blank".into()));
     }
     let started = Instant::now();
-    let tools = deps.catalog.read().await.clone();
+    let (tools, partial) = {
+        let tools = deps.catalog.read().await;
+        (tools.clone(), deps.catalog.partial.load(Ordering::Relaxed))
+    };
     if !catalog_loaded(&tools) {
         return Ok(SearchFunctionsResponse {
             guidance: match deps.catalog.failed.load(Ordering::Relaxed) {
@@ -1661,6 +1681,10 @@ unchanged — reuse the earlier result): {}.",
         guidance
     } else {
         format!("{guidance} {SEARCH_OBSERVERS_NOTE}")
+    };
+    let guidance = match partial {
+        true => format!("{SEARCH_PARTIAL_NOTE} {guidance}"),
+        false => guidance,
     };
     let guidance = if dropped.is_empty() {
         guidance
@@ -2575,7 +2599,7 @@ fn catalog_from_entries(
     catalog
 }
 
-pub async fn fetch_catalog(iii: &IIIClient) -> Result<Vec<ToolSchema>, String> {
+pub async fn fetch_catalog(iii: &IIIClient) -> Result<FetchedCatalog, String> {
     fetch_catalog_with(|function_id, payload| {
         let iii = iii.clone();
         async move {
@@ -2592,7 +2616,7 @@ pub async fn fetch_catalog(iii: &IIIClient) -> Result<Vec<ToolSchema>, String> {
 }
 
 /// [`fetch_catalog`] over any `call(function_id, payload)`.
-async fn fetch_catalog_with<C, F>(call: C) -> Result<Vec<ToolSchema>, String>
+async fn fetch_catalog_with<C, F>(call: C) -> Result<FetchedCatalog, String>
 where
     C: Fn(&'static str, Value) -> F,
     F: Future<Output = Result<Value, Error>> + Send + 'static,
@@ -2661,11 +2685,10 @@ where
     if catalog.is_empty() && !listed.is_empty() {
         return Err("catalog info failed for every function".into());
     }
-    // Functions nobody asked for must not drop out of a good catalog.
-    if waiting.len() > 0 {
-        return Err("catalog info stopped answering".into());
-    }
-    Ok(catalog)
+    Ok(FetchedCatalog {
+        tools: catalog,
+        complete: waiting.len() == 0,
+    })
 }
 
 /// Swap the catalog cell when the fingerprint changed; `true` = changed.
@@ -2688,14 +2711,30 @@ async fn activate_catalog(
 }
 
 /// Activate what a refresh fetched, or keep the rows and note that it failed.
+/// A round the engine stopped answering failed too: functions it never asked
+/// about must not drop out of a good catalog. Until there is one, what it read
+/// is better than nothing, and than a smaller part.
 async fn settle_catalog(
     cell: &CatalogCell,
     semantic: &SemanticSearch,
-    fetched: Result<Vec<ToolSchema>, String>,
+    fetched: Result<FetchedCatalog, String>,
 ) -> Result<bool, String> {
-    cell.failed.store(fetched.is_err(), Ordering::Relaxed);
-    let tools = fetched.map_err(|_| "catalog_fetch_failed".to_string())?;
-    Ok(activate_catalog(cell, semantic, tools).await)
+    let failed = || "catalog_fetch_failed".to_string();
+    let whole = matches!(&fetched, Ok(catalog) if catalog.complete);
+    cell.failed.store(!whole, Ordering::Relaxed);
+    let tools = fetched.map_err(|_| failed())?.tools;
+    if whole {
+        let changed = activate_catalog(cell, semantic, tools).await;
+        cell.partial.store(false, Ordering::Relaxed);
+        return Ok(changed);
+    }
+    let rows = cell.read().await.len();
+    if rows == 0 || (cell.partial.load(Ordering::Relaxed) && tools.len() > rows) {
+        // Marked before the rows are there, so that no search takes them for all.
+        cell.partial.store(true, Ordering::Relaxed);
+        activate_catalog(cell, semantic, tools).await;
+    }
+    Err(failed())
 }
 
 /// Fetch the catalog and activate it; `true` = changed. Calls during a running
@@ -3305,7 +3344,7 @@ mod tests {
     /// returns the batches asked for.
     async fn fetch_many(
         info: impl Fn(usize, &Value) -> (u64, Option<Error>),
-    ) -> (Result<Vec<ToolSchema>, String>, usize) {
+    ) -> (Result<FetchedCatalog, String>, usize) {
         let (list, entries) = many_functions();
         let entries = Arc::new(entries);
         let asked = std::cell::Cell::new(0);
@@ -3364,7 +3403,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(most.load(SeqCst), CATALOG_INFO_IN_FLIGHT);
-        assert_eq!(catalog, expected);
+        assert!(catalog.complete);
+        assert_eq!(catalog.tools, expected);
     }
 
     #[tokio::test(start_paused = true)]
@@ -3373,7 +3413,9 @@ mod tests {
             fetch_many(|_, batch| (0, (batch["namespace"] == "proj").then(refusal))).await;
         let mut expected = whole_catalog();
         expected.retain(|tool| tool.namespaces == ["default"]);
-        assert_eq!(catalog.unwrap(), expected);
+        let catalog = catalog.unwrap();
+        assert!(catalog.complete);
+        assert_eq!(catalog.tools, expected);
     }
 
     #[tokio::test(start_paused = true)]
@@ -3381,8 +3423,8 @@ mod tests {
         let start = tokio::time::Instant::now();
         let (catalog, asked) = fetch_many(|_, _| (CATALOG_TIMEOUT_MS, Some(Error::Timeout))).await;
         assert_eq!(
-            catalog.unwrap_err(),
-            "catalog info failed for every function"
+            catalog.err().as_deref(),
+            Some("catalog info failed for every function")
         );
         let took = start.elapsed().as_millis() as u64;
         assert!(took < CATALOG_TIMEOUT_MS + 100, "took {took} ms");
@@ -3390,7 +3432,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_round_the_engine_stops_answering_fails_after_one_more_timeout() {
+    async fn a_round_the_engine_stops_answering_ends_incomplete_after_one_more_timeout() {
         let start = tokio::time::Instant::now();
         let (catalog, asked) = fetch_many(|n, _| match n {
             0 => (0, None),
@@ -3399,7 +3441,9 @@ mod tests {
         .await;
         let took = start.elapsed().as_millis() as u64;
         assert!(took < CATALOG_TIMEOUT_MS + 100, "took {took} ms");
-        assert_eq!(catalog.unwrap_err(), "catalog info stopped answering");
+        let catalog = catalog.unwrap();
+        assert!(!catalog.complete);
+        assert!(!catalog.tools.is_empty() && catalog.tools.len() < whole_catalog().len());
         assert_eq!(asked, 1 + CATALOG_INFO_IN_FLIGHT);
     }
 
@@ -3409,7 +3453,8 @@ mod tests {
         let slow = CATALOG_TIMEOUT_MS * 3 / 5;
         let refused = 3 * CATALOG_INFO_IN_FLIGHT;
         let (catalog, _) = fetch_many(|n, _| (slow, (n < refused).then(refusal))).await;
-        assert!(!catalog.unwrap().is_empty());
+        let catalog = catalog.unwrap();
+        assert!(catalog.complete && !catalog.tools.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -3473,13 +3518,61 @@ mod tests {
             description: "Read a stored state value".into(),
             ..namespaced("state::get", &["default"])
         }];
-        assert_eq!(settle(Ok(tools)).await, Ok(true));
+        let whole = FetchedCatalog {
+            tools,
+            complete: true,
+        };
+        assert_eq!(settle(Ok(whole)).await, Ok(true));
         assert!(search().await.guidance.starts_with(SEARCH_GUIDANCE));
         // A later failure says nothing about the catalog that is there.
         assert!(settle(Err("no answer".into())).await.is_err());
         let loaded = search().await;
         assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
         assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
+    }
+
+    #[tokio::test]
+    async fn a_load_that_breaks_off_is_kept_only_until_there_is_a_whole_one() {
+        let deps = search_deps(Vec::new());
+        let settle = |ids: &'static [&'static str], complete| {
+            let tools = ids
+                .iter()
+                .map(|id| ToolSchema {
+                    description: "Read a stored state value".into(),
+                    ..namespaced(id, &["default"])
+                })
+                .collect();
+            let fetched = Ok(FetchedCatalog { tools, complete });
+            settle_catalog(&deps.catalog, &deps.semantic, fetched)
+        };
+        let rows = || async { deps.catalog.read().await.len() };
+        let guidance = || async {
+            let request = SearchFunctionsRequest {
+                capabilities: vec!["read a stored state value".into()],
+                namespace: None,
+            };
+            search_functions(&deps, request).await.unwrap().guidance
+        };
+        let one: &[&str] = &["state::get"];
+        let two: &[&str] = &["state::get", "state::list"];
+        let three: &[&str] = &["state::get", "state::list", "state::set"];
+
+        // Nothing to protect yet: what was read is searched, and said to be a part.
+        assert!(settle(two, false).await.is_err());
+        assert_eq!(rows().await, 2);
+        assert!(guidance().await.starts_with(SEARCH_PARTIAL_NOTE));
+        // Another part replaces it only if it holds more.
+        assert!(settle(one, false).await.is_err());
+        assert_eq!(rows().await, 2);
+        assert!(settle(three, false).await.is_err());
+        assert_eq!(rows().await, 3);
+
+        assert_eq!(settle(two, true).await, Ok(true));
+        assert!(!guidance().await.contains(SEARCH_PARTIAL_NOTE));
+        // From here on a round that breaks off changes nothing.
+        assert!(settle(three, false).await.is_err());
+        assert_eq!(rows().await, 2);
+        assert!(!guidance().await.contains(SEARCH_PARTIAL_NOTE));
     }
 
     /// The rounds of the process are the ones [`refresh_catalog`] uses.
@@ -3534,7 +3627,9 @@ mod tests {
         };
         let mut expected = whole_catalog();
         expected.retain(|tool| !refused.contains(&tool.name));
-        assert_eq!(catalog.unwrap(), expected);
+        let catalog = catalog.unwrap();
+        assert!(catalog.complete);
+        assert_eq!(catalog.tools, expected);
         assert!(start.elapsed().as_millis() as u64 > 2 * CATALOG_TIMEOUT_MS);
     }
 
