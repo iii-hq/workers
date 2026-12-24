@@ -546,19 +546,21 @@ switch reasoning off sends its lowest effort instead and reports a warning.
 A model's own levels are its `reasoning_efforts`, least first, in the vendor's
 words (`max` included, which `thinking_level` has no word for). A caller names
 one with `provider_options: {"<provider>": {"reasoning_effort": "max"}}`, which
-only `provider-anthropic` and `provider-openai-codex` read so far. They come
-from the provider's live model list. Where that list leaves them out, as a
-gateway that sends ids and limits only does, the router fills them,
-`supports_xhigh` and `supports_thinking_off` (and `supports_thinking: false`
-for a model that cannot) from its model file
+only `provider-anthropic`, `provider-openai` and `provider-openai-codex` read
+so far. They come from the provider's live model list. Where that list leaves
+them out, as OpenAI's own does and that of a gateway that sends ids and limits
+only, the router fills them, `supports_xhigh` and `supports_thinking_off` (and
+`supports_thinking: false` for a model that cannot) from its model file
 ([`model-manifest.json`](model-manifest.json), by provider id and the vendor's
 model id; a gateway's prefix, a snapshot date and dots in the version make no
 difference). What a provider reports is never replaced, and a model neither of
 them describes stays unknown. The file is applied when the catalog is read, so
-the stored rows are the provider's own. One level may carry `default: true`:
-the model runs at it when a request names none. Vendors rarely say so in their
-lists, so the file marks it also on a list the provider reported, unless the
-provider marked one itself. No mark means nobody says.
+the stored rows are the provider's own. A vendor's word for no reasoning
+(OpenAI's `none`) is `supports_thinking_off` and not one of the levels, so a
+picker shows one Off. One level may carry `default: true`: the model runs at it
+when a request names none. Vendors rarely say so in their lists, so the file
+marks it also on a list the provider reported, unless the provider marked one
+itself. No mark means nobody says.
 
 A new model needs an edit of that file and no release: the router downloads it
 from this repository every hour and keeps the last good copy in its state for
