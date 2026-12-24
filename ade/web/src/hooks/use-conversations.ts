@@ -59,6 +59,7 @@ import {
   NO_PROJECT,
   projectOf,
 } from '@/lib/backend/projects'
+import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_KEY } from '@/lib/chat-aside'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
@@ -952,6 +953,18 @@ export async function readArchivedAncestry(
     }
     id = parentSessionIdOf(parent.metadata)
   }
+}
+
+/** Whether a session read by itself is a row of the sidebar: not archived, not
+ * a sub-agent (it shows under its conversation, once that is read) and not a
+ * side chat, unless that was kept. */
+export function hasRowOfItsOwn(meta: SessionMeta): boolean {
+  const { metadata } = meta
+  return (
+    !isArchivedMetadata(metadata) &&
+    !metadata?.parent_session_id &&
+    (!metadata?.[SIDE_CHAT_KEY] || metadata[SIDE_CHAT_KEEP_KEY] === true)
+  )
 }
 
 /** A fresh sidebar page (`archived: 'exclude'`, which never returns an
@@ -2634,8 +2647,33 @@ export function useConversations(
     const metas = await listOlderSessions()
     return () => add(metas)
   }, [beginSessionRead])
+  const readSingleSession = useCallback(
+    async (id: string) => {
+      const began = archiveReadBegins(archiveRef.current)
+      const add = beginSessionRead()
+      const meta = await getSession(id)
+      if (!meta || !hasRowOfItsOwn(meta)) return () => {}
+      // A kept side chat goes when the conversation it came from is archived.
+      // Not knowing counts as a failed read, or an archived one could show.
+      const unread: unknown[] = []
+      await readArchivedAncestry(
+        archiveRef.current,
+        meta,
+        new Set(),
+        (parentId) =>
+          getSession(parentId).catch((err) => {
+            unread.push(err)
+            return null
+          }),
+        began,
+      )
+      if (unread.length > 0) throw unread[0]
+      return () => add([meta])
+    },
+    [beginSessionRead],
+  )
   const { older: olderConversations, restart: restartOlderConversations } =
-    useOlderConversations(readOlderSessions)
+    useOlderConversations(readOlderSessions, readSingleSession)
 
   /** chat-archive §7: an unarchived conversation's tree. Its records never
    * left (the sidebar only hid them), so the sessions it showed come back by
