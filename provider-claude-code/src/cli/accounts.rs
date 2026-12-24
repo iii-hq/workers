@@ -5038,9 +5038,14 @@ esac
         use crate::cli::worker::tests_support::{reply, turn_reports};
         for handed_over in [false, true] {
             let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("work")).unwrap();
+            fake_claude(&root);
+            // Whatever starts Claude Code stands there until the end.
+            std::fs::write(root.join("out/hold_start"), "").unwrap();
             let during = During::default();
             let (w, _) = sign_in_worker_with(
-                root.path(),
+                &root,
                 Arc::new(std::sync::Mutex::new(Some((
                     Some("work"),
                     vec!["personal", "work"],
@@ -5053,6 +5058,7 @@ esac
             w.with("c1", |s| {
                 s.turn = None;
                 s.bg = None;
+                s.cwd = root.join("work").to_string_lossy().into_owned();
             });
             record_calls(&w);
             reply(
@@ -5079,23 +5085,20 @@ esac
                 }
             }));
             w.mark_resumed();
-            eventually("the end of the turn left behind looked at tmux", || {
-                during.lock().unwrap().is_none()
+            eventually("Claude Code starts for the turn", || {
+                during.lock().unwrap().is_none() && root.join("out/starting").exists()
             })
             .await;
-            crate::cli::util::sleep_ms(300).await;
+            crate::cli::util::sleep_ms(400).await;
             let turn = w.with("c1", |s| s.turn.clone()).flatten();
-            if handed_over {
-                let turn = turn.expect("the turn handed over goes on");
-                assert!(turn.want.is_some() && !turn.sign_in_retried && !turn.recovering);
-                assert_eq!(turn_reports(&w), []);
-            } else {
-                // Its restart may be over already: then it was reported.
-                match turn {
-                    Some(turn) => assert!(turn.sign_in_retried && !turn.left),
-                    None => assert_eq!(turn_reports(&w).len(), 1),
-                }
-            }
+            let turn = turn.expect("the turn goes on");
+            assert_eq!(turn_reports(&w), []);
+            assert!(!turn.left);
+            // The one that runs again says so; the one handed over is new.
+            assert_eq!(turn.sign_in_retried, !handed_over);
+            assert_eq!(turn.want.is_some(), handed_over);
+            assert_eq!(read(&root.join("out/starts")).lines().count(), 1);
+            std::fs::write(root.join("out/go_start"), "").unwrap();
             w.stop();
         }
     }
