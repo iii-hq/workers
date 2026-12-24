@@ -213,7 +213,7 @@ pub(crate) async fn start(
         asked_again: None,
         also: vec![],
     }));
-    handoff.live = Box::new(crate::live::Live {
+    *handoff.live = crate::live::Live {
         home: handoff.fix.as_deref().map(|fix| Home::of(&fix.project)),
         base: ctx.store.read(|s| {
             let of = s.worktree_base.get(&handoff.workspace_path);
@@ -222,7 +222,7 @@ pub(crate) async fn start(
         title: Some(title.clone()),
         started_by: crate::history::person(ctx),
         ..Default::default()
-    });
+    };
     // The row of the one before it says what that one changed.
     let line = |h: &Handoff| h.environment_id == env && !crate::live::of_a_moment(h);
     crate::history::keep_changed(ctx, line).await;

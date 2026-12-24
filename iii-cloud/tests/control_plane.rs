@@ -73,8 +73,7 @@ async fn harness(
         }),
     );
     let chats = fixes.iter().chain(&[THEIRS]).map(|chat| {
-        let mut record =
-            ActivityRecord::new("default", "harness", "agent.session", *chat, "A chat");
+        let mut record = ActivityRecord::new("default", "harness", "agent.session", chat, "A chat");
         record.observed_state = ObservedState::Running;
         record.context.project_id = Some("proj_1".into());
         record.context.session_id = Some(chat.to_string());

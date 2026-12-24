@@ -550,7 +550,8 @@ mod tests {
             .map(|name| if name == "CRON" { "cron" } else { name })
             .collect();
         let mut ours = RELAYS.to_vec();
-        (names.sort_unstable(), ours.sort_unstable());
+        names.sort_unstable();
+        ours.sort_unstable();
         assert_eq!(names, ours);
         for relay in ["queue", "sandbox-code-runner-7", "rbac-proxy:s1:harness"] {
             assert!(is_relay(relay), "{relay}");
