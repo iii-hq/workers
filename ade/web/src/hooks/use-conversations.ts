@@ -2662,10 +2662,9 @@ export function useConversations(
   const updatedAtReadTimersRef = useRef(
     new Map<string, ReturnType<typeof setTimeout>>(),
   )
-  /** This tab is the one writing the draft: its composer is open, or what is
-      in it (nothing, after a send) hasn't reached the session yet. */
-  const writesDraft = useCallback((id: string): boolean => {
-    if (watchCountsRef.current.has(id)) return true
+  /** What is in the composer here (nothing, after a send) hasn't reached the
+      session yet. */
+  const savesDraft = useCallback((id: string): boolean => {
     if (
       pendingDraftRef.current?.id === id ||
       draftSaveChainRef.current.has(id) ||
@@ -2690,10 +2689,11 @@ export function useConversations(
    * Take over what the session holds unsent, once nothing this tab holds is
    * lost with it: it is in that draft, or another browser sent it. One that
    * never knew this draft can empty the session's by sending something else;
-   * then the draft here is the last copy, and is saved again.
+   * then the draft here is the last copy, and is saved again. An `open`
+   * composer keeps what is in it either way.
    */
   const followServerDraft = useCallback(
-    async (id: string, meta: SessionMeta) => {
+    async (id: string, meta: SessionMeta, open: boolean) => {
       const chat = conversationsRef.current.find((c) => c.id === id)
       if (!chat || chat.draft) return
       const here: DraftContent = {
@@ -2710,13 +2710,14 @@ export function useConversations(
         const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
         const sent = newestSent(tail.items)
         // Written on here meanwhile, or no telling what was sent: it stays.
-        if (!sent || writesDraft(id)) return
+        if (!sent || savesDraft(id)) return
         if (!isDraftIn(here, there, sent)) {
           if (!there.text.trim() && there.files.length === 0)
             saveDraftAgainRef.current(id, here)
           return
         }
       }
+      if (open || watchCountsRef.current.has(id)) return
       draftTextsRef.current.delete(id)
       draftAttachmentsRef.current.delete(id)
       loadedDraftFilesRef.current.delete(id)
@@ -2724,7 +2725,7 @@ export function useConversations(
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
-    [patchConversation, writesDraft],
+    [patchConversation, savesDraft],
   )
   const readUpdatedAt = useCallback(
     (sessionId: string, after = UPDATED_AT_READ_DELAY_MS) => {
@@ -2736,7 +2737,8 @@ export function useConversations(
         key,
         setTimeout(() => {
           timers.delete(key)
-          const wrote = writesDraft(sessionId)
+          const saved = !savesDraft(sessionId)
+          const open = watchCountsRef.current.has(sessionId)
           void getSession(sessionId).then(
             (meta) => {
               if (!meta) return
@@ -2744,8 +2746,8 @@ export function useConversations(
                 withServerUpdatedAt(conversation, meta),
               )
               // A read that left before a save landed knows the older draft.
-              if (!wrote && !writesDraft(sessionId))
-                followServerDraft(sessionId, meta).catch(() => undefined)
+              if (saved && !savesDraft(sessionId))
+                followServerDraft(sessionId, meta, open).catch(() => undefined)
             },
             // The next list read or event brings the time; nothing to show.
             () => undefined,
@@ -2753,7 +2755,7 @@ export function useConversations(
         }, after),
       )
     },
-    [patchConversation, writesDraft, followServerDraft],
+    [patchConversation, savesDraft, followServerDraft],
   )
   useEffect(() => {
     const timers = updatedAtReadTimersRef.current

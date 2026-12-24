@@ -672,6 +672,46 @@ describe('unsent text in a started chat', () => {
   })
   const fileIds = () => api.getDraftAttachments('s_1')?.map((a) => a.id)
 
+  it.each([
+    ['words and a file', 'my draft'],
+    ['a lone file', ''],
+  ])('is saved again in the open chat too: %s', async (_what, text) => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await boot()
+    let close = () => {}
+    await act(async () => {
+      close = api.watchConversation('s_1')
+    })
+    await act(async () => {
+      if (text) api.setDraftText('s_1', text)
+      api.setDraftAttachments('s_1', [chip('pears')])
+    })
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    vi.mocked(setSessionDraft).mockClear()
+    await sentElsewhere('plums')
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    const now = [text || null, ['pears']]
+    expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', ...now)
+    expect(api.getDraftText('s_1') ?? '').toBe(text)
+    expect(fileIds()).toEqual(['pears'])
+    await act(async () => close())
+  })
+
+  it('stays in an open composer when that very draft was sent, and is not saved again', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session('and by two')])
+    await boot()
+    let close = () => {}
+    await act(async () => {
+      close = api.watchConversation('s_1')
+    })
+    await sentElsewhere('and by two, please')
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(api.getDraftText('s_1')).toBe('and by two')
+    expect(setSessionDraft).not.toHaveBeenCalled()
+    await act(async () => close())
+  })
+
   it('keeps a file attached here that could not be saved with the draft', async () => {
     const old = { ...session(), draft_attachments: [parked('old')] }
     vi.mocked(listSessions).mockResolvedValue([old])
