@@ -190,6 +190,9 @@ mod tests {
             "anthropic.claude-fable-5-20261101-v1:0",
             "claude-fable-5@20261101",
             "claude-fable-5-20",
+            // A context size is not a version.
+            "claude-fable-5-1m",
+            "claude-mythos-5-1m",
             "claude-opus-5-55",
             "claude-opus-5-60",
             "claude-sonnet-5-60",
