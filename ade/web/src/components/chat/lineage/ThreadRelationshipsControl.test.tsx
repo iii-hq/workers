@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import type { Conversation } from '@/types/chat'
 import { deriveLineage } from './lineage-tree'
 import { ThreadRelationshipsPanel } from './ThreadRelationshipsControl'
@@ -28,8 +29,11 @@ function chat(id: string, status: Conversation['status']): Conversation {
   }
 }
 /** Draw `a1`, `a2`, … as sub-agents of `main` with these states. */
-function draw(states: Record<string, Conversation['status']>) {
-  const main = chat('main', 'done')
+function draw(
+  states: Record<string, Conversation['status']>,
+  link: Partial<Conversation> = {},
+) {
+  const main = { ...chat('main', 'done'), ...link }
   const lineage = deriveLineage({
     conversation: main,
     conversations: Object.entries(states).map(([id, s]) => chat(id, s)),
@@ -154,5 +158,75 @@ describe('previous agents', () => {
     expect(ids()).toEqual(['a1', 'a2', 'a3'])
     // Open, the header says no count.
     expect(fold?.textContent).toBe('Previous agents1 failed')
+  })
+})
+
+describe('opening a chat', () => {
+  const main = vi.fn()
+  let off = () => {}
+  beforeEach(() => {
+    main.mockReset()
+    off = setMentionSessionOpener(main)
+    draw({ a1: 'working' }, { parentId: 'boss' })
+  })
+  afterEach(() => off())
+  const fire = (id: string, event: Event) =>
+    act(() => void row(id).dispatchEvent(event))
+  const click = (init: MouseEventInit = {}) =>
+    new MouseEvent('click', { bubbles: true, ...init })
+
+  it('opens an agent beside, the parent in its place', () => {
+    fire('a1', click())
+    expect(open).toHaveBeenCalledWith('a1')
+    expect(main).not.toHaveBeenCalled()
+    fire('boss', click())
+    expect(main).toHaveBeenCalledWith('boss')
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  // Not a Mac here: Ctrl is the modifier.
+  it.each([
+    ['a click with the modifier', () => click({ ctrlKey: true })],
+    [
+      'a middle click',
+      () => new MouseEvent('auxclick', { bubbles: true, button: 1 }),
+    ],
+    [
+      'Enter with the modifier',
+      () =>
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          key: 'Enter',
+          ctrlKey: true,
+        }),
+    ],
+  ])('takes the other place on %s', (_name, event) => {
+    fire('a1', event())
+    expect(main).toHaveBeenCalledWith('a1')
+    expect(open).not.toHaveBeenCalled()
+    fire('boss', event())
+    expect(open).toHaveBeenCalledWith('boss')
+  })
+
+  it('offers both in the menu, which a right click opens too', () => {
+    fire(
+      'a1',
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+    wait(100)
+    const items = [...document.querySelectorAll('[role="menuitem"]')]
+    expect(items.map((el) => el.textContent)).toEqual([
+      'Open beside',
+      'Open in the main chat',
+      'Details',
+    ])
+    act(() => (items[1] as HTMLElement).click())
+    expect(main).toHaveBeenCalledWith('a1')
+  })
+
+  it('opens beside where there is no main chat to change', () => {
+    off()
+    fire('boss', click())
+    expect(open).toHaveBeenCalledWith('boss')
   })
 })

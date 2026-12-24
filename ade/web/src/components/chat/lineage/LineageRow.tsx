@@ -1,4 +1,4 @@
-import { BookmarkPlus, Trash2 } from '@iii-workers/icons'
+import { BookmarkPlus, PanelLeft, Trash2 } from '@iii-workers/icons'
 import { memo } from 'react'
 import {
   conversationHarnessId,
@@ -7,13 +7,17 @@ import {
 } from '@/lib/harnesses'
 import { type ItemMenuEntry, menuIcons } from '../context-items-rows'
 import type { LineageRowKind } from './lineage-tree'
+import type { SideThreadOpenIntent } from './sideThread'
 import { ThreadRelationshipRow } from './ThreadRelationshipRow'
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from './threadDetailsPanelStyles'
 import type { ThreadShell } from './threadRelationships'
 
 /** What the list does for its rows; the same object on every render. */
 export interface LineageActions {
-  open: (row: Pick<LineageRowProps, 'threadId' | 'own'>) => void
+  open: (
+    row: Pick<LineageRowProps, 'threadId' | 'kind' | 'own'>,
+    intent: SideThreadOpenIntent,
+  ) => void
   keep: (threadId: string) => void
   remove: (threadId: string) => void
   /** "Show in conversation", for a chat whose start is in the transcript. */
@@ -49,7 +53,8 @@ export const LineageRow = memo(function LineageRow({
   current,
   actions,
 }: LineageRowProps) {
-  const open = () => actions.open({ threadId, own })
+  const open = (intent: SideThreadOpenIntent) =>
+    actions.open({ threadId, kind, own }, intent)
   const harness = thread?.conversation
     ? harnessEntry(catalog, conversationHarnessId(thread.conversation))
     : undefined
@@ -64,7 +69,21 @@ export const LineageRow = memo(function LineageRow({
       current={current}
       onOpen={open}
       menu={() => [
-        { label: 'Open', icon: menuIcons.open, onSelect: open },
+        {
+          label: 'Open beside',
+          icon: menuIcons.open,
+          onSelect: () => open('panel'),
+        },
+        {
+          label: 'Open in the main chat',
+          icon: (
+            <PanelLeft
+              aria-hidden
+              className={THREAD_DETAILS_PANEL_ICON_CLASS}
+            />
+          ),
+          onSelect: () => open('main'),
+        },
         ...(thread ? actions.showEntries(thread) : []),
         // Merging a fork back into its source goes here: on a `fork` row, and
         // on the `parent` row of a fork, where T3 Code has its button.

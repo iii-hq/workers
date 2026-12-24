@@ -982,7 +982,11 @@ export function ChatAside({
       observerEvents={observerEvents}
       observersListed={observersListed}
       onDisposeObserver={onDisposeObserver}
-      onOpenConversation={ctx.openConversationInPanel}
+      onOpenConversation={(id) => {
+        // The drawer would cover the chat it opens.
+        if (phone) onSheetOpenChange(false)
+        ctx.openConversationInPanel(id)
+      }}
       shellAvailable={ctx.shellAvailable}
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}

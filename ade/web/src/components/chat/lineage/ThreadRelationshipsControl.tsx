@@ -17,11 +17,13 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { useHarnessCatalog } from '@/lib/harnesses'
+import { openMentionSession } from '@/lib/mentions/open-session'
 import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
 import { type LineageActions, LineageRow } from './LineageRow'
 import { type Lineage, lineageRowKind, lineageRows } from './lineage-tree'
 import { placeRows } from './places'
+import { openPlaceOf, resolveSideThreadOpenTarget } from './sideThread'
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_ROW_CLASS,
@@ -207,7 +209,13 @@ export function ThreadRelationshipsPanel({
   })
   const actions = useMemo<LineageActions>(
     () => ({
-      open: ({ threadId, own }) => {
+      open: ({ threadId, kind, own }, intent) => {
+        const target = resolveSideThreadOpenTarget({
+          preference: openPlaceOf(kind),
+          intent,
+        })
+        // Without a main chat to change, it opens beside.
+        if (target === 'main' && openMentionSession(threadId)) return
         // This conversation's own side chats open in the pane's side-chat view.
         if (own) {
           latest.current.sideChats?.onOpen(threadId)

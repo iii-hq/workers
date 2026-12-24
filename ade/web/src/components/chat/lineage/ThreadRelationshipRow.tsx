@@ -33,6 +33,11 @@ import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
 import type { LineageRowKind } from './lineage-tree'
 import { SubagentTooltipContent } from './SubagentTooltipContent'
+import {
+  openHint,
+  type SideThreadOpenIntent,
+  sideThreadTrigger,
+} from './sideThread'
 import { ThreadHoverCard, ThreadHoverCardTrigger } from './ThreadHoverCard'
 import {
   type LineageHarness,
@@ -72,7 +77,8 @@ export interface ThreadRelationshipRowProps {
   parentWorkingDir?: string | null
   /** Its chat is the one opened last from here. */
   current?: boolean
-  onOpen: () => void
+  /** Click and Enter are `primary`; ⌘ or Ctrl, or a middle click, `alternate`. */
+  onOpen: (intent: SideThreadOpenIntent) => void
   /** Entries before the row's own "Details", asked for when the menu opens. */
   menu?: () => readonly ItemMenuEntry[]
 }
@@ -124,7 +130,7 @@ export function ThreadRelationshipRow({
       aria-current={current ? 'true' : undefined}
       data-side-chat-row={kind === 'side' ? threadId : undefined}
       disabled={gone}
-      onClick={onOpen}
+      {...sideThreadTrigger(onOpen)}
       onContextMenu={(event) => {
         event.preventDefault()
         setMenuOpen(true)
@@ -175,7 +181,11 @@ export function ThreadRelationshipRow({
         row
       ) : (
         <ThreadHoverCardTrigger
-          card={<ThreadHoverCard title={title}>{facts}</ThreadHoverCard>}
+          card={
+            <ThreadHoverCard title={title} footer={openHint(kind)}>
+              {facts}
+            </ThreadHoverCard>
+          }
         >
           {row}
         </ThreadHoverCardTrigger>

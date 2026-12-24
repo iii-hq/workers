@@ -198,6 +198,7 @@ describe('the card of a chat', () => {
       'Done',
       'other',
       'Done All fixed.',
+      'Click opens it beside this chat, Ctrl click in the main one.',
     ])
       expect(text).toContain(fact)
     await leave()

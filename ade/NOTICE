@@ -21,6 +21,8 @@ iii. They come from:
   ThreadRelationshipIcon.tsx, threadDetailsPanelStyles.ts
 - apps/web/src/components/chat/SubagentTooltipContent.tsx
 - apps/web/src/components/ThreadHoverCard.tsx
+- apps/web/src/hooks/useSideThreadTrigger.ts
+- packages/client-runtime/src/sideThread.ts
 - packages/client-runtime/src/state: threadRelationships.ts and
   threadRelationships.test.ts
 - packages/client-runtime/src/state: subagentDisplay.ts and

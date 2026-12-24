@@ -60,7 +60,9 @@ vi.mock('./ChatView', () => ({
 vi.mock('./ChatContextPanel', () => ({
   ChatContextPanel: ({
     sideChats,
+    onOpenConversation,
   }: {
+    onOpenConversation: (id: string) => void
     sideChats?: {
       rows: readonly SideChatRow[]
       onOpen: (id: string) => void
@@ -70,6 +72,9 @@ vi.mock('./ChatContextPanel', () => ({
     }
   }) => (
     <div data-context-panel>
+      <button type="button" onClick={() => onOpenConversation('agent-1')}>
+        Open agent-1
+      </button>
       {sideChats ? (
         <>
           <button type="button" onClick={sideChats.onNew}>
@@ -184,6 +189,7 @@ let root: Root | null = null
 let container: HTMLElement | null = null
 const changed = vi.fn()
 let engineItems: ContextItems | null = null
+const sheet = vi.fn()
 
 function render(request: AsideRequest | null = null, phone = false) {
   if (!container) {
@@ -199,7 +205,7 @@ function render(request: AsideRequest | null = null, phone = false) {
           side="right"
           phone={phone}
           sheetOpen={phone}
-          onSheetOpenChange={() => {}}
+          onSheetOpenChange={sheet}
           request={request}
           observers={[]}
           onDisposeObserver={() => {}}
@@ -481,5 +487,17 @@ describe('ChatAside with the engine side chats', () => {
     render({ seq: 1, tab: 'side-chat', openId: 'why' }, true)
     expect(document.querySelector('[data-side-chat-page]')).not.toBeNull()
     expect(button('Bring back to Webhook retries')).toBeDefined()
+  })
+
+  it('opens a related chat beside, and puts the phone drawer over it away', () => {
+    const opened = mocks.ctx?.openConversationInPanel
+    sheet.mockClear()
+    render()
+    act(() => button('Open agent-1')?.click())
+    expect(opened).toHaveBeenCalledWith('agent-1')
+    expect(sheet).not.toHaveBeenCalled()
+    render(null, true)
+    act(() => button('Open agent-1')?.click())
+    expect(sheet).toHaveBeenCalledWith(false)
   })
 })

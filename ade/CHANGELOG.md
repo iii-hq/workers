@@ -40,6 +40,10 @@
 - **Look at a related chat without opening it.** Hover or keyboard focus shows its title, model,
   effort and speed, its state, its branch or folder if it is another one, and the last thing it
   said, read only then. "Details" in the row's menu shows the same on a touch screen.
+- **Open a related chat beside this one, or in its place.** A click opens a sub-agent or a side chat
+  beside this chat, the parent or a fork in the main chat; the card says which. ⌘ click (Ctrl
+  elsewhere), ⌘Enter or a middle click takes the other place, and the row's menu, also on a right
+  click, offers both.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
