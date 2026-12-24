@@ -28,6 +28,18 @@ export function reuse<T>(old: unknown, next: T): T {
   return (same ? old : out) as T
 }
 
+/** `had` on its way to be `next`: so many of what is new or changed is taken over, and what is gone goes. */
+export function towards<T extends { id: string }>(had: readonly T[], next: readonly T[], most: number): readonly T[] {
+  const old = new Map(had.map((x) => [x.id, x]))
+  let left = most
+  const out = next.flatMap((x) => {
+    const was = old.get(x.id)
+    if (was === x || left-- > 0) return [x]
+    return was ?? []
+  })
+  return left < 0 ? out : next
+}
+
 /** The same things in the same order. */
 export const sameList = (a: readonly unknown[], b: readonly unknown[]): boolean =>
   a === b || (a.length === b.length && a.every((v, i) => Object.is(v, b[i])))

@@ -35,7 +35,7 @@ import { Ask, Goes, lookOf, StageMark, Stretch, useAnswers } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { AllPage } from '../ui/gate'
 import { openAgent } from '../ui/hand'
-import { Each, EnvTag, huesOf, room, Small } from '../ui/parts'
+import { Dated, Each, EnvTag, huesOf, room, Small } from '../ui/parts'
 import { LostOf } from '../ui/until'
 
 export function AgentsPage() {
@@ -188,7 +188,7 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
       <Small visible={stageOf(h()) === 'not_seen' && !!h().verify?.seen}>{`in ${lasting(watched(h()))}`}</Small>
       <Show
         when={stageOf(h()) === 'watching' && h().verify}
-        fallback={<Timestamp at={h().since} style="relative" role="small" tone="muted" />}
+        fallback={<Dated words={stageOf(h()) === 'not_seen' ? 'At work' : ''} at={h().since} style="relative" wrap />}
       >
         {(v) => (
           <Row gap={4}>

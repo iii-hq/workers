@@ -90,7 +90,10 @@ export function Today(props: {
   const groups = createMemo<Group[]>((old) => reuse(old, grouped()), [])
   const barsOf = (e: Env) => lastHours(w().bars(e), hours())
   const frame = createMemo(() => {
-    const first = w().envs().map(barsOf).find(isCounted)
+    const one = w()
+      .envs()
+      .find((e) => isCounted(barsOf(e)))
+    const first = one && barsOf(one)
     return first ? { from: first.from, to: startOf(first, first.requests.length), every: first.every } : null
   })
   return (
@@ -130,7 +133,7 @@ export function Today(props: {
           {(g) => (
             <Column gap={10} testTag={`group:${g().key}`}>
               <Show when={g().title}>{(t) => <Heading title={t().toUpperCase()} />}</Show>
-              <Each of={g().envs} id={(e) => e.id} first={8} step={3}>
+              <Each of={g().envs} id={(e) => e.id} first={0} step={1}>
                 {(e) => (
                   <>
                     <Divider />

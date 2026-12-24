@@ -7,7 +7,7 @@
 import { iii, type JsonObject } from '@iii-dev/native-ui'
 import { type Env, obj, readDeployments, str } from './model/api'
 import { askSince, joined, keptOf, newestOf, readKept, type Sent, sentOf, WEEK } from './model/week'
-import { MINUTE } from './model/words'
+import { MINUTE, SECOND } from './model/words'
 import { type Ask, cloud, envPath, sure } from './store'
 
 const KEPT = 'week'
@@ -16,6 +16,20 @@ const PAGES = 5
 let kept: Promise<Record<string, Sent[]>> | null = null
 /** What can't be read here is asked of iii cloud again. */
 const keptHere = () => (kept ??= iii.storage.get(KEPT).then(readKept, () => readKept(null)))
+
+let saving = false
+/** What is read together is kept at once: each answer by itself would write down the week of all of them. */
+function keep(all: Record<string, Sent[]>): void {
+  if (saving) return
+  saving = true
+  setTimeout(() => {
+    saving = false
+    // The others' old ones go too, and an environment with none.
+    const from = Date.now() - WEEK
+    for (const [id, sent] of Object.entries(all)) if (!sent.some((s) => s.at >= from)) delete all[id]
+    void iii.storage.set(KEPT, keptOf(all)).catch(() => undefined)
+  }, SECOND)
+}
 
 /** `now`: the environment as the projects say it at the time of asking. */
 export const sentAsk = (e: Env, now: () => Env): Ask<readonly Sent[]> => ({
@@ -37,9 +51,7 @@ export const sentAsk = (e: Env, now: () => Env): Ask<readonly Sent[]> => ({
     }
     const next = joined(had, fresh, from)
     all[e.id] = next
-    // The others' old ones go too, and an environment with none.
-    for (const [id, sent] of Object.entries(all)) if (!sent.some((s) => s.at >= from)) delete all[id]
-    void iii.storage.set(KEPT, keptOf(all)).catch(() => undefined)
+    keep(all)
     return next
   },
 })

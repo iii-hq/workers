@@ -160,7 +160,7 @@ export function DayPage() {
             <Row justify="spaceBetween" align="center">
               <MomentLine at={at()} every={frame()?.every ?? 900_000} onNow={() => setAt(null)} />
             </Row>
-            <Each of={envs()} id={(e) => e.id} first={8}>
+            <Each of={envs()} id={(e) => e.id} first={0} step={2}>
               {(e) => {
                 const day = createMemo(() => world.bars(e()))
                 const bars = createMemo(() => lastHours(day(), hours()))
