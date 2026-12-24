@@ -759,7 +759,7 @@ pub(crate) async fn to_confirm(
     screen: &Screen,
 ) -> Res<(String, Option<String>)> {
     let (h, note) = may_have_production(ctx, id).await?;
-    let word = ctx.confirms.give(ctx, &h, Reach::Production, screen);
+    let word = ctx.confirms.give(&h, Reach::Production, screen);
     Ok((word, note))
 }
 

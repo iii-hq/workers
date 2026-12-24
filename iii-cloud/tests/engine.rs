@@ -378,11 +378,14 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
     let stopped: Arc<Mutex<Vec<Value>>> = Arc::default();
     let sessions = engine.client("fake-sessions").await;
     let created = chrono::Utc::now().timestamp_millis() + 60_000;
-    fake_fn(
-        &sessions,
-        "session::list",
-        move |_| json!({"sessions": [{"session_id": "s1", "status": "working", "created_at": created}]}),
-    );
+    // The chat is there once it has its first message: one without the marker is another's, and isn't read again.
+    let m = marker.clone();
+    fake_fn(&sessions, "session::list", move |_| {
+        if m.lock().unwrap().is_empty() {
+            return json!({"sessions": []});
+        }
+        json!({"sessions": [{"session_id": "s1", "status": "working", "created_at": created}]})
+    });
     let m = marker.clone();
     fake_fn(&sessions, "session::messages", move |req| {
         if req["roles"] == json!(["user"]) {

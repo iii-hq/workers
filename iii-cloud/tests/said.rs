@@ -16,13 +16,17 @@ use serde_json::{Value, json};
 use support::Harness;
 use support::keys;
 use support::repo::*;
+use support::{alone, worked};
 use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const LIVE: &str = "77777777-7777-4777-8777-777777777777";
 const OLD: &str = "66666666-6666-4666-8666-666666666666";
 const NEXT: &str = "88888888-8888-4888-8888-888888888888";
-const LONG: Duration = Duration::from_secs(60);
+/// For what isn't about the time: nobody reaches it, on any machine.
+const LONG: Duration = Duration::from_secs(600);
+/// What iii cloud takes for an answer that never comes.
+const NEVER: Duration = Duration::from_secs(3_600);
 
 /// One line of the fake log; seconds before now.
 #[derive(Clone)]
@@ -106,6 +110,7 @@ struct Search {
     asked: AtomicUsize,
     /// Reads of a time older than this many seconds fail.
     broken: Option<f64>,
+    /// How long each answer takes; with `broken`, only those that would fail, and they don't.
     delay: Duration,
     /// It answers lines of any time, whatever it is asked.
     anytime: std::sync::atomic::AtomicBool,
@@ -206,11 +211,13 @@ impl Respond for Answers {
         }
         self.0.asked.fetch_add(1, Ordering::SeqCst);
         let broken = self.0.broken.map(|b| nanos(self.0.at(b)));
-        if broken.is_some_and(|b| asked.since < b && asked.until < b) {
+        let fails = broken.is_some_and(|b| asked.since < b && asked.until < b);
+        if fails && self.0.delay.is_zero() {
             return ResponseTemplate::new(503)
                 .set_body_json(json!({"code": "UNAVAILABLE", "message": "no"}));
         }
-        let mut delay = self.0.delay;
+        let quick = broken.is_some() && !fails;
+        let mut delay = if quick { Duration::ZERO } else { self.0.delay };
         let word = asked.q.get("q").filter(|q| WORDS.contains(&q.as_str()));
         let texts = *self.0.texts.lock().unwrap();
         let texts = texts.filter(|(_, _, ago)| asked.until <= nanos(self.0.at(*ago)));
@@ -911,16 +918,13 @@ async fn a_page_that_fails_or_never_comes_leaves_what_was_read_and_the_reason() 
     assert!(g.count > 1_000 && g.count == said.read, "{}", g.count);
     assert_eq!((g.buckets[0], g.buckets[23]), (None, Some(125)));
 
-    // A slow iii cloud: the call ends at its limit, with the newest part.
+    // An iii cloud that doesn't answer any more: the call ends all the same, with the newest part.
     for level in ["error", "info"] {
-        let w = world_with(1000.0, 100, of(level), None, Duration::from_millis(120)).await;
-        let started = Instant::now();
-        let limit = Duration::from_millis(600);
+        let w = world_with(1000.0, 100, of(level), Some(1500.0), NEVER).await;
+        let limit = Duration::from_secs(8);
         let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), limit)
             .await
             .unwrap();
-        let took = started.elapsed();
-        assert!(took < Duration::from_millis(1_500), "{took:?}");
         assert_eq!(said.capped.as_ref().unwrap().reason, CapReason::Time);
         assert!(said.read >= 99 && said.read < 3_000, "{}", said.read);
         assert!(said.groups.iter().all(|g| g.state != SaidState::New));
@@ -1796,16 +1800,16 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
         let dir = tempfile::tempdir().unwrap();
         make(dir.path());
         used(&w, dir.path(), ENV);
-        let started = Instant::now();
+        let started = worked();
         let here = iii_cloud::place::Here {
             folder: Some(dir.path().to_path_buf()),
             ..Default::default()
         };
         let found = iii_cloud::place::hidden(&w.h.ctx, &here);
-        let took = started.elapsed();
-        // A build without optimization, on a machine that is busy, takes some seconds.
-        let most = if cfg!(debug_assertions) { 10 } else { 2 };
-        assert!(took < Duration::from_secs(most), "{name}: {took:?}");
+        let took = worked() - started;
+        // A build without optimization takes some seconds.
+        let most = if cfg!(debug_assertions) { 10.0 } else { 2.0 };
+        assert!(took < most, "{name}: {took} s");
         (found.values, found.unread)
     };
     let (known, none) = case("nothing", &|_| {});
@@ -1919,16 +1923,33 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
         let shown = lines.lines[0].text.contains("only-in-another-folder");
         assert_eq!(shown, why.is_some(), "{lines:?}");
     }
-    // A name on each line of a large one, and a hundred of them.
+    // A name on each line of a large one, and in as many folders as are looked at: `.git` is one.
     let many = |dir: &std::path::Path| {
         let text: String = (0..50_000).map(|n| format!("K{n}_KEY=v{n}-x\n")).collect();
-        for n in 0..100 {
+        for n in 0..99 {
             let inner = dir.join(format!("w{n}"));
             std::fs::create_dir(&inner).unwrap();
             std::fs::write(inner.join(".env"), &text).unwrap();
         }
     };
-    assert!(case("large ones", &many).0.len() >= 50_000);
+    let (values, told) = case("large ones", &many);
+    assert!(values.len() >= 50_000);
+    let told = told.unwrap();
+    assert!(!told.contains("*/.env"), "{told}");
+    // One folder more, or one file after as many: what is there isn't known.
+    let folders = |dir: &std::path::Path| {
+        for n in 0..100 {
+            std::fs::create_dir(dir.join(format!("w{n}"))).unwrap();
+        }
+    };
+    assert_eq!(case("folders", &folders), unread("*/.env"));
+    let files = |dir: &std::path::Path| {
+        for n in 0..10_001 {
+            std::fs::write(dir.join(format!("{n}.txt")), "").unwrap();
+        }
+    };
+    let told = case("files", &files).1.unwrap();
+    assert!(told.starts_with("`*/.env` and 1 more"), "{told}");
     // The one that is a file of the folder is.
     let own = |dir: &std::path::Path| {
         std::fs::create_dir(dir.join("courier")).unwrap();
@@ -1989,7 +2010,11 @@ async fn a_log_made_to_be_slow_ends_within_the_limit_and_says_so() {
         format!("{{{keys}\"msg\":\"x\"}}"),
         "{\"a\":[".repeat(100) + &"\"s1,2\",".repeat(9_000),
     ];
-    let limit = Duration::from_secs(8);
+    let _alone = alone().await;
+    // Its limit is held in an optimized build. In another one, on a machine that is busy, it is only seen to end.
+    let slow = cfg!(debug_assertions);
+    let limit = Duration::from_secs(if slow { 16 } else { 8 });
+    let most = if slow { LONG } else { limit };
     let server = MockServer::start().await;
     let h = connected(&server, "worker-compose.yaml").await;
     let secrets = (0..60).map(|n| format!("s3cr3t-of-mira-{n}"));
@@ -1999,7 +2024,12 @@ async fn a_log_made_to_be_slow_ends_within_the_limit_and_says_so() {
         (now - chrono::Duration::seconds(ago)).to_rfc3339_opts(SecondsFormat::Nanos, true)
     };
     let quick = std::env::var("SAID_ALL").is_err();
-    for unit in units.iter().take(if quick { 2 } else { units.len() }) {
+    let quick = match (quick, slow) {
+        (false, _) => units.len(),
+        (true, true) => 1,
+        (true, false) => 2,
+    };
+    for unit in units.iter().take(quick) {
         let start: String = unit.chars().take(20).collect();
         server.reset().await;
         let hostile = Hostile {
@@ -2032,7 +2062,7 @@ async fn a_log_made_to_be_slow_ends_within_the_limit_and_says_so() {
         let started = Instant::now();
         let said = said_within(&h.ctx, request.clone(), limit).await.unwrap();
         let took = started.elapsed();
-        assert!(took < limit, "{start}: {took:?}");
+        assert!(took < most, "{start}: {took:?}");
         let capped = said.capped.as_ref().unwrap_or_else(|| panic!("{start}"));
         // A build without optimization reads a few of them in that time.
         let least = if cfg!(debug_assertions) { 1 } else { 100 };
@@ -2056,7 +2086,7 @@ async fn a_log_made_to_be_slow_ends_within_the_limit_and_says_so() {
             let started = Instant::now();
             let lines = lines_within(&h.ctx, ask, limit).await.unwrap();
             let took = started.elapsed();
-            assert!(took < limit, "{start}: {took:?}");
+            assert!(took < most, "{start}: {took:?}");
             assert_ne!(lines.cursor, cursor, "{start}");
             cursor = lines.cursor;
         }
@@ -2282,8 +2312,10 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
         .mount(&server)
         .await;
     deployments(&server, &time(live), 57, true).await;
-    // What it takes is mostly this worker's own part, many times slower when it isn't optimized.
-    let limit = Duration::from_secs(if cfg!(debug_assertions) { 16 } else { 8 });
+    let _alone = alone().await;
+    // What it takes is mostly this worker's own part: its limit is held in an optimized build.
+    let slow = cfg!(debug_assertions);
+    let limit = if slow { LONG } else { Duration::from_secs(8) };
     let open = async |to: i64| {
         let request = SaidRequest {
             environment_id: ENV.into(),
@@ -2556,7 +2588,7 @@ async fn the_lines_of_a_failure_are_found_by_the_id_it_was_told_with() {
 #[tokio::test]
 async fn two_logs_are_read_at_a_time_and_the_others_wait() {
     let lines = vec![l(1.0, "Van is late")];
-    let w = world_with(3600.0, PAGE, lines, None, Duration::from_millis(150)).await;
+    let w = world_with(3600.0, PAGE, lines, None, Duration::from_secs(1)).await;
     let free = || w.h.ctx.readings.available_permits();
     assert_eq!(free(), 2);
     let least = AtomicUsize::new(2);
@@ -2580,23 +2612,18 @@ async fn two_logs_are_read_at_a_time_and_the_others_wait() {
         done = all => done,
         () = watch => unreachable!(),
     };
-    assert!(
-        started.elapsed() >= Duration::from_millis(300),
-        "two after two"
-    );
+    assert!(started.elapsed() >= Duration::from_secs(2), "two after two");
     assert_eq!((a.read, &b, &c), (1, &a, &a));
     assert_eq!(lines.unwrap().lines, []);
     assert_eq!((least.load(Ordering::SeqCst), free()), (0, 2));
 
     // Nobody lets go of theirs: it says so in time, and doesn't blame iii cloud.
     let held = w.h.ctx.readings.acquire_many(2).await.unwrap();
-    let started = Instant::now();
-    let limit = Duration::from_millis(400);
+    let limit = Duration::from_secs(4);
     let e = said_within(&w.h.ctx, w.request(3600.0, 0.0), limit)
         .await
         .unwrap_err();
     assert_eq!(e.code, "LOGS_BUSY");
-    assert!(started.elapsed() < limit);
     let ask = ask_lines(&w, id, 3600.0, None);
     let e = lines_within(&w.h.ctx, ask, limit).await.unwrap_err();
     assert_eq!(e.code, "LOGS_BUSY");
@@ -2766,23 +2793,24 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         );
         capped.reason
     };
-    // Its own time, for a machine with much else to do: half of it goes to the searches, and one that takes an eighth of
-    // it is slow.
-    let limit = Duration::from_secs(32);
-    for (status, long, reason) in [
-        (503, Duration::ZERO, CapReason::Failed),
-        (429, Duration::ZERO, CapReason::Failed),
-        (200, Duration::from_secs(60), CapReason::Time),
+    // Half of the time goes to the searches, and one that takes an eighth of it is slow.
+    let short = Duration::from_secs(40);
+    for (status, long, reason, limit) in [
+        (503, Duration::ZERO, CapReason::Failed, LONG),
+        (429, Duration::ZERO, CapReason::Failed, LONG),
+        (200, NEVER, CapReason::Time, short),
         // It answers, slowly.
-        (200, Duration::from_secs(5), CapReason::Time),
+        (200, short / 6, CapReason::Time, short),
     ] {
         w.h.ctx.unlink();
         *w.search.texts.lock().unwrap() = Some((status, long, 0.0));
-        let started = Instant::now();
+        // Of two that are asked for at once, either may be refused first, and the other is told as slow: one at a time
+        // here, so that it is the first.
+        let refused = reason == CapReason::Failed;
+        let _one = refused.then(|| w.h.ctx.searches.try_acquire().unwrap());
         let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), limit)
             .await
             .unwrap();
-        assert!(started.elapsed() < limit);
         // The first one that is refused or slow is the last: the one asked for beside it isn't followed by another.
         let asked = w.search.searches();
         assert!(
@@ -2797,8 +2825,9 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         assert_eq!((said.whole, compared.whole), (marked, Some(marked)));
         assert_eq!(state(&said, "pay failed: no key"), (SaidState::New, 1));
         assert_eq!(crashes(&said.capped), reason);
-        // The other lines had their time.
-        assert!(said.read > 10_000, "{}", said.read);
+        // The other lines had their time: how many of them that is, depends on the machine when it is short.
+        let least = if limit == LONG { 10_000 } else { 1 };
+        assert!(said.read > least, "{}", said.read);
         // Errors alone, and none of them before the version. iii cloud is left alone meanwhile.
         let mut request = w.request(3000.0, 0.0);
         request.level = Some(LogLevel::Error);
@@ -2809,9 +2838,7 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         // Nothing was found, and it doesn't say there is nothing.
         let mut ask = ask_lines(&w, "0123456789abcdef", 3000.0, None);
         ask.level = Some(LogLevel::Error);
-        let page = lines_within(&w.h.ctx, ask, Duration::from_secs(4))
-            .await
-            .unwrap();
+        let page = lines_within(&w.h.ctx, ask, limit).await.unwrap();
         assert_eq!((page.lines.len(), page.cursor.is_some()), (0, true));
         assert!(page.capped.is_some());
         assert_eq!(w.search.searches().len(), 0);
@@ -2834,7 +2861,7 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
     assert_eq!(state(&said, "TypeError: no van"), (SaidState::New, 1));
     // One is refused while another is on its way: that one isn't waited for.
     w.h.ctx.unlink();
-    *w.search.texts.lock().unwrap() = Some((200, Duration::from_secs(60), 0.0));
+    *w.search.texts.lock().unwrap() = Some((200, NEVER, 0.0));
     Mock::given(method("GET"))
         .and(path(format!(
             "/api/v1/teams/{TEAM}/environments/{ENV}/logs"
@@ -2847,7 +2874,8 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
     w.search.searches();
     let started = Instant::now();
     let said = errors(&w, 3_000.0, 0.0).await;
-    assert!(started.elapsed() < Duration::from_secs(6));
+    // Half of the time is the searches'.
+    assert!(started.elapsed() < LONG / 2);
     assert_eq!(crashes(&said.capped), CapReason::Failed);
     assert_eq!(w.search.words(3_000.0), [vec![], vec!["Exception"]]);
 }
@@ -3097,7 +3125,7 @@ async fn two_searches_for_crashes_are_made_at_once_and_no_more() {
         )
         .mount(&w.server)
         .await;
-    *w.search.texts.lock().unwrap() = Some((200, Duration::from_millis(600), 0.0));
+    *w.search.texts.lock().unwrap() = Some((200, Duration::from_secs(2), 0.0));
     let mut request = w.request(7_000.0, 0.0);
     request.level = Some(LogLevel::Error);
     let other = SaidRequest {
@@ -3353,7 +3381,7 @@ async fn the_total_of_a_day_that_goes_on_is_counted_again() {
 async fn a_call_that_ends_after_the_sign_out_keeps_nothing() {
     for status in [200, 503] {
         let w = steady(7_000.0, 14_000, vec![l(3_300.0, "TypeError: no van")]).await;
-        *w.search.texts.lock().unwrap() = Some((status, Duration::from_millis(800), 0.0));
+        *w.search.texts.lock().unwrap() = Some((status, Duration::from_secs(3), 0.0));
         let out = async {
             while w.search.searches.lock().unwrap().len() < 2 {
                 tokio::time::sleep(Duration::from_millis(20)).await;

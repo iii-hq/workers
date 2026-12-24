@@ -60,10 +60,14 @@ export const FN = {
 export const OnScreen = createContext<Accessor<boolean>>(() => true)
 const [pages, setPages] = createSignal<readonly symbol[]>([])
 
-/** In a page: whether it is the one on top. */
-export function usePlace(): Accessor<boolean> {
+/**
+ * In a page: whether it is the one on top. The `first` one is under all
+ * others whenever it is mounted: an app that opens a page over it in one go
+ * may mount that one before.
+ */
+export function usePlace(first = false): Accessor<boolean> {
   const me = Symbol()
-  setPages((all) => [...all, me])
+  setPages((all) => (first ? [me, ...all] : [...all, me]))
   onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
   return () => pages()[pages().length - 1] === me
 }

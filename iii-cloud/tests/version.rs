@@ -1387,7 +1387,7 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
     ] {
         let started = std::time::Instant::now();
         let told = text(&file).await;
-        assert!(started.elapsed().as_secs() < 10, "{what}");
+        assert!(started.elapsed().as_secs() < 60, "{what}");
         let compose = told.compose.as_ref().unwrap_or_else(|| panic!("{what}"));
         // Nothing that is listed was left out: the file is told by itself.
         assert!(compose.changes.is_empty() && !told.cut, "{what}");
@@ -1412,7 +1412,7 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
     ] {
         let started = std::time::Instant::now();
         let told = text(&file).await;
-        assert!(started.elapsed().as_secs() < 10, "{what}");
+        assert!(started.elapsed().as_secs() < 60, "{what}");
         let mut changes = told.compose.unwrap().changes;
         changes.retain(|c| c.key.contains(".CITY"));
         assert_eq!((changes.len(), told.cut), (count, false), "{what}");

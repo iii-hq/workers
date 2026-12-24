@@ -582,7 +582,11 @@ pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
     let mut unread: Vec<String> = Vec::new();
     let mut room = ENV_BYTES;
     let mut files = 0;
-    for file in env_dirs(ctx, here).iter().flat_map(|dir| env_files(dir)) {
+    let (dirs, more) = env_dirs(ctx, here);
+    if more {
+        unread.push(format!("`{EVERY_FOLDER}`"));
+    }
+    for file in dirs.iter().flat_map(|dir| env_files(dir)) {
         let max = room.min(crate::values::MAX_ENV_FILE);
         let (text, more) = match file.ends_with(EVERY) || files >= ENV_FILES {
             true => (Vec::new(), true),
@@ -623,6 +627,8 @@ pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
 
 /// Stands for the files of a folder with more names than are looked at.
 const EVERY: &str = ".env.*";
+/// Stands for the files of the folders of a project with more of them than are looked at.
+const EVERY_FOLDER: &str = "*/.env";
 
 /// The `.env` files of a folder: that one, and those for one environment or one machine beside it. Not a
 /// sample, which holds nothing.
@@ -649,8 +655,9 @@ fn env_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The folders whose `.env` is the project's: its own, those in it, where the environment runs and has its compose
-/// file, and where the one in use does. None is a link, nor behind one.
-fn env_dirs(ctx: &Ctx, here: &Here) -> Vec<PathBuf> {
+/// file, and where the one in use does. None is a link, nor behind one. And whether there are more in it than are looked
+/// at.
+fn env_dirs(ctx: &Ctx, here: &Here) -> (Vec<PathBuf>, bool) {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let real = |path: &Path| path.canonicalize().ok();
     let beside = |root: &Path, manifest: &str| {
@@ -672,21 +679,23 @@ fn env_dirs(ctx: &Ctx, here: &Here) -> Vec<PathBuf> {
             dirs.extend(beside(&sel.workspace, &manifest));
         }
     }
+    let mut more = false;
     if let Some(folder) = &here.folder {
-        let mut nested: Vec<PathBuf> = std::fs::read_dir(folder)
-            .into_iter()
-            .flatten()
+        let mut entries = std::fs::read_dir(folder).into_iter().flatten();
+        let mut nested: Vec<PathBuf> = entries
+            .by_ref()
             .take(100 * FOLDERS)
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())
             .collect();
         nested.sort();
+        more = nested.len() > FOLDERS || entries.next().is_some();
         dirs.extend(nested.into_iter().take(FOLDERS));
     }
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| seen.insert(d.clone()));
-    dirs
+    (dirs, more)
 }
 
 /// The name of a variable, a setting or a flag that holds a secret.

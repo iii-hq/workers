@@ -1425,6 +1425,7 @@ async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::{alone, worked};
     use serde_json::json;
 
     #[test]
@@ -1627,7 +1628,8 @@ mod tests {
             let text = format!("${{{name}:-").repeat(deep) + last + &"}".repeat(deep);
             Value::from(text)
         };
-        let started = std::time::Instant::now();
+        let _alone = alone();
+        let started = worked();
         assert!(!secret_value(
             &env("CITY"),
             &nested("CITY", NESTED, "Natal")
@@ -1639,7 +1641,7 @@ mod tests {
                 "{deep}"
             );
         }
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert!(worked() - started < 5.0, "{}", worked() - started);
         // Each name on the way tells what the last one is.
         for (key, value, secret) in [
             ("CITY", "${CITY:-${TOWN:-${PLACE:-Natal}}}", false),

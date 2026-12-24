@@ -26,6 +26,16 @@ const TEXT_FIELD = typesByName.get('TextField')!.tag
 const LIST = typesByName.get('List')!.tag
 /** Catalogue 5: a DataGrid's rows come as a List's items do, by listSplice. */
 const DATA_GRID = typesByName.get('DataGrid')?.tag
+/** Catalogue 7: the prop of a type whose every write is a request, also one with the value it had. */
+const ASKS = new Map(
+  [
+    ['Canvas', 'view'],
+    ['HtmlView', 'page'],
+  ].flatMap(([type, prop]) => {
+    const tag = typesByName.get(type)?.tag
+    return tag === undefined ? [] : [[tag, propByName(tag, prop)?.tag] as const]
+  }),
+)
 const holdsItems = (type: number) => type === LIST || type === DATA_GRID
 
 export interface HostNode {
@@ -43,6 +53,8 @@ export interface HostNode {
   count?: number
   /** A TextField in an IME composition: the script's writes are dropped meanwhile. */
   composing?: boolean
+  /** How many times the script asked for a Canvas's view or an HtmlView's page: each write is a request, the same value too. */
+  asked?: number
   /** Bumped on every change of this node (its props, slots or items). */
   version: number
 }
@@ -138,6 +150,7 @@ export class HostTree {
         if (value === null) n.props.delete(tag)
         else n.props.set(tag, value)
         if (isBinding(value)) this.touched.add(id)
+        if (tag === ASKS.get(n.type)) n.asked = (n.asked ?? 0) + 1
         this.bump(n)
         return
       }

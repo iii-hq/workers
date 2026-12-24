@@ -6,11 +6,24 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use iii_sdk::runtime::{IIIConnectionState, WorkerMetadata};
 use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
+
+/// A port nobody has, and that no connection gets before the engine takes it: the system numbers those from 32768 on.
+fn free_port() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let next = NEXT.fetch_add(1, Ordering::Relaxed) + std::process::id() * 31;
+        let port = 20_000 + (next % 12_000) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
 
 pub struct RealEngine {
     child: Child,
@@ -47,11 +60,7 @@ impl RealEngine {
     /// Like `start`, with extra environment for the engine process.
     pub async fn start_with_env(extra: &[(&str, &str)]) -> Option<Self> {
         let binary = Self::binary()?;
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("engine.yaml");
         std::fs::write(
@@ -78,7 +87,7 @@ impl RealEngine {
             _root: root,
         };
         let probe = engine.client("engine-probe").await;
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(120), async {
             while call(&probe, "engine::functions::list", json!({}))
                 .await
                 .is_err()
@@ -110,7 +119,8 @@ impl RealEngine {
                 ..Default::default()
             },
         );
-        tokio::time::timeout(Duration::from_secs(30), async {
+        // The SDK gives up on a connection that hangs after 10 s, and tries again 2 s later.
+        tokio::time::timeout(Duration::from_secs(120), async {
             while iii.get_connection_state() != IIIConnectionState::Connected {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -122,7 +132,7 @@ impl RealEngine {
 
     /// Waits until the engine lists `function_id`, and returns its row.
     pub async fn function(&self, iii: &IIIClient, function_id: &str) -> Value {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 if let Ok(info) = call(
                     iii,

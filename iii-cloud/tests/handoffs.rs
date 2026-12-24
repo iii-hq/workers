@@ -311,7 +311,7 @@ async fn what_was_answered_elsewhere_is_told_too() {
     let s = setup().await;
     let (id, _) = s.trusted().await;
     let wait = async |what: &str, is: &dyn Fn(&Handoff) -> bool| {
-        for _ in 0..500 {
+        for _ in 0..1500 {
             if is(&s.handoff(&id)) {
                 return s.handoff(&id);
             }

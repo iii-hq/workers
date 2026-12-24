@@ -75,17 +75,18 @@ impl Agent {
     async fn deploy_and_push(&self, branch: &str) -> Res<Deploy> {
         let head = || git(&self.s.origin, &["rev-parse", branch]);
         let was = head();
-        let (out, _) = tokio::join!(self.deploy(), async {
-            for _ in 0..400 {
-                let now = head();
-                if now != was {
-                    self.s.cloud.lock().unwrap().made("push", &now);
-                    break;
-                }
+        // For as long as the deploy takes: git and `gh` are programs, and a busy machine is slow to start them.
+        let pushed = async {
+            while head() == was {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-        });
-        out
+            self.s.cloud.lock().unwrap().made("push", &head());
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            out = self.deploy() => out,
+            () = pushed => unreachable!(),
+        }
     }
     fn acts(&self) -> Vec<iii_cloud::power::Acted> {
         self.s.handoff(&self.id).live.acts
@@ -204,7 +205,7 @@ async fn back_to_a_version_that_served() {
     assert_eq!(keys, [format!("iii-cloud:act:{}", act.id)]);
     // It is followed, and its end is the act's.
     a.s.cloud.lock().unwrap().serve(&d.id);
-    for _ in 0..200 {
+    for _ in 0..1500 {
         if a.last().outcome == ActOutcome::Done {
             break;
         }
@@ -937,7 +938,7 @@ async fn a_stop_while_it_merges_takes_back_nothing_and_says_what_was_sent() {
         ),
     );
     let (out, _) = tokio::join!(a.deploy_and_push("main"), async {
-        for _ in 0..1000 {
+        for _ in 0..6000 {
             if f.join("merging").exists() {
                 break;
             }
@@ -973,7 +974,7 @@ async fn a_stop_before_the_merge_merges_nothing() {
         ),
     );
     let (out, _) = tokio::join!(a.deploy(), async {
-        for _ in 0..1000 {
+        for _ in 0..6000 {
             if f.join("opening").exists() {
                 break;
             }

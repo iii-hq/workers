@@ -102,7 +102,7 @@ async fn the_evidence_is_what_iii_cloud_and_git_say() {
         json!("same")
     )));
     // Its id is the one `iii-cloud::logs::lines` takes.
-    let lines = iii_cloud::said::lines(
+    let lines = iii_cloud::said::lines_within(
         &s.h.ctx,
         iii_cloud::said::SaidLinesRequest {
             environment_id: COURIER.into(),
@@ -114,6 +114,8 @@ async fn the_evidence_is_what_iii_cloud_and_git_say() {
             to: e["to"].as_str().unwrap().into(),
             ..Default::default()
         },
+        // Not the 80 ms that its 8 seconds are here.
+        std::time::Duration::from_secs(600),
     )
     .await
     .unwrap();

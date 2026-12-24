@@ -56,6 +56,9 @@ fn parts(bytes: &[u8]) -> Result<Value, &'static str> {
     Ok(yaml)
 }
 
+/// How many references one in the other have their line told.
+const INNER: usize = 20;
+
 /// The first line of `text`, but for its comments, that has each of the references in it: what starts with `begins`
 /// and goes on to where `ends` says, if it ends there. Each part of a line is gone through once.
 fn first_lines<'t>(
@@ -73,10 +76,10 @@ fn first_lines<'t>(
                 break;
             };
             let (whole, after) = from.split_at(begins.len() + end);
-            // One that doesn't end may stand before it.
-            let last = whole.rfind(begins).unwrap_or(0);
-            for one in [whole, &whole[last..]] {
-                found.entry(one).or_insert(n);
+            // One that doesn't end may stand before it, or before the one that it is in: not more than are read.
+            let inner = whole.rmatch_indices(begins).take(INNER);
+            for start in inner.map(|(at, _)| at).chain([0]) {
+                found.entry(&whole[start..]).or_insert(n);
             }
             rest = after;
         }
@@ -1771,6 +1774,7 @@ fn rel(workspace: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::{alone, worked};
 
     fn manifest(text: &str) -> Manifest {
         Manifest {
@@ -2186,7 +2190,8 @@ mod tests {
             assert!(told.is_none_or(|told| told.contains(why.unwrap())));
         }
         // As many parts as are looked for, and one more.
-        let started = std::time::Instant::now();
+        let _alone = alone();
+        let started = worked();
         let refs = |n: usize| (0..n).map(|i| format!("${{A{i}}}")).collect::<String>();
         let each = |n: usize, of: &str| {
             let one = |i| format!("  c{i}:\n    {of}\n");
@@ -2236,13 +2241,17 @@ mod tests {
         let uses = Manifest::load(dir.path(), None).unwrap().reads();
         let named = uses.iter().find(|u| u.name == "D").unwrap();
         assert_eq!(named.line, Some(3));
+        write("containers:\n  a:\n    environment: {A: \"x ${\", B: \"${D:?${E}}\"}\n").unwrap();
+        let bad = Manifest::load(dir.path(), None).unwrap().variable_uses().1;
+        assert!(bad.iter().any(|b| b.written == "${D:?${E}"), "none");
+        assert!(bad.iter().all(|b| b.line == Some(3)));
         // And a `.env` with a name on each of its lines.
         write("containers: {}\n").unwrap();
         let m = Manifest::load(dir.path(), None).unwrap();
         let env: String = (0..100_000).map(|i| format!("A{i}={i}\n")).collect();
         std::fs::write(dir.path().join(".env"), env).unwrap();
         assert_eq!(worktree_env(dir.path(), &m).len(), 100_000);
-        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+        assert!(worked() - started < 30.0, "{}", worked() - started);
         // Parts that are named again, as people do.
         write(
             "x: &a {CITY: Natal}\ncontainers: {shop: {environment: *a}, van: {environment: *a}}\n",

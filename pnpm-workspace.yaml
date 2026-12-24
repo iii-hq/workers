@@ -22,7 +22,6 @@ packages:
   - browser/native-ui
   - web/ui
   - a2ui/ui
-  - canvas/ui
   - sandbox-code-runner/ui
   - code-runner/ui
   - computer/ui
@@ -60,6 +59,7 @@ packages:
   - kanban/ui
   - kanban/native-ui
   - system/native-ui
+  - canvas/native-ui
   - onboarding/ui
   - control-plane/ui
   - stories/ui

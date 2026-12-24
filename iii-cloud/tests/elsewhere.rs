@@ -390,12 +390,9 @@ async fn an_environment_taken_into_use_meanwhile_gets_no_value_of_another() {
             }
         }
     });
-    let started = Instant::now();
+    // It goes on until the calls have seen enough of both.
     let (mut here, mut elsewhere, mut wrong) = (0, 0, None);
-    while wrong.is_none()
-        && (here < 200 || elsewhere < 200)
-        && started.elapsed() < Duration::from_secs(20)
-    {
+    while wrong.is_none() && (here < 200 || elsewhere < 200) {
         match chosen(&w.h.ctx, Some(ENV)).await {
             Ok(to) if to.sel.env.id == ENV && (!to.in_use || to.folder == folder) => here += 1,
             Err(e) if e.code == "NO_ENVIRONMENT" => elsewhere += 1,
@@ -406,7 +403,6 @@ async fn an_environment_taken_into_use_meanwhile_gets_no_value_of_another() {
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     changing.join().unwrap();
     assert_eq!(wrong, None);
-    assert!(here >= 200 && elsewhere >= 200, "{here} {elsewhere}");
 }
 
 /// Production's key must not take the place of the one the person develops with.
@@ -629,7 +625,7 @@ async fn a_folder_of_two_projects_runs_the_one_used_last() {
 async fn a_folder_put_to_another_environment_meanwhile_keeps_its_values() {
     let w = world().await;
     w.used(TEST, WorkspaceMode::Checkout);
-    w.cloud.lock().unwrap().takes = Duration::from_millis(300);
+    w.cloud.lock().unwrap().takes = Duration::from_secs(3);
     let (told, ()) = tokio::join!(w.give(TEST, "STRIPE_KEY", VALUE), async {
         while w.writes().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -902,8 +898,14 @@ async fn a_request_made_while_a_random_value_is_told_is_not_answered_by_it() {
     Mock::given(method("GET"))
         .and(path(format!("/api/v1{}", env_route(WEB))))
         .respond_with(move |_: &Request| {
-            *seen.lock().unwrap() += 1;
-            ResponseTemplate::new(503).set_delay(Duration::from_millis(300))
+            let mut seen = seen.lock().unwrap();
+            *seen += 1;
+            // Long enough for another request to come before the second answer.
+            ResponseTemplate::new(503).set_delay(Duration::from_secs(if *seen == 2 {
+                3
+            } else {
+                0
+            }))
         })
         .mount(&w.server)
         .await;

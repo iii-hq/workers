@@ -148,6 +148,7 @@ impl<'de> Visitor<'de> for Part<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::{alone, worked};
 
     /// However it is written, a file is read or refused in a moment.
     #[test]
@@ -155,7 +156,8 @@ mod tests {
         let (inside, lists, broken) = ("one inside the other", "too many lists", "can read");
         let steps = |n: usize, of: &dyn Fn(usize) -> String| (0..n).map(of).collect::<String>();
         let deep = |n: usize| format!("a: {}{}", "[".repeat(n), "]".repeat(n));
-        let started = std::time::Instant::now();
+        let _alone = alone();
+        let started = worked();
         for (what, text, why) in [
             ("one too many", deep(130), inside),
             ("many too many", deep(5_000), inside),
@@ -202,13 +204,15 @@ mod tests {
             let told = read(text.as_bytes()).unwrap_err();
             assert!(told.contains(why), "{what}: {told}");
         }
-        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        assert!(worked() - started < 20.0, "{}", worked() - started);
         assert!(read(deep(100).as_bytes()).is_ok());
     }
 
     /// Brackets in a text open nothing: a script that prints colours is an ordinary one.
     #[test]
     fn a_file_with_many_brackets_in_its_texts_is_read() {
+        // It is read for two seconds.
+        let _alone = alone();
         let script = concat!(
             "      echo -e \"\\033[32mstep\\033[0m\"\n",
             "      echo \"[INFO] packed\" '{' \"[1/3\"\n",

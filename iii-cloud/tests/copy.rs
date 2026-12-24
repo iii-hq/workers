@@ -176,7 +176,7 @@ async fn an_env_file_that_is_no_plain_file_holds_nothing_up() {
             ];
             done.send(all).unwrap();
         });
-        let wait = move || wait.recv_timeout(std::time::Duration::from_secs(20));
+        let wait = move || wait.recv_timeout(std::time::Duration::from_secs(300));
         let told = tokio::task::spawn_blocking(wait).await.unwrap();
         assert!(told.is_ok(), "it waits for it: {endless}");
         let told = w.changes().await.unwrap();

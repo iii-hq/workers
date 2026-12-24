@@ -344,7 +344,7 @@ pub(crate) async fn behind(ctx: &Ctx, name: &str, id: Option<&str>) -> Behind {
 // ------------------------------------------------------------------ the answer that has to come back
 
 /// How long the person's own screen has to send it back.
-const CONFIRM_SECONDS: u64 = 60;
+const CONFIRM_WITHIN: Duration = Duration::from_secs(60);
 /// How many are out at once: nobody presses more.
 const CONFIRMS_MAX: usize = 64;
 
@@ -361,8 +361,19 @@ struct Confirm {
 
 /// What the worker answered to a first call, and to which connection. In memory, and nowhere else: never in the
 /// worker's file, in a record, in a log or in an error.
-#[derive(Default)]
-pub struct Confirms(Mutex<Vec<Confirm>>);
+pub struct Confirms {
+    all: Mutex<Vec<Confirm>>,
+    within: Mutex<Duration>,
+}
+
+impl Default for Confirms {
+    fn default() -> Self {
+        Confirms {
+            all: Mutex::default(),
+            within: Mutex::new(CONFIRM_WITHIN),
+        }
+    }
+}
 
 pub(crate) fn confirm_again() -> CloudError {
     CloudError::new(
@@ -373,14 +384,19 @@ pub(crate) fn confirm_again() -> CloudError {
 
 impl Confirms {
     fn all(&self) -> std::sync::MutexGuard<'_, Vec<Confirm>> {
-        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         all.retain(|c| c.until > now);
         all
     }
 
+    /// For the test of one that comes too late. No other test is about the time, however slow its machine is.
+    pub fn within(&self, time: Duration) {
+        *self.within.lock().unwrap() = time;
+    }
+
     /// For this hand-off as it is now, for this one connection, once. The one it had before is over.
-    pub(crate) fn give(&self, ctx: &Ctx, h: &Handoff, reach: Reach, screen: &Screen) -> String {
+    pub(crate) fn give(&self, h: &Handoff, reach: Reach, screen: &Screen) -> String {
         let word = new_id();
         let mut all = self.all();
         all.retain(|c| c.handoff != h.id || c.worker_id != screen.worker_id);
@@ -393,7 +409,7 @@ impl Confirms {
             reach,
             worker_id: screen.worker_id.clone(),
             chat: chat_of(h).cloned(),
-            until: Instant::now() + ctx.secs(CONFIRM_SECONDS),
+            until: Instant::now() + *self.within.lock().unwrap(),
         });
         word
     }

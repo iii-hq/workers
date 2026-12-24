@@ -135,7 +135,7 @@ export const inPlaceVersion = (
 ) => declared.source === 'package' && basename(declared.ref) === declared.name
 
 /** The registry tag a selector follows (`latest`, `next`…); null for an exact version or a range. */
-const channelOf = (selector: string | null) =>
+export const channelOf = (selector: string | null) =>
   selector && /^[a-z][\w.-]*$/i.test(selector) ? selector : null
 
 /** What a selector picks today: the tag it follows, else the registry's `latest`. */

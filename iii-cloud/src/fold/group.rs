@@ -349,6 +349,7 @@ mod tests {
     use rand::{Rng, SeedableRng};
 
     use super::*;
+    use crate::bounded::{alone, worked};
 
     /// Ids that nobody wrote as words don't make a sentence each. What is left has no digit and no
     /// odd capital, by chance: a word, as far as it can be told alone.
@@ -837,9 +838,9 @@ mod tests {
     fn cost(text: &str) -> f64 {
         let lines = [line(0, text)];
         let once = || {
-            let started = Instant::now();
+            let started = worked();
             groups(&lines, WHOLE, false, |_| true);
-            started.elapsed().as_secs_f64()
+            worked() - started
         };
         (0..3).map(|_| once()).fold(f64::MAX, f64::min)
     }
@@ -849,6 +850,7 @@ mod tests {
     /// of the log. Sizes are compared, not a clock: this machine may be busy.
     #[test]
     fn a_line_made_to_be_slow_is_not() {
+        let _alone = alone();
         let units = [
             "a@",
             "1.",
@@ -1001,11 +1003,12 @@ mod tests {
                 )
             })
             .collect();
-        let started = Instant::now();
+        let _alone = alone();
+        let started = worked();
         let (_, found) = groups(&lines, WHOLE, false, |_| true);
-        let took = started.elapsed();
-        println!("20,000 lines, {} groups: {took:?}", found.len());
-        let limit = if cfg!(debug_assertions) { 6_000 } else { 300 };
-        assert!(took.as_millis() < limit, "{took:?}");
+        let took = worked() - started;
+        println!("20,000 lines, {} groups: {took} s", found.len());
+        let limit = if cfg!(debug_assertions) { 30.0 } else { 0.3 };
+        assert!(took < limit, "{took} s");
     }
 }

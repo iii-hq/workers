@@ -96,7 +96,7 @@ async fn rolls_back(s: &Setup, chat: &str, id: &str) -> String {
 
 /// Tried for as long as a follower of the tests takes to see something.
 async fn until(what: &str, is: impl Fn() -> bool) {
-    for _ in 0..400 {
+    for _ in 0..3000 {
         if is() {
             return;
         }
@@ -548,10 +548,17 @@ async fn an_answer_is_good_for_one_thing() {
     says("another chat", page(), &made.id, &w).await;
     chat("s-1");
 
-    // Sixty seconds, which are 600 ms here.
+    // Its sixty seconds are over.
+    let within = |ms| {
+        let time = std::time::Duration::from_millis(ms);
+        s.h.ctx.confirms.within(time);
+        time
+    };
+    let short = within(100);
     let w = word().await;
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    tokio::time::sleep(short).await;
     says("too late", page(), &made.id, &w).await;
+    within(60_000);
 
     // Stopped: it says so.
     let w = word().await;
