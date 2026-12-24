@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { recentFolderPaths } from '@/lib/backend/folders'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -69,6 +70,7 @@ import {
   type KeybindingActionId,
 } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { projectStartFolder } from '@/lib/new-chat-places'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { cn } from '@/lib/utils'
@@ -1019,7 +1021,13 @@ export function ConversationSidebar({
               conversationCount={group.roots.length}
               narrow={narrow}
               onNewConversation={() => {
-                const folder = group.chatProject?.folders[0]
+                const folder =
+                  group.chatProject &&
+                  projectStartFolder(
+                    group.chatProject,
+                    chatProjects ?? [],
+                    recentFolderPaths(),
+                  )
                 if (folder) onCreateInProject?.(folder)
               }}
               onEdit={() =>

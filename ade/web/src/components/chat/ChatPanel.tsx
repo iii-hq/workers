@@ -5,6 +5,11 @@ import {
   type NewChatDraft,
 } from '@/components/chat/NewChatDialog'
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
+import {
+  AskProject,
+  type AskProjectHandle,
+  type NewChatStart,
+} from '@/components/projects/AskProject'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
@@ -156,6 +161,7 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    shellAvailable,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
@@ -433,14 +439,22 @@ export function ChatPanel({
   // way rather than as an empty draft.
   const newChatMode = useNewChatMode()
   const [newChatOpen, setNewChatOpen] = useState(false)
+  const [newChatStart, setNewChatStart] = useState<NewChatStart | null>(null)
+  const askProjectRef = useRef<AskProjectHandle>(null)
+  const openNewChatDialog = useCallback((start: NewChatStart | null) => {
+    setNewChatStart(start)
+    setNewChatOpen(true)
+  }, [])
   const openNewChat = useCallback(() => {
     if (newChatMode === 'dialog') {
-      setNewChatOpen(true)
+      if (!askProjectRef.current?.ask(null)) openNewChatDialog(null)
       return
     }
-    showInPane(createNew())
+    const id = createNew()
+    showInPane(id)
     setNarrowView('chat')
-  }, [newChatMode, createNew, showInPane])
+    askProjectRef.current?.ask(id)
+  }, [newChatMode, createNew, showInPane, openNewChatDialog])
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat
 
@@ -507,6 +521,7 @@ export function ChatPanel({
       const id = createNew()
       showInPane(id)
       setWorkingDir(id, path)
+      saveNewChatNoProject(false)
       setNarrowView('chat')
     },
     [createNew, setWorkingDir, showInPane],
@@ -682,8 +697,20 @@ export function ChatPanel({
       {/* Claude Code accounts (chat-projects §4.3.1): the picker's "Open in
           Settings", the account chip and the limit card's Other…. */}
       <ClaudeAccountsDialogHost />
+      {/* Without the IDE worker no chat has a folder, so nothing to ask. */}
+      {realBackend && shellAvailable ? (
+        <AskProject
+          ref={askProjectRef}
+          conversations={conversations}
+          onWorkingDir={setWorkingDir}
+          onNoProject={chooseNoProject}
+          onMoveToProject={moveToProject}
+          onOpenDialog={openNewChatDialog}
+        />
+      ) : null}
       <NewChatDialog
         open={newChatOpen}
+        start={newChatStart}
         onOpenChange={setNewChatOpen}
         modelOptions={modelOptions}
         catalogLoading={catalogLoading}

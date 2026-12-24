@@ -131,6 +131,34 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBeUndefined()
   })
 
+  it('has a project again after a chat that had none', async () => {
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('keeps text, files and model when its project changes', async () => {
+    await boot()
+    const { id } = newChat()
+    const file = { id: 'a', name: 'a.txt' } as never
+    await act(async () => {
+      api.setDraftText(id, 'half a thought')
+      api.setDraftAttachments(id, [file])
+      api.setModel(id, 'maker::model')
+    })
+    await act(async () => api.setWorkingDir(id, '/w/web'))
+    await act(async () => api.chooseNoProject(id))
+    await act(async () => api.setWorkingDir(id, '/w/api'))
+    expect(newChat()).toMatchObject({
+      id,
+      workingDir: '/w/api',
+      model: 'maker::model',
+    })
+    expect(newChat().noProject).toBeUndefined()
+    expect(api.getDraftText(id)).toBe('half a thought')
+    expect(api.getDraftAttachments(id)).toEqual([file])
+  })
+
   it('records the harness the person picked when it creates the session (D14)', async () => {
     setChatCapabilitiesForTests({ harnesses: true })
     try {

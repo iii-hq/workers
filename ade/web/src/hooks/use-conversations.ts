@@ -134,7 +134,6 @@ import {
   loadLastSpeed,
   loadLastThinkingLevel,
   loadNewChatDraft,
-  loadNewChatNoProject,
   saveActiveId,
   saveDraftText,
   saveLastModel,
@@ -335,10 +334,7 @@ export function emptyConversation(
     // folder (harness::filesystem::info) when none was ever picked — both
     // validated against the live shell and always visible in the picker chip,
     // so the folder a chat operates in is never hidden from the user.
-    // Unless the last new chat was set to "No project": then this one
-    // starts unscoped too, and is never pre-filled.
     workingDir: null,
-    ...(loadNewChatNoProject() ? { noProject: true } : {}),
     messages: [],
     started: false,
     status: 'idle',

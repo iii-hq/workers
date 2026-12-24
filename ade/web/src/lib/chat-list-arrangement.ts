@@ -61,6 +61,11 @@ function load(): ChatListArrangement {
   }
 }
 
+/** The archived projects' group keys, for a reader outside the list. */
+export function loadArchivedGroups(): ReadonlySet<string> {
+  return new Set(load().archivedGroups)
+}
+
 function save(arrangement: ChatListArrangement): void {
   if (typeof window === 'undefined') return
   try {

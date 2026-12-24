@@ -29,6 +29,7 @@ export const GENERAL_ANCHOR = {
   allowlist: 'settings-general-allowlist',
   workspace: 'settings-general-workspace',
   newChat: 'settings-general-new-chat',
+  askProject: 'settings-general-ask-project',
   tabLimit: 'settings-general-tab-limit',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
@@ -283,6 +284,15 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     description: 'What the New chat button opens.',
     keywords: ['new chat', 'dialog', 'blank', 'welcome', 'compose'],
     anchor: A.newChat,
+  },
+  {
+    key: 'ask-project',
+    label: 'Ask which project',
+    trail: ['Workspace'],
+    description: 'Whether a new chat asks which project it is for.',
+    keywords: ['new chat', 'project', 'folder', 'last used', 'question'],
+    anchor: A.askProject,
+    fallbackAnchor: A.newChat,
   },
   {
     key: 'tab-limit',

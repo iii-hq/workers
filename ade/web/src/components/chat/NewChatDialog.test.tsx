@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { NewChatStart } from '@/components/projects/AskProject'
 import { registerExtComposerAction } from '@/lib/ui-slots'
 import { NewChatDialog } from './NewChatDialog'
 
@@ -16,7 +17,7 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-async function mount() {
+async function mount(start?: NewChatStart) {
   const onCreate = vi.fn()
   const onOpenFull = vi.fn()
   const container = document.body.appendChild(document.createElement('div'))
@@ -30,6 +31,7 @@ async function mount() {
         catalogLoading={false}
         onCreate={onCreate}
         onOpenFull={onOpenFull}
+        start={start}
       />,
     ),
   )
@@ -75,6 +77,27 @@ describe('NewChatDialog', () => {
       expect.objectContaining({
         text: 'Add tags to bookmarks',
         attachments: [],
+      }),
+    )
+  })
+
+  it('opens on the project picked before it, with what was pasted', async () => {
+    const { onOpenFull } = await mount({
+      workingDir: '/w/web',
+      noProject: false,
+      text: 'a stack trace',
+      files: [new File(['x'], 'notes.txt', { type: 'text/plain' })],
+    })
+    await vi.waitFor(async () => {
+      await act(async () => new Promise((done) => setTimeout(done, 5)))
+      expect(byLabel('Attachments')).not.toBeNull()
+    })
+    await act(async () => byLabel('Open as a full chat')?.click())
+    expect(onOpenFull).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'a stack trace',
+        workingDir: '/w/web',
+        attachments: [expect.objectContaining({ name: 'notes.txt' })],
       }),
     )
   })
