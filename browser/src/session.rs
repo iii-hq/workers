@@ -2464,7 +2464,8 @@ impl Sessions {
                 .build();
             if let Some(proxy) = &tab.proxy {
                 params.proxy_server = Some(proxy.server.clone());
-                params.proxy_bypass_list = proxy.bypass.clone();
+                params.proxy_bypass_list =
+                    crate::blocked_hosts::proxy_bypass(&cfg, proxy.bypass.as_deref());
             }
             Some(
                 shared
@@ -4736,6 +4737,9 @@ fn build_browser_config(
             ..Default::default()
         })
         .user_data_dir(profile_dir);
+    if let Some(rules) = crate::blocked_hosts::resolver_rules(cfg) {
+        builder = builder.arg(("host-resolver-rules", rules.as_str()));
+    }
     let frame_density = cfg.frame_density();
     if frame_density > 1.0 {
         // The one way to get screencast frames denser than the viewport's

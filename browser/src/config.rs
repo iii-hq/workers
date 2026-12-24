@@ -427,6 +427,16 @@ pub struct WorkerConfig {
     /// proxy until it closes.
     #[serde(deserialize_with = "proxy_list")]
     pub allowed_proxies: Vec<String>,
+    /// Hosts no tab may reach, as Chromium's patterns: a host, an address or
+    /// `host:port`, with `*` and `?` (`*.internal.example`, `10.*`, `fd??:*`,
+    /// or `*:3113` for a port under every name). IPv6 without brackets. They hold for pages, frames,
+    /// scripts and sockets, with and without a proxy, for people and agents
+    /// alike. Chromium engine only; the scraping functions have their own
+    /// address rules. Applies when the browser next launches.
+    pub blocked_hosts: Vec<String>,
+    /// Hosts that stay reachable although `blocked_hosts` covers them, as
+    /// `host` or `host:port`, without wildcards.
+    pub allowed_hosts: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
     pub scrapling: ScraplingConfig,
@@ -475,6 +485,8 @@ impl Default for WorkerConfig {
             allow_cookie_import: true,
             allow_attach: false,
             allowed_proxies: Vec::new(),
+            blocked_hosts: Vec::new(),
+            allowed_hosts: Vec::new(),
             scrapling: ScraplingConfig::default(),
             allow_loopback: false,
             max_bulk_concurrency: 5,
@@ -534,6 +546,16 @@ impl WorkerConfig {
         }
         for (index, entry) in self.allowed_proxies.iter().enumerate() {
             normalize_proxy(entry).map_err(|e| format!("allowed_proxies[{index}]: {e}"))?;
+        }
+        crate::blocked_hosts::check_patterns(self)?;
+        if !self.blocked_hosts.is_empty() && self.engine != BrowserEngine::Chromium {
+            return Err("blocked_hosts needs the chromium engine".to_string());
+        }
+        if !self.blocked_hosts.is_empty() && self.allow_attach {
+            return Err(
+                "blocked_hosts cannot hold in an attached browser: turn allow_attach off"
+                    .to_string(),
+            );
         }
         Ok(())
     }
@@ -1223,5 +1245,20 @@ mod tests {
         }
         let schema = WorkerConfig::json_schema().to_string();
         assert!(schema.contains("chromium_provider"), "{schema}");
+    }
+
+    #[test]
+    fn blocked_hosts_are_refused_where_they_could_not_hold() {
+        let read = |json: serde_json::Value| WorkerConfig::from_json(&json);
+        assert!(WorkerConfig::default().blocked_hosts.is_empty());
+        assert!(read(serde_json::json!({ "blocked_hosts": ["10.*", "*:3113"] })).is_ok());
+        for bad in [
+            serde_json::json!({ "blocked_hosts": ["a, MAP * b"] }),
+            serde_json::json!({ "allowed_hosts": ["*.inside.example"] }),
+            serde_json::json!({ "blocked_hosts": ["10.*"], "engine": "lightpanda" }),
+            serde_json::json!({ "blocked_hosts": ["10.*"], "allow_attach": true }),
+        ] {
+            assert!(read(bad.clone()).is_err(), "{bad} should be refused");
+        }
     }
 }

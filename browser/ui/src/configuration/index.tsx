@@ -77,6 +77,8 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'allow_cookie_import',
   'allow_attach',
   'allowed_proxies',
+  'blocked_hosts',
+  'allowed_hosts',
   'scrapling',
   // Legacy projection fields remain accepted by the Rust parser.
   'allow_loopback',

@@ -3914,3 +3914,166 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
 
     client.shutdown_async().await;
 }
+
+/// A page that asks `other` for something in every way a page can: a frame,
+/// a `fetch`, a socket and a popup; `/redirect` sends the tab there.
+fn serve_page_reaching_for(other: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let other = other.to_string();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let response = if String::from_utf8_lossy(&buf[..n]).starts_with("GET /redirect") {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {other}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            } else {
+                let socket = other.replacen("http", "ws", 1);
+                let page = format!(
+                    "<!doctype html><title>reaching</title><iframe src='{other}/framed'></iframe>\
+                     <script>fetch('{other}/fetched', {{ mode: 'no-cors' }}).catch(() => {{}});\
+                     new WebSocket('{socket}/socketed'); window.open('{other}/popup');</script>"
+                );
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// What reached a service of this machine after a tab opened it, was
+/// redirected to it, and sat on a page that asks for it in every way.
+async fn reached_from_tabs(h: &Harness, page: &str, service: &str, seen: &Seen) -> Vec<String> {
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let port = service.rsplit(':').next().expect("port");
+    for url in [
+        format!("{service}/opened"),
+        format!("http://a.localhost.:{port}/dotted"),
+        format!("http://[::ffff:127.0.0.1]:{port}/mapped"),
+        format!("{page}/redirect"),
+        page.to_string(),
+    ] {
+        let tab = timeout(
+            Duration::from_secs(60),
+            client.call(CallRequest {
+                function_id: "browser::sessions::start".into(),
+                payload: json!({ "url": url }),
+                action: None,
+                timeout_ms: Some(60_000),
+            }),
+        )
+        .await
+        .expect("call timed out")
+        .expect("start failed");
+        // The page itself is reachable in both runs, or the rest proves nothing.
+        if url == page {
+            assert!(tab["error"].is_null(), "{tab}");
+        }
+    }
+    sleep(Duration::from_secs(2)).await;
+    client.shutdown_async().await;
+    let mut paths = seen.lock().unwrap().clone();
+    paths.retain(|path| path != "/favicon.ico");
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// `blocked_hosts` holds however a tab gets to an address, and
+/// `allowed_hosts` keeps one host and port reachable on a blocked address.
+#[tokio::test]
+async fn no_tab_reaches_a_blocked_host() {
+    // Without the setting every way leads there, so the page does ask.
+    let (service, seen) = serve_recording();
+    let page = serve_page_reaching_for(&service);
+    let Some(open) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    assert_eq!(
+        reached_from_tabs(&open, &page, &service, &seen).await,
+        [
+            "/dotted",
+            "/fetched",
+            "/framed",
+            "/mapped",
+            "/opened",
+            "/popup",
+            "/redirected",
+            "/socketed"
+        ]
+    );
+    drop(open);
+
+    let (service, seen) = serve_recording();
+    let page = serve_page_reaching_for(&service);
+    let host = page.strip_prefix("http://").expect("http url");
+    let blocked = format!(
+        "browser:\n  blocked_hosts: ['127.*', localhost, '*.localhost', '::ffff:*']\n  allowed_hosts: ['{host}']\n"
+    );
+    let h = boot_seeded(&blocked).await.expect("booted before");
+    let reached = reached_from_tabs(&h, &page, &service, &seen).await;
+    assert!(reached.is_empty(), "{reached:?}");
+}
+
+/// A tab with a proxy leaves names to the proxy. A blocked name, port or
+/// address must not reach it, whatever `proxy_bypass` the caller gives; every
+/// other name still does.
+#[tokio::test]
+async fn a_blocked_host_never_reaches_a_tabs_proxy() {
+    let (proxy, seen) = recording_socks5_proxy("via-proxy");
+    let seed = format!(
+        "browser:\n  allowed_proxies: ['{proxy}']\n  blocked_hosts: ['127.*', '*.inside.test', '*:3113', 'fd??:*']\n"
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    for (url, bypass, loads) in [
+        ("http://outside.test/", None, true),
+        ("http://console.inside.test/", None, false),
+        ("http://outside.test:3113/", None, false),
+        ("http://127.0.0.1:8099/", Some("<-loopback>"), false),
+        ("http://console.inside.test./", None, false),
+        ("http://100.64.0.1:3113/", Some("<-loopback>"), false),
+        ("http://[fd00::1]/", None, false),
+    ] {
+        let mut payload = json!({ "incognito": true, "proxy": proxy, "url": url });
+        if let Some(bypass) = bypass {
+            payload["proxy_bypass"] = json!(bypass);
+        }
+        let tab = timeout(
+            Duration::from_secs(60),
+            client.call(CallRequest {
+                function_id: "browser::sessions::start".into(),
+                payload,
+                action: None,
+                timeout_ms: Some(60_000),
+            }),
+        )
+        .await
+        .expect("call timed out")
+        .expect("start failed");
+        assert_eq!(tab["error"].is_null(), loads, "{url}: {tab}");
+    }
+    client.shutdown_async().await;
+    let seen = seen.lock().unwrap().clone();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|line| line.starts_with("outside.test:80 ")),
+        "{seen:?}"
+    );
+}

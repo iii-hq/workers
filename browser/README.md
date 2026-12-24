@@ -1054,6 +1054,8 @@ browser:
   allow_cookie_import: true
   allow_attach: false       # true = allow sessions::attach into a running browser's real profile
   allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
+  blocked_hosts: []         # hosts no tab may reach, e.g. ['*.internal.example', '127.*', '::1', '::ffff:*', '*:3113']; see below
+  allowed_hosts: []         # exceptions to blocked_hosts, e.g. ['auth.internal.example:443']
 
   scrapling:
     security_mode: safe        # safe | compat; compat is Tier-1 certified builds only
@@ -1112,6 +1114,20 @@ Sessions started while any origin policy is configured reload the policy on
 every top-document request, so edits apply to their later navigations. A
 session started with no origin policy does not enable interception; adding the
 first policy later applies the navigation gate to new sessions.
+
+`blocked_hosts` keeps every tab away from addresses, whoever drives it: a
+person, an agent or a page's own script, frame or socket. Use it on a machine
+whose own services must not be opened from a tab. Patterns are Chromium's
+(`*` and `?`), matched against the host as the page asks for it, or against
+`host:port`; `allowed_hosts` names exact exceptions. A name covers its form
+with a dot at the end; IPv6 is written without brackets, and `127.*` does not
+cover `[::ffff:127.0.0.1]`, which needs `::ffff:*`. A tab opened with a proxy
+follows the same list, and a bare IP address never goes through its proxy.
+What it does not see is where a name leads: a name you did not list that
+points at a private address gets through, so list the ports of your own
+services too (`*:3113` blocks a port under every name). WebRTC's UDP is not
+covered, nor are the scraping functions, which have address rules of their
+own. A change applies when the browser next launches.
 
 The compatibility fields are part of the stable configuration surface.
 Non-Tier-1 or artifact-free builds retain safe mode and reject compat
