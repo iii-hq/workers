@@ -565,7 +565,7 @@ pub(super) fn read(
     order.extend(entries(active));
     let mut seen: HashSet<String> = HashSet::new();
     names_of(conn, projects, said, order, &mut seen, &mut packer)?;
-    for (activity, fixes) in fixes::shown(conn, projects, said.is_some(), now)? {
+    for (activity, fixes) in fixes::shown(conn, projects, said.map(|said| said.ended), now)? {
         packer.fixes(&activity, fixes);
     }
     for (project, places) in around.places {

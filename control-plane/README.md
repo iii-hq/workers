@@ -488,7 +488,8 @@ environment and what it is about (a deployment, an incident, the errors since a 
 The control plane takes it out before the provider sees the input, refuses it with `not_linked` when the project is
 not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in the folder of the link, which refuses
 with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
-the sealed set (`fixes`, by activity, for 14 days), never in the clear. `work_id` of an entry is the order that began it,
+the sealed set (`fixes`, by activity, for 14 days), never in the clear. `line` of an entry that is over is what its agent said last of
+it, up to the next request of the same conversation (with Conversations on). `work_id` of an entry is the order that began it,
 absent when the fix began on the machine: one conversation has the fixes of many orders. The agent stops when the fix is ready; the
 chat's `deploy_fix {activity_id, environment_id?, handoff_id?}` puts it live, needs the chat and `remote_commands`, and
 is one deploy however many times it is asked for. With `handoff_id` it is that fix or none: `not_ready` when another one

@@ -4176,6 +4176,77 @@ async fn each_fix_says_the_order_it_began_with() {
     }
 }
 
+/// D-179: two fixes of one conversation, one after the other. Each says what its own agent said last, and
+/// never the other's. With Conversations off, neither says it.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_fix_says_its_own_last_sentence() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    w.reads_back.store(true, Ordering::SeqCst);
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    let (nine, ten) = ("aaaaaaaa-0000", "bbbbbbbb-0000");
+    let (first, second) = (sentinel("first"), sentinel("second"));
+    *w.transcript.lock().unwrap() = [
+        (
+            "person",
+            "iii-cloud hand-off aaaaaaaa\nFix #9 in production.",
+        ),
+        ("agent", &format!("It ends here: {first}")),
+        (
+            "person",
+            "iii-cloud hand-off bbbbbbbb\nFix #10 in production.",
+        ),
+        ("agent", &format!("It ends here: {second}")),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(at, (role, text))| TranscriptMessage {
+        id: format!("m{at}"),
+        role: role.into(),
+        text: text.into(),
+        at: at as i64,
+        calls: vec![],
+        failed: vec![],
+    })
+    .collect();
+    let one = |handoff: &str, about: &str, state: &str| {
+        json!({
+            "handoff_id": handoff, "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": about,
+            "incident_id": null, "about": about, "state": state, "why": null, "files": 0,
+            "checked_at": null, "pull_url": null, "risk": null,
+        })
+    };
+    const LATER: &str = "77777777-7777-4777-8777-777777777777";
+    *linked.fixes.lock().unwrap() = json!([one(nine, FAILED, "ready"), one(ten, LATER, "ready")]);
+    let mut talk = session("s1", Some("p1"));
+    w.put(talk.clone()).await;
+    let id = session_id("s1");
+    let line_of = |view: &Value, handoff: &str| {
+        let set = w.open_set(&w.a, view)?;
+        let fixes = set["fixes"][&id].as_array()?.clone();
+        let fix = fixes.into_iter().find(|f| f["handoff_id"] == handoff)?;
+        Some(fix["line"].clone())
+    };
+    w.moved().await;
+    w.view_where("both are told", |v| line_of(v, nine).is_some())
+        .await;
+    talk.observed_state = ObservedState::Completed;
+    talk.finished_at = Some(iii_activity::now_ms());
+    w.put(talk).await;
+    let says = |said: &str| json!(format!("It ends here: {said}"));
+    let view = w
+        .view_where("each its own", |v| {
+            line_of(v, nine) == Some(says(&first)) && line_of(v, ten) == Some(says(&second))
+        })
+        .await;
+    assert!(!view.to_string().contains(&first));
+    w.share(json!({ "chat": false })).await;
+    w.view_where("none with Conversations off", |v| {
+        line_of(v, nine) == Some(Value::Null) && line_of(v, ten) == Some(Value::Null)
+    })
+    .await;
+}
+
 /// A message the person did not send yet holds the line, in a chat that does not exist. The fix asked for
 /// from iii cloud was taken: it says that, is told as one that waits, and can be taken back.
 #[tokio::test(flavor = "multi_thread")]

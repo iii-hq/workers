@@ -19,6 +19,7 @@ use super::remote::{Outcome, failed, refused, refused_with};
 use super::{SharedProject, Startable, cloud};
 use crate::attention::asked;
 use crate::ctx::Ctx;
+use crate::started;
 
 const HANDOFF_FN: &str = "iii-cloud::handoff";
 const DEPLOY_FN: &str = "iii-cloud::deploy";
@@ -752,6 +753,10 @@ pub(super) struct Entry {
     review: bool,
     /// Why it asks: the log gives orders. Null for an ordinary question.
     risk: Option<String>,
+    /// Once it is over, what its agent said last of it, before the next request of the conversation:
+    /// with the chat on, as the last sentence of any work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<String>,
     /// The worker of the app it is about, when the order named one.
     #[serde(skip_serializing_if = "Option::is_none")]
     worker: Option<String>,
@@ -775,12 +780,20 @@ pub(super) struct Entry {
     deploy: Option<Deploy>,
 }
 
+/// The conversations that have a fix of the last 14 days.
+pub(crate) fn conversations(conn: &Connection, now: i64) -> rusqlite::Result<HashSet<String>> {
+    conn.prepare_cached("SELECT DISTINCT activity_id FROM fixes WHERE at >= ?1")?
+        .query_map([now - TOLD_MS], |r| r.get(0))?
+        .collect()
+}
+
 /// The fixes of the last 14 days by the work of the shared projects, the newest first. Of one
-/// conversation, the last ten and every one that waits: a queue has no hole in it.
+/// conversation, the last ten and every one that waits: a queue has no hole in it. `said` is `None`
+/// with the chat off.
 pub(super) fn shown(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
-    chat: bool,
+    said: Option<&started::State>,
     now: i64,
 ) -> rusqlite::Result<Vec<(String, Vec<Entry>)>> {
     let mut statement = conn.prepare_cached(
@@ -829,14 +842,19 @@ pub(super) fn shown(
         let used = |entry: &Entry| json!(entry.changed).to_string().len();
         let used: usize = out[at].1.iter().map(used).sum();
         let mut changed = Changed::of(conn, &last.handoff_id)?;
-        if !chat {
+        if said.is_none() {
             // The agent's words are of its conversation; the files and the tests are not.
             changed.changes.iter_mut().for_each(|c| c.what = None);
         }
         if used + json!(changed).to_string().len() > CHANGES_BYTES {
             changed = Changed::default();
         }
+        let over = ["ready", "failed", "stopped"].contains(&last.state.as_str());
+        let line = said
+            .filter(|_| over)
+            .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id));
         out[at].1.push(Entry {
+            line,
             handoff_id: last.handoff_id,
             work_id: last.work_id,
             environment_id: row.environment,
@@ -1211,8 +1229,9 @@ mod tests {
             since_at: None,
         };
         let projects = BTreeMap::from([("p1".to_owned(), project)]);
+        let said = started::State::default();
         json!(
-            shown(conn, &projects, chat, now_ms())
+            shown(conn, &projects, chat.then_some(&said), now_ms())
                 .unwrap()
                 .into_iter()
                 .collect::<BTreeMap<_, _>>()
@@ -1856,6 +1875,7 @@ mod tests {
             .flat_map(|f| f.as_array().unwrap())
         {
             let said = json!(Entry {
+                line: None,
                 environment_id: ENV.into(),
                 deployment_id: None,
                 deployment_number: None,

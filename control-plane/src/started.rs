@@ -20,6 +20,7 @@ use tokio::task::JoinSet;
 use crate::authority::{self, Scope};
 use crate::commands::{self, Info};
 use crate::ctx::Ctx;
+use crate::federation::fixes;
 use crate::functions::{db, remote};
 use crate::ingest::{CHANGED, Emit};
 use crate::messages::{brief, cut, cut_words};
@@ -48,6 +49,8 @@ pub struct State {
     lines: Mutex<HashMap<String, (i64, Option<String>)>>,
     /// The last sentence of each agent that ended: `(finished_at, sentence)`.
     said: Mutex<HashMap<String, (i64, Option<String>)>>,
+    /// The last sentence of each fix, by conversation and then by the start of its hand-off ([`by_fix`]).
+    of_fixes: Mutex<HashMap<String, HashMap<String, String>>>,
     ended: Notify,
 }
 
@@ -63,6 +66,32 @@ impl State {
         let (at, line) = said.get(activity_id)?;
         line.clone().filter(|_| finished_at == Some(*at))
     }
+
+    /// The last sentence of a fix, before the next request of its conversation.
+    pub(crate) fn said_of_fix(&self, activity_id: &str, handoff: &str) -> Option<String> {
+        let said = self.of_fixes.lock().unwrap_or_else(|e| e.into_inner());
+        said.get(activity_id)?.get(handoff.get(..MARK)?).cloned()
+    }
+}
+
+/// How the iii-cloud worker begins what it asks an agent in a fix, and how much of the hand-off's id
+/// it writes there.
+const MARKED: &str = "iii-cloud hand-off ";
+const MARK: usize = 8;
+
+/// What the agent said last of each fix of a conversation: its words up to the next one's request.
+fn by_fix(messages: &[TranscriptMessage]) -> HashMap<String, String> {
+    let mut said = HashMap::new();
+    let mut now = None;
+    for message in messages {
+        if message.role != "agent" {
+            let mark = message.text.strip_prefix(MARKED);
+            now = mark.and_then(|mark| mark.get(..MARK)).or(now);
+        } else if let (Some(fix), Some(line)) = (now, last_sentence(&message.text)) {
+            said.insert(fix.to_owned(), line);
+        }
+    }
+    said
 }
 
 /// Reads the last sentence of each agent that ended, once, and tells the screens.
@@ -77,6 +106,7 @@ pub async fn run(ctx: Arc<Ctx>) {
 
 async fn read_ended(ctx: &Ctx) -> Result<(), crate::store::StoreError> {
     let ended = ctx.store.with_conn(ended)?;
+    let with_fixes = ctx.store.with_conn(|c| fixes::conversations(c, now_ms()))?;
     let mut news = None;
     for (event, at) in &ended {
         let known = {
@@ -92,6 +122,10 @@ async fn read_ended(ctx: &Ctx) -> Result<(), crate::store::StoreError> {
             continue;
         };
         let line = message.and_then(|m| last_sentence(&m.text));
+        let fixes = with_fixes.contains(&event.activity_id);
+        if fixes && read_fixes(ctx, &event.activity_id).await {
+            news = Some(event);
+        }
         if line.is_some() {
             news = Some(event);
         }
@@ -101,6 +135,12 @@ async fn read_ended(ctx: &Ctx) -> Result<(), crate::store::StoreError> {
     {
         let mut said = ctx.started.said.lock().unwrap_or_else(|e| e.into_inner());
         said.retain(|id, _| ended.iter().any(|(event, _)| event.activity_id == *id));
+        let mut said = ctx
+            .started
+            .of_fixes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        said.retain(|id, _| with_fixes.contains(id));
     }
     // One is enough: who listens reads the whole list again.
     if let Some(event) = news {
@@ -111,6 +151,32 @@ async fn read_ended(ctx: &Ctx) -> Result<(), crate::store::StoreError> {
         .await;
     }
     Ok(())
+}
+
+/// One conversation has every fix of its environment, and its last words are of the newest alone.
+/// Whether they say something new.
+async fn read_fixes(ctx: &Ctx, activity_id: &str) -> bool {
+    let request = TranscriptRequest {
+        newest: true,
+        limit: Some(200),
+        ..Default::default()
+    };
+    let Ok(Some(page)) = transcript(ctx, activity_id, request).await else {
+        return false;
+    };
+    // A provider that does not know `newest` answers with the beginning, and does not say `earlier`.
+    if page.earlier.is_none() {
+        return false;
+    }
+    let mut said = ctx
+        .started
+        .of_fixes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let known = said.entry(activity_id.to_owned()).or_default();
+    let before = known.clone();
+    known.extend(by_fix(&page.messages));
+    *known != before
 }
 
 /// The agents that ended, newest first, each with when.
@@ -569,6 +635,42 @@ fn last_sentence(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_fix_of_a_conversation_has_its_own_last_sentence() {
+        let says = |role: &str, text: &str| TranscriptMessage {
+            id: String::new(),
+            role: role.into(),
+            text: text.into(),
+            at: 0,
+            calls: vec![],
+            failed: vec![],
+        };
+        let said = by_fix(&[
+            says("agent", "Of one from before."),
+            says(
+                "person",
+                "iii-cloud hand-off aaaaaaaa\nFix #9 in production.",
+            ),
+            says("agent", "I look at the log. The comma is back."),
+            says("system", "iii cloud told your agent to go on with the fix."),
+            says("agent", "The app runs."),
+            says("person", "Thanks! Which file was it?"),
+            says("agent", "It was `brindes.py`."),
+            says(
+                "person",
+                "iii-cloud hand-off bbbbbbbb\nFix #10 in production.",
+            ),
+            says("agent", ""),
+            says("agent", "If #2 is merged first, #3 shows one change."),
+        ]);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said["aaaaaaaa"], "It was brindes.py.");
+        assert_eq!(
+            said["bbbbbbbb"],
+            "If #2 is merged first, #3 shows one change."
+        );
+    }
 
     fn store() -> Store {
         let store = Store::open_in_memory().unwrap();
