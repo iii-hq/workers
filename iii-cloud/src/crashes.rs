@@ -3,6 +3,7 @@
 //! through twice. What was found is kept here, in memory only, and goes with the sign-in.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -57,9 +58,9 @@ pub struct Look {
     pub worker: Option<String>,
     /// The lines of the crashes in it, raised.
     pub lines: Vec<Line>,
-    /// When each of its lines that a search finds was written, a crash or not: one that isn't among them came to the
-    /// log after this was read.
-    pub times: HashSet<i64>,
+    /// Each of its lines that a search finds, a crash or not, by when it was written and by its text: one that isn't
+    /// among them came to the log after this was read.
+    pub seen: HashSet<(i64, u64)>,
     /// When it was read.
     pub read: i64,
 }
@@ -69,13 +70,20 @@ impl Look {
     pub fn holds(&self, line: &Line) -> bool {
         self.window.holds(line.at)
             && (self.worker.is_none() || self.worker == line.worker)
-            && (self.times.contains(&line.at) || crash::word(&line.text).is_none())
+            && (crash::word(&line.text).is_none() || self.seen.contains(&told_by(line)))
     }
 
-    pub fn times(lines: &[Line]) -> HashSet<i64> {
+    pub fn seen(lines: &[Line]) -> HashSet<(i64, u64)> {
         let found = lines.iter().filter(|l| crash::word(&l.text).is_some());
-        found.map(|l| l.at).collect()
+        found.map(told_by).collect()
     }
+}
+
+/// When a line was written, and its text in short. Two may be of one moment.
+fn told_by(line: &Line) -> (i64, u64) {
+    let mut text = DefaultHasher::new();
+    line.text.hash(&mut text);
+    (line.at, text.finish())
 }
 
 /// How often iii cloud counted the lines of a window.
@@ -83,6 +91,7 @@ struct Count {
     asked: String,
     window: Window,
     total: u64,
+    when: Instant,
 }
 
 #[derive(Default)]
@@ -322,7 +331,7 @@ impl Book {
 
     pub fn look(&mut self, look: Look) {
         let size =
-            |l: &Look| l.lines.iter().map(|l| l.text.len()).sum::<usize>() + 16 * l.times.len();
+            |l: &Look| l.lines.iter().map(|l| l.text.len()).sum::<usize>() + 24 * l.seen.len();
         self.looks.push(look);
         let mut bytes = 0;
         let newest = self.looks.iter().rev().take(LOOKS);
@@ -343,15 +352,17 @@ impl Book {
             .collect()
     }
 
-    /// iii cloud's count of a window, when it told it for the same one less than `near` ago; or that of its first part,
-    /// and what is left to count.
+    /// iii cloud's count of a window, when it told it for the same one, at most `near` apart, less than `near` ago; or
+    /// that of its first part, and what is left to count.
     pub fn counted(&self, asked: &str, window: Window, near: i64) -> Option<(u64, Window)> {
         let count = self.counts.iter().find(|c| c.asked == asked)?;
         let same = |a: i64, b: i64| (a - b).abs() <= near;
         let known = count.window;
+        // Lines come late: what was counted of a time that is over is counted again too.
+        let fresh = count.when.elapsed().as_nanos() < near.unsigned_abs().into();
         let left = Window {
             from: known.to,
-            to: match same(known.from, window.from) && same(known.to, window.to) {
+            to: match fresh && same(known.from, window.from) && same(known.to, window.to) {
                 true => known.to,
                 false if known.from == window.from && known.to < window.to => window.to,
                 false => return None,
@@ -366,6 +377,7 @@ impl Book {
             asked,
             window,
             total,
+            when: Instant::now(),
         });
         let over = self.counts.len().saturating_sub(SHEETS);
         self.counts.drain(..over);
@@ -533,11 +545,13 @@ mod tests {
             window: w(0, 10),
             worker: Some("courier".into()),
             lines: vec![],
-            times: Look::times(&lines),
+            seen: Look::seen(&lines),
             read: 10 * SECOND,
         };
         assert!(lines.iter().all(|l| look.holds(l)));
         assert!(!look.holds(&line(7, "TypeError: no van".into())));
+        // Nor another one of the same moment.
+        assert!(!look.holds(&line(5, "RangeError: too much ink".into())));
         // No search finds this one: that it wasn't read isn't known.
         assert!(look.holds(&line(7, "the van is late".into())));
         assert!(!look.holds(&line(11, "the van is late".into())));
@@ -546,6 +560,17 @@ mod tests {
             ..lines[0].clone()
         };
         assert!(!look.holds(&other));
+    }
+
+    /// The same minute asked for again and again: its count is only so old, for lines that came late to it.
+    #[test]
+    fn a_count_is_only_so_old_whatever_time_it_is_of() {
+        let mut book = Book::default();
+        book.count("a".into(), w(0, 60), 7);
+        let counted = |near| book.counted("a", w(0, 60), near);
+        assert_eq!(counted(60 * SECOND), Some((7, w(60, 60))));
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(counted(1_000_000), None);
     }
 
     /// A part of a line each: the oldest are forgotten with what was in them, and asked for again.
@@ -723,7 +748,7 @@ mod tests {
                 window: w(n, n + 1),
                 worker: None,
                 lines: vec![],
-                times: HashSet::new(),
+                seen: HashSet::new(),
                 read: 0,
             });
             book.count(format!("{n}"), w(0, 10), 5);
@@ -734,7 +759,7 @@ mod tests {
             window: w(n, n + 1),
             worker: None,
             lines: vec![mega(n)],
-            times: HashSet::new(),
+            seen: HashSet::new(),
             read: 0,
         };
         (0..20).for_each(|n| book.look(look(n)));

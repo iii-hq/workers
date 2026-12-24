@@ -758,17 +758,22 @@ async fn a_moment_longer_than_a_page_is_no_end_and_is_not_whole() {
         assert_eq!(said.capped.unwrap().reason, CapReason::Lines);
         // Its lines go on past it.
         let id = &said.groups[0].id;
-        let (mut cursor, mut seen) = (None, 0);
+        let (mut cursor, mut seen, mut passed) = (None, 0, 0);
         for _ in 0..3 {
             let page = lines_within(&w.h.ctx, ask_lines(&w, id, 3000.0, cursor), LONG);
             let page = page.await.unwrap();
             seen += page.lines.len();
+            // The answer that goes past it says that some aren't shown.
+            if let Some(capped) = page.capped {
+                assert!(capped.message.starts_with("One moment"), "{capped:?}");
+                passed += 1;
+            }
             cursor = page.cursor;
             if cursor.is_none() {
                 break;
             }
         }
-        assert_eq!((seen, cursor), (150, None), "{level}");
+        assert_eq!((seen, cursor, passed), (150, None, 1), "{level}");
     }
 }
 
@@ -790,6 +795,17 @@ async fn a_moment_longer_than_a_page_where_the_window_begins_is_not_whole() {
         assert_eq!(said.whole.problems, level == "info", "{level}: {said:?}");
         assert!(!said.whole.others, "{level}");
         assert_eq!(said.capped.unwrap().reason, CapReason::Lines);
+        // Nor are its lines all told: the last answer says so.
+        let mut ask = ask_lines(&w, &said.groups[0].id, 50.0, None);
+        let last = loop {
+            let page = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
+            match page.cursor {
+                Some(next) => ask.cursor = Some(next),
+                None => break page,
+            }
+        };
+        let capped = last.capped.expect("some of that moment aren't shown");
+        assert!(capped.message.starts_with("One moment"), "{capped:?}");
     }
 }
 
@@ -1151,6 +1167,7 @@ async fn a_crash_before_all_that_can_be_kept_ends_the_calls() {
     let said = w.said(901.0, 899.0).await;
     let id = said.groups[0].id.clone();
     let (mut cursor, mut ended) = (None, None);
+    let mut found = 0;
     for _ in 0..12 {
         let ask = SaidLinesRequest {
             level: Some(LogLevel::Error),
@@ -1158,15 +1175,99 @@ async fn a_crash_before_all_that_can_be_kept_ends_the_calls() {
         };
         let page = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
         cursor = page.cursor;
+        found += page.lines.len();
         if cursor.is_none() {
-            ended = Some((page.lines.len(), page.capped.map(|c| c.reason)));
+            ended = Some((found, page.capped.map(|c| c.reason)));
             break;
         }
     }
     assert!(
-        matches!(ended, Some((1, None) | (0, Some(CapReason::Lines)))),
+        matches!(ended, Some((1, _) | (0, Some(CapReason::Lines)))),
         "{ended:?} {cursor:?}"
     );
+}
+
+/// All the lines a sentence is told with, one call after the other; how many calls; and what the last said.
+async fn walk(w: &World, mut ask: SaidLinesRequest) -> (Vec<SaidLine>, usize, Option<Capped>) {
+    let mut lines = Vec::new();
+    for calls in 1..60 {
+        let page = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
+        lines.extend(page.lines);
+        if page.cursor.is_none() {
+            return (lines, calls, page.capped);
+        }
+        ask.cursor = page.cursor;
+    }
+    panic!("no end: {:?}", ask.cursor);
+}
+
+/// Crashes that say no level, asked for in a longer time than the answer that told them: the rest are looked for, and
+/// when iii cloud won't, the answer says that some may be missing.
+#[tokio::test]
+async fn crashes_of_a_longer_time_than_was_told_are_all_found() {
+    for refuses in [false, true] {
+        let orders =
+            (0..6_000).map(|i| l(f64::from(i) * 0.5 + 0.01, format!("Order {i} accepted")));
+        let ink = |i| {
+            l(
+                100.0 + 70.0 * f64::from(i),
+                format!("RangeError: too much ink {i}"),
+            )
+        };
+        let w = world(3_600.0, PAGE, orders.chain((0..40).map(ink)).collect()).await;
+        let said = errors(&w, 300.0, 0.0).await;
+        assert_eq!(said.groups[0].count, 3);
+        if refuses {
+            *w.search.texts.lock().unwrap() = Some((503, Duration::ZERO, 0.0));
+        }
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            ..ask_lines(&w, &said.groups[0].id, 3_050.0, None)
+        };
+        let first = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
+        if refuses {
+            assert!(first.lines.len() >= 3, "those known are told");
+            assert!(first.capped.is_some() && first.cursor.is_some());
+            *w.search.texts.lock().unwrap() = None;
+            continue;
+        }
+        let (lines, _, capped) = walk(&w, ask).await;
+        assert_eq!((lines.len(), capped), (40, None));
+    }
+}
+
+/// A worker's own word for an error, in a line that iii cloud doesn't mark: more marked ones than a call reads don't
+/// make the calls pass it. A sentence of the marked ones is found among them, however far back.
+#[tokio::test]
+async fn a_level_only_the_line_says_is_found_among_more_errors_than_a_call_reads() {
+    let marked = (0..30_000).map(|i| {
+        let text = format!("Order {i} failed");
+        by(f64::from(i) * 0.1 + 0.05, "courier", "error", &text)
+    });
+    let mut lines: Vec<L> = marked.collect();
+    lines.extend((0..3).map(|i| {
+        l(
+            600.0 + f64::from(i),
+            r#"{"level":50,"msg":"the van is late"}"#,
+        )
+    }));
+    lines.push(by(2_999.0, "courier", "error", "The van is gone"));
+    let w = world(3_600.0, PAGE, lines).await;
+    for (from, to, say, count) in [
+        (603.0, 599.0, "the van is late", 3),
+        (2_999.5, 2_998.5, "The van is gone", 1),
+    ] {
+        let said = errors(&w, from, to).await;
+        let g = said.groups.iter().find(|g| g.say == say).unwrap();
+        assert_eq!((g.level, g.count), (LogLevel::Error, count));
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            ..ask_lines(&w, &g.id, 3_001.0, None)
+        };
+        let (lines, calls, _) = walk(&w, ask).await;
+        assert_eq!(lines.len(), count as usize, "{say}");
+        assert!(calls <= 6, "{say}: {calls} calls");
+    }
 }
 
 #[tokio::test]
@@ -3116,6 +3217,33 @@ async fn a_crash_that_comes_late_is_told_though_its_time_was_read() {
     // The panic is still told by what was read with it.
     let all = vec![one("Killed"), one("TypeError: no van"), one(&panic)];
     assert_eq!(told(said), (all, None));
+}
+
+/// What a worker wrote last, where one moment has more lines than a page: a panic whose reason isn't among those read
+/// isn't told as if all of it was.
+#[tokio::test]
+async fn the_last_words_of_a_moment_longer_than_a_page_are_not_all_known() {
+    for many in [false, true] {
+        let labels =
+            (0..70_000).map(|i| l(f64::from(i) * 0.1 + 0.05, format!("Label {i} printed")));
+        let mut lines: Vec<L> = labels
+            .map(|l| L {
+                worker: "support",
+                ..l
+            })
+            .collect();
+        lines.push(l(3.0, "thread 'main' panicked at src/main.rs:57:5:"));
+        lines.extend(
+            (0..if many { 120 } else { 0 })
+                .map(|i| by(3.0, "courier", "debug", &format!("Van {i} left"))),
+        );
+        lines.push(l(3.0, "no driver for the van"));
+        let w = world(6_000.0, 100, lines).await;
+        *w.search.exits.lock().unwrap() = Some(vec![(2.5, "courier")]);
+        let said = errors(&w, 5_000.0, 0.0).await;
+        assert_eq!(said.groups.len(), 1);
+        assert_eq!(said.capped.is_some(), many, "{said:?}");
+    }
 }
 
 /// Of a time that ends later than now, as today does, what was counted is what there was: the rest is counted later.

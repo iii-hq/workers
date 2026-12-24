@@ -385,7 +385,7 @@ pub struct SaidLines {
     /// Set when there may be older ones: send it for them.
     pub cursor: Option<String>,
     /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from
-    /// there. Without one, what is older can't be looked through.
+    /// there. Without one, what is older can't be looked through. Also when a moment has more lines than can be read.
     pub capped: Option<Capped>,
     /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1396,14 +1396,14 @@ impl<'a> Reader<'a> {
         let mut lines = page.lines.clone();
         oldest(&mut lines);
         crash::raise(&mut lines, Among::All);
-        let times = Look::times(&lines);
+        let seen = Look::seen(&lines);
         lines.retain(|l| l.raised && window.holds(l.at));
         self.saw(Look {
             environment: self.place.environment.clone(),
             window,
             worker: self.asked("worker").map(str::to_owned),
             lines,
-            times,
+            seen,
             read: self.now,
         });
     }
@@ -1641,10 +1641,14 @@ impl<'a> Reader<'a> {
             .map(|(look, worker)| async move {
                 let which = Which::Around(worker.as_deref());
                 let read = match last {
-                    true => self.newest(look, which).await.map(|(page, left)| Read {
-                        lines: page.lines,
-                        stop: left.map(|left| Stop::lines(left.to)),
-                        ..Read::default()
+                    true => self.newest(look, which).await.map(|(page, left)| {
+                        // A moment with more lines than the page is left with what is before it.
+                        let from = page.lost.map(|lost| lost.to);
+                        Read {
+                            lines: page.lines,
+                            stop: from.or(left.map(|left| left.to)).map(Stop::lines),
+                            ..Read::default()
+                        }
                     }),
                     false => Ok(self.part(look, which, room).await),
                 };
@@ -1660,14 +1664,14 @@ impl<'a> Reader<'a> {
             }
             oldest(&mut read.lines);
             crash::raise(&mut read.lines, Among::All);
-            let times = Look::times(&read.lines);
+            let seen = Look::seen(&read.lines);
             read.lines.retain(|l| l.raised && look.holds(l.at));
             self.saw(Look {
                 environment: self.place.environment.clone(),
                 window: look,
                 worker,
                 lines: read.lines,
-                times,
+                seen,
                 read: self.now,
             });
         }
@@ -1927,10 +1931,17 @@ impl Crashes {
             l.raised && !(left && told.contains(&began(l)))
         });
         join(&mut lines, &mut around);
-        // A secret may be known since they were read.
-        lines
-            .iter_mut()
-            .for_each(|l| l.text = secrets.hide(&l.text));
+        // A secret may be known since they were read. A line that was read again since then is there twice until now.
+        let mut again = false;
+        for line in &mut lines {
+            let hidden = secrets.hide(&line.text);
+            again |= hidden != line.text;
+            line.text = hidden;
+        }
+        if again {
+            let mut all = std::mem::take(&mut lines);
+            join(&mut lines, &mut all);
+        }
         lines.reverse();
         Crashes {
             lines,
@@ -3169,16 +3180,35 @@ fn body(entry: &Entry, max: usize) -> Option<String> {
 
 // ── The lines of one sentence ───────────────────────────────────────────────────────────────────
 
-/// Where an answer ended: that many lines of that moment were told. `.l` after it: the sentence was found among
-/// the lines of its own level, so the others need not be read.
-fn cursor(text: &str) -> Option<(i64, usize, bool)> {
-    let own = text.strip_suffix(".l");
-    let (at, told) = own.unwrap_or(text).split_once('.')?;
+/// Among which lines a sentence is looked for, when it is asked for with a level: a worker may write a level that iii
+/// cloud doesn't mark the line with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// Those iii cloud marks: it was found there.
+    Marked,
+    /// Those as well, and it wasn't found there yet: where they end, all of them are looked through, from the newest.
+    Yet,
+    /// All of them.
+    All,
+}
+
+/// Where an answer ended: that many lines of that moment were told. A letter after it says which way to go on.
+fn cursor(text: &str) -> Option<(i64, usize, Option<Way>)> {
+    let ways = [(".l", Way::Marked), (".m", Way::Yet), (".a", Way::All)];
+    let way = ways.iter().find(|(end, _)| text.ends_with(end));
+    let place = way.map_or(text, |(end, _)| &text[..text.len() - end.len()]);
+    let (at, told) = place.split_once('.')?;
     let digits = |s: &str, max: usize| {
         !s.is_empty() && s.len() <= max && s.bytes().all(|c| c.is_ascii_digit())
     };
     (digits(at, 19) && digits(told, 6))
-        .then(|| Some((at.parse().ok()?, told.parse().ok()?, own.is_some())))
+        .then(|| {
+            Some((
+                at.parse().ok()?,
+                told.parse().ok()?,
+                way.map(|(_, way)| *way),
+            ))
+        })
         .flatten()
 }
 
@@ -3315,8 +3345,8 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     if wanted.len() != 16 || !wanted.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(CloudError::invalid("group is not the id of a sentence"));
     }
-    let (at, told, own) = match request.cursor.as_deref().map(cursor) {
-        None => (window.to, 0, false),
+    let (mut at, mut told, mut way) = match request.cursor.as_deref().map(cursor) {
+        None => (window.to, 0, None),
         Some(Some(found)) if window.from <= found.0 && found.0 <= window.to => found,
         Some(_) => return Err(CloudError::invalid("cursor is not one this worker gave")),
     };
@@ -3324,15 +3354,15 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     let known = known(ctx, &request.environment_id, limits.read).await?;
     let reader = Reader::new(ctx, &known, query, limits);
     let loose = request.search.is_some();
-    // Two seconds more: the frames of the first trace come after it.
-    let mut newest = Window {
-        from: window.from,
-        to: at.saturating_add(2 * SECOND).min(window.to),
-    };
-    let mut level = request.level;
-    let (sought, stop) = loop {
+    let mut level = request.level.filter(|_| way != Some(Way::All));
+    let (sought, stop, lost) = loop {
+        // Two seconds more: the frames of the first trace come after it.
+        let mut newest = Window {
+            from: window.from,
+            to: at.saturating_add(2 * SECOND).min(window.to),
+        };
         let enough = (wanted.as_str(), at, LINES + told + 1);
-        let (mut sought, mut stop) =
+        let (mut sought, mut stop, lost) =
             seek(&reader, &mut newest, level, enough, loose, limits.before).await?;
         let read = Window {
             from: stop.as_ref().map_or(window.from, |s| s.at),
@@ -3341,9 +3371,10 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         if level >= Some(LogLevel::Warn) && !read.is_empty() {
             // A crash that says no level isn't among them, nor the cause of one that does: they are known from the
             // answer that told the sentence, or else looked for.
+            let marked = !sought.say(&wanted).is_empty();
+            let mut more = false;
             for ask in [false, true] {
-                let missing = || sought.say(&wanted).is_empty();
-                if ask && !missing() {
+                if ask && !more && !sought.say(&wanted).is_empty() {
                     break;
                 }
                 let mut crashes = reader.crashes(read, ask, &sought.lines).await;
@@ -3351,26 +3382,39 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                 let mut lines = std::mem::take(&mut sought.lines);
                 join(&mut lines, &mut crashes.lines);
                 sought = Sought::new(lines, loose, limits.before).await?;
-                // They matter only for a sentence that isn't found without them.
-                let gaps = crashes.covers[..ASKED].iter().filter(|c| !c.whole());
-                let last = gaps.max_by_key(|c| c.since(read));
-                let last = last.filter(|_| ask && sought.say(&wanted).is_empty());
-                if let Some(cover) = last {
-                    let reason = cover.stop.as_ref().map_or(CapReason::Time, |s| s.reason);
-                    stop = Some(Stop::new(cover.since(read), reason));
+                // They matter only for a sentence that iii cloud marks no line of. One that is found among those known
+                // may be in what wasn't looked through too, but for the last minute, which waits for a later call.
+                let missing = sought.say(&wanted).is_empty();
+                let counts = |g: &&Window| missing || !marked && g.len() > MINUTE + LATE;
+                let last = crashes.covers[..ASKED].iter().filter_map(|c| {
+                    let to = c.gaps.iter().filter(counts).map(|g| g.to).max()?;
+                    let reason = c.stop.as_ref().map_or(CapReason::Time, |s| s.reason);
+                    Some(Stop::new(to.min(read.to), reason))
+                });
+                let last = last.max_by_key(|s| s.at);
+                more = last.is_some();
+                if ask && last.is_some() {
+                    stop = last;
                 }
                 if let Some(at) = sought.cut {
                     stop = Some(Stop::late(at));
                 }
             }
         }
-        // A trace may have its cause on a line of another level: then it is found among all of them.
-        let missing = !own && sought.say(&wanted).is_empty();
-        if stop.is_none() && level >= Some(LogLevel::Warn) && missing {
-            level = None;
-            continue;
+        if level >= Some(LogLevel::Warn) && way != Some(Way::Marked) {
+            let missing = sought.say(&wanted).is_empty();
+            let further = (stop.as_ref()).and_then(|s| onward(s, None, (at, told), window.from));
+            if missing && further.is_none() {
+                // A trace may have its cause on a line of another level, and a worker writes levels of its own: then
+                // it is found among all of them. None was told so far.
+                if way == Some(Way::Yet) {
+                    (at, told) = (window.to, 0);
+                }
+                (level, way) = (None, Some(Way::All));
+                continue;
+            }
         }
-        break (sought, stop);
+        break (sought, stop, lost);
     };
     // Looking through them for secrets is work for a thread of its own too.
     let telling = move || tell_lines(&sought, &wanted, window, (at, told), limits.told);
@@ -3381,20 +3425,35 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         true => last,
         false => (stop.as_ref()).and_then(|s| onward(s, last, (at, told), window.from)),
     };
-    let capped = stop.filter(|_| !more);
-    let own = own || level >= Some(LogLevel::Warn) && !found.is_empty();
-    let own = if own { ".l" } else { "" };
+    let capped = stop.filter(|_| !more).map(|s| s.told(false, PROBLEMS));
+    // A moment this answer passes.
+    let end = next.map_or(window.from, |(at, _)| at);
+    let lost = lost.iter().find(|g| end <= g.from && g.from <= at);
+    let way = match way {
+        Some(Way::Marked) => ".l",
+        Some(Way::All) => ".a",
+        _ if level < Some(LogLevel::Warn) => "",
+        _ if found.is_empty() => ".m",
+        _ => ".l",
+    };
     Ok(SaidLines {
         lines: found,
-        cursor: next.map(|(at, n)| format!("{at}.{n}{own}")),
-        capped: capped.map(|s| s.told(false, PROBLEMS)),
+        cursor: next.map(|(at, n)| format!("{at}.{n}{way}")),
+        capped: capped.or(lost.map(|moment| Capped {
+            at: Some(stamp(moment.to)),
+            reason: CapReason::Lines,
+            message: ONE_MOMENT.into(),
+        })),
         unhidden: known.unhidden,
     })
 }
 
-/// The lines of `window`, from the newest back, until enough of those until `at` say `wanted`; and where
-/// that stopped, when it isn't the window's beginning. `window` ends sooner after `at` where the log is so thick that
-/// what is there would leave no room for the rest.
+const ONE_MOMENT: &str =
+    "One moment has more lines than iii cloud gives at once, so some of them can't be shown.";
+
+/// The lines of `window`, from the newest back, until enough of those until `at` say `wanted`; where that stopped, when
+/// it isn't the window's beginning; and the moments with more lines than a page. `window` ends sooner after `at` where
+/// the log is so thick that what is there would leave no room for the rest.
 async fn seek(
     reader: &Reader<'_>,
     window: &mut Window,
@@ -3402,9 +3461,10 @@ async fn seek(
     (wanted, at, enough): (&str, i64, usize),
     loose: bool,
     until: std::time::Instant,
-) -> Res<(Sought, Option<Stop>)> {
+) -> Res<(Sought, Option<Stop>, Vec<Window>)> {
     let mut left = *window;
     let mut lines: Vec<Line> = Vec::new();
+    let mut lost: Vec<Window> = Vec::new();
     let mut nearer = [4, i64::MAX].into_iter();
     // A few lines first: a sentence said often is on the first pages.
     let mut room = 2_000;
@@ -3434,6 +3494,7 @@ async fn seek(
             left = *window;
             continue;
         }
+        lost.extend(part.gaps.iter().filter(|g| g.len() == 1));
         // Oldest first, before what was read already.
         let mut older = part.lines;
         older.reverse();
@@ -3442,7 +3503,7 @@ async fn seek(
         group::in_order(&mut lines);
         let sought = Sought::new(lines, loose, until).await?;
         if let Some(at) = sought.cut {
-            return Ok((sought, Some(Stop::new(at, CapReason::Time))));
+            return Ok((sought, Some(Stop::new(at, CapReason::Time)), lost));
         }
         let full = part.stop.as_ref().filter(|s| s.reason == CapReason::Lines);
         let said = |e: &&&Entry| sought.lines[e.line].at <= at;
@@ -3452,7 +3513,7 @@ async fn seek(
                 room = next;
                 lines = sought.lines;
             }
-            _ => return Ok((sought, part.stop)),
+            _ => return Ok((sought, part.stop, lost)),
         }
     }
 }
@@ -3526,6 +3587,36 @@ mod tests {
         // No shorter than a moment.
         let mut gaps = vec![gap(0, 3, 1)];
         assert_eq!(pieces(&mut gaps, 50).len(), 3);
+    }
+
+    /// The same line read again once a value in it is known to be a secret: told once.
+    #[test]
+    fn a_line_read_before_and_after_a_secret_is_known_is_one() {
+        let line = |text: &str| Line {
+            at: 5,
+            source: "worker".into(),
+            worker: None,
+            group: None,
+            deployment: None,
+            level: Level::Error,
+            raised: true,
+            text: text.into(),
+            trace: None,
+        };
+        let look = |text: &str| Look {
+            environment: "e".into(),
+            window: Window { from: 0, to: 10 },
+            worker: None,
+            lines: vec![line(text)],
+            seen: Look::seen(&[line(text)]),
+            read: 10,
+        };
+        let secrets = Hider::new(&["quietheron".into()]);
+        let read = ["TypeError: quietheron", "TypeError: [redacted]"].map(look);
+        let covers: [Cover; WORDS.len()] = Default::default();
+        let told = Crashes::new(vec![], read.into(), covers, false, &secrets);
+        let texts: Vec<_> = told.lines.into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["TypeError: [redacted]"]);
     }
 
     /// Without the time to look through a sentence for secrets, it is one of the rest: it is never told as it is.
