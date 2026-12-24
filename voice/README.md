@@ -652,9 +652,9 @@ run the newer Voice version to clear the field before retrying.
 
 Only the operator should grant or change this trust. Anyone who can write
 the Voice configuration can choose this worker. The repository's
-[`iii-permissions.yaml`](../iii-permissions.yaml) denies agents the four
+[`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/iii-permissions.yaml) denies agents the four
 configuration writes when its rules apply. In a deployment with agents,
-use the [approval gate](../approval-gate/README.md#permission-model) with
+use the [approval gate](https://github.com/iii-hq/workers/blob/main/approval-gate/README.md#permission-model) with
 `never: ["configuration::*"]` to keep configuration calls out of agent
 hands even in full mode. This also blocks reads. Keep direct engine access,
 configuration files and other ways to write them outside agent control.
