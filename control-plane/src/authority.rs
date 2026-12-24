@@ -232,14 +232,22 @@ const BY_PERSON: &str = "person";
 /// else (a queue, `fp`, `code-runner`, another worker) only the baggage names
 /// the session, and a mark is whatever its sender wrote.
 fn asked_in_a_turn_of(session: &str) -> bool {
-    let Some(call) = iii_sdk::current_invocation() else {
-        return false;
-    };
-    let marks = call.metadata.unwrap_or_default();
-    call.activation.is_none()
-        && call.caller.and_then(|by| by.worker_name).as_deref() == Some(HARNESS)
-        && marks[SESSION_STAMP] == session
-        && marks[TURN_STAMP] == BY_PERSON
+    let of_the_session = iii_sdk::current_invocation().is_some_and(|call| {
+        call.activation.is_none() && call.metadata.unwrap_or_default()[SESSION_STAMP] == session
+    });
+    of_the_session && goes_by_the_person() == Some(true)
+}
+
+/// Whether the turn of the agent that calls goes by the person's words, as the
+/// harness that makes the call marks it. `None`: nobody says, as when it goes
+/// through anything else, or for an agent that runs in another program.
+pub fn goes_by_the_person() -> Option<bool> {
+    let call = iii_sdk::current_invocation()?;
+    if call.caller?.worker_name? != HARNESS {
+        return None;
+    }
+    let marks = call.metadata?;
+    marks[TURN_STAMP].as_str().map(|by| by == BY_PERSON)
 }
 
 /// Whether the person opened a conversation, as `heard::is_the_persons` of the

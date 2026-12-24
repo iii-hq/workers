@@ -108,8 +108,9 @@ activity carries it out.
 * **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
   runs nothing. From a conversation of the person's, what stops, pauses or closes more than one item, or
   deletes one, answers `status: SHOW_FIRST` and runs nothing until the person writes something after the
-  list was first previewed: `message` has the list by name. An answer to a question of the agent's counts,
-  and the same `plan_hash` is asked about once. The Console, iii cloud and callers with no conversation
+  list was first previewed: `message` has the list by name. The person's answer to a question of the agent's
+  counts, and what another agent, a worker or a channel writes there does not: the harness marks whose words the
+  turn goes by (`__harness_turn`). The same `plan_hash` is asked about once. The Console, iii cloud and callers with no conversation
   never get it. `(origin, idempotency_key)` is unique: a repeat returns the same command, and a call without
   the key takes the preview's id as it. Processes are
   checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
