@@ -2594,13 +2594,10 @@ async fn a_navigation_that_timed_out_never_reaches_the_tab_later() {
     client.shutdown_async().await;
 }
 
-/// The tab strip and a parked handoff hear the page instead of re-reading
-/// it: a title the page sets after it loaded arrives as a call of
-/// `browser::on-session-updated`, and the in-page continue click resolves
-/// `browser::handoff` through its CDP binding (no page polling on either
-/// path).
+/// The tab strip hears the page instead of re-reading it: a title the page
+/// sets after it loaded arrives as a call of `browser::on-session-updated`.
 #[tokio::test]
-async fn late_titles_and_handoff_clicks_arrive_as_events() {
+async fn late_titles_arrive_as_events() {
     let Some(h) = boot().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
@@ -2689,29 +2686,6 @@ async fn late_titles_and_handoff_clicks_arrive_as_events() {
     );
     let history = call("browser::history::list", json!({ "session_id": sid })).await;
     assert_eq!(history["visits"][0]["title"], "second", "{history}");
-
-    // The human's click on the in-page banner resolves the parked call.
-    let handoff = call(
-        "browser::handoff",
-        json!({ "session_id": sid, "instructions": "press continue", "timeout_ms": 20_000 }),
-    );
-    let click = async {
-        sleep(Duration::from_millis(1_500)).await;
-        call(
-            "browser::evaluate",
-            json!({
-                "session_id": sid,
-                "expression": "document.querySelector('[id^=\"iii-handoff-\"] button').click(); true"
-            }),
-        )
-        .await
-    };
-    let t = std::time::Instant::now();
-    let (handoff, clicked) = tokio::join!(handoff, click);
-    assert_eq!(clicked["value"], true, "{clicked}");
-    assert_eq!(handoff["via"], "in_page", "{handoff}");
-    assert_eq!(handoff["confirmed"], true, "{handoff}");
-    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
 
     call("browser::sessions::stop", json!({ "session_id": sid })).await;
     client.shutdown_async().await;
@@ -3763,6 +3737,180 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
         "{status}"
     );
     assert_eq!(after.matches("key:set").count(), launches_before, "{after}");
+
+    client.shutdown_async().await;
+}
+
+/// A person asked for a step always finds the request: a viewer that opens
+/// after it was made reads it from `sessions::list`, where it stays until it
+/// is confirmed, times out, or its tab closes, and a page that does not
+/// answer does not hold it up. A headless tab gets no banner in the page.
+#[tokio::test]
+async fn a_handoff_waits_where_a_later_viewer_finds_it() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(40),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(35_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+    let waiting = |sid: String| async move {
+        let listed = call("browser::sessions::list", json!({})).await;
+        listed["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .find(|s| s["session_id"] == sid.as_str())
+            .map(|s| s["handoffs"].as_array().expect("handoffs").clone())
+    };
+    let until_waiting = |sid: String| async move {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(first) = waiting(sid.clone()).await.and_then(|w| w.first().cloned()) {
+                    return first;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the handoff was never listed")
+    };
+
+    let page = serve_html("<!doctype html><title>login</title><button>Sign in</button>");
+    let started = call("browser::sessions::start", json!({ "url": page })).await;
+    let sid = started["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string();
+    assert_eq!(waiting(sid.clone()).await, Some(vec![]));
+
+    // Confirmed: nobody observed the request, and it is there all the same.
+    let handoff = call(
+        "browser::handoff",
+        json!({
+            "session_id": sid,
+            "instructions": "Sign in here",
+            "confirm_label": "I'm signed in",
+            "timeout_ms": 20_000
+        }),
+    );
+    let confirm = async {
+        let first = until_waiting(sid.clone()).await;
+        assert_eq!(first["instructions"], "Sign in here", "{first}");
+        assert_eq!(first["confirm_label"], "I'm signed in", "{first}");
+        let banner = call(
+            "browser::evaluate",
+            json!({
+                "session_id": sid,
+                "expression": "document.querySelectorAll('[id^=\"iii-handoff-\"]').length"
+            }),
+        )
+        .await;
+        assert_eq!(banner["value"], 0, "{banner}");
+        call(
+            "browser::handoff::confirm",
+            json!({ "handoff_id": first["handoff_id"] }),
+        )
+        .await
+    };
+    let (handoff, confirmed) = tokio::join!(handoff, confirm);
+    assert_eq!(confirmed["ok"], true, "{confirmed}");
+    assert_eq!(handoff["via"], "confirm_call", "{handoff}");
+    assert_eq!(waiting(sid.clone()).await, Some(vec![]));
+
+    // Two at once: a confirm that names only the tab answers the older one.
+    let older = call(
+        "browser::handoff",
+        json!({ "session_id": sid, "instructions": "older", "timeout_ms": 20_000 }),
+    );
+    let younger = async {
+        until_waiting(sid.clone()).await;
+        call(
+            "browser::handoff",
+            json!({ "session_id": sid, "instructions": "younger", "timeout_ms": 20_000 }),
+        )
+        .await
+    };
+    let confirm = async {
+        while waiting(sid.clone()).await.map_or(0, |w| w.len()) < 2 {
+            sleep(Duration::from_millis(50)).await;
+        }
+        call("browser::handoff::confirm", json!({ "session_id": sid })).await;
+        let left = waiting(sid.clone()).await.expect("the tab is listed");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0]["instructions"], "younger", "{left:?}");
+        call("browser::handoff::confirm", json!({ "session_id": sid })).await;
+    };
+    let (older, younger, ()) = tokio::join!(older, younger, confirm);
+    assert_eq!(older["via"], "confirm_call", "{older}");
+    assert_eq!(younger["via"], "confirm_call", "{younger}");
+
+    // Timed out, with the button's default words.
+    let handoff = call(
+        "browser::handoff",
+        json!({ "session_id": sid, "instructions": "too slow", "timeout_ms": 2_000 }),
+    );
+    let (handoff, first) = tokio::join!(handoff, until_waiting(sid.clone()));
+    assert_eq!(first["confirm_label"], "Continue", "{first}");
+    assert_eq!(handoff["via"], "timeout", "{handoff}");
+    assert_eq!(waiting(sid.clone()).await, Some(vec![]));
+
+    // A page whose script never ends answers nothing: the request is
+    // announced at once all the same.
+    let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel::<String>();
+    client.register_function(
+        "iii::browser-test::asked",
+        RegisterFunction::new_async(move |event: serde_json::Value| {
+            let asked_tx = asked_tx.clone();
+            async move {
+                if let Some(words) = event["output"]["instructions"].as_str() {
+                    let _ = asked_tx.send(words.to_string());
+                }
+                Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+            }
+        }),
+    );
+    let observer = client.observe(
+        Source::function("browser::on-handoff-requested")
+            .filters(json!({ "input.session_id": { "$eq": sid } }))
+            .capture([Capture::Output]),
+        "iii::browser-test::asked",
+    );
+    await_active(&observer).await;
+    call(
+        "browser::evaluate",
+        json!({ "session_id": sid, "expression": "setTimeout(() => { for (;;) {} }, 0); true" }),
+    )
+    .await;
+    // Closed: the parked call ends, and the tab is gone from the list.
+    let handoff = call(
+        "browser::handoff",
+        json!({ "session_id": sid, "instructions": "stuck page", "timeout_ms": 20_000 }),
+    );
+    let close = async {
+        let words = timeout(Duration::from_secs(5), asked.recv()).await;
+        assert_eq!(words, Ok(Some("stuck page".to_string())));
+        call("browser::sessions::stop", json!({ "session_id": sid })).await
+    };
+    let (handoff, _) = tokio::join!(handoff, close);
+    assert_eq!(handoff["via"], "cancelled", "{handoff}");
+    assert_eq!(waiting(sid.clone()).await, None);
 
     client.shutdown_async().await;
 }

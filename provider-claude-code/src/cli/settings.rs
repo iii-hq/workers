@@ -5,7 +5,8 @@
 //!
 //! They come in the `env` of a settings file the conversation has for itself
 //! (`Config::conversation_settings_file`): what every session starts with
-//! (`hooks::settings`), and its ids. Checked on Claude Code 2.1.357:
+//! (`hooks::settings`), its ids, and how long its held messages wait
+//! (`inbox.rs`). Checked on Claude Code 2.1.357:
 //!
 //! - The daemon's environment reaches each session it hosts, whoever started
 //!   the daemon: one started from another conversation's shell (an agent ran
@@ -37,7 +38,7 @@ use serde_json::json;
 use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
-use crate::cli::sess::{Deleted, Left};
+use crate::cli::sess::{Deleted, Left, Sess};
 use crate::cli::worker::{Worker, World};
 
 /// How old a temporary file is that nobody is writing any more.
@@ -68,19 +69,28 @@ impl World {
 }
 
 impl Worker {
-    /// Writes the settings file the conversation `id` starts with. Not for
-    /// one deleted while its start waited: nothing would remove the file.
-    pub(crate) fn write_conversation_settings(&self, id: &str) -> Result<()> {
+    /// Writes the settings file the conversation `id` starts with; `waits_ms`
+    /// goes in `Launch::waits_ms`. Not for one deleted while its start
+    /// waited: nothing would remove the file.
+    pub(crate) fn write_conversation_settings(
+        &self,
+        id: &str,
+        waits_ms: Option<u64>,
+    ) -> Result<()> {
         let delegated = self
             .with(id, |s| s.delegated)
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated)
+        self.write_settings_of(id, delegated, waits_ms)
     }
 
-    fn write_settings_of(&self, id: &str, delegated: bool) -> Result<()> {
+    fn write_settings_of(&self, id: &str, delegated: bool, waits_ms: Option<u64>) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
+        // Empty when `dialogExpiry` chooses: a daemon started from another
+        // conversation's shell has that one's.
+        let waits = waits_ms.map(|ms| ms.to_string()).unwrap_or_default();
+        settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
         }
@@ -99,7 +109,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool)> = {
+        let own: Vec<(String, bool, Option<u64>)> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -110,12 +120,15 @@ impl Worker {
                 .deleted
                 .iter()
                 .filter(|d| !d.left.is_empty() && has_file(&d.session_id));
-            live.map(|s| (s.session_id.clone(), s.delegated))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated)))
+            // The deadline its start recorded: the cards say when a message
+            // expires by it.
+            let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
+            live.map(|s| (s.session_id.clone(), s.delegated, waits(s)))
+                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None)))
                 .collect()
         };
-        for (id, delegated) in own {
-            if let Err(error) = self.write_settings_of(&id, delegated) {
+        for (id, delegated, waits_ms) in own {
+            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -493,7 +506,12 @@ esac
         again.boot().await.unwrap();
         assert_eq!(
             env(&file),
-            json!({ "III_URL": "ws://127.0.0.1:2", "III_SESSION_ID": "s_ana", "III_HARNESS_ID": "claude-code" })
+            json!({
+                "III_URL": "ws://127.0.0.1:2",
+                "III_SESSION_ID": "s_ana",
+                "III_HARNESS_ID": "claude-code",
+                "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "86400000",
+            })
         );
         // The one they all shared names nobody, over what the daemon has.
         assert_eq!(env(&again.config.settings_file())["III_SESSION_ID"], "");
@@ -711,7 +729,7 @@ esac
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             let launching = s.launching.clone();
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id).unwrap();
+            w.write_conversation_settings(id, None).unwrap();
             let file = w.config.conversation_settings_file(id);
             let start = launching.clone().lock_owned().await;
             w.forget(id).await;
@@ -748,7 +766,7 @@ esac
         let s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
         let launching = s.launching.clone();
         w.world().sessions.insert("s_ana".into(), s);
-        w.write_conversation_settings("s_ana").unwrap();
+        w.write_conversation_settings("s_ana", None).unwrap();
         let file = w.config.conversation_settings_file("s_ana");
         {
             // Deleted, and about to remove the file.
@@ -770,7 +788,7 @@ esac
         }
         assert!(!file.exists());
         let _start = launching.lock().await;
-        assert!(w.write_conversation_settings("s_ana").is_err());
+        assert!(w.write_conversation_settings("s_ana", None).is_err());
         assert!(!file.exists());
     }
 
@@ -784,7 +802,7 @@ esac
         for id in ["s_ana", "s_leo"] {
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id).unwrap();
+            w.write_conversation_settings(id, None).unwrap();
         }
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
@@ -819,7 +837,7 @@ esac
             s.delegated = delegated;
             w.world().sessions.insert(id.into(), s);
             if id != "s_mira" {
-                w.write_conversation_settings(id).unwrap();
+                w.write_conversation_settings(id, None).unwrap();
             }
             w.keep_unnamed(id, delegated, &w.config, &error);
         }
@@ -847,6 +865,56 @@ esac
         // One that never had a file gets none.
         assert!(!again.config.conversation_settings_file("s_mira").exists());
         again.stop();
+    }
+
+    // Prevents: a held message dropped after 5 minutes with the person away;
+    // the person's own deadline replaced by the worker's; and a card that
+    // tells another than the session has.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_start_has_the_deadline_of_its_held_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let file = w.config.conversation_settings_file("s_ana");
+        let said = || -> Value {
+            let now: Value = serde_json::from_str(&read(file.clone())).unwrap();
+            now["env"]["CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS"].clone()
+        };
+        let recorded = |w: &Worker| {
+            w.with("s_ana", |s| s.launch.as_ref().unwrap().waits_ms)
+                .unwrap()
+        };
+        let day = 24 * 60 * 60 * 1_000;
+        say(&w, &root, "s_ana", "one", "opus").await;
+        assert_eq!((said(), recorded(&w)), (json!("86400000"), Some(day)));
+        // The worker starts again, and Claude Code goes on.
+        let w = again(&w).await;
+        let _ = w
+            .settings
+            .set(json!({ "env": { "III_URL": "ws://127.0.0.1:2" } }));
+        w.refresh_conversation_settings();
+        assert_eq!((said(), recorded(&w)), (json!("86400000"), Some(day)));
+        // The person chose one since: it counts from the next start.
+        let own = root.join("claude-config/settings.json");
+        std::fs::write(&own, "{ \"dialogExpiry\": \"10m\" }").unwrap();
+        w.refresh_conversation_settings();
+        assert_eq!((said(), recorded(&w)), (json!("86400000"), Some(day)));
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "two", "opus").await;
+        assert_eq!(shells(&root).len(), 2);
+        assert_eq!((said(), recorded(&w)), (json!(""), None));
+        // By the variable itself, which an empty one here would hide.
+        for (chosen, written) in [("40000", 40_000), ("0", 0), ("-1", 0)] {
+            let env = json!({ "env": { "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": chosen } });
+            std::fs::write(&own, env.to_string()).unwrap();
+            end(&w, &root, "s_ana");
+            say(&w, &root, "s_ana", &format!("wait {chosen}"), "opus").await;
+            assert_eq!(
+                (said(), recorded(&w)),
+                (json!(written.to_string()), Some(written))
+            );
+        }
+        w.stop();
     }
 
     #[test]

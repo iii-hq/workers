@@ -1,4 +1,5 @@
-import { formatRelative } from '@iii-dev/console-ui/format'
+import { formatDateTime, formatRelative } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Check, Circle, ExternalLink } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -115,6 +116,7 @@ export function ContextTrackingBody({
   retry: () => void
   onAskAgent?: (text: string, send: boolean) => void
 }) {
+  useDateTimeFormat()
   if (loading && items.length === 0)
     return (
       <div className="px-3 py-2" role="status" aria-label="Loading tracking">
@@ -230,7 +232,7 @@ export function ContextTrackingBody({
               Snapshot ·{' '}
               <time
                 dateTime={new Date(item.updated_at).toISOString()}
-                title={new Date(item.updated_at).toLocaleString()}
+                title={formatDateTime(item.updated_at)}
               >
                 Updated {formatRelative(item.updated_at)}
               </time>

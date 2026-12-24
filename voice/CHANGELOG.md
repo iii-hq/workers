@@ -4,6 +4,52 @@
 
 ### Added
 
+- **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
+  person who takes back their yes to who listens. What they were saying goes to
+  nobody and is not in `turns`. Without it the last words are written as before,
+  by the service that was listening.
+- **`voice::call::start` takes `agreed_for`: a yes for each side of the call.**
+  `{ "listening": [...], "reading": [...] }`, the ids of `agreed`. The one list
+  did not say which side a yes is for, so a service with a yes to read the
+  answers got what the person said once it was chosen to listen, also in the
+  middle of a call. With `agreed_for` it does not. `agreed` alone works as before.
+- **`voice::call::start` says what to do when nobody would read aloud.** The
+  refusal `voice_unavailable` has a `problem` beside its `message`, as the events
+  of a call and of a dictation have: `key_missing`, `worker_missing`,
+  `worker_away`, `program_missing`, `reading_off`, `voice_gone` or
+  `service_failed`, with the service and the ways out. `code` and `message` are as
+  before.
+- **A call says which answer was not read aloud.** The event has `entry_id`, the
+  message in the side chat, beside `error` and `problem`. An app had to guess it
+  when two answers came in a row. An `error` about anything else has none.
+- **`worker_away`: a worker that does not answer now.** When the worker of a
+  service, or llm-router, is not there, Voice asks Compose what became of it. For
+  one that is starting or restarts the way out is to try again. For one that
+  failed or was stopped it is `install`: Compose does not bring it back by itself,
+  and adding it again starts it. `worker_missing` stays for one that was never
+  added. Where nobody can tell there are both, to try again first. A model that
+  nobody on the engine serves was `service_failed`.
+- **The options know a worker that restarts from one that stopped.** In
+  `voice::choices::list` the need of the first has `installed: true` and says that
+  it is starting; that of the second has `stopped: true` and says that adding it
+  again starts it. Both said "Adds provider-elevenlabs to the engine", and asked
+  for a key that was there. Compose is asked only when some worker is not there.
+  `voice::choices::set` and `voice::voices::sample` refuse with `worker_away`.
+- **Nobody waits for a Compose that is busy.** It does not say how its workers are
+  while it starts, adds or updates one. After 0.4 s Voice goes by what it said
+  last, or takes the whole project as starting when it has not said anything yet,
+  and `voice::on-choice` says `options` if Compose then tells something else.
+- **A worker that is starting is waited for five minutes.** Then the options say
+  that it does not answer, without `installed`, `voice::on-choice` says `options`,
+  and `worker_away` offers to try again and to add it again.
+- **What went wrong names the service that failed.** With no service in the
+  settings llm-router picks one. When that one does not answer, it is the one that
+  is named, and none is when llm-router does not say who it was. To find it out
+  takes no longer than what is left of the limit of the call.
+- **`voice::on-choice` says `options` when the worker of a service leaves, when it
+  is back and when it gives up starting.** The router says nothing of a provider
+  that it knew before, so a screen that was read during a restart stayed as it
+  was. Only on an engine that Compose started.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
@@ -52,6 +98,15 @@
 
 ### Fixed
 
+- **A call that takes the place of another doesn't have its last sentence written
+  by a service that the new one has no yes to.** With `agreed` in the new `start`,
+  that sentence is dropped.
+- **A call doesn't go on with a service that was taken out, or with listening
+  turned off.** From then on each `voice::call::push` is refused with
+  `listening_off`, as the one that closes a sentence was, and what was being said
+  goes to nobody.
+- **A dictation stopped with `discard` sends nothing after it.** A chunk of sound
+  still on its way in could close the sentence and have it written all the same.
 - **A yes can be given to a server with a long address.** The refusal of a call with
   `agreed` could name the service "agreed" in the place of its id.
 - **A dictation no longer makes a caller without a name wait 5 seconds** at its

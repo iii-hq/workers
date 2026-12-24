@@ -25,7 +25,8 @@
 //! there.
 //!
 //! A second proxy with an instance name runs beside the first on one engine:
-//! each keeps its own functions and applies its own configuration.
+//! each keeps its own functions and applies its own configuration. One without
+//! an instance name, or with one in use, stops and names `--instance`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1513,4 +1514,95 @@ async fn second_instance_child() {
         wait_for_listen(h.proxy_port, Duration::from_secs(2)).await,
         "the first proxy moved"
     );
+}
+
+#[test]
+fn a_second_proxy_with_ids_in_use_stops() {
+    run_isolated_child("ids_in_use_child");
+}
+
+#[tokio::test]
+#[ignore = "isolated subprocess invoked by a_second_proxy_with_ids_in_use_stops"]
+async fn ids_in_use_child() {
+    if std::env::var_os("RBAC_PROXY_E2E_CHILD").is_none() {
+        eprintln!(
+            "skipping: runs only as the isolated child of a_second_proxy_with_ids_in_use_stops"
+        );
+        return;
+    }
+    let Some(h) = boot().await else {
+        eprintln!("skipping: prerequisites not met (see logs above)");
+        return;
+    };
+    let seed = std::fs::read_to_string(h.dir.join("seed.yaml")).expect("read the first seed");
+    let engine_url = seed
+        .lines()
+        .find_map(|line| line.strip_prefix("engine_url: "))
+        .expect("the seed names the engine");
+    let start = |name: &str, instance: Option<&str>| {
+        let [port] = free_ports();
+        let seed = h.dir.join(format!("{name}.yaml"));
+        std::fs::write(&seed, format!("host: 127.0.0.1\nport: {port}\n")).expect("write a seed");
+        let log = std::fs::File::create(h.dir.join(format!("{name}.log"))).expect("create a log");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rbac-proxy"));
+        command
+            .args(["--url", engine_url, "--config"])
+            .arg(&seed)
+            .env_remove("RBAC_PROXY_INSTANCE")
+            .env("III_WORKER_NAME", name)
+            .env("III_CONFIG_NAME", name)
+            .env("HOME", &h.dir)
+            .stdout(log.try_clone().expect("clone a log"))
+            .stderr(log);
+        if let Some(instance) = instance {
+            command.args(["--instance", instance]);
+        }
+        (Second(command.spawn().expect("start a proxy")), port)
+    };
+    let log = |name: &str| std::fs::read_to_string(h.dir.join(format!("{name}.log"))).unwrap();
+
+    let (_edge, edge_port) = start("edge", Some("edge"));
+    // Its status function answers: `edge` is in use from here on.
+    let mut answer = Value::Null;
+    for _ in 0..100 {
+        let status = h.support.call(call("rbac-proxy::edge::status", json!({})));
+        answer = status.await.unwrap_or_default();
+        if answer["port"] == json!(edge_port) {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(answer["port"], json!(edge_port), "{}", log("edge"));
+
+    for (name, instance, held) in [
+        ("bare", None, "rbac-proxy::status"),
+        ("twin", Some("edge"), "rbac-proxy::edge::status"),
+    ] {
+        let (mut second, _) = start(name, instance);
+        let mut stopped = None;
+        for _ in 0..100 {
+            stopped = second.0.try_wait().expect("poll the proxy");
+            if stopped.is_some() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        let log = log(name);
+        assert!(
+            stopped.is_some_and(|s| !s.success()),
+            "{name}: {stopped:?}: {log}"
+        );
+        assert!(
+            log.contains(&format!("already holds {held}")),
+            "{name}: {log}"
+        );
+        assert!(log.contains("--instance <name>"), "{name}: {log}");
+    }
+    for (id, port) in [
+        ("rbac-proxy::status", h.proxy_port),
+        ("rbac-proxy::edge::status", edge_port),
+    ] {
+        let status = h.support.call(call(id, json!({}))).await.expect(id);
+        assert_eq!(status["port"], json!(port), "{id} changed hands");
+    }
 }

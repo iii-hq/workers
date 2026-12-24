@@ -1,0 +1,187 @@
+{
+  "description": "The open conversations a canvas can be given to, and the harnesses, with their accounts, where a new one can begin.",
+  "function_id": "canvas::agents",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "default": null,
+        "description": "Says which of them has this canvas now.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "text": {
+        "default": null,
+        "description": "Words of a conversation's title.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "AgentsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AccountView": {
+        "properties": {
+          "default": {
+            "description": "The one a new conversation gets when none is chosen.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "default",
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AgentView": {
+        "properties": {
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness_name": {
+            "description": "What people call the harness: \"Claude Code\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "ConversationView": {
+        "properties": {
+          "busy": {
+            "description": "It is answering something now.",
+            "type": "boolean"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "busy",
+          "harness",
+          "session_id",
+          "title",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "HarnessView": {
+        "properties": {
+          "accounts": {
+            "description": "The accounts signed in there. Empty: it has none to choose from.",
+            "items": {
+              "$ref": "#/definitions/AccountView"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "description": "\"Claude Code\".",
+            "type": "string"
+          },
+          "trouble": {
+            "description": "Why it can't be used now, in plain words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "conversations": {
+        "description": "Open conversations, the last used first: 50 at most.",
+        "items": {
+          "$ref": "#/definitions/ConversationView"
+        },
+        "type": "array"
+      },
+      "harnesses": {
+        "description": "Where a new conversation can begin.",
+        "items": {
+          "$ref": "#/definitions/HarnessView"
+        },
+        "type": "array"
+      },
+      "more": {
+        "type": "boolean"
+      },
+      "now": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AgentView"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The conversation that hears the notes of `canvas_id`."
+      }
+    },
+    "required": [
+      "conversations",
+      "harnesses",
+      "more"
+    ],
+    "title": "AgentsResponse",
+    "type": "object"
+  }
+}

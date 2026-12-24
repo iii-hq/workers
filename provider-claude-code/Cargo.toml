@@ -2,7 +2,7 @@
 
 [package]
 name = "provider-claude-code"
-version = "0.12.0"
+version = "0.12.2"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -44,6 +44,9 @@ portable-pty = "0.9.0"
 regex = "1"
 sha2 = "0.10"
 unicode-normalization = "0.1"
+# The columns a held message's dialog takes in the terminal (vt100 counts
+# them with the same crate).
+unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 vt100 = "0.16"
 # The harness's stream proxy: a local HTTPS proxy that reads the API's events

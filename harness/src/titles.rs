@@ -133,6 +133,15 @@ fn cut(text: &str) -> String {
     }
 }
 
+/// A message another agent session sent, delivered into this conversation
+/// (held-messages §2): never what the conversation is named after.
+fn is_peer(entry: &LoadedEntry) -> bool {
+    entry
+        .origin
+        .as_ref()
+        .is_some_and(|origin| origin.get("peer_message").is_some())
+}
+
 /// The conversation's first exchange when `turn_id` is its first turn: no
 /// assistant message of another turn is on the path. `None` otherwise, or
 /// when the first message has no text.
@@ -142,7 +151,7 @@ pub fn first_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchange
     let mut reply = String::new();
     for entry in entries {
         match &entry.message {
-            Some(AgentMessage::User(user)) if first_message.is_none() => {
+            Some(AgentMessage::User(user)) if first_message.is_none() && !is_peer(entry) => {
                 first_message = Some(ContentBlock::join_text(&user.content));
             }
             Some(AgentMessage::Assistant(assistant)) => {
@@ -409,7 +418,7 @@ pub fn latest_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchang
     let mut reply = String::new();
     for entry in entries {
         match &entry.message {
-            Some(AgentMessage::User(user)) if first_message.is_none() => {
+            Some(AgentMessage::User(user)) if first_message.is_none() && !is_peer(entry) => {
                 first_message = Some(ContentBlock::join_text(&user.content));
             }
             Some(AgentMessage::Assistant(assistant)) if entry.entry_id.starts_with(&own) => {

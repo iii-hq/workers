@@ -19,13 +19,13 @@ use serde_json::{Value, json};
 
 use crate::cli::cards::{
     InFlight, TERM_CHOICE_PREFIX, TERM_PREFIX, WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL,
-    WITHDRAW_TURN_STOPPED,
+    WITHDRAW_TURN_STOPPED, is_hook_card,
 };
 use crate::cli::config::NS;
 use crate::cli::owner::{DOWN, DRAW_MS, UP, choose};
 use crate::cli::pane::{self, Pane};
 use crate::cli::permission::Decision;
-use crate::cli::sess::{Asked, FailedRelay, OpenCall};
+use crate::cli::sess::{Asked, FailedRelay, OpenCall, Sess};
 use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::Worker;
 
@@ -92,6 +92,27 @@ fn terminal_outcome(screen: &str) -> &'static str {
     if denied { "denied" } else { CLOSED_IN_TERMINAL }
 }
 
+/// The harness function a relay state goes to, and its request.
+pub(crate) const RELAY_FN: &str = "harness::ask::relay";
+
+pub(crate) fn relayed(
+    id: &str,
+    question: &str,
+    state: &str,
+    choice: &str,
+    detail: Option<&str>,
+) -> Value {
+    let mut payload = json!({ "session_id": id, "question_id": question, "state": state });
+    // Without one, the harness keeps the choice it knows.
+    if !choice.is_empty() {
+        payload["choice"] = json!(choice);
+    }
+    if let Some(detail) = detail {
+        payload["detail"] = json!(crate::cli::js::clip(detail, 1_000));
+    }
+    payload
+}
+
 /// The permission dialog `pane` shows, as its identity.
 fn shown_identity(pane: &Pane) -> Option<String> {
     pane::permission_dialog(&pane.screen()).map(|d| pane::dialog_identity(&d))
@@ -110,6 +131,38 @@ fn split(about: &[Asked]) -> bool {
     }
 }
 
+/// Whether a hook or a relay of the conversation is at work: any in flight
+/// but the hooks whose card waits for the person.
+fn at_work(s: &Sess) -> bool {
+    let waiting = s.asks.iter().filter(|(q, _)| is_hook_card(q)).count();
+    s.hooks_in_flight as usize > waiting
+}
+
+/// Whether no card that waits for the person can be about the dialog `screen`
+/// shows: none waits, or it is a permission dialog, and surely not of the
+/// call of any of them ([`pane::dialog_is_anothers`]). Claude Code asks for
+/// several calls at once, its sub-agents' too, and the dialog of one with no
+/// card (its hook failed) waits however long the others' cards do.
+fn no_card_about(s: &Sess, screen: &str) -> bool {
+    if s.asks.is_empty() {
+        return true;
+    }
+    let Some(dialog) = pane::permission_dialog(screen).filter(|_| !s.none_beside) else {
+        return false;
+    };
+    s.asks.iter().all(|(question, _)| {
+        if !is_hook_card(question) {
+            return false;
+        }
+        // A question of Claude's (`cc_q_`) shows no dialog while it waits.
+        !question.starts_with("cc_p_")
+            || s.asked
+                .iter()
+                .find(|a| a.question == *question)
+                .is_some_and(|a| pane::dialog_is_anothers(&dialog, &a.tool, &a.input))
+    })
+}
+
 /// What came of an answer given in the terminal ([`Worker::answer_dialog`]).
 enum Typed {
     Given,
@@ -120,7 +173,7 @@ enum Typed {
 
 impl Worker {
     /// The attach command of the conversation's session, as a relay sends it.
-    fn attach_of(&self, id: &str) -> Option<String> {
+    pub(crate) fn attach_of(&self, id: &str) -> Option<String> {
         let config = self.claude_config(id);
         let bg = self.with(id, |s| s.bg.clone()).flatten()?;
         attach_line(&crate::cli::folder::attach_command(
@@ -140,15 +193,11 @@ impl Worker {
         attach: Option<&str>,
         detail: Option<&str>,
     ) -> bool {
-        let mut payload =
-            json!({ "session_id": id, "question_id": question, "state": state, "choice": choice });
+        let mut payload = relayed(id, question, state, choice, detail);
         if let Some(attach) = attach {
             payload["attach"] = json!(attach);
         }
-        if let Some(detail) = detail {
-            payload["detail"] = json!(crate::cli::js::clip(detail, 1_000));
-        }
-        match self.call("harness::ask::relay", payload, 10_000).await {
+        match self.call(RELAY_FN, payload, 10_000).await {
             Ok(_) => true,
             Err(error) => {
                 tracing::warn!(%error, %question, %state, "harness::ask::relay failed");
@@ -318,9 +367,10 @@ impl Worker {
     }
 
     /// The calls asked for that `dialog` may be about: those it shows, else
-    /// those of the tool it names. Claude Code asks for several at once and
-    /// shows one dialog at a time, and two tools of a server called with the
-    /// same arguments can read the same: more than one is no error.
+    /// those of the tool it names that it does not surely differ from
+    /// ([`pane::dialog_is_anothers`]). Claude Code asks for several at once
+    /// and shows one dialog at a time, and two tools of a server called with
+    /// the same arguments can read the same: more than one is no error.
     fn asked_about(&self, id: &str, dialog: &str) -> Vec<Asked> {
         self.with(id, |s| {
             let by = |fits: &dyn Fn(&Asked) -> bool| -> Vec<Asked> {
@@ -328,7 +378,7 @@ impl Worker {
             };
             let shown = by(&|a| pane::dialog_shows_call(dialog, &a.tool, &a.input));
             if shown.is_empty() {
-                by(&|a| pane::dialog_names_tool(dialog, &a.tool))
+                by(&|a| pane::dialog_asks(dialog, &a.tool, &a.input))
             } else {
                 shown
             }
@@ -385,8 +435,8 @@ impl Worker {
 
     /// Claude Code made the call `call` in the conversation `id`.
     pub fn call_began(&self, id: &str, call: &str, tool: &str, input: &Value) {
-        // Only an MCP call is known by what its dialog shows.
-        if !tool.starts_with("mcp__") {
+        // Only these are known by what their dialog shows.
+        if tool != "Bash" && !tool.starts_with("mcp__") {
             return;
         }
         self.with(&self.asks_in(id), |s| {
@@ -588,9 +638,12 @@ impl Worker {
                 );
             }
             Some(_) => return (taken(), None),
+            // Not known to be the dialog of this answer: what the terminal
+            // shows, as above. If it was, the tick gives it the answer, or a
+            // card with its own options.
             None => {
                 return (
-                    Relayed::Failed("the dialog it was for could not be confirmed".into()),
+                    Relayed::Applied(terminal_outcome(&pane.screen()).to_string()),
                     None,
                 );
             }
@@ -730,6 +783,64 @@ impl Worker {
         Typed::Given
     }
 
+    /// Ends the relays the harness still calls failed that this worker does
+    /// not know: an earlier worker's, gone with what it was to type, so their
+    /// items asked for a Try again that could do nothing. With `only` (a
+    /// conversation and its card), that one. A dialog that still waits gets a
+    /// card of its own from the tick, which needs the session's screen. True
+    /// when one ended.
+    pub async fn close_left_relays(self: &Arc<Self>, only: Option<(&str, &str)>) -> bool {
+        let listed = self
+            .call("harness::needs-you::list", json!({}), 10_000)
+            .await;
+        let items = match listed {
+            Ok(list) => list["items"].as_array().cloned().unwrap_or_default(),
+            Err(error) => {
+                tracing::info!(%error, "the answers left in the terminal could not be listed");
+                return false;
+            }
+        };
+        let mut closed = false;
+        for item in items.iter().filter(|i| i["kind"] == "relay_failed") {
+            let (Some(id), Some(question)) = (
+                item["session_id"].as_str(),
+                item["ref"]["question_id"].as_str(),
+            ) else {
+                continue;
+            };
+            if only.is_some_and(|only| only != (id, question)) {
+                continue;
+            }
+            // Another worker's conversation is not here; a held message's
+            // relay is its own to end (`message.rs`).
+            let left = self.with(id, |s| {
+                !question.starts_with(crate::cli::held::MSG_PREFIX)
+                    && s.asked.iter().all(|a| a.question != question)
+                    && s.failed_relays.iter().all(|f| f.question != question)
+            });
+            if left != Some(true)
+                || !self
+                    .relay_state(id, question, "applied", "", None, Some(CLOSED_IN_TERMINAL))
+                    .await
+            {
+                continue;
+            }
+            tracing::info!(session = %id, %question, "an answer an earlier worker left in the terminal: its relay ended");
+            self.need_ended(question, need_outcome(CLOSED_IN_TERMINAL), None);
+            closed = true;
+            if self.pane(id).is_none()
+                && let Some(bg) = self.with(id, |s| s.bg.clone()).flatten()
+                && matches!(
+                    crate::cli::bg::find(&self.claude_config(id), &bg).await,
+                    Ok(Some(_))
+                )
+            {
+                let _ = self.attach(id, &bg).await;
+            }
+        }
+        closed
+    }
+
     /// `claude-code::permissions::retry-relay`: gives a failed answer in
     /// the terminal again (the card's Try again).
     pub async fn retry_relay(self: &Arc<Self>, id: &str, question: &str) -> Result<Value, Error> {
@@ -750,6 +861,13 @@ impl Worker {
         let retrying = self
             .with(id, |s| s.retrying.clone())
             .ok_or_else(not_found)?;
+        if question.starts_with(crate::cli::held::MSG_PREFIX) {
+            let applied = self.retry_held(id, question).await.ok_or_else(not_found)?;
+            return Ok(json!({ "state": if applied { "applied" } else { "failed" } }));
+        }
+        if record().is_none() && self.close_left_relays(Some((id, question))).await {
+            return Ok(json!({ "state": "applied" }));
+        }
         record().ok_or_else(not_found)?;
         // One Try again at a time: a second one waits, and takes the first's
         // outcome when it ended the relay.
@@ -809,8 +927,15 @@ impl Worker {
             let dialog = pane::permission_dialog(&pane.screen())?;
             if expected != Some(pane::dialog_identity(&dialog).as_str()) {
                 let about = self.asked_about(id, &dialog);
-                let anothers = !about.is_empty() && about.iter().all(|a| a.question != question);
-                if anothers || !pane::dialog_names_tool(&dialog, tool) {
+                let own = |a: &Asked| a.question == question;
+                let anothers = !about.is_empty() && !about.iter().any(own);
+                // One not kept as asked for: only its tool is known.
+                let asked = self.with(id, |s| s.asked.iter().find(|a| own(a)).cloned());
+                let names = match asked.flatten() {
+                    Some(a) => pane::dialog_asks(&dialog, &a.tool, &a.input),
+                    None => pane::dialog_names_tool(&dialog, tool),
+                };
+                if anothers || !names {
                     return None;
                 }
             }
@@ -927,13 +1052,19 @@ impl Worker {
         };
         for id in ids {
             self.report_closed_relays(&id);
+            self.send_all_due(&id);
             self.behind_tick(&id).await;
             let Some(pane) = self.pane(&id) else {
+                self.held_adrift(&id).await;
                 continue;
             };
             // A launch handles what its session shows, unless it only waits
             // for the prompt (a dialog there would fail it after 45 s).
             if self.with(&id, |s| !s.ready_wait && s.launching.try_lock().is_err()) != Some(false) {
+                continue;
+            }
+            // A message from another session, on a card of its own.
+            if self.held_tick(&id, &pane).await {
                 continue;
             }
             let screen = pane.screen();
@@ -960,7 +1091,7 @@ impl Worker {
             let shown = pane::permission_dialog(&screen).map(|d| pane::dialog_identity(&d));
             let gone: Vec<FailedRelay> = self
                 .with(&id, |s| {
-                    if s.hooks_in_flight > 0 {
+                    if at_work(s) {
                         return Vec::new();
                     }
                     s.failed_relays
@@ -968,9 +1099,8 @@ impl Worker {
                         .filter(|f| f.closed.is_none())
                         .filter(|f| match (&shown, &f.dialog) {
                             (None, Some(dialog)) => !pane::still_shows(&screen, dialog),
-                            (None, None) => true,
                             (Some(shown), Some(dialog)) => shown != dialog,
-                            (Some(_), None) => false,
+                            (_, None) => true,
                         })
                         .cloned()
                         .collect()
@@ -1052,8 +1182,9 @@ impl Worker {
             let now = now_ms();
             let due = self
                 .with(&id, |s| {
-                    let quiet = s.hooks_in_flight == 0
-                        && s.asks.is_empty()
+                    s.none_beside &= !s.asks.is_empty();
+                    let quiet = !at_work(s)
+                        && no_card_about(s, &screen)
                         && s.failed_relays.iter().all(|f| f.closed.is_some())
                         && pane::account_question(&screen).is_none();
                     if !quiet {
@@ -1138,10 +1269,12 @@ impl Worker {
                 Ok(_) if !still => None,
                 Ok(list) => self
                     .with(&id, |s| {
-                        if s.hooks_in_flight > 0 || !s.asks.is_empty() {
+                        if at_work(s) || !no_card_about(s, &pane.screen()) {
                             return None;
                         }
-                        Some(crate::cli::cards::orphan_cards(list))
+                        let mut orphans = crate::cli::cards::orphan_cards(list);
+                        orphans.retain(|q| s.asks.iter().all(|(a, _)| a != q));
+                        Some(orphans)
                     })
                     .flatten(),
                 Err(error) => {
@@ -1268,7 +1401,12 @@ impl Worker {
             // held never opened: the harness took no such card.
             if held == Some(true) {
                 self.need_ended(question, "failed", None);
-                self.with(id, |s| s.term_by_hand = Some(pane::dialog_identity(dialog)));
+                self.with(id, |s| {
+                    // One refused beside another opens once that one is gone.
+                    if !s.none_beside {
+                        s.term_by_hand = Some(pane::dialog_identity(dialog));
+                    }
+                });
             }
             return;
         };
@@ -1325,30 +1463,39 @@ impl Worker {
         }
     }
 
+    /// Held while a dialog gets its answer: no launch, and no other answer.
+    /// None for a launch that waits for the prompt: it holds the lock, and
+    /// types nothing until this dialog is gone.
+    pub(crate) async fn typing_lock(
+        &self,
+        id: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
+        let until = now_ms() + LOCK_MS;
+        loop {
+            match self.with(id, |s| (s.ready_wait, s.launching.clone())) {
+                None => return Err("the conversation is gone".into()),
+                Some((true, _)) => return Ok(None),
+                Some((false, lock)) => {
+                    // Looked at again: it may come to wait for the prompt.
+                    let look = Duration::from_millis(WATCH_MS);
+                    match tokio::time::timeout(look, lock.lock_owned()).await {
+                        Ok(held) => return Ok(Some(held)),
+                        Err(_) if now_ms() >= until => return Err("the session was busy".into()),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
     /// Chooses `choice` in `dialog`, only while the terminal shows it whole.
     async fn choose_option(&self, id: &str, dialog: &str, choice: &pane::Choice) -> Typed {
         let Some(pane) = self.pane(id) else {
             return Typed::Failed("no terminal is attached".into());
         };
-        // A launch that waits for the prompt holds the lock, and types
-        // nothing until this dialog is gone.
-        let until = now_ms() + LOCK_MS;
-        let _launching = loop {
-            match self.with(id, |s| (s.ready_wait, s.launching.clone())) {
-                None => return Typed::Failed("the conversation is gone".into()),
-                Some((true, _)) => break None,
-                Some((false, lock)) => {
-                    // Looked at again: it may come to wait for the prompt.
-                    let look = Duration::from_millis(WATCH_MS);
-                    match tokio::time::timeout(look, lock.lock_owned()).await {
-                        Ok(held) => break Some(held),
-                        Err(_) if now_ms() >= until => {
-                            return Typed::Failed("the session was busy".into());
-                        }
-                        Err(_) => {}
-                    }
-                }
-            }
+        let _launching = match self.typing_lock(id).await {
+            Ok(lock) => lock,
+            Err(why) => return Typed::Failed(why),
         };
         let identity = pane::dialog_identity(dialog);
         let same = |screen: &str| {
@@ -1638,7 +1785,8 @@ attach)
   }}
   bullet='●'
   draw() {{
-    printf '\033[2J\033[H%s Calling…\r\n────────────────────────────────────────\r\n Tool use\r\n %s\r\n\r\n Do you want to proceed?\r\n' "$bullet" "$tool"
+    case "$tool" in 'Bash command'*|*' file'*) first=$'\r\n' ;; *) first=$' Tool use\r\n' ;; esac
+    printf '\033[2J\033[H%s Calling…\r\n────────────────────────────────────────\r\n%s %s\r\n\r\n Do you want to proceed?\r\n' "$bullet" "$first" "$tool"
     i=0
     while [ $i -lt $n ]; do
       if [ $i = $1 ]; then printf ' ❯ %s. %s\r\n' $((i+1)) "$(opt $i)"; else printf '   %s. %s\r\n' $((i+1)) "$(opt $i)"; fi
@@ -1999,6 +2147,290 @@ esac
         assert_eq!(chose(root), Vec::<String>::new());
         assert!(!ticked(&w, root).await, "a terminal card");
         assert_eq!(chose(root), ["chose Yes"]);
+        w.stop();
+    }
+
+    /// The dialog of the Bash call `command` of a sub-agent, as Claude Code
+    /// 2.1.358 draws it: more than one line, each after a `│`.
+    fn bash(command: &str) -> String {
+        let rule = "\u{254C}".repeat(40);
+        let rows = match command.lines().count() {
+            1 => format!(" {command}"),
+            _ => command
+                .lines()
+                .map(|l| format!(" │ {l}"))
+                .collect::<Vec<_>>()
+                .join("\r\n"),
+        };
+        format!(
+            "Bash command · from the general-purpose agent\r\n Run it\r\n{rule}\r\n{rows}\r\n{rule}\r\n Runs in /home/dev/acme-web"
+        )
+    }
+
+    /// Claude Code asked for the Bash call `command` in the card `question`,
+    /// which got `answer`, or waits with its hook.
+    fn asked_bash(w: &Arc<Worker>, question: &str, command: &str, answer: Option<Decision>) {
+        w.note_asked(
+            "c1",
+            question,
+            "Bash",
+            &json!({ "command": command, "description": "Run it" }),
+            "Run it",
+        );
+        match answer {
+            Some(decision) => w.note_answered("c1", question, &decision),
+            None => {
+                w.with("c1", |s| {
+                    s.hooks_in_flight += 1;
+                    s.asks.push((
+                        question.into(),
+                        crate::cli::sess::Pending {
+                            request: json!({}),
+                            tx: None,
+                        },
+                    ))
+                });
+            }
+        }
+    }
+
+    // Prevents: "Claude Code didn't take your answer" for a command that ran:
+    // two sub-agents asked, and the dialog of the other's command, which had
+    // no card, was taken for the one answered (2026-12-24).
+    #[tokio::test]
+    async fn an_answer_is_not_said_refused_for_another_commands_dialog() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), bash("rm -rf build")).unwrap();
+        attached(&w).await;
+        // The other one's hook gave up; asked for, or never known here.
+        for known in [true, false] {
+            crate::cli::worker::tests_support::record_calls(&w);
+            w.with("c1", |s| s.asked.clear());
+            if known {
+                asked_bash(&w, "cc_p_2", "rm -rf build", Some(Decision::AllowOnce));
+                w.with("c1", |s| s.asked[0].answer = None);
+            }
+            let command = "npm test -- billing";
+            asked_bash(&w, "cc_p_1", command, Some(Decision::AllowOnce));
+            let raised = w.raised_dialog("c1", "Bash", &json!({ "command": command }));
+            assert_eq!(raised, None);
+            let outcome = w
+                .relay_permission(
+                    "c1",
+                    "cc_p_1",
+                    "Bash",
+                    "Run the tests",
+                    Decision::AllowOnce,
+                    raised,
+                )
+                .await;
+            assert_eq!(outcome, Relayed::Applied("allowed".into()));
+            let states: Vec<String> = relays(&w).into_iter().map(|r| r.0).collect();
+            assert_eq!(states, ["applying", "applied"]);
+            assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+            assert_eq!(w.with("c1", |s| s.failed_relays.len()), Some(0));
+        }
+        assert_eq!(chose(root), Vec::<String>::new());
+        w.stop();
+    }
+
+    // Prevents: a dialog no card is about left to the terminal for as long as
+    // another call's card waits (hours, 2026-12-24); and a second
+    // card for a dialog the waiting card is about, or may be.
+    #[tokio::test]
+    async fn a_dialog_with_no_card_gets_one_while_another_calls_card_waits() {
+        for (waits, shown, card) in [
+            ("npm test -- billing", bash("rm -rf build"), true),
+            ("rm -rf build\nls", bash("rm -rf dist\nls"), true),
+            // Its own, as one row and as several.
+            ("rm -rf build", bash("rm -rf build"), false),
+            ("rm -rf build\nls", bash("rm -rf build\nls"), false),
+            // Not all there: a command longer than the screen.
+            ("npm test", "Bash command".to_string(), false),
+            // An MCP call's, of a server whose words are its own.
+            ("npm test", titled("0000-demo"), true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            crate::cli::worker::tests_support::reply(&w, "harness::ask::list", |_| {
+                json!({ "entries": [
+                    { "question_id": "cc_p_1", "state": "open" },
+                    { "question_id": "cc_p_old", "state": "open" },
+                ] })
+            });
+            std::fs::write(root.join("held"), &shown).unwrap();
+            attached(&w).await;
+            asked_bash(&w, "cc_p_1", waits, None);
+            for _ in 0..8 {
+                w.terminal_tick().await;
+                tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS / 4)).await;
+            }
+            assert_eq!(
+                w.with("c1", |s| s.term_card.is_some()),
+                Some(card),
+                "{waits}: {shown}"
+            );
+            // The card that waits stays; one no hook waits on goes.
+            assert_eq!(w.with("c1", |s| s.asks[0].0.clone()), Some("cc_p_1".into()));
+            let gone: Vec<Value> = crate::cli::worker::tests_support::calls(&w)
+                .into_iter()
+                .filter(|(f, _)| f == "harness::ask::withdraw")
+                .map(|(_, p)| p["question_id"].clone())
+                .collect();
+            let old = vec![json!("cc_p_old")];
+            assert_eq!(gone, if card { old } else { vec![] }, "{waits}: {shown}");
+            w.stop();
+        }
+    }
+
+    // Prevents: a harness that opens no card beside one that waits asked for
+    // one every few seconds, and the dialog left without its options once the
+    // other card is answered.
+    #[tokio::test]
+    async fn a_card_refused_beside_another_opens_once_that_one_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        crate::cli::worker::tests_support::reply(
+            &w,
+            "harness::status",
+            |_| json!({ "status": "completed", "turn_id": "t1" }),
+        );
+        crate::cli::worker::tests_support::reply(
+            &w,
+            "harness::ask::open",
+            |_| json!({ "__error": "stale_turn: not the running turn" }),
+        );
+        std::fs::write(root.join("held"), bash("rm -rf build")).unwrap();
+        attached(&w).await;
+        asked_bash(&w, "cc_p_1", "npm test", None);
+        let opened = |w: &Worker| {
+            crate::cli::worker::tests_support::calls(w)
+                .into_iter()
+                .filter(|(f, _)| f == "harness::ask::open")
+                .count()
+        };
+        for _ in 0..20 {
+            w.terminal_tick().await;
+            tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS / 4)).await;
+        }
+        assert_eq!(opened(&w), 1);
+        assert_eq!(w.with("c1", |s| s.term_by_hand.clone()), Some(None));
+        // Answered: the dialog gets the card with its options.
+        crate::cli::worker::tests_support::reply(&w, "harness::ask::open", |_| json!({}));
+        w.with("c1", |s| {
+            s.asks.clear();
+            s.hooks_in_flight = 0;
+            s.turn = Some(crate::cli::sess::Turn::new("t2", now_ms()));
+        });
+        let question = terminal_card_opened(&w).await;
+        assert!(question.starts_with(TERM_CHOICE_PREFIX), "{question}");
+        assert_eq!(opened(&w), 2);
+        w.stop();
+    }
+
+    // Prevents: a card opened for a dialog whose hook is only on its way, or
+    // while an answer goes in, with another card waiting.
+    #[tokio::test]
+    async fn a_hook_with_no_card_yet_holds_back_the_terminal_card() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), bash("rm -rf build")).unwrap();
+        attached(&w).await;
+        asked_bash(&w, "cc_p_1", "npm test", None);
+        let flight = InFlight::new(&w, "c1");
+        for _ in 0..8 {
+            w.terminal_tick().await;
+            tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS / 4)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.term_card.is_some()), Some(false));
+        drop(flight);
+        assert!(ticked(&w, root).await);
+        w.stop();
+    }
+
+    // Prevents: a waiting card withdrawn, answered in the terminal, when
+    // another command's dialog closes there.
+    #[tokio::test]
+    async fn another_commands_dialog_is_not_the_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        asked_bash(&w, "cc_p_1", "rm -rf build", None);
+        let dialog = |command: &str| bash(command).replace('\r', "");
+        let about = |shown: &str| {
+            let call = json!({ "command": "rm -rf build", "description": "Run it" });
+            w.may_be_about("c1", &dialog(shown), "Bash", &call)
+        };
+        assert!(about("rm -rf build"));
+        assert!(!about("rm -rf dist"));
+        w.stop();
+    }
+
+    // Prevents: "Claude Code didn't take your answer" staying in Needs you
+    // for good after the worker started again: what it was to type went with
+    // the one before, and Try again answered not_found (a restart,
+    // 2026-12-24).
+    #[tokio::test]
+    async fn the_failed_answers_an_earlier_worker_left_are_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), bash("rm -rf build")).unwrap();
+        w.with("c1", |s| s.bg = Some("ab12cd34".into()));
+        let item = |kind: &str, session: &str, question: &str| json!({ "kind": kind, "session_id": session, "ref": { "question_id": question } });
+        let items = json!({ "items": [
+            item("relay_failed", "c1", "cc_p_left"),
+            item("relay_failed", "c1", "cc_p_mine"),
+            item("relay_failed", "c1", "cc_msg_held"),
+            item("relay_failed", "another", "cc_p_left"),
+            item("permission", "c1", "cc_p_waits"),
+        ] });
+        crate::cli::worker::tests_support::reply(&w, "harness::needs-you::list", move |_| {
+            items.clone()
+        });
+        w.keep_failed(
+            "c1",
+            FailedRelay {
+                question: "cc_p_mine".into(),
+                tool: "Bash".into(),
+                label: "Run it".into(),
+                decision: Decision::AllowOnce,
+                at_ms: now_ms(),
+                dialog: Some("its dialog".into()),
+                closed: None,
+                reports: 0,
+                next_report_ms: 0,
+            },
+        );
+        let reported = |w: &Worker| -> Vec<Value> {
+            crate::cli::worker::tests_support::calls(w)
+                .into_iter()
+                .filter(|(f, _)| f == "harness::ask::relay")
+                .map(|(_, p)| p)
+                .collect()
+        };
+        assert!(w.close_left_relays(None).await);
+        // Its choice is not known here: the harness keeps its own.
+        let left = json!({
+            "session_id": "c1", "question_id": "cc_p_left",
+            "state": "applied", "detail": CLOSED_IN_TERMINAL,
+        });
+        assert_eq!(reported(&w), std::slice::from_ref(&left));
+        // Its dialog may still wait: the tick has the screen to look at.
+        assert!(w.pane("c1").is_some());
+        // Try again on one, before the start came to it.
+        crate::cli::worker::tests_support::record_calls(&w);
+        assert_eq!(
+            w.retry_relay("c1", "cc_p_left").await.unwrap(),
+            json!({ "state": "applied" })
+        );
+        assert_eq!(reported(&w), [left]);
+        let missing = w.retry_relay("c1", "cc_p_none").await.unwrap_err();
+        assert!(missing.to_string().contains("not_found"), "{missing}");
         w.stop();
     }
 
@@ -3135,10 +3567,7 @@ esac
             let request = last_card(&w);
             assert!(request["terminal"].is_null(), "{request}");
             let asks = &request["questions"][0];
-            assert_eq!(
-                asks["question"],
-                "Tool use\nBash command\nDo you want to proceed?"
-            );
+            assert_eq!(asks["question"], "Bash command\nDo you want to proceed?");
             assert_eq!(asks["options"][0]["label"], "Yes");
             w.on_answer(json!({
                 "session_id": "c1", "question_id": question,
@@ -4362,14 +4791,12 @@ esac
                 None,
             )
             .await;
-        assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
+        // Not known to be its dialog: no answer, no "did not take the Chat's
+        // answer" with a Try again that could do nothing, and the dialog's
+        // own options on a card.
+        assert_eq!(outcome, Relayed::Applied(CLOSED_IN_TERMINAL.into()));
         assert!(chose(root).is_empty(), "{:?}", calls(root));
-        // A Try again of the unconfirmed one gives nothing either.
-        assert_eq!(
-            w.retry_relay("c1", "cc_p_b").await.unwrap(),
-            json!({ "state": "failed" })
-        );
-        assert!(chose(root).is_empty(), "{:?}", calls(root));
+        assert!(ticked(&w, root).await, "no card for the dialog");
         w.stop();
     }
 

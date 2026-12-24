@@ -31,10 +31,12 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   work_file: true,
   running_deploys: true,
   agents: true,
+  production: true,
   project_missing: true,
   refresh_error: true,
   override_choices: true,
   skipped_problems: true,
+  can: true,
 }
 
 describe('Status against the worker schema', () => {
