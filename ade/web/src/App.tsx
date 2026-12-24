@@ -60,7 +60,8 @@ import {
   useHashRoute,
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
-import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useMediaQuery } from '@/hooks/use-media-query'
+import { usePanelsAtOnce } from '@/hooks/use-panels-at-once'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -72,6 +73,7 @@ import {
   type UseWorkspaceTabsReturn,
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
+import { MAX_PANEL_MS } from '@/lib/appearance-prefs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { requestChatDialog } from '@/lib/chat-requests'
 import { armCompletionBell } from '@/lib/completion-bell'
@@ -754,8 +756,9 @@ interface PanelDragState {
 }
 
 const DESKTOP_PANEL_MOTION_QUERY = '(min-width: 640px)'
-/** Conservative safety net if CSS animation events are interrupted. */
-const PANEL_MOTION_FALLBACK_MS = 400
+/** Safety net if CSS animation events are interrupted: well past the slowest
+ *  panel animation a person can choose. */
+const PANEL_MOTION_FALLBACK_MS = MAX_PANEL_MS + 200
 
 /**
  * The active tab's columns, each a floating panel over the canvas. An
@@ -789,7 +792,7 @@ export function WorkspacePanes({
   // Match Tailwind's sm breakpoint even with a custom browser font size.
   const singleColumn = useMediaQuery('(width < 40rem)')
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
-  const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
+  const reducedMotion = usePanelsAtOnce()
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
