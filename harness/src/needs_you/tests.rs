@@ -83,7 +83,7 @@ fn each_card_is_the_kind_its_object_says() {
         (ItemKind::Terminal, "Needs you in the terminal")
     );
     // A message another session sent: read before it is answered, so never
-    // with actions on the notification (held-messages §5.6).
+    // with actions on the notification (held-messages §5.7).
     let held = ask_draft(
         &entry(
             json!({"held_message": {"v": 1, "sender": {"name": "Release checklist"},
