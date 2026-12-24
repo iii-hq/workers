@@ -616,6 +616,34 @@ async fn a_fix_with_a_target_starts_by_only_reading_and_leaves_the_page_alone() 
     assert_eq!((fix.handoff_id, fix.risk), (got.id, None));
 }
 
+/// The values of a fix are read in its own project's folder, never in the one of the page.
+#[tokio::test]
+async fn the_values_of_a_fix_are_read_in_its_own_projects_folder() {
+    let w = world(&["release ended with 1"]).await;
+    let page = w.h.ctx.store.read(|s| s.project.clone());
+    let fix = w.ask(w.deploy_fix(FAILED)).await;
+    let reads = "containers:\n  api:\n    environment:\n      STRIPE_KEY: ${STRIPE_KEY}\n";
+    std::fs::write(w.worktree().join("worker-compose.yaml"), reads).unwrap();
+    std::fs::write(w.repo.checkout.join("worker-compose.yaml"), reads).unwrap();
+    std::fs::write(w.repo.checkout.join(".env"), "STRIPE_KEY=the-persons-own\n").unwrap();
+    for from in [ValuesFrom::Workspace, ValuesFrom::Checkout] {
+        let of_the_fix = ValuesRequest {
+            from: Some(from),
+            handoff_id: Some(fix.id.clone()),
+            ..Default::default()
+        };
+        let read = iii_cloud::values::values(&w.h.ctx, of_the_fix).await;
+        let read = read.unwrap();
+        let item = read.items.iter().find(|i| i.name == "STRIPE_KEY");
+        let suggestions = &item.expect("the name its file reads").suggestions;
+        assert!(
+            matches!(&suggestions[..], [Suggestion::EnvFile { file, .. }] if file == ".env"),
+            "{from:?}: {suggestions:?}"
+        );
+    }
+    assert_eq!(w.h.ctx.store.read(|s| s.project.clone()), page);
+}
+
 /// The person may take a day to allow a command of the fix: iii cloud says it asks, never that the
 /// agent couldn't, and it goes on from there.
 #[tokio::test]
