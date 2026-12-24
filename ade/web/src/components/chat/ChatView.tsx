@@ -178,6 +178,7 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import {
+  COMPACT_COMMAND,
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
@@ -2848,6 +2849,18 @@ export function ChatView({
         ? parseCompactCommand(trimmed)
         : null
       const isCompact = compact !== null
+      if (isCompact && payload.attachments.length > 0) {
+        await composerCleared()
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            '/compact takes no files. Remove them, or write a message to send with them.',
+            'warn',
+          ),
+        )
+        return
+      }
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),
         role: 'user',
@@ -2942,7 +2955,8 @@ export function ChatView({
             await backend.sendCompactCommand(
               sessionId,
               model,
-              trimmed,
+              // The harness knows the command in lower case only.
+              trimmed.replace(/^\S+/, COMPACT_COMMAND),
               messageId,
             )
           } catch (err) {

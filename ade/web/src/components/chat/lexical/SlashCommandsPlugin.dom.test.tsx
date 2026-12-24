@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getRoot,
+  type LexicalEditor,
+} from 'lexical'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { LexicalShell } from '../LexicalShell'
+
+const SKILLS = 'directory::skills::list'
+const COMMANDS = 'harness::harnesses::commands'
+
+const call = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/iii-client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getIiiClient: async () => ({ call }),
+}))
+
+let container: HTMLDivElement
+let root: Root
+/** What each function answers; a function that throws fails the call. */
+let answers: Record<string, () => unknown>
+let now = Date.now()
+
+const skills = (...ids: string[]) => ({
+  skills: ids.map((id) => ({ id, title: id, description: `about ${id}` })),
+})
+const commands = (...names: string[]) => ({
+  commands: names.map((name) => ({ name, description: `does ${name}` })),
+})
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // The menu measures the caret and its frame; jsdom does neither.
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => new DOMRect(),
+  })
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  // The lists are kept for the page: each test finds them old.
+  now += 60_000
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  call.mockReset()
+  call.mockImplementation(async (fn: string) => answers[fn]?.())
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    })
+  }
+}
+
+async function open(text: string, harness?: string) {
+  const onSubmit = vi.fn()
+  let editor!: LexicalEditor
+  await act(async () => {
+    root.render(
+      <LexicalShell
+        clearToken={0}
+        onChange={() => {}}
+        onSubmit={onSubmit}
+        slashCompact={!harness}
+        slashHarness={harness}
+        initialContent={(instance) => {
+          editor = instance
+          $getRoot().append(
+            ...text
+              .split('\n')
+              .map((line) =>
+                $createParagraphNode().append($createTextNode(line)),
+              ),
+          )
+        }}
+      />,
+    )
+  })
+  await act(async () => {
+    editor.update(() => $getRoot().selectEnd(), { discrete: true })
+  })
+  await settle()
+  return { editor, onSubmit }
+}
+
+async function press(key: 'Enter' | 'ArrowDown') {
+  const editable = container.querySelector('[aria-label="message composer"]')
+  await act(async () => {
+    editable?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key,
+        code: key,
+        keyCode: key === 'Enter' ? 13 : 40,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
+  await settle()
+}
+
+const rows = () =>
+  [...document.querySelectorAll('[role="option"]')].map(
+    (row) => row.children[1]?.textContent,
+  )
+const highlighted = () =>
+  document.querySelector('[role="option"][aria-selected="true"]')?.children[1]
+    ?.textContent
+const calls = (fn: string) => call.mock.calls.filter(([id]) => id === fn).length
+
+// Prevents: a chat with Claude Code or Codex that can't reach the skills, or a
+// skill listed twice because the agent has it itself.
+it('lists the commands of the harness and the skills together', async () => {
+  answers = {
+    [SKILLS]: () => skills('coder/index', 'review'),
+    [COMMANDS]: () => commands('init', 'review'),
+  }
+  await open('/', 'acp-one')
+  expect(rows()).toEqual(['init', 'review', 'coder/index'])
+})
+
+// Prevents: a failed read that empties the menu.
+it('keeps the skills it has when they cannot be read again, and says so', async () => {
+  answers = {
+    [SKILLS]: () => {
+      throw new Error('no directory')
+    },
+  }
+  await open('/')
+  expect(rows()).toEqual(['compact', 'coder/index', 'review'])
+  expect(document.body.textContent).toContain('Could not load your skills')
+})
+
+// Prevents: a read at every opening.
+it('reads the lists again only once they are old', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('/')
+  await act(async () => root.render(null))
+  await open('/')
+  expect(calls(SKILLS)).toBe(1)
+  expect(rows()).toEqual(['compact', 'review'])
+})
+
+// Prevents: `/compact` picked where it is only a word.
+it('offers only skills behind other words', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('please /')
+  expect(rows()).toEqual(['review'])
+})
+
+it('counts the lines before it as other words, unless they are blank', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('please\n/')
+  expect(rows()).toEqual(['review'])
+  await act(async () => root.render(null))
+  await open('  \n/')
+  expect(rows()).toEqual(['compact', 'review'])
+})
+
+// Prevents: a menu that vanishes without a word, or holds Enter back.
+it('says that nothing matches, and Enter still sends', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  const { onSubmit } = await open('/zzz')
+  expect(rows()).toEqual([])
+  expect(document.body.textContent).toContain('No matching command')
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+})
+
+// Prevents: Enter on another command than the highlighted one, because a list
+// landed in between.
+it('keeps the highlight on its row when a list lands late', async () => {
+  let land!: (value: unknown) => void
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () =>
+      new Promise((resolve) => {
+        land = resolve
+      }),
+  }
+  const { editor, onSubmit } = await open('/', 'acp-late')
+  expect(highlighted()).toBe('review')
+  await act(async () => land(commands('init', 'login')))
+  await settle()
+  expect(rows()).toEqual(['init', 'login', 'review'])
+  expect(highlighted()).toBe('review')
+  await press('Enter')
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    '/skill:review ',
+  )
+})

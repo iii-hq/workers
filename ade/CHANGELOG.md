@@ -4,6 +4,15 @@
 
 ### Changed
 
+- **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
+  another agent it has the agent's own commands and your skills; before, it had only the first. The
+  exact name comes first, then names that start with what you typed, a word inside a name, a part of
+  one, a close spelling, and descriptions last; accents don't matter. Behind other words it offers
+  only skills, the one thing that works there. It opens with what it already knows, says when nothing
+  matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
+  row. A skill in a draft from before a reload is attached again instead of going out as bare words.
+  `/Compact` works like `/compact`, and `/compact` with files attached keeps them and says why it
+  did not run.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

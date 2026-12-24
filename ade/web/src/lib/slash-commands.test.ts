@@ -67,6 +67,13 @@ describe('parseCompactCommand', () => {
     })
   })
 
+  it('takes the capitals a phone writes', () => {
+    expect(parseCompactCommand('/Compact')).toEqual({})
+    expect(parseCompactCommand('/COMPACT keep it')).toEqual({
+      instructions: 'keep it',
+    })
+  })
+
   it('is not fooled by prose that merely mentions or resembles the command', () => {
     expect(parseCompactCommand('please /compact this')).toBe(null)
     expect(parseCompactCommand('/compaction is slow')).toBe(null)
@@ -194,11 +201,36 @@ describe('slashChip', () => {
 })
 
 describe('expandSlashInvocations gate', () => {
-  /* Only the palette-known gate is unit-testable (it returns before any
-     client is touched); the resolution path needs a live bus. */
-  it('never expands before the palette has fetched entries', async () => {
+  // Prevents: a skill in a draft from before a reload sent as bare words.
+  it('reads the skills once when no menu has yet', async () => {
     setDynamicSlashEntries(null)
-    expect(await expandSlashInvocations('/skill:review-pr x')).toEqual([])
+    call.mockResolvedValueOnce({
+      skills: [{ id: 'review-pr', title: 'Review', description: '' }],
+    })
+    const loaded = new Set(['review-pr'])
+    const [first] = await expandSlashInvocations('/skill:review-pr x', loaded)
+    expect(first?.status).toBe('attached')
+    await expandSlashInvocations('/skill:review-pr y', loaded)
+    expect(
+      call.mock.calls.filter(([fn]) => fn === 'directory::skills::list'),
+    ).toHaveLength(1)
+    setDynamicSlashEntries(null)
+  })
+
+  it('says which skills did not come when they cannot be read', async () => {
+    setDynamicSlashEntries(null)
+    call.mockRejectedValueOnce(new Error('no directory'))
+    expect(await expandSlashInvocations('/skill:a and /skill:b')).toEqual([
+      { status: 'failed', command: '/skill:a' },
+      { status: 'failed', command: '/skill:b' },
+    ])
+  })
+
+  it('asks for nothing when the text names no skill', async () => {
+    setDynamicSlashEntries(null)
+    call.mockClear()
+    expect(await expandSlashInvocations('/etc is full, and/or not')).toEqual([])
+    expect(call).not.toHaveBeenCalled()
   })
 
   it('never expands slugs the palette did not offer', async () => {

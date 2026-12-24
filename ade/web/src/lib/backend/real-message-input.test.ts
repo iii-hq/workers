@@ -11,6 +11,24 @@ const file = {
 }
 
 describe('buildMessageInput', () => {
+  // Prevents: Claude Code or an ACP agent answering `/skill:…` with "unknown
+  // command", because the message starts with it.
+  it('puts the text of a skill before a message that starts with it', () => {
+    const texts = (prompt: string) => {
+      const message = buildMessageInput(prompt, ['<skill id="a">A</skill>'])
+      if (typeof message === 'string') throw new Error('no blocks')
+      return message.content.map((block) => 'text' in block && block.text)
+    }
+    expect(texts('/skill:a do it')).toEqual([
+      '<skill id="a">A</skill>',
+      '/skill:a do it',
+    ])
+    expect(texts('do /skill:a')).toEqual([
+      'do /skill:a',
+      '<skill id="a">A</skill>',
+    ])
+  })
+
   /* The string form keeps the common send byte-identical to what it always
      was; anything attached switches to the structured message. */
   it('keeps the string sugar only when nothing is attached', () => {

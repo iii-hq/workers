@@ -1,0 +1,81 @@
+import { scoreQueryMatch } from '@/lib/search-ranking'
+import type { SlashCommand } from '@/lib/slash-commands'
+
+/**
+ * Which `/` entries a typed word finds, and in what order: the exact name,
+ * names that start with it, a word inside a name, a part of one, a close
+ * spelling, then descriptions.
+ *
+ * The tiers are T3 Code's (composerSlashCommandSearch.ts, commit 04013154f47),
+ * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE. Here a tier
+ * always comes before the next, however long the name; the shorter name goes
+ * first within one.
+ */
+
+/** What a skill's entry starts with. */
+export const SKILL_PREFIX = '/skill:'
+
+/** Lower case, accents off Latin letters: `/resume` finds `/résumé`. */
+function fold(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/\p{Script=Latin}\p{M}*/gu, (letter) =>
+      letter.normalize('NFD').replace(/\p{M}/gu, ''),
+    )
+}
+
+function score(entry: SlashCommand, typed: string): number | null {
+  const skill = entry.command.startsWith(SKILL_PREFIX)
+  const name = entry.command.slice(skill ? SKILL_PREFIX.length : 1)
+  // `/skill:` or its start, typed to see the skills and nothing else.
+  const prefix = SKILL_PREFIX.slice(1)
+  const word = typed.startsWith(prefix) ? typed.slice(prefix.length) : typed
+  if (word !== typed && !skill) return null
+  if (!word) return 0
+  const query = fold(word)
+  const scores = [
+    scoreQueryMatch({
+      value: fold(name),
+      query,
+      // `/résumé` typed in full comes before `/resume`.
+      exactBase: name.normalize('NFC').toLowerCase() === word ? 0 : 1,
+      prefixBase: 2,
+      boundaryBase: 4,
+      includesBase: 6,
+      fuzzyBase: 100,
+      ignorePosition: true,
+      boundaryMarkers: ['-', '_', '/', ':', '.'],
+    }),
+    scoreQueryMatch({
+      value: fold(entry.description),
+      query,
+      exactBase: 20,
+      prefixBase: 22,
+      boundaryBase: 24,
+      includesBase: 26,
+      ignorePosition: true,
+    }),
+  ].filter((value) => value !== null)
+  if (scores.length > 0) return Math.min(...scores)
+  return skill && prefix.startsWith(typed) ? Number.MAX_SAFE_INTEGER : null
+}
+
+/** The entries `query` finds, best first; all of them, as listed, for none. */
+export function searchSlash(
+  query: string,
+  entries: readonly SlashCommand[],
+): SlashCommand[] {
+  const typed = query.trim().normalize('NFC').toLowerCase()
+  if (!typed) return [...entries]
+  return entries
+    .flatMap((entry) => {
+      const found = score(entry, typed)
+      return found === null ? [] : [{ entry, found }]
+    })
+    .sort(
+      (a, b) =>
+        a.found - b.found || a.entry.command.length - b.entry.command.length,
+    )
+    .map(({ entry }) => entry)
+}

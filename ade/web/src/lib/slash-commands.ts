@@ -1,14 +1,19 @@
 /**
  * The composer's `/` command registry. Built-ins live in `SLASH_COMMANDS`;
  * the palette (`SlashCommandsPlugin`) merges in skills from iii-directory as
- * `/skill:<id>`, or, in a conversation on another harness, that harness's own
- * commands (`fetchHarnessCommands`). Both send paths in `ChatView` expand
+ * `/skill:<id>` and, in a conversation on another harness, that harness's own
+ * commands (`useSlashEntries`). Both send paths in `ChatView` expand
  * every palette-known skill invocation in the text into an attachment block
  * via `expandSlashInvocations`.
  */
 
-import { getSkill, skillBodyWithBaseDir } from '@/lib/backend/directory-prompts'
+import {
+  getSkill,
+  listSkills,
+  skillBodyWithBaseDir,
+} from '@/lib/backend/directory-prompts'
 import { getIiiClient } from '@/lib/iii-client'
+import { SKILL_PREFIX, searchSlash } from '@/lib/slash-search'
 
 export interface SlashCommand {
   command: string
@@ -60,36 +65,26 @@ export const SLASH_COMMANDS: SlashCommand[] = [
  * for the summariser (what to keep, drop, or emphasise); the bare command
  * compacts with the default prompt. `null` when the text is not a compact
  * command — `/compaction`, or a `/compact` that does not lead the message, is
- * prose.
+ * prose. A phone may write `/Compact`.
  */
 export function parseCompactCommand(
   text: string,
 ): { instructions?: string } | null {
-  const match = /^\/compact(?:\s([\s\S]*))?$/.exec(text.trim())
+  const match = /^\/compact(?:\s([\s\S]*))?$/i.exec(text.trim())
   if (!match) return null
   const instructions = match[1]?.trim()
   return instructions ? { instructions } : {}
 }
 
 /**
- * Every entry matching `query`, the whole list when it is empty (the menu
- * scrolls; a person browsing their skills sees all of them). Name matches
- * rank before description-only matches, each group in list order.
+ * Every entry matching `query`, best first (`slash-search.ts`), and the whole
+ * list when it is empty: the menu scrolls.
  */
 export function fuzzyFilterSlash(
   query: string,
   entries: SlashCommand[] = SLASH_COMMANDS,
-  limit = Number.POSITIVE_INFINITY,
 ): SlashCommand[] {
-  const q = query.trim().toLowerCase()
-  if (!q) return entries.slice(0, limit)
-  const byName: SlashCommand[] = []
-  const byDescription: SlashCommand[] = []
-  for (const c of entries) {
-    if (c.command.toLowerCase().includes(q)) byName.push(c)
-    else if (c.description.toLowerCase().includes(q)) byDescription.push(c)
-  }
-  return [...byName, ...byDescription].slice(0, limit)
+  return searchSlash(query, entries)
 }
 
 /** Built-ins first; dynamic entries shadowed by a built-in name are dropped. */
@@ -103,7 +98,7 @@ export function mergeSlashEntries(
 
 export type SlashInvocation = { kind: 'skill'; id: string }
 
-export const SKILL_PREFIX = '/skill:'
+export { SKILL_PREFIX }
 
 /* A skill id is word segments joined by `.` or `/`, so it never ends in a
    separator: a sentence's trailing period stays outside the token. */
@@ -183,13 +178,24 @@ export function slashChip(
   }
 }
 
-/* The entries the palette last fetched. The submit-time expander resolves
- * ONLY invocations the palette actually offered, so ordinary slash-prefixed
- * prose never fires a directory RPC. */
+/* The skills last fetched. The submit-time expander resolves ONLY these; a
+ * `/skill:` no menu has fetched them for yet (a draft from before a reload, a
+ * paste) fetches them once. */
 let dynamicSlashEntries: SlashCommand[] | null = null
 
 export function setDynamicSlashEntries(entries: SlashCommand[] | null): void {
   dynamicSlashEntries = entries
+}
+
+/** Every skill of iii-directory as a `/` entry; from then on a send knows them. */
+export async function fetchSkillEntries(): Promise<SlashCommand[]> {
+  const skills = await listSkills(await getIiiClient())
+  const entries = skills.map((skill) => ({
+    command: `${SKILL_PREFIX}${skill.id}`,
+    description: skill.description || skill.title,
+  }))
+  setDynamicSlashEntries(entries)
+  return entries
 }
 
 export type SlashExpansion =
@@ -226,8 +232,9 @@ export function loadedSkillIds(
  * Shared submit-time expansion for the fresh-send and queued-edit paths:
  * every palette-known `/skill:<id>` in the text — leading or mid-sentence,
  * each id once — resolves its body into an attachment block; `failed` means
- * the caller should warn and send the text as typed. Tokens the palette
- * never offered are left alone, as is text without any.
+ * the caller should warn and send the text as typed; so is every token when
+ * the skills can't be read. One that names no skill is left alone, as is text
+ * without any.
  *
  * A skill in `loaded` (see `loadedSkillIds`) expands to a short pointer
  * instead of refetching the body — the full block is already in context, so
@@ -237,12 +244,23 @@ export async function expandSlashInvocations(
   text: string,
   loaded?: ReadonlySet<string>,
 ): Promise<SlashExpansion[]> {
-  const offered = dynamicSlashEntries
-  if (!offered) return []
-  const invocations = parseSlashInvocations(text).filter((inv) =>
-    offered.some((e) => e.command === invocationCommand(inv)),
+  const invocations = parseSlashInvocations(text)
+  if (invocations.length === 0) return []
+  const offered =
+    dynamicSlashEntries ?? (await fetchSkillEntries().catch(() => null))
+  if (!offered) {
+    return invocations.map((inv) => ({
+      status: 'failed',
+      command: invocationCommand(inv),
+    }))
+  }
+  return Promise.all(
+    invocations
+      .filter((inv) =>
+        offered.some((e) => e.command === invocationCommand(inv)),
+      )
+      .map((inv) => expandOne(inv, loaded)),
   )
-  return Promise.all(invocations.map((inv) => expandOne(inv, loaded)))
 }
 
 async function expandOne(
