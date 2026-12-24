@@ -152,8 +152,23 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - **What goes on stays with who has it.** A dictation keeps who it began with to
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
-  goes on as it was. The one list is for who listens and for who reads. A stretch
-  ends when the app closes a sentence, with `done` or, muted, an empty chunk.
+  goes on as it was. A stretch ends when the app closes a sentence, with `done`
+  or, muted, an empty chunk.
+- **A call has two sides**, and a yes to read the answers is none to hear the
+  person. `voice::call::start` takes a list for each, and goes by them through
+  the whole call, and for the sentence of a call that it takes the place of:
+
+  ```json
+  { "agreed":     ["elevenlabs", "sarvam"],
+    "agreed_for": { "listening": ["elevenlabs"], "reading": ["sarvam"] } }
+  ```
+
+  Both lists are needed, `[]` for no yes; `agreed` is not looked at then. An app
+  sends both fields: a Voice of before ignores `agreed_for` and goes by `agreed`.
+  With `agreed` alone, as apps of before send it, a yes counts for both sides:
+  choose `sarvam` to listen in the middle of that call, and it gets what the
+  person says next. The other functions do one thing each, so their `agreed` is
+  for that.
 - **Turned off, or taken out with `voice::choices::remove`**, who listens hears
   no more of a call: `push` is refused with `listening_off`, and the sentence that
   was being said goes to nobody. It stays so until the call ends: once another is
