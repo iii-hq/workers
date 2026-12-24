@@ -209,7 +209,6 @@ function Known(props: { env: Env }) {
               <Dated
                 words={d.current ? 'Serves since' : isGoing(d) ? 'On its way since' : 'Newest, from'}
                 at={d.finishedAt ?? d.createdAt}
-                wrap
               />
             </Column>
           </Row>

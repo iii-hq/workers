@@ -175,7 +175,7 @@ export function Approve(props: { of: Waiting }) {
           <Row gap={16} align="start" testTag="brick:tried">
             {solid()}
             <Column weight={1} gap={2} padding={[2, 0, 10, 0]}>
-              <Dated words={`In ${t().name} since`} at={t().current?.finishedAt} tone="default" strong wrap />
+              <Dated words={`In ${t().name} since`} at={t().current?.finishedAt} tone="default" strong />
               <Small visible={sum(t().bars.requests) > 0}>
                 {`${shareText(sum(t().bars.errors), sum(t().bars.requests))} there in the last 24 h.`}
               </Small>

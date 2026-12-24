@@ -315,7 +315,6 @@ export function Caveats(props: { place: LogPlace }) {
             at={p().said().at}
             style="relative"
             tone="warning"
-            wrap
           />
         )}
       </Show>

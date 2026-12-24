@@ -253,7 +253,6 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
                       at={newest().at}
                       style="relative"
                       tone="warning"
-                      wrap
                     />
                   )}
                 </Show>

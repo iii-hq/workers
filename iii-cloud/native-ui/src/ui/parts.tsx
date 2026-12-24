@@ -279,10 +279,8 @@ export const StateMark = (props: { state: State; size?: number }) => (
 export const toneOf = (state: State): Tone =>
   state === 'failing' || state === 'back' ? 'danger' : state === 'waits' || state === 'part' ? 'attention' : 'muted'
 
-const TAG = 24
-/** A phone's text may be twice as large: this much holds it, and in less the foot of its letters is cut. */
-const TAG_PHONE = 32
-const tag = () => (room() === 'phone' ? TAG_PHONE : TAG)
+/** In a hand text may be twice as large: there it is as tall as a small button is, and in less the foot of its letters is cut. */
+const tag = () => (inHand() ? undefined : 24)
 /**
  * The environment's name: production is filled with the ink wherever it is
  * written, so that nobody touches it by mistake, and the others have only an
@@ -400,7 +398,8 @@ export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boo
 
 /**
  * Some words and the moment they are about, as one thing for a screen reader:
- * a moment alone is a stop of its own, read with its whole date.
+ * a moment alone is a stop of its own, read with its whole date. Where both
+ * have no room in one line the moment has the next one: it is never cut.
  */
 export const Dated = (props: {
   words: string
@@ -408,22 +407,16 @@ export const Dated = (props: {
   style?: TimeStyle
   tone?: Tone
   strong?: boolean
-  wrap?: boolean
   testTag?: string
 }) => (
   <Row
     gap={4}
     align="center"
-    wrap={props.wrap}
+    wrap
     testTag={props.testTag}
     a11yLabel={props.at ? whenHeard(props.words, now() - props.at) : props.words}
   >
-    <Text
-      visible={!!props.words}
-      role={props.strong ? 'strong' : 'small'}
-      tone={props.tone ?? 'muted'}
-      maxLines={props.wrap ? undefined : 1}
-    >
+    <Text visible={!!props.words} role={props.strong ? 'strong' : 'small'} tone={props.tone ?? 'muted'}>
       {props.words}
     </Text>
     <Timestamp

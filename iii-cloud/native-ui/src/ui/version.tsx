@@ -402,7 +402,7 @@ export function Words(props: {
 /** `Ana, yesterday` : who sent it and when. */
 export function Sent(props: { history: History; d: Deployment }) {
   const who = () => props.history.who(props.d)
-  return <Dated words={who() ? `${who()},` : 'Sent'} at={props.d.createdAt} wrap />
+  return <Dated words={who() ? `${who()},` : 'Sent'} at={props.d.createdAt} />
 }
 
 /** What a failure came to: where it stopped, and what went live after it. */

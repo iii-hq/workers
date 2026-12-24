@@ -179,7 +179,6 @@ function OfTeam(props: { team: Team; named: boolean; can: boolean }) {
               at={read().at}
               style="relative"
               tone="warning"
-              wrap
             />
           )}
         </Show>
