@@ -21,7 +21,7 @@ import { type Filter, KEPT } from './logs'
 import { type Hole, isTrace, join, type LogLine, readLogLine, readPage } from './logs-lines'
 import { LOG } from './logs-read'
 import { turn } from './turn'
-import { HOUR, many, SECOND } from './words'
+import { HOUR, MINUTE, many, SECOND } from './words'
 
 type Place = Pick<Env, 'teamId' | 'id'>
 /** So many lines are at hand at most, and so many arrive in one go. */
@@ -29,6 +29,14 @@ const MOST = 600
 const PAGE = 200
 /** Once the engine can't stream it, the log is asked for so often. */
 const POLL = 5 * SECOND
+/**
+ * So often it is looked whether the stream is still there, for a worker that started again has none and nobody says so;
+ * and so long after it couldn't be read the log is asked for again.
+ */
+const CHECK = 30 * SECOND
+/** Two workers are so much out of step at most. */
+const STEP = 5 * SECOND
+const LOST = 'Some lines may be missing here'
 /** A list is at its end so long after it opened, or it isn't going there. */
 const OPENING = 3 * SECOND
 /** Lines that don't answer what is asked now stay so long at most, while the new ones are read. */
@@ -116,8 +124,8 @@ export interface Feed {
   older: () => void
   /** The list asks for what is older, as its first lines come in sight; `whole`: its last ones are in sight too. */
   start: (whole: boolean) => void
-  /** Its last lines came in sight. */
-  newer: () => void
+  /** Its last lines came in sight; `pressed`: the person asks for what is newer. */
+  newer: (pressed?: boolean) => void
   follow: () => void
   pause: () => void
   /** To a moment; its first lines on top. */
@@ -216,6 +224,27 @@ export function useFeed(
       if (mine === turn) setBusy(null)
     }
   }
+  /** Up to here no line is missing. One that is heard moves it only while `sound`: nothing fell between it and the reading. */
+  let known = 0
+  let sound = false
+  /** Grows with each stream: what fell before it is looked for. */
+  const [streams, setStreams] = createSignal(0)
+  /** All since then; `whole`: it isn't too much. No end is named, for that is iii cloud's present and not the clock's here. */
+  const after = async (from: number): Promise<{ lines: LogLine[]; whole: boolean }> => {
+    const got = await newest(untrack(env), { ...base(), since: iso(from - STEP) }, MOST)
+    return { lines: got.lines, whole: !got.cursor }
+  }
+  /** The newest of them, as many as a list holds. */
+  const put = (next: LogLine[]) => {
+    if (next.length > MOST) {
+      on = null
+      setFirst(false)
+    }
+    setLines(next.slice(-MOST))
+  }
+  const lost = (at: number) =>
+    setHoles((all) => (all.some((h) => h.text === LOST) ? all : [...all, { at, text: LOST }]))
+  const found = () => setHoles((all) => all.filter((h) => h.text !== LOST))
   /** Lines that came by themselves while older ones stand there until the log is read. */
   let came: LogLine[] | null = null
   let late: ReturnType<typeof setTimeout> | undefined
@@ -228,6 +257,7 @@ export function useFeed(
     run('first', async () => {
       const mine = turn
       const start = untrack(at).at
+      sound = false
       let old = !!keep && untrack(lines).length > 0
       const anew = () =>
         batch(() => {
@@ -239,6 +269,7 @@ export function useFeed(
           setLines(since)
           setHoles([])
           setVeiled(false)
+          known = 0
           on = null
           early = false
           setStands('opening')
@@ -256,17 +287,37 @@ export function useFeed(
       }
       try {
         if (start === null) {
+          const had = untrack(lines)
+          // What was hidden in one of them is read whole, so it isn't known by its words again.
+          if (old && keep === 'same' && known && !untrack(veiled)) {
+            const more = await after(known)
+            if (mine !== turn) return
+            if (away()) {
+              // Meanwhile the person went up to read: what is new waits for them.
+              setLast(false)
+              return stay()
+            }
+            // The list stays: who stands further up in it, which it doesn't say, keeps their place.
+            if (more.whole)
+              return batch(() => {
+                known = more.lines[more.lines.length - 1]?.at ?? known
+                setLast(true)
+                found()
+                put(join(join(had, more.lines), came ?? []))
+                came = null
+              })
+          }
           const now = Date.now() + SECOND
           const query = { ...base(), since: since(now), until: iso(now) }
           const got = await newest(untrack(env), query)
           if (mine !== turn) return
           if (old && keep === 'same' && away()) {
-            // Meanwhile the person went up to read: what is new waits for them.
             setLast(false)
             return stay()
           }
           batch(() => {
             if (old) anew()
+            known = got.lines[got.lines.length - 1]?.at ?? now - MINUTE
             on = got.cursor ? { cursor: got.cursor, query } : null
             setFirst(!got.cursor)
             setLast(true)
@@ -296,7 +347,7 @@ export function useFeed(
         if (mine === turn && old) {
           if (keep === 'other') anew()
           else {
-            setHoles((all) => [...all, { at: Date.now(), text: 'Some lines may be missing here' }])
+            lost(Date.now())
             stay()
           }
         }
@@ -323,9 +374,10 @@ export function useFeed(
       setLines(next)
     })
   }
-  const newer = () => {
+  const newer = (pressed = false) => {
     const had = untrack(lines)
-    if (untrack(failed) === 'first' && had.length) return void begin('same')
+    // Not by itself: the list says its end again for each row more, and would ask for ever.
+    if (pressed && untrack(failed) === 'first' && had.length) return void begin('same')
     if (untrack(last) && had.length) {
       setStands('end')
       clearTimeout(landing)
@@ -339,6 +391,8 @@ export function useFeed(
       const mine = turn
       const got = await ahead(had[had.length - 1].at)
       if (mine !== turn) return
+      // What was heard after a hole doesn't hide it: that is looked for now.
+      if (got.end && !sound) setStreams((n) => n && n + 1)
       setLast(got.end)
       if (got.end) {
         setStands('end')
@@ -368,25 +422,60 @@ export function useFeed(
     was = now
   })
 
+  createEffect(() => {
+    if (failed() !== 'first' || !looking() || !iii.env.online) return
+    // Paused, what is there stays there until the person goes on.
+    const soon = setTimeout(() => untrack(() => (live() || !lines().length) && void begin('same')), CHECK)
+    onCleanup(() => clearTimeout(soon))
+  })
+
   /** Lines that came by themselves. */
   const arrive = (more: LogLine[]) => {
     const f = untrack(filter)
     // They come as they were sent: two workers are a little out of step.
     const mine = more.filter((l) => passes(l, f)).sort((a, b) => a.at - b.at)
     if (!mine.length) return
+    if (sound) known = Math.max(known, mine[mine.length - 1].at)
     if (came) return void came.push(...mine)
     if (!untrack(live) || !untrack(last) || away()) {
       setLast(false)
       return void setWaiting((n) => n + mine.length)
     }
-    let next = join(untrack(lines), mine)
-    if (next.length > MOST) {
-      next = next.slice(-MOST)
-      on = null
-      setFirst(false)
-    }
-    setLines(next)
+    put(join(untrack(lines), mine))
   }
+
+  // A line that is said between the reading and the stream is in neither: once both are there it is looked for.
+  const settled = createMemo(() => busy() !== 'first' && failed() !== 'first')
+  createEffect(() => {
+    if (!streams() || !settled() || at().at !== null || !looking() || !iii.env.online) return
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const mine = turn
+    const look = async () => {
+      // Paused, it is read when the person goes on.
+      if (!untrack(live)) return
+      const more = await after(known).catch(() => null)
+      if (mine !== turn) return
+      if (!more) {
+        lost(known)
+        soon = setTimeout(look, CHECK)
+        return
+      }
+      const had = untrack(lines)
+      const next = join(had, more.lines)
+      // Further up nothing is put under the person: it is looked for once they are at the end.
+      if (next.length > had.length && away()) return void setLast(false)
+      known = Math.max(known, next[next.length - 1]?.at ?? 0)
+      sound = true
+      batch(() => {
+        found()
+        if (next.length === had.length) return
+        if (!more.whole) setHoles((all) => [...all, { at: more.lines[0].at, text: 'Some lines were missed here' }])
+        put(next)
+      })
+    }
+    soon = setTimeout(look, SECOND)
+    onCleanup(() => clearTimeout(soon))
+  })
 
   // The present, for as long as somebody looks at it.
   const key = createMemo(() => `${id()} ${filter().worker ?? ''}`)
@@ -402,6 +491,7 @@ export function useFeed(
     if (untrack(() => live() && (left === mark || failed() === 'first')))
       untrack(() => (away() ? setLast(false) : void begin('same')))
     left = null
+    sound = false
     const e = untrack(env)
     const f = untrack(filter)
     const id = `native-log-${Date.now()}-${++follows}`
@@ -441,12 +531,29 @@ export function useFeed(
           .finally(ask)
       }, POLL)
     }
+    const opens = () =>
+      iii.call(LOG.follow, {
+        environment_id: e.id,
+        follow_id: id,
+        ...(f.worker !== null && !SOURCE[f.worker] ? { worker: f.worker } : {}),
+      })
+    let alive: ReturnType<typeof setTimeout> | undefined
+    /** One that is there is refused under its own name. An answer means that it was gone: what was said since is read. */
+    const check = () => {
+      const look = () =>
+        void opens().then(
+          () => void (over ? stop() : setRound((n) => n + 1)),
+          () => void (!over && open && check()),
+        )
+      alive = setTimeout(look, CHECK)
+    }
     const stop = () => iii.call(LOG.unfollow, { follow_id: id }).catch(() => undefined)
     const off = iii.on(LOG.onLog, { filters: { 'input.follow_id': { $eq: id } } }, (raw) => {
       const event = obj(raw)
       if (over || event?.follow_id !== id) return
       if (event.type === 'end') {
         open = false
+        clearTimeout(alive)
         // It ends by itself after half an hour, and is opened again; for any other reason asking goes on.
         return event.reason === 'time_limit' ? void setRound((n) => n + 1) : ask()
       }
@@ -461,26 +568,21 @@ export function useFeed(
     })
     // Observe first, then open it: nothing falls between.
     void off.ready
-      .then(() =>
-        over
-          ? null
-          : iii.call(LOG.follow, {
-              environment_id: e.id,
-              follow_id: id,
-              ...(f.worker !== null && !SOURCE[f.worker] ? { worker: f.worker } : {}),
-            }),
-      )
+      .then(() => (over ? null : opens()))
       .then((answer) => {
         if (!answer) return
         open = true
-        if (over) void stop()
-        else setHow('stream')
+        if (over) return void stop()
+        setHow('stream')
+        setStreams((n) => n + 1)
+        check()
       })
       .catch(ask)
     onCleanup(() => {
       over = true
       clearTimeout(soon)
       clearTimeout(poll)
+      clearTimeout(alive)
       off()
       left = mark
       if (open) void stop()

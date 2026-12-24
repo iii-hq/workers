@@ -24,6 +24,10 @@ interface Log {
   down: boolean
   /** The answers wait for it. */
   until?: Promise<void>
+  /** What is said while a stream is being opened: iii cloud has it, and nobody heard it. */
+  between?: Json[]
+  /** The streams that the worker holds: one that starts again has none. */
+  open?: Set<string>
 }
 function speaking(more: Worker['more'] = {}, log: Log = { more: [], down: false }): Worker {
   const cloud = world()
@@ -31,8 +35,14 @@ function speaking(more: Worker['more'] = {}, log: Log = { more: [], down: false 
     without: new Set(),
     more: {
       ...LOGS,
-      [FOLLOW]: (p) => ({ follow_id: p.follow_id }),
-      [UNFOLLOW]: () => ({ closed: true }),
+      [FOLLOW]: (p) => {
+        log.open ??= new Set()
+        if (log.open.has(String(p.follow_id))) throw new HostError('INVALID_REQUEST', 'follow_id is already following')
+        log.open.add(String(p.follow_id))
+        log.more.push(...(log.between?.splice(0) ?? []))
+        return { follow_id: p.follow_id }
+      },
+      [UNFOLLOW]: (p) => ({ closed: !!log.open?.delete(String(p.follow_id)) }),
       'iii-cloud::api': (p) => {
         const q = (p.query ?? {}) as Json
         const said = answerLog(String(p.path), q)
@@ -164,19 +174,21 @@ describe('as it is written', () => {
     await host.tick(1000)
     if (!host.findAll('lines').length) await show(host, 'Every line')
     await host.tick(500)
-    const [had, drawn] = [asked().length, rows().length]
+    /** For older ones: each goes on from where another ended. */
+    const back = () => asked().filter((q) => q.cursor).length
+    const [had, drawn] = [back(), rows().length]
     expect(drawn).toBeGreaterThan(20)
     // Drawn at the top.
     await host.emit('lines', 'startReached')
     await host.tick(1500)
-    expect([asked().length, rows().length]).toEqual([had, drawn])
+    expect([back(), rows().length]).toEqual([had, drawn])
     // Not there yet, and it doesn't say that it is.
     expect([read(host, 'follows'), dot()]).toEqual([['Connecting…'], false])
     // At its end: now it is live, and what the list asked for is read without anybody having left.
     await host.emit('lines', 'endReached')
-    expect([read(host, 'follows'), dot(), asked().length]).toEqual([['Live'], true, had])
+    expect([read(host, 'follows'), dot(), back()]).toEqual([['Live'], true, had])
     await host.tick(1500)
-    expect(asked().length).toBeGreaterThan(had)
+    expect(back()).toBeGreaterThan(had)
     expect(rows().length).toBeGreaterThan(drawn)
     expect(read(host, 'follows')).toEqual(['Live'])
     await say(written(3000, 'the newest'))
@@ -224,6 +236,8 @@ describe('as it is written', () => {
     await host.tick(1500)
     expect(read(host, 'follows')).toEqual(['Live'])
   })
+  /** How many streams were asked for, each by its name, and how many were let go. */
+  const streams = () => [new Set(called(host, FOLLOW).map((p) => p.follow_id)).size, called(host, UNFOLLOW).length]
   /** So much news of the environment, each with something else in it, and what the page showed at each half of a second. */
   async function news(w: Worker, times: number, told = true): Promise<number[]> {
     const drawn: number[] = []
@@ -251,7 +265,7 @@ describe('as it is written', () => {
       expect(summaries()).toBeGreaterThanOrEqual(before + 10)
       expect([host.find('lines').id, asked().length]).toEqual([list, read0])
       expect(rows()).toEqual(had)
-      expect([called(host, FOLLOW).length, called(host, UNFOLLOW).length]).toEqual([1, 0])
+      expect(streams()).toEqual([1, 0])
       // Who went up to read stands where they stood, and what comes waits for them.
       for (let i = 0; i < 3; i++) {
         await host.emit('lines', 'startReached')
@@ -262,7 +276,7 @@ describe('as it is written', () => {
       await say(written(9000, 'while they read'))
       expect([...new Set(await news(w, 10))]).toEqual([up.length])
       expect([host.find('lines').id, rows(), read(host, 'waits')]).toEqual([list, up, ['1 new line']])
-      expect([called(host, FOLLOW).length, called(host, UNFOLLOW).length]).toEqual([1, 0])
+      expect(streams()).toEqual([1, 0])
       if (env === PHONE) host.dispose()
     }
   })
@@ -277,7 +291,166 @@ describe('as it is written', () => {
     const [list, had] = [host.find('lines').id, [...rows()]]
     expect([...new Set(await news(w, 5, false))]).toEqual([had.length])
     expect([host.find('lines').id, rows(), read(host, 'follows')]).toEqual([list, had, ['Paused at']])
-    expect([called(host, FOLLOW).length, called(host, UNFOLLOW).length]).toEqual([1, 0])
+    expect(streams()).toEqual([1, 0])
+  })
+  it('hears again after a worker that started anew before anybody noticed', async () => {
+    for (const env of [PHONE, DESK]) {
+      const log: Log = { more: [], down: false }
+      await open(speaking({}, log), { env })
+      // It has no stream now, and says nothing. The app's own connection stood all the time.
+      log.open = new Set()
+      log.more.push(written(3000, 'after it came back'))
+      await host.tick(20_000)
+      expect(texts()).not.toContain('after it came back')
+      await host.tick(12_000)
+      await landed(host)
+      expect(texts().slice(-1)).toEqual(['after it came back'])
+      expect([streams(), log.open.size, read(host, 'follows')]).toEqual([[2, 1], 1, ['Live']])
+      await say(written(host.clock - NOW, 'and by itself'))
+      await host.tick(500)
+      expect(texts().slice(-1)).toEqual(['and by itself'])
+      // One that is there is left as it is, and nothing is read for it.
+      const [list, had] = [host.find('lines').id, asked().length]
+      await host.tick(5 * MINUTE)
+      expect([streams(), host.find('lines').id, asked().length]).toEqual([[2, 1], list, had])
+      if (env === PHONE) host.dispose()
+    }
+  })
+  it('loses no line that is said between the reading and the stream, also with a clock that is behind', async () => {
+    const log: Log = { more: [], down: false, between: [written(9000, 'said as it opened')] }
+    await open(speaking({}, log))
+    await host.tick(1500)
+    expect(texts().filter((t) => t === 'said as it opened')).toHaveLength(1)
+    await say(written(9500, 'and then'))
+    await host.tick(500)
+    await host.env({ online: false })
+    await host.tick(4000)
+    log.open = new Set()
+    log.between = [written(18_000, 'said as it came back')]
+    await host.env({ online: true })
+    await host.tick(2500)
+    expect(texts().slice(-2)).toEqual(['and then', 'said as it came back'])
+    expect(JSON.stringify(rows())).not.toContain('may be missing')
+  })
+  it('says that some may be missing where it couldn’t look for them, until it could', async () => {
+    const log: Log = { more: [], down: false, between: [written(1500, 'said as it opened')] }
+    host = await app(speaking({}, log))
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(500)
+    if (!host.findAll('lines').length) await show(host, 'Every line')
+    await host.tick(400)
+    expect([rows().length > 20, called(host, FOLLOW).length]).toEqual([true, 1])
+    await landed(host)
+    log.down = true
+    await host.tick(1500)
+    expect(JSON.stringify(rows())).toContain('Some lines may be missing here')
+    log.down = false
+    await host.tick(31_000)
+    expect(texts()).toContain('said as it opened')
+    expect(JSON.stringify(rows())).not.toContain('may be missing')
+  })
+  it('reads all that answers another filter, where the first try failed and lines came by themselves', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    log.down = true
+    await host.press('problems')
+    await host.tick(1500)
+    await say(written(host.clock - NOW, 'the bank refused it', { level: 'error' }))
+    await host.tick(500)
+    expect(texts()).toEqual(['the bank refused it'])
+    log.down = false
+    await host.tick(31_000)
+    await landed(host)
+    expect(texts().length).toBeGreaterThan(3)
+  })
+  it('reads what fell into a hole on the way down, for who went up before it was looked for', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    log.open = new Set()
+    // The stream is opened again after half a minute, and what was said just before it was heard by nobody.
+    while (streams()[0] < 2) await host.tick(100)
+    const after = written(34_000, 'heard after it')
+    log.more.push(written(33_000, 'in the hole'), after)
+    await say(after)
+    await host.tick(400)
+    expect([texts().slice(-1), texts().includes('in the hole')]).toEqual([['heard after it'], false])
+    await host.emit('lines', 'startReached')
+    await host.tick(2000)
+    expect([texts().includes('in the hole'), read(host, 'follows')]).toEqual([false, ['Earlier lines']])
+    await host.emit('lines', 'endReached')
+    await host.tick(2500)
+    expect(texts().slice(-2)).toEqual(['in the hole', 'heard after it'])
+    expect(read(host, 'follows')).toEqual(['Live'])
+  })
+  it('stays the same list when the worker is back, with what was said meanwhile under it', async () => {
+    for (const env of [PHONE, DESK]) {
+      const log: Log = { more: [], down: false }
+      await open(speaking({}, log), { env })
+      const [list, had] = [host.find('lines').id, [...rows()]]
+      await host.env({ online: false })
+      await host.tick(4000)
+      log.open = new Set()
+      log.more.push(...[1, 2, 3].map((i) => written(3000 + i, `meanwhile ${['one', 'two', 'three'][i - 1]}`)))
+      await host.env({ online: true })
+      await host.tick(2500)
+      // Who stood further up in it, which no list says, reads on where they were.
+      expect([host.find('lines').id, rows().slice(0, had.length)]).toEqual([list, had])
+      expect(texts().slice(-3)).toEqual(['meanwhile one', 'meanwhile two', 'meanwhile three'])
+      expect(read(host, 'follows')).toEqual(['Live'])
+      if (env === PHONE) host.dispose()
+    }
+  })
+  it('asks twice a minute while iii cloud can’t be read, however often its end is in sight, and then has it all', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    await host.env({ online: false })
+    await host.tick(5000)
+    log.down = true
+    await host.env({ online: true })
+    await host.tick(1000)
+    const had = asked().length
+    for (let i = 0; i < 60; i++) {
+      // As Android draws it: a list at its end says so again for each row more.
+      await say(written(host.clock - NOW, `heard ${i % 2 ? 'left' : 'right'} ${i}`))
+      await host.emit('lines', 'endReached')
+      await host.tick(1000)
+    }
+    expect(asked().length - had).toBeLessThanOrEqual(2)
+    expect(JSON.stringify(rows()).split('Some lines may be missing here')).toHaveLength(2)
+    log.down = false
+    log.more.push(written(4000, 'while it was away'))
+    await host.tick(31_000)
+    expect(texts()).toContain('while it was away')
+    expect(JSON.stringify(rows())).not.toContain('may be missing')
+  })
+  it('doesn’t ask for a stream that iii cloud ended, and reads nothing over a log that is paused', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    await event({ type: 'end', reason: 'not_allowed' })
+    log.open = new Set()
+    const had = asked().length
+    await host.tick(2 * MINUTE)
+    expect([called(host, FOLLOW).length, asked().length > had + 10]).toEqual([1, true])
+    host.dispose()
+    await open(speaking({}, log))
+    await host.env({ online: false })
+    log.down = true
+    await host.env({ online: true })
+    await host.tick(1500)
+    await host.press('pause')
+    const [list, all, before] = [host.find('lines').id, [...rows()], asked().length]
+    log.down = false
+    await host.tick(2 * MINUTE)
+    expect([host.find('lines').id, rows(), asked().length]).toEqual([list, all, before])
+  })
+  it('reads by itself what couldn’t be read as it opened', async () => {
+    const log: Log = { more: [], down: true }
+    await open(speaking({}, log))
+    expect([rows().length, tagged(host, 'lines-failed').length]).toEqual([0, 1])
+    log.down = false
+    await host.tick(31_000)
+    await landed(host)
+    expect([rows().length > 20, tagged(host, 'lines-failed'), read(host, 'follows')]).toEqual([true, [], ['Live']])
   })
   it('keeps its lines while the worker was away, until the new ones are there, and none is lost', async () => {
     const log: Log = { more: [], down: false }
@@ -300,7 +473,7 @@ describe('as it is written', () => {
     await host.tick(1500)
     await landed(host)
     expect(texts().slice(-2)).toEqual(['while it was away', 'as it came back'])
-    expect([host.find('lines').id === list, read(host, 'follows')]).toEqual([false, ['Live']])
+    expect([host.find('lines').id === list, read(host, 'follows')]).toEqual([true, ['Live']])
     expect(called(host, FOLLOW)).toHaveLength(2)
   })
   it('keeps them too where they can’t be read again, says that some may be missing, and tries again', async () => {

@@ -254,7 +254,7 @@ export function useStream(p: LogPlace, from: number | null): Stream {
     const i = all.findIndex((l) => l.key === p.line()?.key)
     const from = i < 0 ? (way > 0 ? 0 : all.length - 1) : i + way
     for (let k = from; k >= 0 && k < all.length; k += way) if (of(all[k])) return p.setLine(all[k])
-    if (way > 0) feed.newer()
+    if (way > 0) feed.newer(true)
     else feed.older()
   }
   return {
@@ -918,7 +918,7 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
                   <Text role="small" tone="warning" weight={1}>
                     {`Couldn’t read more: ${why(e())}`}
                   </Text>
-                  <Button testTag="more" kind="outline" small onPress={() => f().newer()}>
+                  <Button testTag="more" kind="outline" small onPress={() => f().newer(true)}>
                     Try again
                   </Button>
                 </Row>
