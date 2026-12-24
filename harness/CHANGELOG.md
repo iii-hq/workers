@@ -4,6 +4,9 @@
 
 ### Added
 
+- **`harness::ask::list` says when it is incomplete.** `unreadable` counts the
+  stored entries this harness could not read. They were left out with a line in
+  the log, so a caller could take the list for every open question.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

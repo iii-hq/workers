@@ -1219,6 +1219,10 @@ a refused account).
 `harness::ask::list { session_id?, state?, limit?, cursor? }` lists durable
 entries, including closed ones. Pages sort by `session_id/question_id`; `limit`
 defaults to 100 (1–200), and `cursor` is the previous page's last key, exclusive.
+`unreadable` counts the stored entries of any session this harness could not read,
+whatever the filters: above 0, a question can be missing from the list. A card from
+before the harness stored entries is neither listed nor counted: it is only in its
+`harness::ask` result in the transcript.
 Entries carry `session_id`, `question_id`, `turn_id`, `questions`, `about`,
 `asked_at` (epoch ms), `state`, `on_expiry`, optional `expires_in_min` and
 `expires_at` (epoch ms), plus `answers`, `answer_text`, `by`, `outcome`, and

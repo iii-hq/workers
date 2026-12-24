@@ -540,6 +540,35 @@ async fn accepts_lists_counts_and_preserves_closed_entries_until_purge() {
     server.abort();
 }
 
+/// Prevents: a caller that must know every open question taking a list that
+/// left one out for a complete one.
+#[tokio::test]
+async fn a_list_says_how_many_entries_it_could_not_read() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    // Settlements from before entries were stored are none that went missing.
+    db.lock().unwrap().rows.insert("old".into(), json!([]));
+    let listed = || list(&deps, ListRequest::default());
+    assert_eq!(listed().await.unwrap().unreadable, 0);
+
+    let mut newer = db.lock().unwrap().rows["s/q"].clone();
+    newer["session_id"] = json!("other");
+    newer["state"] = json!("a_state_of_a_newer_harness");
+    db.lock().unwrap().rows.insert("other/q".into(), newer);
+    let page = listed().await.unwrap();
+    assert_eq!((page.entries.len(), page.unreadable), (1, 1));
+    // An entry that does not parse may not say whose it is, so the list of
+    // another session counts it too.
+    let of_one = ListRequest {
+        session_id: Some("s".into()),
+        ..Default::default()
+    };
+    assert_eq!(list(&deps, of_one).await.unwrap().unreadable, 1);
+    server.abort();
+}
+
 #[tokio::test]
 async fn concurrent_answers_reserve_once_and_report_the_winning_channel() {
     let (deps, db, server) = fixture().await;
