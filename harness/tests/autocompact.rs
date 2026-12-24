@@ -810,6 +810,47 @@ async fn a_hook_stops_a_compaction_or_says_what_it_keeps() {
     assert_eq!(compact["options"]["instructions"], "Keep the ticket ids.");
 }
 
+/// A turn starts while the hook decides about a `/compact`, and waits on a
+/// call: the call stays out of the summary, or its result would be orphaned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_starts_during_the_hook_keeps_its_open_call() {
+    let hook = harness::hooks::ON_PRE_COMPACT_FN;
+    let mut world = ended_world(150_000, 12_000, 916_000);
+    let mut turn = world.get("harness_turn", S);
+    turn["status"] = json!("completed");
+    world.put("harness_turn", S, turn.clone());
+    world.hold = Some("test::compact-hook");
+    let stack = Arc::new(Stack::new(world, projects(), global(None)).await);
+    let observer = host::observer_added("o", hook, "test::compact-hook", json!({}), json!({}));
+    stack.push.send(observer).unwrap();
+    let iii = stack.deps.iii.clone();
+    wait_until("the hook is observed", || iii.is_observed(hook)).await;
+    let compacting = tokio::spawn({
+        let stack = stack.clone();
+        let request = json!({ "session_id": S, "model": MODEL, "provider": "claude-code" });
+        let request = serde_json::from_value(request).unwrap();
+        async move { harness::functions::compact::handle(&stack.deps, request).await }
+    });
+    stack.held("test::compact-hook").await;
+    {
+        let mut store = stack.store();
+        turn["turn_id"] = json!("t_new");
+        turn["status"] = json!("awaiting_functions");
+        store.put("harness_turn", S, turn);
+        let mut waiting = reply("e_t_new_0_assistant", "");
+        waiting["message"]["content"] = json!([{ "type": "function_call", "id": "c_open",
+            "function_id": "shell::exec", "arguments": {} }]);
+        let messages = store.messages.get_mut(S).unwrap();
+        messages.extend([user("u3", "Run it."), waiting, user("u4", "And then?")]);
+    }
+    stack.release();
+    compacting.await.unwrap().expect("the compaction ends");
+    let sent = &stack.copy().sent("context::compact")[0]["messages"];
+    assert!(sent.to_string().contains("Run it."), "{sent}");
+    assert!(!sent.to_string().contains("c_open"), "{sent}");
+    assert!(!sent.to_string().contains("And then?"), "{sent}");
+}
+
 /// No compaction at the end of a turn: below the threshold, a setting above
 /// the model's `usable` (null `effective_tokens`), off, a sub-agent, a
 /// back-off that still holds, and a snapshot whose estimated `total` is past

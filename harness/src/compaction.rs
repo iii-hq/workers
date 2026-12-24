@@ -448,10 +448,7 @@ pub async fn run_claimed(
                 return finish(deps, &session, outcome, vec![started_entry], outcome_entry).await;
             }
         };
-    let live_turn = latest_turn
-        .as_ref()
-        .filter(|record| !record.status.is_terminal())
-        .map(|record| record.turn_id.clone());
+    let live_turn = live(latest_turn.as_ref());
     // A live turn owns the status line (its own phases); the notice and the
     // event still reach every client.
     let owns_status = req.mark_working
@@ -483,6 +480,18 @@ pub async fn run_claimed(
             Err(reason) => return Summarised::Refused(reason),
             Ok(Some(instructions)) => req.instructions = Some(instructions),
             Ok(None) => {}
+        }
+        // A turn can have started, and wait on a call, while the hook ran.
+        let mut live_turn = live_turn.clone();
+        if deps.iii.is_observed(crate::hooks::ON_PRE_COMPACT_FN) {
+            let timeout = cfg.session_timeout_ms;
+            match crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, timeout).await {
+                Ok(record) => live_turn = live(record.as_ref()),
+                Err(error) => {
+                    let reason = format!("could not read the session's turn: {error}");
+                    return Summarised::Failed(reason, None);
+                }
+            }
         }
         summarise(deps, &session, &req, live_turn.as_deref()).await
     };
@@ -950,6 +959,13 @@ async fn refreshed_snapshot(
         summary.tokens_before,
         AgentMessage::now_ms(),
     )))
+}
+
+/// The turn that still runs, or waits on a call, if there is one.
+fn live(latest: Option<&crate::types::turn::TurnRecord>) -> Option<String> {
+    latest
+        .filter(|record| !record.status.is_terminal())
+        .map(|record| record.turn_id.clone())
 }
 
 /// How much of the window is settled: everything before the first reply of
