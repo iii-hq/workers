@@ -26,6 +26,7 @@ import { PROPOSE_ID, ProposeCard, ProposeRefused, proposeError } from './Propose
 import { Dot, StatePill } from './parts'
 import type { Route } from './route'
 import type { Check, Connection, Deploy, Proposal, SecretRequest } from './types'
+import { cloudRowSummary } from './words'
 
 const CHIP_TONE = { success: 'ok', warning: 'warn', danger: 'alert', neutral: 'edge' } as const
 
@@ -276,6 +277,15 @@ export function createCloudRenderer(host: Host): FunctionCallRenderer {
     isMatch: (fid) => CALL_IDS.includes(fid),
     tryRender: (m) => render(host, m),
     tryRenderDisplay: (m) => render(host, m),
+    rowSummary: cloudRowSummary,
     metadata: { display: true },
   }
+}
+
+/** The calls without a card: the console draws them, and only the words on their rows are ours. */
+export const cloudWordsRenderer: FunctionCallRenderer = {
+  id: 'iii-cloud/page.js#words',
+  isMatch: (fid) => fid.startsWith('iii-cloud::') && !CALL_IDS.includes(fid),
+  tryRender: () => null,
+  rowSummary: cloudRowSummary,
 }
