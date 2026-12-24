@@ -454,7 +454,8 @@ pub struct WorktreesConfig {
     #[serde(default)]
     pub new_chats: bool,
     /// The base branch is fetched first, so that the worktree starts from the
-    /// remote's newest commit. On by default.
+    /// remote's newest commit. On by default. Holds for every project whose
+    /// `worktree` names no `from_remote`, also one with `mode: "on"`.
     #[serde(default = "default_true")]
     pub from_remote: bool,
 }

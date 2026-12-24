@@ -93,9 +93,11 @@ pub struct Project {
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,
     /// Whether a new chat in the project gets a git worktree of its own:
-    /// `{mode: "inherit" | "on" | "off", base?, from_remote?}`. It starts
-    /// from `base` (absent: the repository's default branch), fetched first
-    /// unless `from_remote` is false.
+    /// `{mode: "inherit" | "on" | "off", base?, from_remote?}`. `inherit`
+    /// follows the Chat setting's `worktrees.new_chats`. The worktree starts
+    /// from `base` (absent: the repository's default branch). `from_remote`
+    /// says whether that is fetched first; absent, the Chat setting's
+    /// `worktrees.from_remote` decides, for `on` as for `inherit`.
     #[serde(default = "crate::project_worktrees::default_worktree")]
     #[schemars(with = "Map<String, Value>")]
     pub worktree: Value,

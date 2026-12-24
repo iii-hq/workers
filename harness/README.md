@@ -1483,8 +1483,10 @@ as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 Its `worktree` is `{ mode: "inherit" }` (the default: the Chat settings'
 `worktrees.new_chats`), `{ mode: "on" }` or `{ mode: "off" }`: whether a new
 chat in the project gets a git worktree of its own. `base` names the branch
-it starts from (the repository's default branch when absent), and
-`from_remote: false` skips fetching it first. Its `scripts` are at most 50
+it starts from (the repository's default branch when absent). `from_remote`
+says whether that branch is fetched first; a project that leaves it out
+follows the Chat settings' `worktrees.from_remote`, with `on` as with
+`inherit`. Its `scripts` are at most 50
 `{ id, name, command, icon?, on_worktree_create?, wait?, on_done? }`, written
 as a whole list; one of them can run in each new worktree (`wait` holds the
 agent until it ends) and one when the chat is done. The harness stores both

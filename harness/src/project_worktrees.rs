@@ -25,7 +25,8 @@ fn refuse(field: &str, message: impl Into<String>) -> HarnessError {
 
 /// `{mode: "inherit" | "on" | "off", base?, from_remote?}`: whether a new
 /// chat gets a worktree of its own, the branch it starts from (the default
-/// branch when absent), and whether that is fetched first (yes when absent).
+/// branch when absent), and whether that is fetched first (the Chat setting's
+/// `worktrees.from_remote` when absent, whatever the mode).
 pub fn validate_worktree(value: &Value) -> Result<Value, HarnessError> {
     let bad = || {
         refuse(

@@ -196,7 +196,7 @@
         "properties": {
           "from_remote": {
             "default": true,
-            "description": "The base branch is fetched first, so that the worktree starts from the remote's newest commit. On by default.",
+            "description": "The base branch is fetched first, so that the worktree starts from the remote's newest commit. On by default. Holds for every project whose `worktree` names no `from_remote`, also one with `mode: \"on\"`.",
             "type": "boolean"
           },
           "new_chats": {
