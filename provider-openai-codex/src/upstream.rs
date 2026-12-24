@@ -84,6 +84,15 @@ fn failure_event(
     event
 }
 
+/// The workspace has no credits left. The body says `usage_limit_reached` then
+/// too; only this header tells, and waiting fills no balance.
+fn credits_depleted(resp: &reqwest::Response) -> bool {
+    let reached = resp.headers().get("x-codex-rate-limit-reached-type");
+    reached
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().ends_with("_credits_depleted"))
+}
+
 /// What a person reads when the usage limit is reached: that, then OpenAI's
 /// own reason in parentheses when it gave one.
 fn usage_limit_message(body: &str) -> String {
@@ -178,11 +187,12 @@ async fn run_upstream(
     // A rejected priority tier runs once more at standard. The backend's
     // fast and standard traffic share the plan's limits, so a 429 is not
     // retried. Reading the body consumes the response: a failure is held as
-    // (status, text).
+    // (status, credits depleted, text).
     let settled = if resp.status().is_success() {
         Ok(resp)
     } else {
         let status = resp.status();
+        let depleted = credits_depleted(&resp);
         let text = resp.text().await.unwrap_or_default();
         let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
         match (args.standard_fallback.take(), reason) {
@@ -203,8 +213,8 @@ async fn run_upstream(
                 match retry.json(&fallback.body).send().await {
                     Ok(r) if r.status().is_success() => Ok(r),
                     Ok(r) => {
-                        let status = r.status();
-                        Err((status, r.text().await.unwrap_or_default()))
+                        let (status, depleted) = (r.status(), credits_depleted(&r));
+                        Err((status, depleted, r.text().await.unwrap_or_default()))
                     }
                     Err(e) => {
                         let _ = tx
@@ -218,13 +228,13 @@ async fn run_upstream(
                     }
                 }
             }
-            _ => Err((status, text)),
+            _ => Err((status, depleted, text)),
         }
     };
     let resp = match settled {
         Ok(resp) => resp,
-        Err((status, text)) => {
-            let details = (status.as_u16() == 429)
+        Err((status, depleted, text)) => {
+            let details = (status.as_u16() == 429 && !depleted)
                 .then(|| usage_limit_details(&text, crate::now_ms()))
                 .flatten();
             let event = failure_event(status, details, text, &args.model);
@@ -426,6 +436,8 @@ mod tests {
 
     /// A ChatGPT plan's usage limit, with the fields the backend sends.
     const USAGE_LIMIT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"plan_type\":\"plus\",\"resets_at\":1800000000,\"resets_in_seconds\":3600}}";
+    /// The same body, from a workspace whose credits are used up.
+    const CREDITS_DEPLETED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nx-codex-rate-limit-reached-type: workspace_member_credits_depleted\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"x\",\"resets_at\":1800000000}}";
     /// The same body on a status other than 429.
     const USAGE_LIMIT_ON_400: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"x\",\"resets_at\":1800000000}}";
 
@@ -448,10 +460,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn only_a_429_with_the_limit_type_is_a_usage_limit() {
+    async fn only_a_429_that_waiting_solves_is_a_usage_limit() {
         for (response, kind) in [
             (RATE_LIMITED, ErrorKind::RateLimited),
             (USAGE_LIMIT_ON_400, ErrorKind::Permanent),
+            (CREDITS_DEPLETED, ErrorKind::Permanent),
         ] {
             let url = stub(response).await;
             let events = drain(spawn_upstream(reqwest::Client::new(), args(url), None)).await;
