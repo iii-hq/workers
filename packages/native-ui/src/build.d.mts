@@ -77,6 +77,16 @@ export interface BuildOptions {
    * Default false.
    */
   shortChildren?: boolean
+  /**
+   * Leave the catalogue's tables (props, slots, what each catalogue added)
+   * of the components that aren't in the bundle out of it: about 200 bytes
+   * each. A component is in it when the app's code
+   * can come to it: in JSX, in a map of components, or any of them through
+   * `import * as Ui`. One that is made by its name alone
+   * (`createElement('Video')` of `@iii-dev/native-ui/renderer`, `<video>`)
+   * fails the build, with that name. Default false.
+   */
+  dropUnusedTypes?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
@@ -93,4 +103,6 @@ export declare function checkBundle(
 ): Promise<{ bytes: number; warnings: string[]; ready: ReadyInfo | null }>
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */
-export declare function nativeUiPlugin(options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren'>): Plugin
+export declare function nativeUiPlugin(
+  options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren' | 'dropUnusedTypes'>,
+): Plugin

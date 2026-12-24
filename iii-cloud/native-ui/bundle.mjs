@@ -7,4 +7,5 @@ export const SHIPS = {
   // The other tests look for these: they build a bundle of their own, with every tag (test/global-setup.ts).
   dropTestTags: true,
   shortChildren: true,
+  dropUnusedTypes: true,
 }

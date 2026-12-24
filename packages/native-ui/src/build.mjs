@@ -17,6 +17,8 @@
  * for an app close to its limit. With either, the smoke run
  * checks the icon of each widget and the bundle doesn't carry the
  * catalogue's names: a name no host has fails the build.
+ * `dropUnusedTypes: true` leaves out the catalogue's tables of the
+ * components that aren't in the bundle (unused-types.mjs).
  *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
@@ -33,6 +35,7 @@ import tsPreset from '@babel/preset-typescript'
 import solidPreset from 'babel-preset-solid'
 import esbuild from 'esbuild'
 import { createTestHost } from './testing/index.mjs'
+import { byNamePlugin, lookForNames, tiedSources } from './unused-types.mjs'
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const catalog = JSON.parse(readFileSync(join(pkgRoot, 'catalog.json'), 'utf8'))
@@ -257,13 +260,30 @@ function withoutIconNames(source) {
  * (universal) and the SDK's own modules resolved from this package, so a
  * bundle always holds one renderer and one solid-js.
  */
-export function nativeUiPlugin({ dropTestTags = false, shortChildren = false, checkIcons = false } = {}) {
+export function nativeUiPlugin({
+  dropTestTags = false,
+  shortChildren = false,
+  dropUnusedTypes = false,
+  checkIcons = false,
+} = {}) {
   return {
     name: 'iii-native-ui',
     setup(build) {
       build.onResolve({ filter: /^@iii-dev\/native-ui(\/renderer|\/getters)?$/ }, (args) => ({
         path: join(pkgRoot, 'src', `${/\/(renderer|getters)$/.exec(args.path)?.[1] ?? 'index'}.ts`),
       }))
+      const src = join(pkgRoot, 'src')
+      let tied = null
+      if (dropUnusedTypes) {
+        build.onStart(async () => {
+          tied ??= await tiedSources(src, (file) => readFile(file, 'utf8'))
+        })
+        build.onLoad({ filter: /\.[cm]?[jt]s$/ }, async (args) => {
+          if (tied.has(args.path)) return { contents: tied.get(args.path), loader: 'ts' }
+          if (!args.path.startsWith(join(src, '/'))) await lookForNames(args.path, await readFile(args.path, 'utf8'))
+          return null
+        })
+      }
       if (checkIcons) {
         build.onLoad({ filter: /[\\/]widget\.ts$/ }, async (args) => {
           if (args.path !== join(pkgRoot, 'src', 'widget.ts')) return null
@@ -271,30 +291,29 @@ export function nativeUiPlugin({ dropTestTags = false, shortChildren = false, ch
         })
       }
       build.onLoad({ filter: /\.[jt]sx$/ }, async (args) => {
-        const source = await readFile(args.path, 'utf8')
+        const source = tied?.get(args.path) ?? (await readFile(args.path, 'utf8'))
         const plain = { filename: args.path, babelrc: false, configFile: false, sourceMaps: false }
         let out = await transformAsync(source, {
           ...plain,
-          ast: shortChildren,
+          ast: shortChildren || dropUnusedTypes,
           plugins: dropTestTags ? [dropTestTagsPlugin] : [],
           presets: [
             [solidPreset, { generate: 'universal', moduleName: RENDERER }],
             [tsPreset, { isTSX: true, allExtensions: true }],
           ],
         })
-        if (shortChildren && out?.ast) {
-          out = await transformFromAstAsync(out.ast, out.code, {
-            ...plain,
-            plugins: [plainChoicesPlugin, shortChildrenPlugin],
-          })
-        }
+        const more = [
+          ...(dropUnusedTypes ? [byNamePlugin] : []),
+          ...(shortChildren ? [plainChoicesPlugin, shortChildrenPlugin] : []),
+        ]
+        if (more.length && out?.ast) out = await transformFromAstAsync(out.ast, out.code, { ...plain, plugins: more })
         return { contents: out?.code ?? '', loader: 'js', resolveDir: dirname(args.path) }
       })
     },
   }
 }
 
-function esbuildOptions({ entry, ns, minify, dropTestTags, shortChildren, checkIcons }) {
+function esbuildOptions({ entry, ns, minify, checkIcons, ...asked }) {
   return {
     entryPoints: [entry],
     bundle: true,
@@ -307,11 +326,11 @@ function esbuildOptions({ entry, ns, minify, dropTestTags, shortChildren, checkI
     mainFields: ['module', 'main'],
     minify,
     // A letter outside ASCII is 2 or 3 bytes as itself, and 6 as `\u2019`.
-    ...(shortChildren ? { charset: 'utf8' } : {}),
+    ...(asked.shortChildren ? { charset: 'utf8' } : {}),
     define: { 'process.env.NODE_ENV': '"production"', __IIIUI_NS__: JSON.stringify(ns) },
     legalComments: 'none',
     logLevel: 'silent',
-    plugins: [nativeUiPlugin({ dropTestTags, shortChildren, checkIcons })],
+    plugins: [nativeUiPlugin({ ...asked, checkIcons })],
   }
 }
 
@@ -398,7 +417,8 @@ export function widgetsFileOf(outfile) {
  * Builds `entry` into `outfile`; `failBytes` is the limit of an app that is
  * really bigger than `limits.bundleFailBytes`; `dropTestTags` leaves out
  * the tags of what only shows something; `shortChildren` writes children in
- * fewer bytes. Resolves with
+ * fewer bytes; `dropUnusedTypes` leaves out the tables of the components
+ * that aren't in it. Resolves with
  * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
  * every change. When the app declares widgets (and the smoke run read
@@ -415,6 +435,7 @@ export async function buildNativeUi({
   failBytes,
   dropTestTags = false,
   shortChildren = false,
+  dropUnusedTypes = false,
   watch = false,
   log = console,
 }) {
@@ -428,7 +449,15 @@ export async function buildNativeUi({
   const target = resolve(outfile)
   // Only the smoke run can tell: without it the bundle keeps the names, and looks by itself.
   const checkIcons = smoke && (dropTestTags || shortChildren)
-  const options = esbuildOptions({ entry: resolve(entry), ns, minify, dropTestTags, shortChildren, checkIcons })
+  const options = esbuildOptions({
+    entry: resolve(entry),
+    ns,
+    minify,
+    checkIcons,
+    dropTestTags,
+    shortChildren,
+    dropUnusedTypes,
+  })
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))

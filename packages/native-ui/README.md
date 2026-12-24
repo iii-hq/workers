@@ -1154,8 +1154,8 @@ await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'brow
 Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
 `true`), `smoke` (default `true`), `failBytes` (the size the build fails
-above; default `limits.bundleFailBytes`), `dropTestTags` and `shortChildren`
-(default `false`), `watch` (default `false`), `log` (default `console`).
+above; default `limits.bundleFailBytes`), `dropTestTags`, `shortChildren` and
+`dropUnusedTypes` (default `false`), `watch` (default `false`), `log` (default `console`).
 esbuild bundles to one IIFE (ES2020, platform neutral, `browser` and
 `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
@@ -1182,7 +1182,12 @@ namespace before the host's `init`. Then:
   With either, the bundle doesn't carry the catalogue's icon names (3.5 KiB
   in an app with widgets): the smoke run looks at each widget's icon, and
   the build fails on a name that isn't there, where the app would only log
-  a warning as it starts;
+  a warning as it starts. `dropUnusedTypes: true` leaves out the
+  catalogue's tables of the components that aren't in the bundle, 3 KiB in
+  an app with most of them and 11 in one with four: what the app's code can come to is in it (JSX, a map of
+  components, `import * as Ui`), and a component that is made by its name
+  alone (`createElement('Video')`, `<video>`) fails the build with that name,
+  since its page would;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
