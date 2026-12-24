@@ -872,8 +872,8 @@ pub(super) fn place_of(ctx: &Ctx, activity: &str, handoff: &str) -> Option<(Stri
         .flatten()
 }
 
-/// Takes a fix out of the queue of its environment. One that began is refused, and no agent is stopped:
-/// for that there is the stop of the conversation.
+/// Ends a fix nobody works on: one of the queue of its environment, or one that asked or did not get there.
+/// One whose agent is at work is refused: for that there is the stop of the conversation.
 pub(super) async fn cancel(ctx: &Ctx, handoff: &str) -> Result<(), &'static str> {
     let answer = ctx
         .iii

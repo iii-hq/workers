@@ -496,8 +496,10 @@ that is no fix), its place from 1, whether that agent waits for the person, and 
 is not of the entry. `deployment_number`, of an entry and in `waits_for`, is the number of the deployment it is about,
 absent when there is none or the machine does not know it. `waits_for.draft` is there when that agent has not begun: its message is a draft on the machine,
 and the queue waits for the person to send it. Of a conversation, the last ten entries are told and every one that waits. The chat's
-`cancel_fix {handoff_id}`, with the permissions of `deploy_fix`, takes one out of the queue; one that began is refused
-with `not_waiting` and its agent goes on.
+`cancel_fix {handoff_id}`, with the permissions of `deploy_fix`, takes one out of the queue, or ends one that is `asking`
+or `failed`: its branch, its pull request and its conversation stay. One whose agent is at work is refused with
+`not_waiting` and goes on. A new order for the deployment of one that is `asking` or `failed` ends it too, and begins
+another with a `handoff_id` of its own.
 
 A fix that is ready stays `ready`, with its press and its item in Needs you, while the next one of the queue works over
 it. When that one is ready too, it has `carries` (the ids of the entries that go up with it, none that is live already),

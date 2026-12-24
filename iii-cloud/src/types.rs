@@ -1087,8 +1087,8 @@ pub struct HandoffResponse {
 pub struct HandoffStopRequest {
     #[serde(alias = "handoff_id")]
     pub id: String,
-    /// Only take a fix out of the queue: one that began is refused with `NOT_WAITING`, and no agent
-    /// is stopped.
+    /// Only give up a fix that nobody works on: one of the queue, or one that asked, or ended with
+    /// nothing to deploy. One whose agent is at work is refused with `NOT_WAITING`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<bool>,
 }

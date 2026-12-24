@@ -1384,8 +1384,8 @@ async fn check_fix(asked: &Asked<'_>) -> Done {
 
 // --- cancel_fix --------------------------------------------------------------------------------------
 
-/// The person takes a fix that waits for another agent out of the queue. It is its own operation: a stop
-/// of the conversation stops the agent that works there, and one that began is refused here.
+/// The person ends a fix that waits for another agent, or for them. It is its own operation: a stop of
+/// the conversation stops the agent that works there, and one at work is refused here.
 async fn cancel_fix(asked: &Asked<'_>) -> Done {
     let ctx = asked.ctx;
     let handoff = asked.request["handoff_id"].as_str().unwrap_or_default();

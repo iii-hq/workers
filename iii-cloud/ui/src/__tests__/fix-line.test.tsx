@@ -3,6 +3,7 @@ import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { type FixStatus, fixName, lineOf, namedFix, turnWord } from '../fixLine'
 import { agent, base, failedDeploy } from '../fixtures/base'
+import { hubOf } from '../hub'
 import type { Deploy, Status } from '../types'
 import { unfit } from './schema'
 import { btn, click, cloudAnswers, ctx, el, flush, mount, usePage } from './util'
@@ -85,6 +86,8 @@ describe('the line of fixes', () => {
     const live = [deploy(44, { outcome: 'ready', status: 'ready' }), ...deploys]
     const gone = fix(42, { state: 'stopped', why: 'already_fixed' })
     expect(of([gone], { deploys: live }).left).toMatchObject([{ number: 42, live: 44 }])
+    // One that only asked ends so too (D-175).
+    expect(of([{ ...gone, why: 'live_again' }], { deploys: live }).left).toMatchObject([{ number: 42, live: 44 }])
     expect(of([fix(42, { state: 'stopped' })], { deploys: live }).left).toEqual([])
     const old = new Date(Date.now() - 2 * 86_400_000).toISOString()
     expect(of([gone], { deploys: [deploy(42, { created_at: old, finished_at: old })] }).left).toEqual([])
@@ -370,5 +373,49 @@ describe('the line of fixes', () => {
     expect(document.activeElement).toBe(line())
     await click(btn('Answer Fix #41'))
     expect(openConversation).toHaveBeenCalled()
+  })
+
+  /** The page of #41, whose fix the worker says is at `state`, with nothing else in the line. */
+  const alone = async (state: FixStatus['state'], why: string | null, a: Status['agent']) => {
+    let fixes = [fix(41, { state, why })]
+    let now = { ...base, deploys: [deploy(41)], check: null, pr: null, agent: a } as Status
+    const h = await mount(() => now, ctx({ at: 'deploy', env: ENV, deploy: 'dep-41' }), {
+      ...cloudAnswers({}),
+      [READ]: () => says(fixes),
+      'iii-cloud::handoff::stop': () => {
+        fixes = [fix(41, { state: 'stopped' })]
+        now = { ...now, agent: { ...(a as NonNullable<Status['agent']>), state: 'stopped' } }
+        return { id: 'h41', stopping: false }
+      },
+    })
+    Object.assign(h.host.chat as object, { openConversation: vi.fn() })
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    for (let i = 0; i < 5; i++) await flush()
+    return h
+  }
+  const line = () => el.querySelector('section[aria-label="Fixes in line"]')
+
+  it('one that asked has its end beside its chat, and the deployment is offered again (D-175)', async () => {
+    const h = await alone('asking', null, { ...agent('done'), kind: 'deploy_fix', handoff_id: 'h41' })
+    expect(line()?.textContent).toContain('Fix #41Asks you')
+    expect(btn('Answer Fix #41')?.parentElement).toBe(btn('Cancel Fix #41')?.parentElement)
+    await click(line()?.querySelector('button[aria-label="Cancel Fix #41"]'))
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff::stop').map((c) => c.payload)).toEqual([
+      { id: 'h41', waiting: true },
+    ])
+    // The worker tells of the hand-off that ended, and the page reads it.
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    expect(line()).toBeNull()
+    expect(btn('Fix with your agent')).toBeTruthy()
+  })
+
+  it('one that did not fix it is tried again by the same button, and has nothing to cancel (contract D)', async () => {
+    const h = await alone('failed', 'not_ready', { ...agent('done'), kind: 'deploy_fix', handoff_id: 'h41' })
+    expect(line()).toBeNull()
+    expect(btn('Fix with your agent')).toBeFalsy()
+    await click(btn('Try again'))
+    await act(async () => void (await flush()))
+    const asked = h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)
+    expect(asked).toMatchObject([{ kind: 'deploy_fix', deployment_id: 'dep-41' }])
   })
 })

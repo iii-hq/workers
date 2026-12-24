@@ -630,21 +630,196 @@ async fn a_fix_that_waits_for_the_persons_ok_asks_and_then_goes_on() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(w.fixes().await[0].state, FixState::Asking);
     }
-    // Asked again, it says that it asks; nothing is sent, and its turn is not stopped.
-    let again = w.ask(w.deploy_fix(FAILED)).await;
-    assert_eq!(
-        (again.asks, again.waits, &again.id),
-        (true, false, &got.id),
-        "the answer is what it needs"
-    );
-    assert_eq!(
-        (w.sent().len(), w.agent.lock().unwrap().stopped),
-        (2, false)
-    );
-
     items.lock().unwrap().clear();
     let on = w.until("going on", |f| f.state != FixState::Asking).await;
     assert_eq!((on.state, on.handoff_id), (FixState::Working, got.id));
+}
+
+/// How a fix that nobody works on got there.
+const STANDS_STILL: [&str; 4] = [
+    "a command waits for an OK",
+    "the first turn found a risk",
+    "its sending was denied",
+    "it ended with nothing sent",
+];
+
+impl World {
+    /// A fix of the failed deployment that nobody works on, with a commit it did not send.
+    async fn stands_still(&self, how: &str) -> String {
+        let id = self.ask(self.deploy_fix(FAILED)).await.id;
+        if how == "the first turn found a risk" {
+            self.ends(hostile());
+            self.until("asking", |f| f.state == FixState::Asking).await;
+            return id;
+        }
+        self.may_go_on(2).await;
+        let ws = self.worktree();
+        self.write("mine", "mine");
+        git(&ws, &["add", "-A"]);
+        git(&ws, &["commit", "-qm", "Mine"]);
+        match how {
+            "a command waits for an OK" => {
+                let held = self.holds_a_call(now_ms());
+                self.h.fake.on("harness::stop", move |_| {
+                    held.lock().unwrap().clear();
+                    Ok(json!({ "stopping": true }))
+                });
+            }
+            "its sending was denied" => {
+                let call = denied("user", PUSH, json!({ "pull_request": true }));
+                self.agent.lock().unwrap().results = vec![call];
+                self.stops();
+            }
+            _ => {
+                // It is told what is missing, and ends each time with no more than that.
+                for n in [3, 4, 5] {
+                    self.stops();
+                    self.sends(n).await;
+                }
+                self.stops();
+                self.no_more_than(5).await;
+            }
+        }
+        let still = |f: &FixStatus| matches!(f.state, FixState::Asking | FixState::Failed);
+        self.until(how, still).await;
+        id
+    }
+
+    async fn cancels(&self, id: &str) -> Result<HandoffStopResponse, iii_cloud::error::CloudError> {
+        let (id, waiting) = (id.to_owned(), Some(true));
+        iii_cloud::handoff::stop(&self.h.ctx, HandoffStopRequest { id, waiting }).await
+    }
+}
+
+/// D-175: a fix that asked, or whose sending was denied, had no end but another fix. The person ends it:
+/// what waits for it goes on, and its branch, its copy and its chat stay.
+#[tokio::test]
+async fn a_fix_nobody_works_on_can_be_given_up() {
+    for how in STANDS_STILL {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let id = w.stands_still(how).await;
+        let sending = w.sending().await;
+        let (branch, commit) = (w.handoff().branch, w.commit());
+        for _ in 0..2 {
+            assert!(!w.cancels(&id).await.expect(how).stopping, "twice is once");
+        }
+        let fix = w.fix(&id).await;
+        assert_eq!((fix.state, fix.why), (FixState::Stopped, None), "{how}");
+        assert_eq!(
+            (w.handoff().branch, w.commit()),
+            (branch.clone(), commit),
+            "{how}"
+        );
+        assert!(!w.handoff().agent.owed(), "{how}");
+        assert!(!w.allows(sending).await, "{how}: it sends nothing any more");
+        // The person writes there: it is a conversation, and not that fix again.
+        w.agent.lock().unwrap().status = "running".into();
+        tokio::time::sleep(w.h.ctx.secs(10)).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Stopped, "{how}");
+        w.agent.lock().unwrap().status = "completed".into();
+        // The deployment is asked for again, by a fix of its own.
+        let next = w.ask(w.deploy_fix(FAILED)).await;
+        assert!(next.delivered && next.id != id, "{how}: {next:?}");
+    }
+}
+
+/// Neither one at work, whatever the page showed a moment ago, nor one that is ready.
+#[tokio::test]
+async fn a_fix_at_work_or_ready_is_not_given_up() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let id = w.stands_still("a command waits for an OK").await;
+    // The person allowed it: its agent goes on, before the worker looked.
+    w.h.fake
+        .on("harness::needs-you::list", |_| Ok(json!({ "items": [] })));
+    assert_eq!(w.cancels(&id).await.unwrap_err().code, "NOT_WAITING");
+    w.until("at work", |f| f.state == FixState::Working).await;
+    assert_eq!(w.cancels(&id).await.unwrap_err().code, "NOT_WAITING");
+    assert!(!w.agent.lock().unwrap().stopped);
+    w.write("worker-compose.yaml", APP);
+    w.finishes("one", "Fix the first").await;
+    assert_eq!(w.cancels(&id).await.unwrap_err().code, "NOT_WAITING");
+    assert_eq!(w.fix(&id).await.state, FixState::Ready);
+}
+
+/// A later deployment went live: the fix that only asked has nothing to ask for. One at work goes on.
+#[tokio::test]
+async fn a_fix_that_only_asks_ends_when_a_later_deployment_is_live() {
+    for how in ["a command waits for an OK", "its sending was denied"] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let id = w.stands_still(how).await;
+        tokio::time::sleep(w.h.ctx.secs(60)).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Asking, "{how}");
+        w.main_moves();
+        let over = w.until("over", |f| f.state == FixState::Stopped).await;
+        assert_eq!(
+            (&over.handoff_id, over.why.as_deref()),
+            (&id, Some("live_again")),
+            "{how}"
+        );
+    }
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let id = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.main_moves();
+    tokio::time::sleep(w.h.ctx.secs(60)).await;
+    assert_eq!(w.fix(&id).await.state, FixState::Working);
+}
+
+/// Contract D: asked for again, the fix that stood still is over and another begins, once, from what the
+/// environment has and on a branch of its own.
+#[tokio::test]
+async fn a_fix_asked_for_again_begins_anew() {
+    for how in STANDS_STILL {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let first = w.stands_still(how).await;
+        let (branch, commit) = (w.handoff().branch, w.commit());
+        let sent = w.sent().len();
+        let again = w.press(w.deploy_fix(FAILED)).await;
+        assert!(
+            again.delivered && !again.asks && !again.waits,
+            "{how}: {again:?}"
+        );
+        assert_ne!(again.id, first, "{how}");
+        for _ in 0..2 {
+            let twice = w.press(w.deploy_fix(FAILED)).await;
+            assert_eq!(
+                (twice.id, twice.delivered),
+                (again.id.clone(), false),
+                "{how}"
+            );
+        }
+        assert_eq!(w.sent().len(), sent + 1, "{how}");
+        let all = w.fixes().await;
+        assert!(all.iter().all(|f| f.handoff_id != first), "{how}: {all:?}");
+        if how != "the first turn found a risk" {
+            assert_ne!(w.handoff().branch, branch, "{how}");
+            assert_eq!(w.commit(), w.at_github("main"), "{how}");
+            assert_eq!(git(&w.worktree(), &["rev-parse", &branch]), commit, "{how}");
+        }
+    }
+}
+
+/// Another waits already: the one asked for again goes behind it, and the line goes on.
+#[tokio::test]
+async fn a_fix_asked_for_again_goes_behind_the_one_that_waits() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let first = w.stands_still("a command waits for an OK").await;
+    let second = w.press(w.deploy_fix(OTHER_FAILED)).await;
+    assert!(second.waits && second.asks, "{second:?}");
+    let again = w.press(w.deploy_fix(FAILED)).await;
+    assert!(again.id != first && again.id != second.id, "{again:?}");
+    w.until("the second begins", |f| {
+        f.handoff_id == second.id && f.state == FixState::Starting && f.waits_for.is_none()
+    })
+    .await;
+    let waits = w.fix(&again.id).await.waits_for.unwrap();
+    assert_eq!((waits.handoff_id, waits.position), (second.id, 1));
 }
 
 /// Another fix asked for meanwhile: it waits for the person's answer to the first, says so, and starts
@@ -4513,16 +4688,21 @@ async fn a_new_fix_begins_in_code_that_has_the_commit_that_failed() {
             git(&ws, &["add", "-A"]);
             git(&ws, &["commit", "-qm", "Left"]);
         }
-        let mine = w.commit();
+        let mine = (w.commit(), w.handoff().branch);
         w.stop(&old).await;
         w.stops();
         let failed = w.main_moves();
         w.ask(errors(&w, "web")).await;
         let next = w.may_go_on(6).await;
         assert_eq!(w.handoff().id, next);
-        assert!(w.has(&failed) && w.has(&mine), "{left}");
-        assert_eq!(ws.join("left").exists(), left != "nothing", "{left}");
-        assert_eq!(w.commit() == failed, left != "a commit", "{left}");
+        assert_eq!(w.commit(), failed, "{left}");
+        assert_eq!(ws.join("left").exists(), left == "a file", "{left}");
+        // What the one before committed is where it was, and is not of this one.
+        let anew = w.handoff().branch != mine.1;
+        assert_eq!(anew, left == "a commit", "{left}");
+        if anew {
+            assert_eq!(git(&ws, &["rev-parse", &mine.1]), mine.0);
+        }
     }
 }
 

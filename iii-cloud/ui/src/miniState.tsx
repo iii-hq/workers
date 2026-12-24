@@ -28,7 +28,16 @@ export const MiniState = createContext<{
   asks: false,
   next: null,
   fix: null,
-  line: { ready: null, carried: [], front: null, waiting: [], left: [], read: async () => undefined, problem: null },
+  line: {
+    ready: null,
+    carried: [],
+    front: null,
+    waiting: [],
+    left: [],
+    tried: [],
+    read: async () => undefined,
+    problem: null,
+  },
   show: () => undefined,
   go: () => undefined,
 })

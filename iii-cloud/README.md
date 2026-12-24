@@ -183,8 +183,14 @@ keeps its place. They begin by themselves, one after the other, when the agent t
 turn a fix with nothing left to fix leaves without beginning, and `iii-cloud::project::status` says why for 14 days: a newer
 deployment is live, or the environment is gone. One that can't begin yet keeps its place and is tried again: iii cloud
 doesn't answer, or the machine is signed out or has no default model. `iii-cloud::handoff::stop` with the id of one takes
-back that one only; with `waiting: true` it does nothing else, and refuses one that began with `NOT_WAITING`. The queue
-is kept with the worker's records, so another agent on the environment, or a restart, loses and repeats nothing.
+back that one only. The queue is kept with the worker's records, so another agent on the environment, or a restart, loses
+and repeats nothing.
+
+A fix that asked the person something, or ended with nothing to deploy, holds nobody. With `waiting: true`, the same
+`iii-cloud::handoff::stop` gives it up, as it does one of the queue; one whose agent is at work is refused with
+`NOT_WAITING`. Its branch, its copy, its pull request and its chat stay as they are. Asked for again, it is given up in the
+same way and another fix begins, with an id and, when it left something, a branch of its own. One that only asks ends by
+itself when a later deployment of the environment is live: `stopped`, `why: live_again`.
 
 Each change of a queue, whoever makes it, is an `iii-cloud::on-change` of kind `queue`: the `id` is the environment's and
 the record says which fixes wait there (`waiting`, the next one first). With the ones of kind `agent`, a page has all it

@@ -646,14 +646,26 @@ async fn join(
             ..waits(ctx, &h.environment_id, &h.id)
         }))
     };
-    // A fix that is ready stays so until the person deploys it, however long that takes.
-    if same && ready && h.fix.is_some() {
+    // Nobody works on it, and there is nothing of it to deploy: it is over, and this is another one.
+    // What the person publishes goes on where it was left.
+    let again = same
+        && request.kind != HandoffKind::Ready
+        && stands_still(ctx, &h).await
+        && !fixed_by_another(ctx, &h).await;
+    if again && !crate::handoff::give_up(ctx, &h, None).await? {
         return has_it();
     }
-    if crate::handoff::retired(ctx, &h) || !crate::handoff::hand_off_alive(ctx, &h).await {
+    // A fix that is ready stays so until the person deploys it, however long that takes.
+    if same && ready && h.fix.is_some() && !again {
+        return has_it();
+    }
+    if again && asks
+        || crate::handoff::retired(ctx, &h)
+        || !crate::handoff::hand_off_alive(ctx, &h).await
+    {
         return Ok(Joined::None);
     }
-    if same && (busy || ready || asks) {
+    if same && !again && (busy || ready || asks) {
         // One the page made is followed as this kind of fix from now on.
         if h.fix.is_none()
             && let Some(project) = sel.project.as_deref()
@@ -1804,6 +1816,52 @@ pub(crate) fn ready_by<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option
     let fix = h.fix.as_ref()?;
     let check = check_of(s, h, fix)?;
     (state_of(h, fix, Some(check)).0 == FixState::Ready).then_some(check)
+}
+
+/// The fix waits for the person's word, and for nothing else.
+pub(crate) fn only_asks(ctx: &Ctx, h: &Handoff) -> bool {
+    let Some(fix) = h.fix.as_ref().filter(|_| h.went_up.is_none()) else {
+        return false;
+    };
+    let is = |s: &crate::store::State| state_of(h, fix, check_of(s, h, fix)).0;
+    ctx.store.read(is) == FixState::Asking
+}
+
+/// Nobody works on the fix, and it has nothing to deploy: it asked, or ended without getting there.
+pub(crate) async fn stands_still(ctx: &Ctx, h: &Handoff) -> bool {
+    let Some(fix) = h.fix.as_ref().filter(|_| h.went_up.is_none()) else {
+        return false;
+    };
+    let check = ctx.store.read(|s| check_of(s, h, fix).cloned());
+    match (state_of(h, fix, check.as_ref()).0, check) {
+        (FixState::Asking | FixState::Failed, _) => true,
+        (FixState::Ready, Some(c)) => nothing_changed(Path::new(&h.workspace_path), fix, &c).await,
+        _ => false,
+    }
+}
+
+/// It changed nothing over a ready one, which is the fix of its failure too.
+async fn fixed_by_another(ctx: &Ctx, h: &Handoff) -> bool {
+    let Some(fix) = h.fix.as_ref().filter(|fix| by_another(fix)) else {
+        return false;
+    };
+    let check = ctx.store.read(|s| check_of(s, h, fix).cloned());
+    match check.filter(|c| c.ready) {
+        Some(c) => nothing_changed(Path::new(&h.workspace_path), fix, &c).await,
+        None => false,
+    }
+}
+
+/// The deployment with newer code that is live after the one this fix is for.
+pub(crate) async fn live_after(ctx: &Ctx, h: &Handoff) -> Option<u64> {
+    let number = ctx.store.read(|s| number_of(s, h))?;
+    let (team, env) = (&h.team_id, &h.environment_id);
+    let all = format!("/teams/{team}/environments/{env}/deployments");
+    let all = ctx.call(&Req::get(all)).await.ok()?;
+    match after(all["deployments"].as_array()?, number) {
+        After::Newer(live) => Some(live),
+        _ => None,
+    }
 }
 
 /// Whether a fix is ready to deploy.

@@ -1821,10 +1821,25 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         });
     }
     if request.waiting == Some(true) {
-        return Err(CloudError::new(
-            "NOT_WAITING",
-            "This fix does not wait: its agent has it, or nobody asked for it.",
-        ));
+        let h = ctx
+            .store
+            .read(|s| s.handoffs.iter().find(|h| h.id == request.id).cloned());
+        let given_up = match &h {
+            // Twice is once.
+            Some(h) if h.agent.state == AgentPhase::Stopped => true,
+            Some(h) => crate::fix::stands_still(ctx, h).await && give_up(ctx, h, None).await?,
+            None => false,
+        };
+        if !given_up {
+            return Err(CloudError::new(
+                "NOT_WAITING",
+                "This fix does not wait: its agent has it, or nobody asked for it.",
+            ));
+        }
+        return Ok(HandoffStopResponse {
+            id: request.id,
+            stopping: false,
+        });
     }
     let handoff = ctx
         .store
@@ -1894,6 +1909,52 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
     Ok(HandoffStopResponse {
         id: request.id,
         stopping,
+    })
+}
+
+/// Ends a fix nobody works on: its branch, its copy, its pull request and its chat stay as they are,
+/// and what it asked is asked no more. `note`: why, when it was not the person. False: its agent is at
+/// work again.
+pub(crate) async fn give_up(ctx: &Arc<Ctx>, h: &Handoff, note: Option<String>) -> Res<bool> {
+    if let Some(session) = &h.agent.session_id {
+        let of = json!({ "session_id": session });
+        let chat = ctx.plat.call("session::get", of.clone()).await;
+        let works = chat.is_ok_and(|chat| chat["meta"]["status"] == "working");
+        // With a risk its agent only puts the question to them.
+        if works && !crate::fix::at_risk(h) && !asks_now(ctx, session).await {
+            return Ok(false);
+        }
+        // Its turn is open while a question of it, or a call, waits for the person.
+        if works || h.agent.owed() {
+            ctx.plat.call("harness::stop", of).await?;
+        }
+    }
+    let agent = ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
+        h.agent.state = AgentPhase::Stopped;
+        h.agent.unreachable = false;
+        h.agent.working_on.clear();
+        (h.agent.question, h.agent.approval) = (None, None);
+        h.agent.note = note;
+        Some(h.agent.clone())
+    });
+    if let Some(agent) = agent {
+        emit(ctx, &agent);
+    }
+    Ok(true)
+}
+
+/// A question of this chat, or a call, waits for the person at this moment.
+async fn asks_now(ctx: &Ctx, session: &str) -> bool {
+    if matches!(held_call(ctx, session).await, Ok(Some(_))) {
+        return true;
+    }
+    let open = json!({ "session_id": session, "state": "open", "limit": 1 });
+    let open = ctx.plat.call("harness::ask::list", open).await;
+    open.is_ok_and(|open| {
+        open["entries"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
     })
 }
 
@@ -2049,6 +2110,8 @@ struct Local {
     retry_check_at: Option<std::time::Instant>,
     /// The pull request of a fix that is done was not found: it is looked for again then.
     look_for_pull_at: Option<std::time::Instant>,
+    /// The fix only asks: whether a later deployment is live is read again then.
+    look_for_live_at: Option<std::time::Instant>,
 }
 
 /// A retry of the failed deployment's own commit went live: the failure was not in the code, and a
@@ -2363,6 +2426,17 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 emit(ctx, &agent);
             }
             return Poll::Finished;
+        }
+    }
+    // A later deployment is live: what this one only asks about fixes nothing any more.
+    let now = std::time::Instant::now();
+    if local.look_for_live_at.is_none_or(|at| at <= now) && crate::fix::only_asks(ctx, &handoff) {
+        local.look_for_live_at = Some(now + ctx.secs(LOOK_FOR_LIVE_SECONDS));
+        if let Some(live) = crate::fix::live_after(ctx, &handoff).await {
+            let note = format!("#{live} is live after it: nothing left to fix.");
+            if let Ok(true) = give_up(ctx, &handoff, Some(note)).await {
+                return Poll::Finished;
+            }
         }
     }
     let mut obs = Observed::default();
@@ -3047,6 +3121,8 @@ pub(crate) const NOTHING_CHANGED: &str = "NOTHING_CHANGED";
 const NO_SESSION_SECONDS: u64 = 90;
 /// How long a message left in a chat for the person to send keeps the hand-off starting.
 const DRAFT_SECONDS: u64 = 30 * 60;
+/// How often iii cloud is asked whether a later deployment is live, while a fix only asks.
+const LOOK_FOR_LIVE_SECONDS: u64 = 30;
 pub(crate) const CHAT_GONE_TEXT: &str = "The agent's chat is gone.";
 pub(crate) const NO_CHAT_TEXT: &str = "The chat didn't start. Hand it off again from the page.";
 /// How long a hand-off that ended with no chat keeps looking for one.

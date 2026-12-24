@@ -3820,18 +3820,45 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
     assert_eq!(linked.stop.lock().unwrap().asked.len(), asked);
 
     // From then on it is what the worker says: it waits, and it starts.
-    for state in ["asking", "starting"] {
+    let at = async |id: &str, state: &str| {
         *linked.fixes.lock().unwrap() = json!([{
-            "handoff_id": "h2", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "handoff_id": id, "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
             "incident_id": null, "about": FAILED, "state": state, "why": null, "files": 0,
             "checked_at": null, "pull_url": null, "risk": null,
         }]);
         w.moved().await;
         w.view_where(state, |v| {
-            told(v).is_some_and(|f| f[0]["state"] == state && f.as_array().unwrap().len() == 1)
+            told(v).is_some_and(|f| {
+                f[0]["state"] == state
+                    && f[0]["handoff_id"] == id
+                    && f.as_array().unwrap().len() == 1
+            })
         })
         .await;
+    };
+    at("h2", "asking").await;
+    at("h2", "starting").await;
+
+    // One that is not in the queue any more, and asks or did not get there, is ended by the same order.
+    linked.stop.lock().unwrap().answer = Ok(json!({ "id": "h2", "stopping": false }));
+    for state in ["asking", "failed"] {
+        at("h2", state).await;
+        let answer = take_back("h2").await;
+        assert_eq!(answer["status"], "completed", "{state}: {answer}");
+        let stop = linked.stop.lock().unwrap();
+        assert_eq!(stop.asked.last().unwrap()["id"], "h2");
     }
+    // Asked for again, it is another one, in its place.
+    let answer = Ok(
+        json!({ "id": "h3", "marker": "[m]", "delivered": true, "session_id": "s1",
+        "reused": false, "sent": true, "asks": false, "waits": false }),
+    );
+    answers_with("iii-cloud.handoff", &answer);
+    linked.handoff.lock().unwrap().answer = answer;
+    let answer = w.offer("w2", &order).await;
+    assert_eq!(answer["result"]["state"], "started", "{answer}");
+    at("h3", "starting").await;
+    assert_eq!(reason(&take_back("h2").await), "not_found");
 }
 
 /// A message the person did not send yet holds the line, in a chat that does not exist. The fix asked for

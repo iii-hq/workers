@@ -1713,7 +1713,17 @@ async fn prepare_worktree(
     // a branch of its own, so its push has nothing to replace and nothing to ask about.
     let renew = async |path: &Path, branch: &mut String| -> Res<Option<Start>> {
         let sent = format!("refs/remotes/origin/{branch}");
-        if !has(sent.clone()).await || is_ancestor(path, &sent, &origin).await? {
+        // So does what an earlier fix committed and never sent.
+        let fix = ctx.store.read(|s| {
+            let mut all = s.handoffs.iter().filter(|h| h.environment_id == env.id);
+            let of = all.find(|h| h.branch == *branch && after.anew)?;
+            of.fix.clone()
+        });
+        let left = match &fix {
+            Some(fix) => !crate::fix::adds_nothing(path, fix, &origin, "HEAD").await,
+            None => false,
+        };
+        if !left && (!has(sent.clone()).await || is_ancestor(path, &sent, &origin).await?) {
             return Ok(None);
         }
         // From what the environment deploys, or from the fix that is ready and waits for the person.
