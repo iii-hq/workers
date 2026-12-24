@@ -163,7 +163,7 @@ export const DOUBTS: Record<string, string> = {
   around: '1 of 64 requests failed in the 15 minutes around the change.',
   new_error: 'api had a new error in the first 9 minutes after the change, said 2 times: “no letter for the parcel”.',
   restarted: 'tracker restarted 2 minutes after the change.',
-  late_log: 'tracker wrote nothing from 30 seconds after the change on.',
+  late_log: '9 minutes after the change, the log had no line of tracker newer than 30 seconds after it.',
 }
 export const doubts = (...kinds: string[]): Json[] => kinds.map((kind) => ({ kind, text: DOUBTS[kind] ?? kind }))
 export const asking = (more: Json = {}): Json =>
@@ -179,7 +179,7 @@ export const cameBack = (more: Json = {}, v: Json = {}): Json =>
     verify: verify('came_back', {
       until: iso(at(0, 15, 6)),
       came_back_at: iso(at(0, 15, 8)),
-      note: 'The log said the same 2 times.',
+      note: 'The log said the same 2 times between 2 and 4 minutes after the change.',
       ...v,
     }),
     ...more,

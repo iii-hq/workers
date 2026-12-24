@@ -151,8 +151,11 @@ describe('what it is at', () => {
       'It restarted 2 times.',
       'What came back wasn’t said.',
     ])
-    expect([over('not_known', { note: 'It is stopped now.' }), over('not_known')]).toEqual([
-      'It is stopped now.',
+    expect([
+      over('not_known', { note: 'Nothing ran there 6 minutes after the change: it was stopped.' }),
+      over('not_known'),
+    ]).toEqual([
+      'Nothing ran there 6 minutes after the change: it was stopped.',
       'What would show it couldn’t be read.',
     ])
   })
@@ -205,10 +208,15 @@ describe('what was seen since', () => {
   it('doesn’t say again what came back, where that is that requests failed', () => {
     const back = (note: string) =>
       facts({ ...requests({ counted: 63, failed: 3 }), log: null }, 'came_back', { note }, 118)
-    expect(back('3 of 63 requests failed.')).toBe('Before the problem, 0 of 270 failed.')
-    expect(back('The log said the same once.')).toBe(
-      '63 requests since, 3 failed. Before the problem, 0 of 270 failed.',
-    )
+    const [before, both] = ['Before the problem, 0 of 270 failed.', '63 requests since, 3 failed. ']
+    expect(back('24 minutes after the change, 3 of 63 requests had failed.')).toBe(before)
+    // Of others, these numbers are still to be said.
+    for (const other of [
+      'The log said the same once, 2 minutes after the change.',
+      '24 minutes after the change, 13 of 63 requests had failed.',
+      '7 minutes after the change, 3 of the last 63 requests had failed.',
+    ])
+      expect(back(other)).toBe(both + before)
   })
   it('says what a queue did of the time it was counted in, and of no more', () => {
     const [from, end] = [LIVE + 66_000, LIVE + 119 * MINUTE + 6000]
@@ -305,7 +313,8 @@ describe('what was seen since', () => {
     const said = [sentenceOf(h, numbered), proofOf(h, now), factsOf(h.verify, now)].join(' ')
     expect(said).not.toMatch(/\b(held|holds|fixed|solved|gone)\b|othing failed|\b0 of 0\b|undefined|NaN/i)
     // Why it isn't known, or what came back, is said; and what was read of the time that was seen, each thing once.
-    const once = /requests failed/.test(String(v.note)) && !(h.verify?.seen?.requests?.before || h.verify?.seen?.whole)
+    const once =
+      /requests had failed/.test(String(v.note)) && !(h.verify?.seen?.requests?.before || h.verify?.seen?.whole)
     expect([!!proofOf(h, now), !!factsOf(h.verify, now)]).toEqual([state !== 'NotSeen', !!h.verify?.seen && !once])
     expect(said).not.toMatch(/there again|Before the problem, \./)
   })
@@ -327,15 +336,15 @@ describe('what was seen since', () => {
       says('it comes back in 40 minutes', 1),
       says('the same, and half of them still fail'),
     ]).toEqual([
-      '60 of 60 requests failed.|',
-      '3 of 63 requests failed.|Before the problem, 0 of 270 failed.',
-      'The log said the same once.|181 requests since, 1 failed. Before the problem, 0 of 270 failed.',
-      "Requests failed after the change, and iii cloud doesn't say whether it was for the same reason.|90 requests since, 45 failed. Every line of the log was read.",
+      '24 minutes after the change, 60 of 60 requests had failed.|',
+      '24 minutes after the change, 3 of 63 requests had failed.|Before the problem, 0 of 270 failed.',
+      'The log said the same once, 40 minutes after the change.|181 requests since, 1 failed. Before the problem, 0 of 270 failed.',
+      'Requests failed after the change, and iii cloud did not say whether it was for the same reason.|90 requests since, 45 failed. Every line of the log was read.',
     ])
     // The pictures say what the worker says; only whose it is differs.
     const all = told.join('\n')
     for (const text of Object.values(DOUBTS))
-      expect(all).toContain(text.replace(/^api /, 'mail ').replace(/^tracker /, 'orders '))
+      expect(all).toContain(text.replace(/\bapi\b/, 'mail').replace(/\btracker\b/, 'orders'))
   })
   it('keeps what there is to weigh in its order, also of a kind that isn’t known here', () => {
     const v = of({
