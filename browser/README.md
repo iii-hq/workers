@@ -102,9 +102,12 @@ visited pages, back/forward stack) and come back after a worker restart.
   its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
   At every start the worker makes `data_dir`, and the profile, downloads and
   tab list in it, readable by its own user only, so give it a folder of its
-  own: one that is or holds the project or the home folder keeps its mode. If
-  the worker cannot do it, it logs a warning and runs anyway, and
-  `browser::doctor` lists the issue while other users can get at any of it.
+  own: one that is or holds the project or the home folder, or has the sticky
+  bit like `/tmp`, keeps its mode, and the worker logs a warning. In a folder
+  with that bit it doesn't change who can read what belongs to another user.
+  If the worker cannot take the access away, it logs a warning too and runs
+  anyway, and `browser::doctor` lists the issue while other users can get at
+  any of it.
   On Windows the worker does neither: restrict the folder yourself.
   This is so on purpose, also for a folder others could read before: access
   given back by hand is taken again at the next start, `downloads/` included,

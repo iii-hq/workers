@@ -67,12 +67,16 @@ impl Exposed {
 /// it and off what the worker keeps in it (`logins`, `files`), all the way down:
 /// for folders made before this was the rule and files put there by hand.
 /// Anything else in `data_dir` keeps its mode, and so does a `data_dir` that
-/// holds more than the browser's files (a home, the project). Symlinks are
-/// left alone, but for `logins` themselves: what they name is not the
-/// browser's. Never fails; what stays
-/// readable is returned.
+/// holds more than the browser's files (a home, the project, `/tmp`). Symlinks
+/// are left alone, but for `logins` themselves: what they name is not the
+/// browser's. Never fails; what stays readable is returned.
 #[cfg(unix)]
 pub fn make_private(data_dir: &Path, logins: &[PathBuf], files: &[PathBuf]) -> Exposed {
+    make_private_as(current_user(), data_dir, logins, files)
+}
+
+#[cfg(unix)]
+fn make_private_as(user: u32, data_dir: &Path, logins: &[PathBuf], files: &[PathBuf]) -> Exposed {
     let mut exposed = Exposed::default();
     if let Err(e) = create_private_dir(data_dir) {
         exposed.add(data_dir, &e);
@@ -87,15 +91,22 @@ pub fn make_private(data_dir: &Path, logins: &[PathBuf], files: &[PathBuf]) -> E
         },
         Err(e) => exposed.add(data_dir, &e),
     }
+    // Anyone can put a folder, or a link to one, where the browser's would be.
+    let anyones = has_sticky_bit(data_dir);
     for path in files {
-        restrict(path, &mut exposed);
+        if !anyones || belongs_to(user, path, &mut exposed) {
+            restrict(path, &mut exposed);
+        }
     }
     for path in logins {
+        if anyones && !belongs_to(user, path, &mut exposed) {
+            continue;
+        }
         // Resolved too: a profile moved to another disk is still the browser's.
         match std::fs::canonicalize(path) {
             Ok(real) => match shared_folder(&real) {
                 None => restrict(&real, &mut exposed),
-                reason => exposed.kept_open = reason,
+                Some(reason) => exposed.add(path, &io::Error::other(reason)),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => exposed.add(path, &e),
@@ -114,9 +125,13 @@ pub fn make_private(data_dir: &Path, _logins: &[PathBuf], _files: &[PathBuf]) ->
 }
 
 /// Why `root` cannot be the browser's alone: it is or holds the user's home
-/// or the project.
+/// or the project, or it is a folder for several users, like `/tmp`.
 #[cfg(unix)]
 fn shared_folder(root: &Path) -> Option<String> {
+    // As root the worker could close it to all of them.
+    if has_sticky_bit(root) {
+        return Some("it has the sticky bit, as folders that several users share do".to_string());
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let project = Some(iii_worker_paths::project_path("."));
     [(home, "the home folder"), (project, "the project folder")]
@@ -124,6 +139,34 @@ fn shared_folder(root: &Path) -> Option<String> {
         .filter_map(|(path, what)| Some((std::fs::canonicalize(path?).ok()?, what)))
         .find(|(path, _)| path.starts_with(root))
         .map(|(_, what)| format!("it is or holds {what}"))
+}
+
+/// Whether `dir` is a folder where several users keep files: the bit stops
+/// them from deleting each other's.
+#[cfg(unix)]
+fn has_sticky_bit(dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(dir).is_ok_and(|meta| meta.permissions().mode() & 0o1000 != 0)
+}
+
+#[cfg(unix)]
+fn current_user() -> u32 {
+    // SAFETY: only reads the process's own user id.
+    unsafe { libc::geteuid() }
+}
+
+/// Whether `path`, not what it links to, is there and is `user`'s. Another
+/// user's is added to `exposed`.
+#[cfg(unix)]
+fn belongs_to(user: u32, path: &Path, exposed: &mut Exposed) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.uid() == user => return true,
+        Ok(_) => exposed.add(path, &io::Error::other("it belongs to another user")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => exposed.add(path, &e),
+    }
+    false
 }
 
 /// Take group and other access off `path` itself.
@@ -171,8 +214,19 @@ fn restrict(path: &Path, exposed: &mut Exposed) {
 
 /// The first of the worker's own paths another user of this machine can get
 /// at now: through an open `data_dir`, or directly when a login folder is a
-/// link to somewhere else.
+/// link to somewhere else. In a folder several users share, also one that
+/// belongs to another user.
 pub fn first_exposed(data_dir: &Path, logins: &[PathBuf], files: &[PathBuf]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    if has_sticky_bit(data_dir) {
+        let mut anothers = Exposed::default();
+        for path in logins.iter().chain(files) {
+            belongs_to(current_user(), path, &mut anothers);
+        }
+        if let Some((path, _)) = anothers.first {
+            return Some(path);
+        }
+    }
     let open = others_can_enter(data_dir);
     logins
         .iter()
@@ -417,6 +471,71 @@ mod tests {
         assert_eq!((exposed.count, mode(&project)), (0, before));
         assert!(shared_folder(Path::new("/")).is_some());
         assert!(shared_folder(&project.join("data")).is_none());
+    }
+
+    #[test]
+    fn a_folder_that_users_share_keeps_its_mode() {
+        let scratch = Scratch::new();
+        let dir = |name: &str, bits: u32| {
+            let path = scratch.0.join(name);
+            std::fs::create_dir(&path).unwrap();
+            set(&path, bits);
+            path
+        };
+        let full_mode =
+            |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let shared = dir("tmp", 0o1777);
+        let profile = dir("tmp/profile", 0o755);
+        let downloads = dir("tmp/downloads", 0o755);
+        let theirs = dir("tmp/theirs", 0o755);
+        let exposed = make_private(
+            &shared,
+            std::slice::from_ref(&profile),
+            std::slice::from_ref(&downloads),
+        );
+        assert!(exposed.kept_open.is_some());
+        assert_eq!((exposed.count, full_mode(&shared)), (0, 0o1777));
+        assert_eq!((mode(&profile), mode(&downloads)), (0o700, 0o700));
+        assert_eq!(mode(&theirs), 0o755, "not the worker's folder");
+
+        // Nor is it closed when a login folder is a link to it.
+        let data_dir = dir("browser", 0o755);
+        let link = data_dir.join("profile");
+        symlink(&shared, &link).unwrap();
+        let exposed = make_private(&data_dir, std::slice::from_ref(&link), &[]);
+        assert_eq!(exposed.first.unwrap().0, link);
+        assert_eq!((mode(&data_dir), full_mode(&shared)), (0o700, 0o1777));
+        assert_eq!(mode(&theirs), 0o755);
+    }
+
+    #[test]
+    fn what_another_user_put_in_a_shared_folder_is_left_alone() {
+        let scratch = Scratch::new();
+        let dir = |name: &str, bits: u32| {
+            let path = scratch.0.join(name);
+            std::fs::create_dir(&path).unwrap();
+            set(&path, bits);
+            path
+        };
+        let shared = dir("tmp", 0o1777);
+        let system = dir("etc", 0o755);
+        let profile = shared.join("profile");
+        symlink(&system, &profile).unwrap();
+        let downloads = dir("tmp/downloads", 0o755);
+        let none = shared.join("obscura");
+        // As if the worker ran as someone else than who made these.
+        let other = current_user().wrapping_add(1);
+        let exposed = make_private_as(
+            other,
+            &shared,
+            &[profile.clone(), none],
+            std::slice::from_ref(&downloads),
+        );
+        assert_eq!(exposed.count, 2);
+        assert_eq!((mode(&system), mode(&downloads)), (0o755, 0o755));
+        // The worker's own link is followed.
+        assert_eq!(make_private(&shared, &[profile], &[downloads]).count, 0);
+        assert_eq!(mode(&system), 0o700);
     }
 
     #[test]

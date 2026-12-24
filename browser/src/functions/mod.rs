@@ -2473,8 +2473,8 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             path.display()
                         ),
                         enable_how: "the worker takes that access away when it starts and could \
-                                     not; give the path to the user the worker runs as, then \
-                                     restart it"
+                                     not; point `data_dir` at a folder of its own, or give the \
+                                     path to the user the worker runs as, then restart it"
                             .to_string(),
                     });
                 }
