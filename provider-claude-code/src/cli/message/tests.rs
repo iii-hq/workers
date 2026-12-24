@@ -1216,6 +1216,35 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     let before = typed(root).len();
     assert!(!pane.paste_and_enter("hello", || true).await.unwrap());
     assert_eq!(typed(root).len(), before);
+    // Stopped after it, and the next message typed before any look: the
+    // draft goes first.
+    std::fs::remove_file(root.join("msgs/2")).unwrap();
+    until("shortcuts").await;
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let typing = tokio::spawn({
+        let (pane, stopped) = (pane.clone(), stopped.clone());
+        async move {
+            pane.paste_and_enter("bye", || stopped.load(std::sync::atomic::Ordering::SeqCst))
+                .await
+        }
+    });
+    sleep_ms(60).await;
+    hold(root, 3, "three");
+    until("esc to cancel").await;
+    sleep_ms(1_000).await;
+    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(!typing.await.unwrap().unwrap());
+    std::fs::remove_file(root.join("msgs/3")).unwrap();
+    until("shortcuts").await;
+    let before = typed(root).len();
+    assert!(pane.paste_and_enter("ok", || false).await.unwrap());
+    let end = now_ms() + 5_000;
+    while entered(root) == 0 && now_ms() < end {
+        sleep_ms(20).await;
+    }
+    let keys = typed(root)[before..].to_vec();
+    assert_eq!(keys[..3], ["key \u{7f}"; 3], "{keys:?}");
+    assert_eq!(keys.last().unwrap(), "enter at the prompt");
     w.stop();
 }
 
