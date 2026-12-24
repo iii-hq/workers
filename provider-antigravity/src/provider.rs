@@ -15,7 +15,7 @@ use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::http::refuse_local_only;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::{call, observe_router_ready, register};
 use llm_router::types::events::{ErrorKind, StopReason};
 use llm_router::types::model::{AgentFunction, Model, ReasoningEffort, ThinkingLevel};
@@ -217,7 +217,8 @@ impl Provider {
         let provider = self.clone();
         self.iii.register_function(
             STREAM_ID,
-            llm_router::provider_scaffold::registration::typed_async_with_inputs(
+            typed_stream(
+                declaration(&lock(&self.models)),
                 move |input: ProviderStreamInput| provider.clone().stream(input),
                 bad_stream_input,
                 bad_stream_input,

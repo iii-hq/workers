@@ -710,6 +710,14 @@ refuses it the same way: xAI's Agent Tools route, which has no client
 functions and cannot steer its server-side tools, refuses anything but
 `"auto"`.
 
+Register a Rust provider's stream with
+`provider_scaffold::registration::typed_stream`, passing its declaration,
+handler and error mapper. Direct callers can skip the router. The registration
+checks the choice against the serving build's declaration and the offered
+tools before the handler opens the writer. An unsupported choice, a forced
+call without tools or an invalid function selection returns
+`provider/invalid_request`.
+
 A provider that maps the field declares `supports_tool_choice: true` at
 registration. Today that is `provider-anthropic`, `provider-openai` and
 `provider-xai`.

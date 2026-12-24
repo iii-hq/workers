@@ -29,6 +29,8 @@
   if they can use tools without client tools, `Some(false)` otherwise.
   Without choice support, only an explicit `false` allows `"none"` with
   no client tools. An omitted flag leaves tool use unknown.
+  The Rust providers also check direct calls to `provider::<id>::stream`
+  and return `provider/invalid_request` for choices they cannot apply.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus

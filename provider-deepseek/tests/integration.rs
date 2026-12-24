@@ -256,6 +256,59 @@ async fn provider_registers_with_persisted_token_and_credential_gated_catalog() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn direct_stream_refuses_choices_it_cannot_apply() {
+    let engine = engine_or_skip!();
+    let stub = stub_upstream(STUB_SSE).await;
+    let (router, provider) = boot_stack(&engine.url).await;
+    configure_stub_key(&router, &stub.url).await;
+    refresh_and_wait(&router, &provider, "deepseek-flash").await;
+    let consumer = register_worker(&engine.url, test_init_options());
+    let stream = "provider::deepseek::stream";
+    let tools =
+        json!([{"name": "todo::add", "description": "Add", "parameters": {"type": "object"}}]);
+
+    // A refusal must leave the writer available to the next, valid call.
+    for (choice, offered) in [(json!("none"), json!([])), (json!("auto"), tools.clone())] {
+        let (writer, frames, pump) = consumer_channel(&consumer).await;
+        let mut request = json!({
+            "writer_ref": writer, "model": "deepseek-flash", "tools": tools,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1}],
+        });
+        for refused in [
+            json!("required"),
+            json!({"function_id": "todo::add"}),
+            json!("none"),
+        ] {
+            request["tool_choice"] = refused;
+            let error = call(&consumer, stream, request.clone())
+                .await
+                .expect_err("unsupported choice");
+            assert!(
+                matches!(&error, iii_sdk::errors::Error::Remote { code, message, .. }
+                if code == "provider/invalid_request" && message.contains("tool_choice")),
+                "{error:?}"
+            );
+        }
+        request["tool_choice"] = choice;
+        request["tools"] = offered;
+        let ack = call(&consumer, stream, request)
+            .await
+            .expect("choice is a no-op");
+        assert_eq!(ack["ok"], true);
+        tokio::time::timeout(Duration::from_secs(5), pump)
+            .await
+            .unwrap()
+            .unwrap();
+        let frames = frames.lock().unwrap();
+        let last: Value = serde_json::from_str(frames.last().unwrap()).unwrap();
+        assert_eq!(last["type"], "done", "{last}");
+    }
+    consumer.shutdown();
+    provider.shutdown();
+    router.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn chat_streams_end_to_end_with_cost_fill() {
     let engine = engine_or_skip!();
     let stub = stub_upstream(STUB_SSE).await;
