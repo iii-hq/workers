@@ -1271,7 +1271,8 @@ through a console/operator surface answers.
 `harness::link { items: [{ url }] }` links pull requests, issues and tickets to
 a chat; `harness::unlink { items: [id or address] }` takes them off,
 `harness::links {}` lists them, and `harness::linked-chats { item }` answers
-which chats an item is linked to. All but the last take a `session_id`. For an
+which chats an item is linked to, each with the `item` linked there: items a
+worker named itself can share an address. All but the last take a `session_id`. For an
 agent of iii's own harness it is filled in with its own chat, whatever it sends
 (arguments that are no JSON object are refused);
 an agent of another harness that calls through a shell names it
@@ -2915,7 +2916,7 @@ move the harness:
 - sets the turn's root, so the step's later calls run there, later turns keep
   it, and the model gets a runtime-context note at its next generation;
 - then mirrors `fs_scope { root, moved_from }` into the session's metadata
-  with `session::set-meta`. `moved_from` is the guard a client compares with
+  with `session::patch-meta`. `moved_from` is the guard a client compares with
   the folder it shows before following; the harness never reads it.
 
 Under the `workspace` boundary an approved `git worktree add` also moves the

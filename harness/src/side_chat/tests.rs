@@ -1061,6 +1061,39 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
 }
 
+/// Somebody links to the conversation while its side chat is being kept: the
+/// kept chat has that link too, and a second keep finds nothing to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keep_waits_for_a_link_that_is_being_written() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    let held = crate::linked_items::hold(&fake.deps, &sid).await.unwrap();
+    let keeping = [sid.clone(), sid.clone()].map(|session_id| {
+        let deps = fake.deps.clone();
+        tokio::spawn(async move { keep(&deps, SideChatRequest { session_id }).await })
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(keeping.iter().all(|one| !one.is_finished()));
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["new"])))
+        .await
+        .unwrap();
+    drop(held);
+    let mut kept = Vec::new();
+    let mut refused = Vec::new();
+    for one in keeping {
+        match one.await.unwrap() {
+            Ok(done) => kept.push(done),
+            Err(error) => refused.push(code(&error)),
+        }
+    }
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
+    assert_eq!(refused, [Some("not_side_chat".to_string())]);
+}
+
 #[tokio::test]
 async fn a_kept_side_chat_of_a_sub_agent_has_the_links_of_its_root() {
     let fake = Fake::with_conversation().await;

@@ -78,6 +78,13 @@ fn an_address_names_its_item() {
             "https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12",
         ),
         (
+            "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12",
+            "pull_request:code.example.com/repos/shop/till#12",
+            "bitbucket",
+            "#12",
+            "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12",
+        ),
+        (
             "https://code.example.com/users/ada/repos/till/pull-requests/3",
             "pull_request:code.example.com/~ada/till#3",
             "bitbucket",
@@ -684,8 +691,66 @@ async fn an_address_is_read_as_the_linked_items_service_reads_it() {
     // Another issue there is still nobody's.
     let other = off("https://code.example.com/acme/shop/issues/8");
     assert!(unlink(&fixture.deps, other).await.is_err());
-    let left = unlink(&fixture.deps, off(comment)).await.unwrap();
+    // Two addresses of one item: the second is read as well, though the
+    // first has named it already.
+    let mut both = off(comment);
+    both.items
+        .push("https://code.example.com/acme/shop/issues/7".into());
+    let left = unlink(&fixture.deps, both).await.unwrap();
     assert!(left.items.is_empty());
+}
+
+/// `keep` gives a side chat its own links while it holds those of its
+/// conversation. An unlink that waited for them belongs to the side chat then.
+#[tokio::test]
+async fn an_unlink_that_waited_for_keep_goes_to_the_kept_chat() {
+    let fixture = fixture(&[
+        (
+            "main",
+            json!({ LINKED_ITEMS_KEY: [pr(1, LinkSource::Manual)] }),
+        ),
+        ("side", json!({ "side_chat_of": "main" })),
+    ])
+    .await;
+    let held = hold(&fixture.deps, "side").await.unwrap();
+    assert_eq!(held.1, "main");
+    let deps = fixture.deps.clone();
+    let waiting = tokio::spawn(async move {
+        let items = vec![PR.to_string()];
+        let session_id = "side".to_string();
+        unlink(&deps, UnlinkRequest { session_id, items }).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished());
+    // What `keep` writes.
+    fixture.sessions.lock().unwrap().get_mut("side").unwrap()["metadata"] =
+        json!({ LINKED_ITEMS_KEY: [pr(1, LinkSource::Manual)] });
+    drop(held);
+    let left = waiting.await.unwrap().unwrap();
+    assert_eq!(left.session_id, "side");
+    assert!(left.items.is_empty());
+    assert!(fixture.metadata("side").get(LINKED_ITEMS_KEY).is_none());
+    assert!(fixture.metadata("main").get(LINKED_ITEMS_KEY).is_some());
+}
+
+/// Items a worker named itself can share a page.
+#[tokio::test]
+async fn an_address_of_two_items_says_which_is_linked_where() {
+    let fixture = fixture(&[("a", json!({})), ("b", json!({}))]).await;
+    let board = "https://kanban.example.com/board";
+    for (session, key) in [("a", "5"), ("b", "6")] {
+        let mut card = request(session, &[board], LinkSource::Agent);
+        card.items[0].kind = Some("issue".into());
+        card.items[0].provider = Some("kanban".into());
+        card.items[0].key = Some(key.into());
+        link(&fixture.deps, card).await.unwrap();
+    }
+    let item = board.to_string();
+    let found = linked_chats(&fixture.deps, LinkedChatsRequest { item }).await;
+    for chat in found.unwrap().chats {
+        let items = Links::read(fixture.metadata(&chat.session_id).as_object().unwrap()).items;
+        assert_eq!(chat.item, items[0].id);
+    }
 }
 
 #[tokio::test]

@@ -32,6 +32,10 @@
           "archived": {
             "type": "boolean"
           },
+          "item": {
+            "description": "The id of the item linked there. Items a worker named itself can share an address, so an address can find more than one.",
+            "type": "string"
+          },
           "linked_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -59,6 +63,7 @@
         },
         "required": [
           "archived",
+          "item",
           "linked_at_ms",
           "session_id",
           "source",

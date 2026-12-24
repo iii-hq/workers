@@ -25,6 +25,7 @@ use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
 use crate::description::one_line;
 use crate::error::HarnessError;
+use crate::locks::LockGuard;
 use crate::side_chat::SIDE_CHAT_OF;
 use crate::types::message::AgentMessage;
 
@@ -122,6 +123,9 @@ pub struct LinkedChatsRequest {
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
 pub struct LinkedChat {
+    /// The id of the item linked there. Items a worker named itself can share
+    /// an address, so an address can find more than one.
+    pub item: String,
     pub session_id: String,
     pub title: String,
     /// The chat's status, as `session::list` gives it.
@@ -324,27 +328,42 @@ pub(crate) async fn holder(
     )))
 }
 
-/// Change a chat's links: read, change and write under one lock, so two calls
-/// at once both land. The lock is of this module's own: an agent's call runs
-/// while its turn holds the session's.
+/// [`holder`], held: until the guard goes, nobody else changes these links, and
+/// no side chat that has its links here gets its own (`side_chat::keep`). The
+/// lock is of this module's own: an agent's call runs while its turn holds the
+/// session's.
+pub(crate) async fn hold(
+    deps: &Deps,
+    named: &str,
+) -> Result<(LockGuard, String, Map<String, Value>), HarnessError> {
+    let (mut session_id, _) = holder(deps, named).await?;
+    loop {
+        let guard = deps
+            .locks
+            .guard(&format!("linked-items:{session_id}"))
+            .await;
+        // Kept while this waited, a side chat holds its links itself now.
+        let (now, metadata) = holder(deps, named).await?;
+        if now == session_id {
+            return Ok((guard, session_id, metadata));
+        }
+        session_id = now;
+    }
+}
+
+/// Change a chat's links: read, change and write while they are held, so two
+/// calls at once both land.
 async fn change<T>(
     deps: &Deps,
     named: &str,
     apply: impl FnOnce(&mut Links) -> Result<T, HarnessError>,
 ) -> Result<(String, Vec<LinkedItem>, T), HarnessError> {
-    let (session_id, _) = holder(deps, named).await?;
-    let _guard = deps
-        .locks
-        .guard(&format!("linked-items:{session_id}"))
-        .await;
-    let session = deps.session().await;
-    let metadata = session.metadata_of(&session_id).await?.ok_or_else(|| {
-        HarnessError::InvalidRequest(format!("session `{session_id}` does not exist"))
-    })?;
+    let (_guard, session_id, metadata) = hold(deps, named).await?;
     let before = Links::read(&metadata);
     let mut links = before.clone();
     let out = apply(&mut links)?;
     if let Some(patch) = links.patch(&before) {
+        let session = deps.session().await;
         session.patch_meta(&session_id, &patch).await?;
     }
     Ok((session_id, links.items, out))
@@ -381,8 +400,10 @@ pub async fn link(deps: &Deps, req: LinkRequest) -> Result<LinkResponse, Harness
 pub async fn unlink(deps: &Deps, req: UnlinkRequest) -> Result<LinksResponse, HarnessError> {
     check_count(req.items.len())?;
     let (session_id, items, ()) = change(deps, &req.session_id, |links| {
-        for named in &req.items {
-            let id = id_of(named, &links.items)?;
+        // All of them first: an address may only be readable by the item it
+        // belongs to, and two of them can be of one item.
+        let ids = req.items.iter().map(|named| id_of(named, &links.items));
+        for id in ids.collect::<Result<Vec<_>, _>>()? {
             links.unlink(id);
         }
         Ok(())
@@ -426,8 +447,9 @@ pub async fn linked_chats(
         let Some(link) = Links::read(metadata).items.into_iter().find(&wanted) else {
             continue;
         };
-        found.get_or_insert(link.id);
+        found.get_or_insert_with(|| link.id.clone());
         chats.push(LinkedChat {
+            item: link.id,
             archived: metadata.contains_key("archived_at"),
             session_id: chat.session_id,
             title: chat.title,

@@ -133,10 +133,13 @@ fn mount(base: &[&str]) -> String {
 /// `<any path>/projects/<KEY>/repos/<name>/pull-requests/12` of a self-hosted
 /// Bitbucket, and the same below `/users/<name>/`.
 fn bitbucket_server(path: &[&str]) -> Option<Found> {
-    let at = path
-        .iter()
-        .position(|segment| *segment == "repos")?
-        .checked_sub(2)?;
+    // The whole route: the path it is mounted below can have these words too.
+    let at = path.windows(6).position(|part| {
+        matches!(
+            part,
+            ["projects" | "users", _, "repos", _, "pull-requests", _]
+        )
+    })?;
     let (base, rest) = path.split_at(at);
     let [
         holder @ ("projects" | "users"),

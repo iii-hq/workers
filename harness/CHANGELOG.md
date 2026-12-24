@@ -45,6 +45,10 @@
 
 ### Fixed
 
+- **A chat's metadata is no longer written back whole.** A send that stored the
+  folder, model or language, a worktree the session moved to and a re-tasked
+  sub-agent each wrote back what they had read, and so undid what somebody else
+  had changed meanwhile, such as a link. They write only their own keys now.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

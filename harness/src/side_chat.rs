@@ -1134,6 +1134,21 @@ pub async fn close(
 
 pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepResponse, HarnessError> {
     let session = deps.session().await;
+    side_chat(&session, &req.session_id).await?;
+    // What is linked was the conversation's all along (its root's, for a
+    // sub-agent); the side chat holds only a copy from when it was forked. Held
+    // until it has its own: a link or unlink meanwhile would be lost for it.
+    let (_held, links) = match crate::linked_items::hold(deps, &req.session_id).await {
+        Ok((guard, _, links)) => (Some(guard), links),
+        // The chat above is gone, and with it what it was linked to: the
+        // old copy must not pass for it.
+        Err(HarnessError::InvalidRequest(why)) => {
+            tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
+            (None, Map::new())
+        }
+        Err(error) => return Err(error),
+    };
+    // Again: another call may have kept it while this one waited.
     let (_, parent) = side_chat(&session, &req.session_id).await?;
     let parent = session.summary(&parent).await?;
     // Membership writes keep `updated_at` (D50): the kept conversation sorts
@@ -1158,20 +1173,8 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
             None => patch.unset.push(crate::projects::METADATA_KEY.into()),
         }
     }
-    // What is linked was the conversation's all along (its root's, for a
-    // sub-agent); the side chat holds only a copy from when it was forked.
-    let held = match crate::linked_items::holder(deps, &req.session_id).await {
-        Ok((_, held)) => held,
-        // The chat above is gone, and with it what it was linked to: the
-        // old copy must not pass for it.
-        Err(HarnessError::InvalidRequest(why)) => {
-            tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
-            Map::new()
-        }
-        Err(error) => return Err(error),
-    };
     for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
-        match held.get(key) {
+        match links.get(key) {
             Some(links) => {
                 patch.set.insert(key.into(), links.clone());
             }
