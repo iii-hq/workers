@@ -99,9 +99,8 @@ pub struct Failure {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct FailureDetails {
     pub usage_limit: bool,
-    /// When the limit resets, if the agent said so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_at_ms: Option<u64>,
+    /// When the limit resets, in unix milliseconds.
+    pub resets_at_ms: u64,
 }
 
 impl Report {

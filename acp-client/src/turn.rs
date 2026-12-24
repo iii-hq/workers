@@ -1691,13 +1691,13 @@ impl Turn {
         Ok(stop_reason(acp))
     }
 
-    /// The failure of a prompt the agent answered with `error`; a used-up
-    /// usage limit also goes to the harness with its code and its reset.
+    /// The failure of a prompt the agent answered with `error`; a usage
+    /// limit that resets also goes to the harness with its code and that time.
     fn prompt_failed(&mut self, error: RpcError) -> Failure {
-        let Some((failure, words)) = crate::quota::exceeded(&error) else {
+        let Some((words, failure)) = crate::quota::exceeded(&error) else {
             return error.into();
         };
-        self.failure = Some(failure);
+        self.failure = failure;
         Failure::Other(words)
     }
 

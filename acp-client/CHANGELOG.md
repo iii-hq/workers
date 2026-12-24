@@ -143,9 +143,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.
 - **A used-up usage limit.** A turn whose prompt the agent ended with ACP's
-  "Quota exceeded" error (`-32003`) fails with `llm.usage_limit` and, when the
-  agent gave one, the time the limit resets. codex-acp sends it from 2.14.0.
-  Qwen Code's own field for used-up subscription credits counts the same.
+  "Quota exceeded" error (`-32003`) and the time the limit resets fails with
+  `llm.usage_limit` and that time. Without a reset, as for a missing plan or an
+  empty balance, it fails with the agent's sentence alone. codex-acp sends the
+  code from 2.14.0. Qwen Code's own field for used-up subscription credits
+  counts the same.
 - **The probe deletes its session.** After it closes the empty session it
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A

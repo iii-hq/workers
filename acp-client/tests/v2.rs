@@ -719,15 +719,14 @@ async fn a_used_up_limit_fails_the_turn_with_its_code_and_reset() {
         assert_eq!(completed["reason"], "You've hit your usage limit.");
         assert_eq!(completed["failure"], failure, "{completed}");
     }
-    let completed = run_turn(&s, "t3", json!({})).await;
-    assert_eq!(
-        completed["failure"]["details"],
-        json!({"usage_limit": true})
-    );
-    // The words alone are not enough.
-    let completed = run_turn(&s, "t4", json!({})).await;
-    assert_eq!(completed["status"], "failed");
-    assert!(completed.get("failure").is_none(), "{completed}");
+    // Without a reset it may be a missing plan or an empty balance, and the
+    // words alone are not enough.
+    for turn in ["t3", "t4"] {
+        let completed = run_turn(&s, turn, json!({})).await;
+        assert_eq!(completed["status"], "failed", "{completed}");
+        assert_eq!(completed["reason"], "You've hit your usage limit.");
+        assert!(completed.get("failure").is_none(), "{completed}");
+    }
 
     // Version 1 always answers the prompt with it.
     let s = boot(

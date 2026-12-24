@@ -1,9 +1,12 @@
-//! ACP's "Quota exceeded" error: the account an agent runs on has used up a
-//! limit, so the prompt failed and trying again soon won't help
-//! (<https://agentclientprotocol.com/rfds/quotas-and-limits>). Qwen Code says
-//! the same in a field of its own. Those two are the only signs read here: an
-//! agent that only says it in words, or answers a plain "too many requests",
-//! fails its turn like any other error.
+//! ACP's "Quota exceeded" error: the account an agent runs on can't pay for
+//! the prompt (<https://agentclientprotocol.com/rfds/quotas-and-limits>). Qwen
+//! Code says the same in a field of its own. Those two are the only signs read
+//! here: an agent that only says it in words, or answers a plain "too many
+//! requests", fails its turn like any other error.
+//!
+//! Either is a usage limit only with the time it resets. codex-acp sends the
+//! code for a missing plan, an empty balance and an API key's spend cap too,
+//! with no reset, and waiting fixes none of those.
 
 use serde_json::Value;
 
@@ -17,10 +20,10 @@ pub const QUOTA_EXCEEDED: i64 = -32003;
 /// The harness's code for a turn that ended on a used-up limit.
 pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
 
-/// What a turn whose prompt failed with `error` reports, and the words it
-/// fails with; nothing for any other error. `data`, and each field in it, is
-/// optional: a reset time that is missing or unreadable is left out.
-pub fn exceeded(error: &RpcError) -> Option<(Failure, String)> {
+/// The words a turn fails with when its prompt failed with `error`, and what
+/// it reports when that is a usage limit that resets; nothing for any other
+/// error.
+pub fn exceeded(error: &RpcError) -> Option<(String, Option<Failure>)> {
     let RpcError::Remote {
         code,
         message,
@@ -37,20 +40,20 @@ pub fn exceeded(error: &RpcError) -> Option<(Failure, String)> {
     } else {
         qwen_reset(data?)?
     };
-    let failure = Failure {
+    let failure = resets_at_ms.map(|resets_at_ms| Failure {
         code: USAGE_LIMIT_CODE.to_string(),
         retryable: false,
         details: Some(FailureDetails {
             usage_limit: true,
             resets_at_ms,
         }),
-    };
+    });
     // Only the sentence: the data is ids and a time, not for a person.
     let words = match message.trim() {
-        "" => "The agent's usage limit is reached.",
+        "" => "The agent's account has no quota left.",
         sentence => sentence,
     };
-    Some((failure, words.to_string()))
+    Some((words.to_string(), failure))
 }
 
 /// The reset in a Qwen Code error whose `data.subscriptionQuota` says the
@@ -149,16 +152,11 @@ mod tests {
         }
     }
 
-    fn resets_at_ms(data: Option<Value>) -> Option<u64> {
-        let (failure, _) = exceeded(&remote(QUOTA_EXCEEDED, "used up", data)).unwrap();
-        failure.details.unwrap().resets_at_ms
-    }
-
     #[test]
     fn quota_exceeded_is_a_used_up_limit_with_its_reset() {
         let data =
             json!({"poolId": "plan", "meterId": "primary", "resetsAt": "2026-10-06T18:00:00Z"});
-        let (failure, words) =
+        let (words, failure) =
             exceeded(&remote(QUOTA_EXCEEDED, "5-hour limit reached", Some(data))).unwrap();
         assert_eq!(
             serde_json::to_value(failure).unwrap(),
@@ -169,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_without_a_readable_reset_is_still_a_limit() {
+    fn without_a_readable_reset_only_the_words_are_left() {
         for data in [
             None,
             Some(Value::Null),
@@ -179,10 +177,12 @@ mod tests {
             Some(json!({"resetsAt": 1_791_309_600})),
             Some(json!({"resetsAt": "tomorrow"})),
         ] {
-            assert_eq!(resets_at_ms(data.clone()), None, "{data:?}");
+            // A missing plan or an empty balance looks like this.
+            let said = exceeded(&remote(QUOTA_EXCEEDED, "used up", data.clone()));
+            assert_eq!(said, Some(("used up".to_string(), None)), "{data:?}");
         }
-        let (_, words) = exceeded(&remote(QUOTA_EXCEEDED, " ", None)).unwrap();
-        assert_eq!(words, "The agent's usage limit is reached.");
+        let (words, _) = exceeded(&remote(QUOTA_EXCEEDED, " ", None)).unwrap();
+        assert_eq!(words, "The agent's account has no quota left.");
     }
 
     #[test]
@@ -194,17 +194,14 @@ mod tests {
         };
         let quota =
             json!({"type": "subscription_quota", "memberType": "plus", "resetAt": 1_791_309_600});
-        let (failure, said) = used_up(quota).unwrap();
+        let (said, failure) = used_up(quota).unwrap();
+        let failure = failure.unwrap();
         assert_eq!(failure.code, USAGE_LIMIT_CODE);
-        assert_eq!(
-            failure.details.unwrap().resets_at_ms,
-            Some(1_791_309_600_000)
-        );
+        assert_eq!(failure.details.unwrap().resets_at_ms, 1_791_309_600_000);
         assert_eq!(said, words);
         for reset in [json!(null), json!(0), json!(-5), json!("soon")] {
             let quota = json!({"type": "subscription_quota", "resetAt": reset});
-            let (failure, _) = used_up(quota).unwrap();
-            assert_eq!(failure.details.unwrap().resets_at_ms, None, "{reset}");
+            assert_eq!(used_up(quota), Some((words.to_string(), None)), "{reset}");
         }
         for quota in [json!(null), json!({}), json!({"type": "other"})] {
             assert_eq!(used_up(quota.clone()), None, "{quota}");
