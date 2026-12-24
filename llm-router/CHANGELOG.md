@@ -22,6 +22,13 @@
   chosen `max` without a warning, and with an older router the new provider
   sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
   are listed without `capabilities`.
+- **The GPT models' own reasoning efforts.** The model file lists them too, from
+  OpenAI's model pages, so a picker offers each model its levels, `max` included,
+  instead of one list for all. Models without a published list stay as they were.
+  Update `provider-openai` and this worker together: an older provider ignores a
+  chosen `max` without a warning. A newer provider with an older router keeps Off
+  and the levels it had. It now sends `minimal` as `low`, not `none`, to models
+  without `minimal`, and `off` as the lowest level to models that always reason.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far
