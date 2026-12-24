@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Pressable } from '@/components/ui/Pressable'
+import { errText } from '@/lib/errors'
 
 export type FilesystemAccessAction = 'once' | 'session' | 'always' | 'deny'
 
@@ -55,7 +56,7 @@ export function FilesystemAccessPrompt({
       // like the standard approve/deny/always row.
     } catch (err) {
       setSubmitting(null)
-      setSubmitError(err instanceof Error ? err.message : String(err))
+      setSubmitError(errText(err))
     }
   }
 

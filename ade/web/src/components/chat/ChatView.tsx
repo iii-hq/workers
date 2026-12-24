@@ -1477,7 +1477,7 @@ export function ChatView({
         onAppendMessage(
           conversation.id,
           makeSystemNotice(
-            `could not remove the observer — ${err instanceof Error ? err.message : String(err)}`,
+            `could not remove the observer — ${errText(err)}`,
             'error',
           ),
         )
@@ -2806,7 +2806,7 @@ export function ChatView({
           onAppendMessage(
             conversationId,
             makeSystemNotice(
-              `could not create the session — ${err instanceof Error ? err.message : String(err)}`,
+              `could not create the session — ${errText(err)}`,
               'error',
             ),
           )
@@ -2996,7 +2996,7 @@ export function ChatView({
           }
         } catch (err) {
           onPatchMessage(conversationId, pendingId, {
-            content: `compact failed: ${err instanceof Error ? err.message : String(err)}`,
+            content: `compact failed: ${errText(err)}`,
             tone: 'error',
           })
         } finally {
@@ -3590,7 +3590,7 @@ export function ChatView({
           console.warn('[chat] stream errored', err)
           // A dead send must never be silent: without this notice the user
           // sees only their message and an eternal waiting indicator.
-          const detail = err instanceof Error ? err.message : String(err)
+          const detail = errText(err)
           const answered = assistantId || thoughtId || fcallId
           if (
             !answered &&
@@ -4311,7 +4311,7 @@ export function ChatView({
           onAppendMessage(
             id,
             makeSystemNotice(
-              `could not claim worktree ${wt.branch} — ${err instanceof Error ? err.message : String(err)}`,
+              `could not claim worktree ${wt.branch} — ${errText(err)}`,
               'warn',
             ),
           )

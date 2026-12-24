@@ -24,7 +24,7 @@ import {
 } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
-import { errText } from '@/lib/errors'
+import { errText, toError } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
@@ -107,7 +107,7 @@ export const FALLBACK_FUNCTION_POLICY: HarnessFunctionPolicy = {
 }
 
 export function toHarnessSendError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(errText(err))
+  return toError(err)
 }
 
 export function resolveRunParams(model: ModelId): RunParams {

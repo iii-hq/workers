@@ -7,6 +7,7 @@
  */
 
 import { listSavedFolders } from '@/lib/backend/folders'
+import { errText } from '@/lib/errors'
 import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient } from '@/lib/iii-client'
 import type { WorkingDirScope } from '@/types/chat'
@@ -24,18 +25,22 @@ interface HarnessFilesystemInfoResult {
   default_root?: string | null
 }
 
+/** The message as it came, codes and all: the readers below look inside. */
+function rawMessage(err: unknown): string {
+  const message =
+    err && typeof err === 'object'
+      ? (err as { message?: unknown }).message
+      : err
+  return typeof message === 'string' ? message : errText(err)
+}
+
 /**
  * iii calls reject with a plain object `{ code, message }`, not an Error,
  * and the message is often a nested `handler error: {"code":"C211","message":"…"}`.
  * Pull out the human-readable inner message.
  */
 export function errMsg(err: unknown): string {
-  const raw =
-    err instanceof Error
-      ? err.message
-      : err && typeof err === 'object' && 'message' in err
-        ? String((err as { message: unknown }).message)
-        : String(err)
+  const raw = rawMessage(err)
   // Errors nest: `handler error: {"code":"C211","message":"…"}`. Prefer the
   // innermost (last) message and tolerate escaped quotes inside it.
   const matches = [...raw.matchAll(/"message"\s*:\s*"((?:[^"\\]|\\.)*)"/g)]
@@ -48,12 +53,7 @@ function errCode(err: unknown): string | undefined {
     const code = String((err as { code: unknown }).code)
     if (/^[A-Z]\d{3}$/.test(code)) return code
   }
-  const raw =
-    err instanceof Error
-      ? err.message
-      : err && typeof err === 'object' && 'message' in err
-        ? String((err as { message: unknown }).message)
-        : String(err)
+  const raw = rawMessage(err)
   const nested = [...raw.matchAll(/"code"\s*:\s*"([A-Z]\d{3})"/g)]
   return nested.at(-1)?.[1] ?? raw.match(/\b([A-Z]\d{3})\b/)?.[1]
 }

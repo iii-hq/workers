@@ -32,7 +32,7 @@ type Behaviour = {
   socket: 'open' | 'fail' | 'open-then-close'
   /** What `engine::workers::list` answers, or throws. */
   list?: unknown
-  error?: Error
+  error?: unknown
 }
 
 const opened: Array<{ url: string; options: unknown; shutdown: () => void }> =
@@ -148,13 +148,13 @@ describe('checking an engine', () => {
     __setEngineCheckDepsForTests({
       register: fakeRegister({
         socket: 'open',
-        error: new Error('forbidden'),
+        // What the SDK rejects with, not an `Error`.
+        error: { code: 'invocation_failed', message: 'forbidden' },
       }),
     })
-    expect(await checkEngine(engine)).toMatchObject({
-      ok: false,
-      reason: 'refused',
-    })
+    const refused = await checkEngine(engine)
+    expect(refused).toMatchObject({ ok: false, reason: 'refused' })
+    expect(refused.ok ? '' : refused.message).toContain('(forbidden)')
   })
 
   it('never opens an insecure socket from an HTTPS page', async () => {

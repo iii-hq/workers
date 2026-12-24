@@ -18,13 +18,14 @@
  */
 
 import { resolveConfigurationId } from '@iii-dev/console-ui/configuration'
+import { errText, toError } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 
 export type ConsoleConfigValue = Record<string, unknown>
 
 /** Identify an absent configuration worker or entry so reads can fall back without noisy warnings. */
 function isUnavailable(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err)
+  const message = errText(err)
   return /function[_ ]not[_ ]found|not[_ ]found/i.test(message)
 }
 
@@ -46,7 +47,7 @@ export async function fetchConsoleConfigValue(): Promise<ConsoleConfigValue | nu
       : {}
   } catch (err) {
     if (isUnavailable(err)) return null
-    throw err instanceof Error ? err : new Error(String(err))
+    throw toError(err)
   }
 }
 

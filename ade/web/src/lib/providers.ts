@@ -6,6 +6,8 @@
  * `configuration::*` calls in `WorkersTab/api.ts` cover that path.
  */
 
+import { errText } from '@/lib/errors'
+
 /* ------------------------------------------------------------------ */
 /*  Validation helpers (client-side error prevention)                  */
 /* ------------------------------------------------------------------ */
@@ -83,7 +85,7 @@ export function validateMaxTokens(raw: string): ValidationResult<number> {
  *   2. iii-browser-sdk bus rejections -> plain object `{ code, message, stacktrace? }`
  *      surfaced as-is from `onInvocationResult`. We render `"<code>: <message>"`
  *      (or just one if the other is missing).
- *   3. Anything else -> `String(err)`, then strip prefixes.
+ *   3. Anything else -> `errText`, then strip prefixes.
  *
  * Without the object branch, plain bus errors stringified to "[object Object]"
  * and the UI showed `error: [object object]` (lowercased by the .toLowerCase
@@ -106,9 +108,9 @@ export function normalizeErrorMessage(err: unknown): string {
     if (code && message) raw = `${code}: ${message}`
     else if (message) raw = message
     else if (code) raw = code
-    else raw = String(err)
+    else raw = errText(err)
   } else {
-    raw = String(err)
+    raw = errText(err)
   }
   return raw
     .replace(/^Error:\s*/i, '')

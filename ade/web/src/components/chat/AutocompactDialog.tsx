@@ -86,6 +86,7 @@ import {
 } from '@/lib/backend/projects'
 import { isSideChat } from '@/lib/chat-aside'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
 import { formatRelative } from '@/lib/relative-age'
 import {
   sessionListHasMore,
@@ -110,10 +111,6 @@ const ENGINE_SOURCE: AutocompactSource = {
 interface Loaded<T> {
   rows: T[] | null
   error: string | null
-}
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }
 
 const FIELD =

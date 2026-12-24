@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
+import { errText } from '@/lib/errors'
 import {
   findMentionProvider,
   getMentionProvidersSnapshot,
@@ -117,7 +118,7 @@ export async function requestMentionView(
   } catch (error) {
     settle({
       status: 'error',
-      message: error instanceof Error ? error.message : String(error),
+      message: errText(error),
     })
   }
 }

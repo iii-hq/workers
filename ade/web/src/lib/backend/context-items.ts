@@ -11,7 +11,9 @@
  * (debounced 2 s) while the pane is visible, and every 2 minutes while it is
  * visible (pull request states; the engine caches each for 120 s).
  */
+
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 
 export const CONTEXT_ITEMS_FUNCTION_ID = 'harness::context-items'
@@ -315,7 +317,7 @@ export function useContextItems(
           sessionId,
           items: current.sessionId === sessionId ? current.items : null,
           loading: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: errText(err),
         }))
       },
     )

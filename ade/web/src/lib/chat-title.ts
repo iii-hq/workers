@@ -5,6 +5,7 @@
  */
 
 import { resolveRunParams } from '@/lib/backend/real'
+import { errText } from '@/lib/errors'
 import type { IiiClient } from '@/lib/iii-client'
 import type { ModelId } from '@/types/chat'
 
@@ -142,7 +143,7 @@ export async function summarizeChatTitle(
   } catch (err) {
     return keptDerived(
       input.sessionId,
-      `router::complete failed: ${err instanceof Error ? err.message : String(err)}`,
+      `router::complete failed: ${errText(err)}`,
     )
   }
 }

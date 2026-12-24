@@ -47,9 +47,10 @@ describe('normalizeErrorMessage', () => {
     expect(normalizeErrorMessage({ error: 'bad input' })).toBe('bad input')
   })
 
-  it('falls back to String() for unrecognised object shapes', () => {
-    // Keeps the old behaviour as the floor: we never throw on weird inputs.
-    expect(normalizeErrorMessage({ unrelated: true })).toBe('[object object]')
+  it('says so for an object without a reason', () => {
+    expect(normalizeErrorMessage({ unrelated: true })).toBe(
+      'the call failed without saying why',
+    )
   })
 })
 

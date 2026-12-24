@@ -76,6 +76,7 @@ import {
   usageError,
 } from '@/lib/claude-accounts-words'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
 import { addWorkersWithProgress } from '@/lib/onboarding/api'
 import {
   sessionListHasMore,
@@ -119,7 +120,7 @@ export function ClaudeAccountsGateNotice({
       setNote(null)
       void refreshChatCapabilities()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errText(err))
       setNote(null)
     } finally {
       setBusy(false)

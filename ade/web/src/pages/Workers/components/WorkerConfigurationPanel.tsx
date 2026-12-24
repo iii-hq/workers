@@ -2,6 +2,7 @@ import { RefreshCw } from '@iii-workers/icons'
 import { useCallback, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { errText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import type { JsonValue } from '@/pages/Configuration/tabs/WorkersTab/api'
 import { useConfigurationSchema } from '@/pages/Configuration/tabs/WorkersTab/hooks'
@@ -62,8 +63,8 @@ export function WorkerConfigurationPanel({
             variant="alert"
             headline="Could not load these settings"
             detail={
-              schemaQuery.error instanceof Error
-                ? schemaQuery.error.message
+              schemaQuery.error
+                ? errText(schemaQuery.error)
                 : 'The configuration worker did not answer.'
             }
             action={

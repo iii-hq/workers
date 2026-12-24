@@ -126,16 +126,24 @@ describe('uploadAttachments', () => {
         if (payload.name === 'big.pdf') {
           throw { message: 'session/attachment_too_large: 90 MB > 64 MB' }
         }
+        if (payload.name === 'early.txt') {
+          throw { message: 'session/not_found: s-1' }
+        }
         return stored(payload.name as string, payload.mime as string, 5)
       },
     )
     const result = await uploadAttachments(
       's-1',
-      [picked('big.pdf', 'x', 'application/pdf'), picked('ok.txt')],
+      [
+        picked('big.pdf', 'x', 'application/pdf'),
+        picked('early.txt'),
+        picked('ok.txt'),
+      ],
       call,
     )
     expect(result.failures).toEqual([
       { name: 'big.pdf', reason: 'larger than the attachment store accepts' },
+      { name: 'early.txt', reason: 'the session does not exist yet' },
     ])
     expect(result.blocks.map((b) => b.name)).toEqual(['ok.txt'])
     expect(result.uploaded).toEqual([

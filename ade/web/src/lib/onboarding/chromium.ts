@@ -18,6 +18,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
+import { errText } from '@/lib/errors'
 import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
@@ -265,7 +266,7 @@ function errorText(error: unknown): string {
   const row = asRecord(error)
   const message = asString(row?.message)
   if (message) return message.trim()
-  return String(error)
+  return errText(error)
 }
 
 /** `chromium_install_unsupported: …` → the sentence after the marker. */
