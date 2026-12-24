@@ -3,6 +3,7 @@
 import {
   type Accessor,
   Blocks,
+  Box,
   Button,
   Chip,
   Column,
@@ -44,7 +45,7 @@ import {
 } from './model/words'
 import type { Notebook, Unfinished } from './pen'
 import { clock, now, OnScreen } from './store'
-import { Each, FLUSH, isTight } from './ui'
+import { Each, FLUSH, isAndroid, isTight, Keeps } from './ui'
 
 /** What the agent asks back about a note and, while nobody answered, the way to answer. */
 export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => void }) => (
@@ -310,18 +311,28 @@ export interface Low {
   lines: number
   begins: boolean
 }
-/** The field, what is over the buttons, and these: beside a fold's canvas one is under the other. */
+/** What is under the field, however large the letters are: beside a fold's canvas one button is under the other. */
+const endsTall = (begins: boolean, stacked: boolean): number =>
+  10 + (begins ? 32 + 10 : 0) + (stacked ? 2 * 44 + 8 : 44)
+/** The field, what is over the buttons, and these. */
 export const fieldTall =
   ({ lines, begins }: Low = { lines: 2, begins: false }, stacked = false): Tall =>
   (times) =>
-    lines * 20 * times + 24 + 10 + (begins ? 32 + 10 : 0) + (stacked ? 2 * 44 + 8 : 44)
+    lines * 20 * times + 24 + endsTall(begins, stacked)
 
 /**
  * What should change here, in the person's words; a few beginnings for who would rather tap. `compact`: under the
  * surface of a phone; `low`: beside a canvas, over the keyboard. In both what it is about stands above this, where it
- * can scroll. `line`: on a phone that lies down, all of it in one.
+ * can scroll. `line`: on a phone that lies down, all of it in one. `pad`: around it all; `over`: over a surface, so wide.
  */
-export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low; line?: boolean }) {
+export function WriteNote(props: {
+  desk: Desk
+  compact?: boolean
+  low?: Low
+  line?: boolean
+  pad?: [number, number, number, number]
+  over?: number
+}) {
   const { desk } = props
   const shown = useContext(OnScreen)
   let field: NodeRef | undefined
@@ -375,16 +386,16 @@ export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low; lin
         <Save />
       </Row>
     )
-  return (
-    <Column gap={10} testTag="writing">
-      <Show when={!props.compact && !props.low}>
-        <Asked desk={desk} />
-      </Show>
-      <Field
-        lines={props.low?.lines ?? (props.compact ? 2 : 3)}
-        hint={desk.asked() ? 'Your answer' : 'What should change here?'}
-      />
-      <Show when={!desk.asked() && props.low?.begins !== false}>
+  const begins = () => !desk.asked() && props.low?.begins !== false
+  const Words = () => (
+    <Field
+      lines={props.low?.lines ?? (props.compact ? 2 : 3)}
+      hint={desk.asked() ? 'Your answer' : 'What should change here?'}
+    />
+  )
+  const Ends = () => (
+    <>
+      <Show when={begins()}>
         <Scroll axis="horizontal" gap={8} testTag="beginnings">
           <For each={beginnings(other())}>
             {(words) => <Chip testTag={`begin-${words}`} text={words} onPress={() => begin(words)} />}
@@ -409,7 +420,38 @@ export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low; lin
           </Button>
         </Column>
       </Show>
-    </Column>
+    </>
+  )
+  const pad = () => props.pad ?? [0, 0, 0, 0]
+  return (
+    <Show
+      when={(props.compact || props.low) && isAndroid()}
+      fallback={
+        <Column gap={10} padding={props.pad} testTag="writing">
+          <Show when={!props.compact && !props.low}>
+            <Asked desk={desk} />
+          </Show>
+          <Words />
+          <Ends />
+        </Column>
+      }
+    >
+      {/* The field grows with its words, and a Column gives its children their height in order: many words left the
+          buttons none. Here theirs is around the field, which scrolls in what is left. */}
+      <Box testTag="writing" contentAlign="bottomStart">
+        <Keeps over={props.over}>
+          <Column
+            width={props.over ?? -1}
+            padding={[pad()[0], pad()[1], pad()[2] + endsTall(begins(), isStacked()), pad()[3]]}
+          >
+            <Words />
+          </Column>
+        </Keeps>
+        <Column width={-1} gap={10} padding={[0, pad()[1], pad()[2], pad()[3]]}>
+          <Ends />
+        </Column>
+      </Box>
+    </Show>
   )
 }
 

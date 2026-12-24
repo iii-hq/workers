@@ -195,7 +195,9 @@ export function restsAt(view: CanvasView, region: Region, boards: readonly Rect[
     // Titles and the bar have room of their own over them and under: how much of it only the host knows.
     const on = around(boards.filter((b) => view.boards.includes((b as { id?: string }).id ?? '')))
     const pad = 2 * (view.pad ?? 24)
-    const [most, least] = [(w * zoom - pad) / on.w, (h * zoom - pad - 2 * ITS_OWN) / on.h]
+    // A host leaves nothing free around them where too little would be left for them.
+    const free = (side: number, less: number) => (side - less < 64 ? side : side - less)
+    const [most, least] = [free(w * zoom, pad) / on.w, (h * zoom - pad - 2 * ITS_OWN) / on.h]
     const isThere =
       Math.abs(x + w / 2 - on.x - on.w / 2) * zoom < 3 && Math.abs(y + h / 2 - on.y - on.h / 2) * zoom < ITS_OWN
     return isThere && zoom < most * 1.02 && zoom > Math.min(most, least) * 0.98

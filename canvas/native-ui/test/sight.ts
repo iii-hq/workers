@@ -35,10 +35,16 @@ export interface Region extends Rect {
   zoom: number
 }
 
+export type Window = { width: number; height: number; windowClass: 'wide' | 'compact' }
+export const ORDERS = ['the window', 'surface', 'surface, late', 'class', 'class, late'] as const
+export type Order = (typeof ORDERS)[number]
+
 export class Sight {
   camera: Camera = { x: 0, y: 0, zoom: 0 }
   /** Every place the script asked for. */
   readonly asked: CanvasView[] = []
+  /** How long after it was asked it says where it is, in ms: the way there, and as long as it is still first. */
+  takes = 0
   /** How large another surface has things at first, as when a fold is closed. */
   begins = 0
   /** At how many moments the place that is written about was out of sight. */
@@ -108,8 +114,11 @@ export class Sight {
     this.area = this.free
     if (isResized && !this.isSeen()) this.lost++
   }
-  /** Everything comes to rest, and the script hears where, until it asks for nothing more. */
-  async rest(): Promise<void> {
+  /**
+   * Everything comes to rest, and the script hears where, until it asks for nothing more. `most`: it hears so many times
+   * by now, and what it asked for then is still on its way.
+   */
+  async rest(most = 9): Promise<void> {
     for (let turn = 0; turn < 9; turn++) {
       const node = this.host.find('surface')?.id as number
       if (node !== this.node) {
@@ -133,10 +142,51 @@ export class Sight {
       const region = regionOf(this.camera, this.free)
       if (`${region}` === this.told) return
       this.told = `${region}`
+      if (this.takes) await this.host.tick(this.takes)
       await this.host.region('surface', region)
       await this.host.settle()
+      if (turn + 1 >= most) return
     }
     throw new Error('the surface never comes to rest')
+  }
+  /**
+   * The window is another. All three hosts lay out what there is in it at once, tell of the class and of the size it has
+   * now, and of the size again a moment later when it was told of just before; where the surface is they say 150 ms after
+   * it moved last. So what the script hears first is any of these, and `late`: its answer to that isn't there yet when
+   * the next one comes.
+   */
+  async window(env: Window, order: Order, less = 0): Promise<void> {
+    const { width, height, ...is } = env
+    const lay = () => {
+      this.width = width - less
+      this.height = height
+    }
+    if (order.startsWith('surface')) {
+      lay()
+      await this.rest(order.endsWith('late') ? 1 : 9)
+    }
+    if (order.startsWith('class')) {
+      await this.host.env(is as never)
+      lay()
+      await this.rest(order.endsWith('late') ? 1 : 9)
+    }
+    await this.host.env(env as never)
+    lay()
+    await this.rest()
+  }
+  /** It goes where it was asked to, and doesn't say so yet. */
+  hear(): void {
+    for (const view of this.asks(this.node)) this.go(view)
+  }
+  /** It says now where it still is, or was a moment ago. */
+  async still(): Promise<void> {
+    await this.host.region('surface', regionOf({ ...this.camera, x: this.camera.x - 1 }, this.free))
+  }
+  /** It says now where it was before it heard of anything: all of it was to be seen. */
+  async before(): Promise<void> {
+    this.size = boxes(this.host.tree() as Node, this.width, this.height, this.letters).get('surface') as Size
+    const at = goTo({ all: true }, { ...this.given, from: this.camera, kept: 0 }) as Camera
+    await this.host.region('surface', regionOf(at, this.free))
   }
   /** The keyboard comes or goes, over a few frames: the page is that tall then. */
   async page(height: number, width = this.width): Promise<void> {

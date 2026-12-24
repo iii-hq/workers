@@ -295,9 +295,7 @@ function WriteLow(props: { desk: Desk; over?: boolean }) {
         >
           <Asked desk={desk} />
         </Upto>
-        <Upto height={undefined} padding={[8, PAD, 14, PAD]} over={props.over}>
-          <WriteNote desk={desk} low={low()} />
-        </Upto>
+        <WriteNote desk={desk} low={low()} pad={[8, PAD, 14, PAD]} over={props.over ? overWidth() : undefined} />
       </Column>
     </>
   )

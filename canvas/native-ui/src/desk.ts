@@ -61,6 +61,10 @@ const OFF_MIDDLE = 48
 const [BAR, ROUNDS] = [56, 85]
 /** Of what one writes with over the surface: its margins, and as much to the place it is about. */
 const OVER = 2 * 12 + 16
+/** A surface says where it is once it is still for so long: what it says sooner after it was asked, it said before. */
+const LATE = 150
+/** A step takes no longer, with that. */
+const STEPPED = 600
 /** No keyboard comes that isn't there by then. */
 const NO_KEYS = 1_500
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
@@ -318,16 +322,46 @@ export function useDesk(id: string, params: JsonObject) {
   let fitted: { to: (box: Size) => CanvasView; box: Size; view: CanvasView; bare: boolean } | null = null
   /** The zoom that another surface goes on with, until it has it. */
   let goesOn: number | null = null
-  const setView = (to: CanvasView) => {
-    fitted = null
+  /** When the surface was asked to go somewhere, and hasn't said yet that it is there. */
+  let askedAt: number | null = null
+  /** The person moved it since. */
+  let isMoved = false
+  /** The steps it was asked for, and didn't say yet that it took. */
+  let steps = { by: 1, at: 0 }
+  const send = (to: CanvasView) => {
+    const at = Date.now()
+    if ('by' in to) steps = { by: stepsLeft() * to.by, at }
+    else steps = { by: 1, at }
+    // What is there already says nothing more.
+    askedAt = 'by' in to || restsAt(to, region(), boards()) ? null : at
+    isMoved = false
     goesOn = null
     ask(to)
+  }
+  const stepsLeft = (): number => (Date.now() - steps.at < STEPPED ? steps.by : 1)
+  const setView = (to: CanvasView) => {
+    fitted = null
+    send(to)
   }
   /** Goes to what `to` says for the surface's size, also when that turns out to be another. */
   const fit = (to: (box: Size) => CanvasView, box = room()) => {
     fitted = { to, box, view: to(box), bare: isBare() }
-    goesOn = null
-    ask(fitted.view)
+    send(fitted.view)
+  }
+  /**
+   * Whether the surface is where it was asked to be. What it says comes late, and in any order with the window's size:
+   * where it was before it heard, or how what it holds is seen in a window that isn't laid out anew yet. Only once it
+   * was there, or had the time to be, does another place say that the person moved it.
+   */
+  const hears = (was: Region, now: Region) => {
+    if (Math.abs(now.zoom / was.zoom - 1) > 0.001) steps = { by: 1, at: 0 }
+    const to = view()
+    if (!to || 'by' in to) return
+    if (restsAt(to, now, boards())) {
+      // A larger surface may have in sight again what the person moved away from.
+      if (askedAt !== null || isSame(sizeOf(was), sizeOf(now))) isMoved = false
+      askedAt = null
+    } else if (askedAt === null || Date.now() - askedAt > LATE) isMoved = true
   }
   /**
    * Another surface takes the place of the one there was, as when a fold is closed. It knows nothing of that one: it
@@ -335,21 +369,27 @@ export function useDesk(id: string, params: JsonObject) {
    * Where the person went on from there, what was in the middle stays in the middle, and as large.
    */
   const carryOn = () => {
-    const [was, now] = [view(), region()]
-    if (!now.w) return
-    const { x, y, w, h, zoom } = now
-    if (was && !isLineOf(was) && restsAt(was, now, boards())) return fitted ? fit(fitted.to, newRoom()) : undefined
-    const wide = newRoom().w / zoom
-    setView(lineAt(x + w / 2, y + h / 2, wide))
-    goesOn = zoom
+    const [to, { x, y, w, h, zoom }] = [view(), region()]
+    if (!w) return
+    const isThere = to && !('by' in to) && !isMoved
+    if (isThere && !isLineOf(to)) {
+      if (fitted) fit(fitted.to, newRoom())
+      else send(to)
+      return
+    }
+    // A line that it didn't reach yet is where it was going.
+    const on = isThere && 'w' in to ? to : { x, y, w, h }
+    const large = isThere ? (goesOn ?? (w * zoom) / on.w) : zoom * stepsLeft()
+    setView(lineAt(on.x + on.w / 2, on.y + on.h / 2, newRoom().w / large))
+    goesOn = large
   }
   /**
    * Once a line of the world is there, no view holds it: a surface that gets wider would make it larger, and what one
    * sees is as large as it was.
    */
   const letGo = (now: Region) => {
-    const at = view()
-    if (!at || !isLineOf(at) || !(goesOn || restsAt(at, now, []))) return
+    const to = view()
+    if (!to || !isLineOf(to) || !(goesOn || askedAt === null)) return
     setView({ by: (goesOn ?? now.zoom) / now.zoom })
   }
   /** The surface has all of the page by now, for the line one writes in. */
@@ -359,6 +399,7 @@ export function useDesk(id: string, params: JsonObject) {
   const rested = (now: Region) => {
     const was = region()
     setRegion(now)
+    hears(was, now)
     const [size, had, at] = [sizeOf(now), sizeOf(was), spot()]
     if (grows()) {
       // What goes while nobody writes is a notice's, or another window's.
@@ -375,12 +416,11 @@ export function useDesk(id: string, params: JsonObject) {
     }
     if (!fitted) return letGo(now)
     const box = room()
-    if (Math.abs(box.w - fitted.box.w) < 1 && Math.abs(box.h - fitted.box.h) < 1) return
-    // Once the person moved it, it stays where they left it. A larger surface may have all of it in sight again by itself.
-    const isMoved = 'all' in fitted.view && was.w > 0 && !restsAt(fitted.view, was, boards())
-    if (isMoved || !restsAt(fitted.view, now, boards())) fitted = null
+    if (isSame(box, fitted.box)) return
+    // Once the person moved it, it stays where they left it.
+    if (isMoved) return
     // The panel that comes or goes makes what is seen smaller or larger, and never something else.
-    else if (fitted.bare !== isBare() && 'all' in fitted.view !== 'all' in fitted.to(box))
+    if (fitted.bare !== isBare() && 'all' in fitted.view !== 'all' in fitted.to(box))
       fitted = { ...fitted, box, bare: isBare() }
     else fit(fitted.to)
   }
@@ -845,6 +885,7 @@ export function useDesk(id: string, params: JsonObject) {
 
 /** What the surface has free, in dp. */
 const sizeOf = ({ w, h, zoom }: Region): Size => ({ w: w * zoom, h: h * zoom })
+const isSame = (a: Size, b: Size): boolean => Math.abs(a.w - b.w) < 1 && Math.abs(a.h - b.h) < 1
 
 /** The place itself, on the surface. */
 const placeOf = ({ x, y }: Spot, of: BoardView) => ({

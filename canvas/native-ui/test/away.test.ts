@@ -272,10 +272,17 @@ describe('put away, one writes over the canvas', () => {
       await open(env, w)
       await press('answer-it')
       await press('put-away')
-      for (const times of [1, 1.6, 2]) {
-        const all = heights(host.tree() as Node, env.width, seen, times)
-        expect([times, all.get('cancel'), all.get('add')]).toEqual([times, 44, 44])
-        expect(all.get('over')).toBeLessThanOrEqual(seen - Math.max(56, 33.5 * times))
+      // An iPad's field stops at eight lines, whatever is left for it: the script can't hold it to less.
+      const long = env.platform === 'ipados' ? [] : ['Only once the delivery is known. '.repeat(16)]
+      for (const said of ['Yes', ...long]) {
+        await host.type('words', said)
+        for (const times of [1, 1.6, 2]) {
+          const all = heights(host.tree() as Node, env.width, seen, times)
+          expect([times, all.get('cancel'), all.get('add')]).toEqual([times, 44, 44])
+          expect(all.get('words')).toBeGreaterThanOrEqual(2 * 20 * times + 24)
+          expect(all.get('words')).toBeLessThan((all.get('over') ?? 0) - 44)
+          expect(all.get('over')).toBeLessThanOrEqual(seen - Math.max(56, 33.5 * times))
+        }
       }
       calm(host)
       host.dispose()
@@ -291,6 +298,17 @@ describe('put away, one writes over the canvas', () => {
     if (height === 0) return [`${node.type} ${testTag ?? ''}, 0 dp tall`]
     if (visible === false || ['Scroll', 'Button', 'TextField'].includes(node.type)) return []
     const all = Object.values(node.slots ?? {}).flat()
+    // What is over one that listens, and no taller, lets nothing through to the surface.
+    const under = node.type === 'Box' && all.find((n) => n.type === 'Scroll')
+    if (under) {
+      const [least, most] = [{ type: 'Column', slots: { children: [under] } }, node].map(
+        (n) =>
+          heights({ type: 'Column', slots: { children: [{ ...n, props: { testTag: 'it' } }] } }, 264, 900, 1).get(
+            'it',
+          ) ?? 0,
+      )
+      return least < most ? [`${most - least} dp over what listens`] : []
+    }
     const wide = [padding ?? (node.type === 'Card' ? 14 : 0)].flat().map(Number)
     const between = all.length > 1 ? Number(gap ?? (node.type === 'Card' ? 8 : 0)) : 0
     const own = !all.length || Math.max(...wide, between) > 1 ? [`${node.type} ${testTag ?? ''}`] : []

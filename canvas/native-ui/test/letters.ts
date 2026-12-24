@@ -144,11 +144,19 @@ function tall(node: Node, most: number): number {
     return Math.min(lines, Number(props.maxLines ?? lines)) * lineOf(node) * letters + ends(node)
   }
   if (node.type in OWN) return Number(props.size ?? OWN[node.type])
-  if (node.type === 'TextField') return Math.max(44, Number(props.lines ?? 1) * 20 * letters + 24)
+  if (node.type === 'TextField') {
+    // It grows with its words, unless it is of one line.
+    const least = Number(props.lines ?? 1)
+    const said = { ...node, props: { text: props.value ?? '' } }
+    const lines = least > 1 ? Math.max(least, linesOf(said, room - sides(node) - 24)) : 1
+    return Math.max(44, lines * 20 * letters + 24)
+  }
   const all = kids(node)
   const rooms = roomsIn(node, room)
   const each = all.map((n) => tall(n, rooms.get(n) ?? room))
-  if ((node.type === 'Row' && !props.wrap) || props.axis === 'horizontal') return Math.max(0, ...each) + ends(node)
+  // In a Box one is over the other.
+  if ((node.type === 'Row' && !props.wrap) || node.type === 'Box' || props.axis === 'horizontal')
+    return Math.max(0, ...each) + ends(node)
   if (node.type === 'Row') {
     // What has no room beside the one before it goes under it.
     const gap = Number(props.gap ?? 0)
@@ -263,10 +271,11 @@ export function boxes(page: Node, room: number, height: number, times: number): 
   const walk = (node: Node, room: number, height: number): void => {
     const rooms = roomsIn(node, room)
     const bar = node.type === 'Page' ? new Set([...(node.slots?.actions ?? []), ...(node.slots?.overlay ?? [])]) : null
+    const isEndless = node.type === 'Scroll' && node.props?.axis !== 'horizontal'
     const under = bar ? { ...node, slots: { body: kids(node).filter((n) => !bar.has(n) && n.type !== 'Sheet') } } : node
     const given = heightsIn(under, rooms, height)
     for (const one of kids(under)) {
-      const has = given.get(one) ?? height
+      const has = isEndless ? Number.POSITIVE_INFINITY : (given.get(one) ?? height)
       const stands = weight(one) || one.props?.height === -1 || one.type === 'Canvas'
       const h = stands ? has : Math.min(has, tall(one, rooms.get(one) ?? room))
       const w = Number(one.props?.width) > 0 ? Number(one.props?.width) : (rooms.get(one) ?? room)
@@ -274,7 +283,8 @@ export function boxes(page: Node, room: number, height: number, times: number): 
       if (tag) found.set(String(tag), [Math.round(w), Math.round(h)])
       // What was left for a button, when that is less than it is tall.
       if (one.type === 'Button' && has < tall(one, room)) found.set(`cut ${tag}`, [Math.round(w), Math.round(has)])
-      if (one.type !== 'Scroll' || isLoose(one)) walk(one, w, h)
+      // One that scrolls sideways keeps what is in it to its own height.
+      if (one.type !== 'Scroll' || isLoose(one) || one.props?.axis === 'horizontal') walk(one, w, h)
     }
   }
   walk(page, room, height)
