@@ -58,8 +58,10 @@ One exception: in page-reading mode (`format` set), an `image/*` response return
 | `response_format` | `"text"` | `"text"` \| `"base64"` (binary) \| `"json"` (also parses into `json`) |
 | `format` | — | page-reading mode: `"markdown"` (HTML→Markdown) \| `"text"` (HTML→plain text) \| `"html"` (raw). Sends a browser UA + matching `Accept`; retries once with the honest UA on a Cloudflare challenge; images come back viewable. Forces text transport (`response_format` ignored). |
 | `timeout_ms` | 30000 | clamped DOWN to the worker ceiling (120000 by default); can't raise past it |
-| `max_bytes` | 5 MiB (256 KiB in `format` mode) | raw fetches default to the 5 MiB ceiling; page-reading mode (`format` set) uses a context-safe 256 KiB. Pass an explicit value to override (up to the 5 MiB ceiling). Over-cap body is truncated, not errored |
+| `max_bytes` | 5 MiB (256 KiB in `format` mode) | raw fetches default to the 5 MiB ceiling; page-reading mode (`format` set) uses a context-safe 256 KiB. Pass an explicit value to override (up to the 5 MiB ceiling). Over-cap body is truncated, not errored; with `offset`, the size of the window instead |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
+| `fresh` | — | Use `true` on the first window to ask a configured reader to refresh its copy. |
+| `offset` | — | To page through text, set `format` and `offset: 0`, then pass each numeric `next_offset` back as `offset`. Restart at 0 if the `page_reader` mark changes. |
 
 # Content pipeline
 
@@ -92,7 +94,7 @@ When `content_filter` is set, `body` **is** the filtered output — no separate 
   "bytes_truncated": false,   // true when body hit max_bytes (NOT an error)
   "redirect_chain": ["https://…/a"],  // omitted when no redirects
   "content_type": "text/html",  // only in page-reading mode (format set)
-  "transformed": "markdown"     // only when an HTML transform actually ran
+  "transformed": "markdown"     // only when the body was converted: web's HTML transform, or a page reader's
 }
 ```
 
@@ -109,9 +111,9 @@ When `content_filter` is set, `body` **is** the filtered output — no separate 
 | `invalid_payload` | Payload failed schema (bad `method`, wrong types). `message` lists the bad fields. | Correct the named fields. |
 | `invalid_url` | `url` isn't a parseable absolute `http(s)://` URL. | Pass a full absolute URL incl. scheme. |
 | `blocked_host` | Target resolves to a private / link-local / cloud-metadata IP (SSRF guard). | Don't target internal/metadata hosts. For loopback in dev, the operator sets `web.allow_loopback`. |
-| `timeout` | Slower than `timeout_ms` (30 s default; 120 s ceiling). | Raise `timeout_ms` (up to ceiling) or shrink work via `max_bytes`. |
+| `timeout` | The request timed out or a reader is still working. | Follow the message. If still reading, repeat the same request. |
 | `too_many_redirects` | More than `max_redirects` (5) hops. | Use the final URL directly, or set `follow_redirects: false` and read the `location` header. |
-| `transport_error` | Connection refused/reset, TLS failure, DNS failure, or a redirect `Location` that won't parse. | Check host/port/cert; retry if transient. |
+| `transport_error` | Network failure, bad redirect or failed page read. | Follow the message before retrying. |
 
 There is **no `too_large` error** — oversize responses come back `ok: true` with `bytes_truncated: true`. Branch on the flag, not on an error.
 
@@ -120,13 +122,13 @@ There is **no `too_large` error** — oversize responses come back `ok: true` wi
 Two orthogonal knobs — pick ONE:
 
 - **`response_format`** = transport encoding for APIs/binaries (`text`/`base64`/`json`). The body is returned untouched.
-- **`format`** = page-reading mode (`markdown`/`text`/`html`). The request goes out with a browser User-Agent + format-matched `Accept` header, and `text/html` responses are transformed (`markdown` is the right default for reading pages — far fewer tokens than raw HTML). Non-HTML bodies pass through unchanged. If Cloudflare answers `403` with a challenge, the worker retries once with its honest UA (beats the UA-fingerprint rule only, not full JS challenges). For large pages, lower `max_bytes` — conversion runs on the capped body.
+- **`format`** = page-reading mode. Use `markdown` for most pages. A configured reader may also return text from a PDF or a transcript. If the result looks incomplete, check `reader_error` for why the plain fetch took over.
 
 Don't combine them: when `format` is set, `response_format` is ignored (treated as `"text"`).
 
 **Images in page-reading mode:** a viewable `image/*` response returns the actual image (plus a one-line text summary like `Image fetched (image/png, 8123 bytes)`) instead of the JSON envelope — providers that support tool-result images (Anthropic) show it to the model; others see the text line. "Viewable" means jpeg/png/gif/webp, 2xx status, complete (not truncated), and non-empty — anything else (svg, error pages served as images, truncated bytes) comes back as the normal envelope with `response_format: "base64"` so a hostile image can't fail the provider request. Without `format`, use `response_format: "base64"` as before.
 
-**Transform bounds:** the HTML→markdown/text conversion runs only on bodies ≤ `web.max_transform_bytes` (1 MiB default) — larger pages come back raw with `transformed` unset (lower `max_bytes` to read huge pages). If the body was truncated at `max_bytes`, the transformed text ends with a visible `[Content truncated at max_bytes — …]` line.
+**Transform bounds:** HTML above `web.max_transform_bytes` (1 MiB by default) may come back raw. Use `offset: 0` to read the converted prefix. With paging, lowering `max_bytes` shrinks the text window and can leave the download unchanged.
 
 # Rules that save a turn
 
@@ -137,7 +139,9 @@ Don't combine them: when `format` is set, `response_format` is ignored (treated 
 - **Response header keys are lower-cased.** Index `headers["content-type"]`, never `"Content-Type"`.
 - **Auth headers don't survive a cross-origin redirect** (see below) — for an authed endpoint, hit the final URL directly.
 
-# SSRF guard (server-side, not optional)
+# SSRF guard for requests Web makes itself
+
+If you need Web to make the request itself, include `Cache-Control: no-cache`. The site receives that header. A result marked `page_reader: true` comes from the configured reader, which controls its own connections.
 
 DNS is resolved **once**, every resolved address is checked, then the request is dialed at the **validated IP** (pinned `lookup` + TLS `servername`) — so the IP that passed the check is the IP connected to (no DNS-rebind window).
 

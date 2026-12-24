@@ -9,13 +9,13 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { providerLogo } from '@/lib/logos'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { providerIconMaskUrl, providerInitial } from '@/lib/provider-icon'
+import { providerInitial } from '@/lib/provider-icon'
 import {
   startProviderInstall,
   useProviderInstalls,
 } from '@/lib/provider-installs'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import {
   providerIdForRegistryWorker,
@@ -31,9 +31,8 @@ import { ProviderIcon } from './ProviderIcon'
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 /**
- * The provider's logo on a quiet square tile: the mark the running worker
- * declared, else the one bundled from this repo (a provider that is not
- * installed has declared nothing yet), else its initial.
+ * The provider's logo on a quiet square tile, installed or not; else its
+ * initial.
  */
 function ProviderTile({
   iconSvg,
@@ -49,7 +48,7 @@ function ProviderTile({
       aria-hidden
       className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-inset ring-border"
     >
-      {providerIconMaskUrl(iconSvg) ? (
+      {providerLogo(providerId, iconSvg) ? (
         <ProviderIcon
           iconSvg={iconSvg}
           providerId={providerId}
@@ -217,7 +216,7 @@ export function AddProviderPanel({
           worker,
           present,
           providerId,
-          iconSvg: present?.icon_svg ?? bundledProviderMark(providerId),
+          iconSvg: present?.icon_svg,
           installed:
             installed.has(worker.name) ||
             present !== undefined ||

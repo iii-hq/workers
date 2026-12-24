@@ -36,7 +36,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2 = "0.10"
 
 [dev-dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+futures-util = "0.3"
 iii-function-titles = { path = "../crates/function-titles" }
 serde_json = "1"
 tokio-tungstenite = "0.28"

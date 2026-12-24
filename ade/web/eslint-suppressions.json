@@ -187,11 +187,6 @@
       "count": 7
     }
   },
-  "src/components/chat/ModelMark.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 5
-    }
-  },
   "src/components/chat/ModelNoteMarker.tsx": {
     "shadcn/no-restyle": {
       "count": 10
@@ -220,11 +215,6 @@
   },
   "src/components/chat/PinnedModelMenu.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
-  "src/components/chat/ProviderIcon.tsx": {
-    "shadcn/no-inline-styles": {
       "count": 1
     }
   },

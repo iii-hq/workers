@@ -21,7 +21,11 @@ import {
   $exportComposerMarkdownWithChips,
   COMPOSER_MARKDOWN_NODES,
 } from './composer-markdown'
-import { $attachmentIdsInDraft, $insertPromptWithChips } from './paste-prompt'
+import {
+  $attachmentIdsInDraft,
+  $fillPromptWithChips,
+  $insertPromptWithChips,
+} from './paste-prompt'
 
 function headless(): LexicalEditor {
   return createEditor({
@@ -194,5 +198,47 @@ describe('chip places in the composer', () => {
     editor.getEditorState().read(() => {
       expect($isRangeSelection($getSelection())).toBe(true)
     })
+  })
+})
+
+describe('$fillPromptWithChips', () => {
+  const file = (offset: number) => ({
+    id: 'a',
+    name: 'a.png',
+    type: 'image/png',
+    size: 1,
+    offset,
+  })
+  const fill = (text: string, offset: number) => {
+    const editor = headless()
+    editor.update(() => $fillPromptWithChips(text, [file(offset)]), {
+      discrete: true,
+    })
+    return {
+      ...measure(editor),
+      blocks: editor.getEditorState().read(() =>
+        $getRoot()
+          .getChildren()
+          .map((block) => block.getType()),
+      ),
+    }
+  }
+
+  it('puts a chip back inside the words', () => {
+    expect(fill('compare with that', 8)).toMatchObject({
+      text: 'compare with that',
+      chips: [{ id: 'a', offset: 8 }],
+    })
+  })
+
+  it.each([
+    ['in front of', 0],
+    ['behind', '```js\nlet a\n```'.length],
+  ])('a chip %s a code block leaves the block whole', (_where, offset) => {
+    const text = '```js\nlet a\n```\nplease fix'
+    const filled = fill(text, offset)
+    expect(filled.text.trim()).toBe(text)
+    expect(filled.blocks).toContain('code')
+    expect(filled.chips.map((c) => c.id)).toEqual(['a'])
   })
 })
