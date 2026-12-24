@@ -193,7 +193,8 @@ async fn basic_delivery_connect_or_skip() {
 
     adapter
         .enqueue(&topic, json!({"hello": "world"}), None, None)
-        .await;
+        .await
+        .unwrap();
 
     wait_until(
         || {
@@ -422,7 +423,8 @@ async fn priority_ordering_connect_or_skip() {
     for p in [1u64, 9, 5] {
         adapter
             .enqueue(&topic, json!({"marker": p, "priority": p}), None, None)
-            .await;
+            .await
+            .unwrap();
     }
 
     // No consumer exists yet at this point -- all three publishes above were
@@ -490,7 +492,10 @@ async fn unsubscribe_keeps_backlog_for_same_id_resubscribe_connect_or_skip() {
     // Give the consumer task a beat to attach before the first publish --
     // same as basic_delivery.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None)
+        .await
+        .unwrap();
     wait_until(
         || {
             let invoker = invoker.clone();
@@ -504,8 +509,14 @@ async fn unsubscribe_keeps_backlog_for_same_id_resubscribe_connect_or_skip() {
     // Published while detached: both enqueues are broker-confirmed
     // (`Publisher::publish` awaits the confirm), so they are already in the
     // still-bound queue when we assert nothing got delivered.
-    adapter.enqueue(&topic, json!({"n": 2}), None, None).await;
-    adapter.enqueue(&topic, json!({"n": 3}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 2}), None, None)
+        .await
+        .unwrap();
+    adapter
+        .enqueue(&topic, json!({"n": 3}), None, None)
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         invoker.deliveries.lock().await.len(),
@@ -590,7 +601,10 @@ async fn fifo_mode_preserves_order_connect_or_skip() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     for n in 0..10u64 {
-        adapter.enqueue(&topic, json!({"n": n}), None, None).await;
+        adapter
+            .enqueue(&topic, json!({"n": n}), None, None)
+            .await
+            .unwrap();
     }
 
     wait_until(
@@ -752,7 +766,10 @@ async fn failing_topic_job_backs_off_then_shows_in_stats_and_dlq() {
         .subscribe(&topic, "sub-1", Subscriber::new("fail-fn"), Some(config))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None)
+        .await
+        .unwrap();
 
     wait_until(
         || {
@@ -828,7 +845,10 @@ async fn redrive_goes_to_the_failing_subscription_only() {
         .subscribe(&topic, "bad", Subscriber::new("fail-fn"), Some(fast))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None)
+        .await
+        .unwrap();
     wait_until(
         || {
             let adapter = &adapter;
@@ -912,7 +932,10 @@ async fn stop_lets_an_in_flight_job_finish() {
         .subscribe(&topic, "sub", Subscriber::new("slow"), None)
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None)
+        .await
+        .unwrap();
     wait_until(
         || {
             let invoker = invoker.clone();
@@ -957,7 +980,10 @@ async fn stop_past_the_drain_requeues_the_job_with_its_attempts() {
         .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(50))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None)
+        .await
+        .unwrap();
     wait_until(
         || {
             let stuck = stuck.clone();
@@ -1005,7 +1031,10 @@ async fn stop_while_a_job_waits_for_its_retry() {
         .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(1500))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None)
+        .await
+        .unwrap();
     wait_until(
         || {
             let failing = failing.clone();

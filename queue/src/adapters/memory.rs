@@ -52,8 +52,8 @@ impl QueueAdapter for MemoryAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
-    ) {
-        self.inner.enqueue(topic, data, traceparent, baggage).await;
+    ) -> anyhow::Result<()> {
+        self.inner.enqueue(topic, data, traceparent, baggage).await
     }
 
     async fn subscribe(
@@ -216,7 +216,8 @@ mod tests {
             .await;
         adapter
             .enqueue("demo", json!({"hello": "world"}), None, None)
-            .await;
+            .await
+            .unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -247,7 +248,8 @@ mod tests {
             .await;
         adapter
             .enqueue("demo", json!("while away"), None, None)
-            .await;
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(invoker.calls.lock().await.is_empty(), "nothing consumed");
 

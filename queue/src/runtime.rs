@@ -843,7 +843,7 @@ async fn run_consumer(
     receiver: tokio::sync::mpsc::Receiver<QueueMessage>,
 ) {
     if config.r#type == "fifo" {
-        run_grouped_fifo(queue, config, adapter, invoker, receiver).await;
+        run_grouped_fifo(queue, config, FIFO_GROUP_IDLE, adapter, invoker, receiver).await;
     } else {
         run_concurrent(queue, config, adapter, invoker, receiver).await;
     }
@@ -888,22 +888,41 @@ async fn run_concurrent(
     while tasks.join_next().await.is_some() {}
 }
 
+/// How long a FIFO group's task waits for its next message before it ends.
+const FIFO_GROUP_IDLE: Duration = Duration::from_secs(60);
+
+/// The running task of one FIFO group, as [`run_grouped_fifo`] sees it.
+struct FifoGroup {
+    sender: mpsc::UnboundedSender<QueueMessage>,
+    /// How many messages the task was given.
+    given: u64,
+}
+
+/// Runs the messages of one group in order and different groups side by side,
+/// each group in a task of its own.
+///
+/// A task never ends by itself. After `idle` without a message it says how many
+/// it has handled, and this loop, the only one that gives it messages, lets it
+/// go when that is all of them. A task that ended by itself could end while a
+/// message was on its way to it, and that message was never run, acked or
+/// retried until the worker restarted.
 async fn run_grouped_fifo(
     queue: String,
     config: FunctionQueueConfig,
+    idle: Duration,
     adapter: Arc<dyn QueueAdapter>,
     invoker: Arc<dyn Invoker>,
     mut receiver: mpsc::Receiver<QueueMessage>,
 ) {
     let active = Arc::new(Semaphore::new(config.concurrency as usize));
-    let mut groups: HashMap<String, mpsc::UnboundedSender<QueueMessage>> = HashMap::new();
-    let (idle_tx, mut idle_rx) = mpsc::unbounded_channel::<String>();
+    let mut groups: HashMap<String, FifoGroup> = HashMap::new();
+    let (idle_tx, mut idle_rx) = mpsc::unbounded_channel::<(String, u64)>();
     let mut tasks = tokio::task::JoinSet::new();
 
     loop {
         tokio::select! {
             message = receiver.recv() => {
-                let Some(message) = message else { break };
+                let Some(mut message) = message else { break };
                 let group = match group_key(&message.data, config.message_group_field.as_deref()) {
                     Ok(group) => group,
                     Err(err) => {
@@ -923,17 +942,22 @@ async fn run_grouped_fifo(
                     }
                 };
 
-                groups.retain(|_, sender| !sender.is_closed());
-                if let Some(sender) = groups.get(&group)
-                    && sender.send(message.clone()).is_ok() {
-                        continue;
+                if let Some(running) = groups.get_mut(&group) {
+                    match running.sender.send(message) {
+                        Ok(()) => {
+                            running.given += 1;
+                            continue;
+                        }
+                        // Its task panicked: a new one takes the message.
+                        Err(mpsc::error::SendError(returned)) => message = returned,
                     }
+                }
 
                 let (sender, mut group_rx) = mpsc::unbounded_channel();
                 // A fresh channel cannot be closed before its receiver is moved
                 // into the task.
                 let _ = sender.send(message);
-                groups.insert(group.clone(), sender);
+                groups.insert(group.clone(), FifoGroup { sender, given: 1 });
 
                 let queue_name = queue.clone();
                 let adapter = adapter.clone();
@@ -945,9 +969,16 @@ async fn run_grouped_fifo(
                 let timeout_ms = config.timeout_ms;
                 let redeliver_on_engine_restart = config.redeliver_on_engine_restart;
                 tasks.spawn(async move {
-                    while let Ok(Some(message)) =
-                        tokio::time::timeout(Duration::from_secs(60), group_rx.recv()).await
-                    {
+                    let mut handled = 0;
+                    loop {
+                        let next = match tokio::time::timeout(idle, group_rx.recv()).await {
+                            Ok(next) => next,
+                            Err(_) => {
+                                let _ = idle_tx.send((group.clone(), handled));
+                                group_rx.recv().await
+                            }
+                        };
+                        let Some(message) = next else { break };
                         process_fifo_message(
                             &queue_name,
                             max_retries,
@@ -960,24 +991,27 @@ async fn run_grouped_fifo(
                             message,
                         )
                         .await;
+                        handled += 1;
                     }
-                    let _ = idle_tx.send(group);
                 });
             }
-            Some(group) = idle_rx.recv() => {
-                if groups.get(&group).is_some_and(mpsc::UnboundedSender::is_closed) {
+            Some((group, handled)) = idle_rx.recv() => {
+                // Unequal: a message is on its way to the task, which says so
+                // again once it is idle again.
+                if groups.get(&group).is_some_and(|running| running.given == handled) {
                     groups.remove(&group);
                 }
             }
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
                 if let Err(err) = result {
                     tracing::error!(queue = %queue, error = %err, "FIFO group task failed");
+                    groups.retain(|_, running| !running.sender.is_closed());
                 }
             }
         }
     }
 
-    // Closing every sender lets group actors drain their ordered backlog.
+    // Closing every sender lets the group tasks finish their ordered backlog.
     groups.clear();
     while tasks.join_next().await.is_some() {}
 }
@@ -1413,7 +1447,8 @@ mod tests {
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
+            Ok(())
         }
 
         async fn subscribe(
@@ -1979,6 +2014,7 @@ mod tests {
         let consumer = tokio::spawn(run_grouped_fifo(
             "harness-turn".to_string(),
             config,
+            FIFO_GROUP_IDLE,
             adapter.clone(),
             invoker.clone(),
             receiver,
@@ -1999,6 +2035,111 @@ mod tests {
         assert!(position("end:s2:1") < position("end:s1:1"));
         assert_eq!(adapter.acked.lock().unwrap().len(), 3);
         assert!(adapter.nacked.lock().unwrap().is_empty());
+    }
+
+    /// Messages that arrive just as their group's task goes idle all run, once
+    /// and in order. The task ended by itself before: a message given to it at
+    /// that moment was never run, acked or retried.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_that_meets_an_idle_fifo_group_is_never_lost() {
+        const GROUPS: u64 = 64;
+        const ROUNDS: u64 = 400;
+        let adapter = Arc::new(RecordingAdapter::default());
+        let invoker = Arc::new(TimingInvoker::default());
+        let config = FunctionQueueConfig {
+            r#type: "fifo".to_string(),
+            message_group_field: Some("session_id".to_string()),
+            concurrency: 64,
+            ..FunctionQueueConfig::default()
+        };
+        let idle = Duration::from_millis(1);
+        let (sender, receiver) = mpsc::channel(256);
+        let consumer = tokio::spawn(run_grouped_fifo(
+            "harness-turn".to_string(),
+            config,
+            idle,
+            adapter.clone(),
+            invoker.clone(),
+            receiver,
+        ));
+
+        for round in 0..ROUNDS {
+            for group in 0..GROUPS {
+                let id = round * GROUPS + group;
+                sender
+                    .send(message(id, &format!("s{group}"), round, 0))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(idle).await;
+        }
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(30), consumer)
+            .await
+            .expect("consumer timed out")
+            .expect("consumer task failed");
+
+        let mut acked = adapter.acked.lock().unwrap().clone();
+        acked.sort_unstable();
+        let missing = (GROUPS * ROUNDS) as usize - acked.len();
+        assert_eq!(missing, 0, "{missing} messages were never settled");
+        assert!(acked.windows(2).all(|pair| pair[0] < pair[1]), "each once");
+
+        let events = invoker.events.lock().unwrap().clone();
+        for group in 0..GROUPS {
+            let of_group = events
+                .iter()
+                .filter(|event| event.split(':').nth(1) == Some(format!("s{group}").as_str()))
+                .cloned()
+                .collect::<Vec<_>>();
+            let in_order = (0..ROUNDS)
+                .flat_map(|n| [format!("start:s{group}:{n}"), format!("end:s{group}:{n}")])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                of_group, in_order,
+                "group s{group} ran one at a time, in order"
+            );
+        }
+    }
+
+    /// An idle group's task ends, and the group's next message runs in a new one.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_fifo_group_ends_its_task_and_starts_again() {
+        let adapter = Arc::new(RecordingAdapter::default());
+        let config = FunctionQueueConfig {
+            r#type: "fifo".to_string(),
+            message_group_field: Some("session_id".to_string()),
+            ..FunctionQueueConfig::default()
+        };
+        let (sender, receiver) = mpsc::channel(8);
+        let consumer = tokio::spawn(run_grouped_fifo(
+            "harness-turn".to_string(),
+            config,
+            FIFO_GROUP_IDLE,
+            adapter.clone(),
+            Arc::new(TimingInvoker::default()),
+            receiver,
+        ));
+        // The test's and the consumer's; each running group holds one more.
+        let settle = || tokio::time::sleep(Duration::from_millis(10));
+        settle().await;
+        assert_eq!(Arc::strong_count(&adapter), 2);
+
+        for (id, session) in [(1, "s1"), (2, "s2")] {
+            sender.send(message(id, session, 1, 0)).await.unwrap();
+        }
+        settle().await;
+        assert_eq!(Arc::strong_count(&adapter), 4);
+
+        tokio::time::sleep(FIFO_GROUP_IDLE).await;
+        settle().await;
+        assert_eq!(Arc::strong_count(&adapter), 2, "both groups' tasks ended");
+
+        sender.send(message(3, "s1", 2, 0)).await.unwrap();
+        settle().await;
+        assert_eq!(*adapter.acked.lock().unwrap(), vec![1, 2, 3]);
+        drop(sender);
+        consumer.await.unwrap();
     }
 
     #[tokio::test]

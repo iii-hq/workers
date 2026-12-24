@@ -14,7 +14,9 @@ use crate::adapters::builtin::BuiltinAdapter;
 #[cfg(feature = "rabbitmq")]
 use crate::adapters::rabbitmq::RabbitMQAdapter;
 use crate::adapters::redis::RedisAdapter;
-use crate::config::{QueueConfig, RunJobsIn, adapter_config_value};
+use crate::config::{
+    DEFAULT_SUBSCRIBER_RETENTION_MS, QueueConfig, RunJobsIn, adapter_config_value,
+};
 use crate::runtime::FunctionQueueRuntime;
 use crate::store::{FileStore, InMemoryStore, QueueStore};
 use crate::subscribers::{IiiInvoker, Invoker, Subscribers, observe_engine_events};
@@ -176,7 +178,15 @@ pub async fn build_adapter(
         // in-memory and file-backed).
         "builtin" | "in_memory" | "file_based" => {
             let store = build_store(config).await?;
-            Ok(Arc::new(BuiltinAdapter::new(store, invoker)))
+            let adapter = BuiltinAdapter::new(store, invoker);
+            // The subscribers of the last process did not leave, this worker
+            // did. So they get at least the default time to come back, also
+            // where the configuration gives an observer that leaves less.
+            let retain = config
+                .subscriber_retention()
+                .max(Duration::from_millis(DEFAULT_SUBSCRIBER_RETENTION_MS));
+            adapter.restore_routes(retain).await?;
+            Ok(Arc::new(adapter))
         }
         "redis" => {
             let adapter_cfg = adapter_config_value(config);
@@ -440,7 +450,8 @@ mod tests {
             .unwrap();
         adapter
             .enqueue("demo", json!({"ok": true}), None, None)
-            .await;
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -538,7 +549,8 @@ mod tests {
         let adapter = build_adapter(&config, noop_invoker()).await.unwrap();
         adapter
             .enqueue("demo", json!({"ok": true}), None, None)
-            .await;
+            .await
+            .unwrap();
     }
 
     #[test]

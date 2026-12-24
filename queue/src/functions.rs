@@ -59,10 +59,11 @@ pub struct RedriveSingleResult {
     pub redriven: u64,
 }
 
-/// Acknowledgement type for `iii::durable::publish`. The function always
-/// returns `null` on the wire (engine parity — the builtin returns
-/// `Success(None)`); this type exists so the registered response schema is
-/// typed instead of `AnyValue`, which the registry publish gate rejects.
+/// Acknowledgement type for `iii::durable::publish`. The function returns
+/// `null` on the wire for every message it stored (engine parity — the builtin
+/// returns `Success(None)`), and an error for one it did not; this type exists
+/// so the registered response schema is typed instead of `AnyValue`, which the
+/// registry publish gate rejects.
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct PublishAck {}
 
@@ -263,7 +264,8 @@ pub async fn publish(
     adapter
         .enqueue(&input.topic, input.data, None, None)
         .fx::<Write<Jobs>>()
-        .await;
+        .await
+        .map_err(|e| Error::Handler(format!("{e:#}")))?;
     // Always `None` → `null` on the wire, matching the engine builtin's
     // `Success(None)`. The `PublishAck` type only exists to keep the
     // registered response schema typed.
@@ -474,6 +476,7 @@ mod tests {
     /// propagate it 1:1).
     #[derive(Default)]
     struct MockAdapter {
+        enqueue_error: Option<&'static str>,
         calls: StdMutex<Vec<Call>>,
         redrive_dlq_result: StdMutex<Option<anyhow::Result<u64>>>,
         redrive_dlq_message_result: StdMutex<Option<anyhow::Result<bool>>>,
@@ -498,11 +501,15 @@ mod tests {
             data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push(Call::Enqueue {
                 topic: topic.to_string(),
                 data,
             });
+            match self.enqueue_error {
+                Some(error) => Err(anyhow::anyhow!(error).context("the message was not stored")),
+                None => Ok(()),
+            }
         }
 
         async fn subscribe(
@@ -633,6 +640,29 @@ mod tests {
                 data: json!({"hello": "world"}),
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn publish_fails_when_the_message_was_not_stored() {
+        let mock = Arc::new(MockAdapter {
+            enqueue_error: Some("no space left on device"),
+            ..MockAdapter::default()
+        });
+        let adapter = Arc::new(SwappableAdapter::new(mock.clone(), "mock"));
+        let err = publish(
+            adapter,
+            PublishInput {
+                topic: "demo".to_string(),
+                data: Value::Null,
+            },
+        )
+        .await
+        .unwrap_err();
+        // The whole chain: what did not happen, and why.
+        let message = err.to_string();
+        assert!(message.contains("was not stored"), "{message}");
+        assert!(message.contains("no space left on device"), "{message}");
+        assert_eq!(mock.calls().len(), 1);
     }
 
     #[tokio::test]

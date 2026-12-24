@@ -896,7 +896,8 @@ mod tests {
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
+            Ok(())
         }
 
         async fn subscribe(
