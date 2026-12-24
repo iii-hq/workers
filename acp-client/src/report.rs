@@ -75,6 +75,10 @@ pub struct Report {
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<RanOn>,
+    /// `agent` for a `cancelled` end that nobody asked for: the harness then goes on
+    /// with the queue, and holds it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<String>,
 }
 
 /// The account a turn runs on instead of the one it was given.
@@ -104,6 +108,7 @@ impl Report {
             context: Some(context),
             failure: None,
             account: None,
+            stopped_by: None,
         }
     }
 
@@ -126,12 +131,19 @@ impl Report {
             context,
             failure: None,
             account: None,
+            stopped_by: None,
         }
     }
 
     /// The report with `failure`.
     pub fn failing(self, failure: Option<Failure>) -> Report {
         Report { failure, ..self }
+    }
+
+    /// The report of a turn the agent ended by itself, when `by_agent`.
+    pub fn ended_itself(self, by_agent: bool) -> Report {
+        let stopped_by = by_agent.then(|| "agent".into());
+        Report { stopped_by, ..self }
     }
 
     /// The report with the account the turn runs on, when not its own.

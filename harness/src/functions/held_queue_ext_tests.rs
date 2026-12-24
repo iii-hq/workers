@@ -312,6 +312,7 @@ async fn an_agent_stopped_outside_iii_holds_the_queue() {
         (None, false),
         (Some("person"), false),
         (Some("switch"), true),
+        (Some("agent"), true),
     ] {
         let stack = Stack::new().await.with_fake_worker().await;
         foreign_session(&stack);
@@ -326,4 +327,32 @@ async fn an_agent_stopped_outside_iii_holds_the_queue() {
         assert_eq!(given(&stack).len(), if goes_on { 2 } else { 1 }, "{by:?}");
         assert_eq!(held(&stack).await, usize::from(!goes_on), "{by:?}");
     }
+}
+
+// Prevents: an agent whose own work shows no turn any more, because its worker's
+// notice of it was held and nobody knows to release it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_leaves_what_the_agents_own_worker_queued() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+    let mut wake = rows.unwrap().remove(0);
+    wake.id = "wake".into();
+    wake.entry_id = "e_wake".into();
+    wake.origin = Some(json!({ OWN_WORKER: true }));
+    crate::state::enqueue_message(&stack.deps.iii, &wake, 1000)
+        .await
+        .unwrap();
+
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+    end(&stack).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_wake"]);
+    assert_eq!(held(&stack).await, 1);
+    let in_chat = stack.appended("s1").pop().unwrap();
+    assert_eq!(in_chat["entry_id"], "e_wake");
+    assert!(in_chat["origin"].is_null(), "{in_chat}");
 }

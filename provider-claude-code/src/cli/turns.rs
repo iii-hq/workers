@@ -2031,12 +2031,21 @@ impl Worker {
             expected
         };
         let mut dropped = false;
+        // For a cancelled end: the queue goes on after a switch of the account, and is
+        // held when somebody stopped Claude Code in its terminal. The harness knows its
+        // own stops.
+        let mut stopped_by = None;
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
                 let turn = s.turn.take()?;
+                stopped_by = match (s.switching > 0, turn.stopping) {
+                    (true, _) => Some("switch"),
+                    (false, true) => None,
+                    (false, false) => Some("person"),
+                };
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
@@ -2168,7 +2177,11 @@ impl Worker {
                 tracing::warn!(turn = %turn.id, "the turn's cards are not withdrawn yet; reporting its end anyway");
             }
         }
-        self.send_end(end_report(id, &turn, status, extra)).await;
+        let mut end = end_report(id, &turn, status, extra);
+        if let Some(by) = stopped_by.filter(|_| status == "cancelled") {
+            end["stopped_by"] = json!(by);
+        }
+        self.send_end(end).await;
         self.pass_summary_later(id);
     }
 

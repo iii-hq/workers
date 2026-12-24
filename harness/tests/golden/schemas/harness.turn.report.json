@@ -99,6 +99,13 @@
             "type": "string"
           },
           {
+            "description": "The agent ended its turn by itself, and nobody asked it to.",
+            "enum": [
+              "agent"
+            ],
+            "type": "string"
+          },
+          {
             "description": "A newer worker's word counts as a person's.",
             "enum": [
               "other"
@@ -256,7 +263,7 @@
             "type": "null"
           }
         ],
-        "description": "For a `cancelled` end that `harness::stop` did not ask for. The queue goes on after `switch`. Otherwise, and when absent, what waits is held: a held message can still be sent, a sent one cannot be taken back."
+        "description": "For a `cancelled` end that `harness::stop` did not ask for. The queue goes on after `switch` and `agent`. Otherwise, and when absent, what waits is held: a held message can still be sent, a sent one cannot be taken back."
       },
       "turn_id": {
         "type": "string"

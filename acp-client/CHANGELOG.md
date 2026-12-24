@@ -216,6 +216,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **An agent that ends its turn by itself doesn't hold the queue.** Its report says
+  `stopped_by: "agent"`, so the harness goes on with the messages that wait.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

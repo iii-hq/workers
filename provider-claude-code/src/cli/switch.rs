@@ -927,6 +927,38 @@ mod tests {
     use crate::accounts::TmuxAccounts;
     use crate::accounts::testing::FakeEngine;
 
+    // Prevents: the queue standing still after "Switch now", and the next message
+    // going out after somebody pressed Escape in Claude Code's own terminal.
+    #[tokio::test]
+    async fn a_cancelled_end_says_who_stopped_it() {
+        let ends = [
+            (1, false, json!("switch")),
+            (1, true, json!("switch")),
+            (0, false, json!("person")),
+            // The harness's own stop, which it knows of.
+            (0, true, Value::Null),
+        ];
+        for (switching, stopping, by) in ends {
+            let root = tempfile::tempdir().unwrap();
+            let w = crate::cli::worker::tests_support::worker(root.path());
+            let mut turn = crate::cli::sess::Turn::new("t1", now_ms());
+            turn.stopping = stopping;
+            let mut s = crate::cli::sess::Sess::new("c1", "/w");
+            s.switching = switching;
+            s.turn = Some(turn);
+            w.world().sessions.insert("c1".into(), s);
+            crate::cli::worker::tests_support::record_calls(&w);
+
+            w.end_turn("c1", "cancelled", json!({}), false).await;
+
+            let calls = crate::cli::worker::tests_support::calls(&w);
+            let report = calls.iter().find(|(f, _)| f == "harness::turn::report");
+            let report = &report.expect("the end is reported").1;
+            assert_eq!(report["status"], "cancelled");
+            assert_eq!(report["stopped_by"], by, "{switching} {stopping}");
+        }
+    }
+
     // Prevents: a task a switch stopped long ago keeping its end from
     // waking the conversation for good, or one end that Claude Code tells
     // twice taken as the stop's both times.

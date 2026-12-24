@@ -132,6 +132,9 @@
 
 ### Fixed
 
+- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
+  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
+  `person` when somebody pressed Escape in the terminal, so it is held.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

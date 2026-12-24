@@ -2465,7 +2465,7 @@ notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
 when the session's next turn ends. Every stop of such a turn holds what waits then,
 also `harness::stop` and a parent's, and so does an agent that somebody stops in its
-own terminal, unless its worker reports `stopped_by: "switch"`. The person's next
+own terminal, unless its worker reports `stopped_by: "switch"` or `"agent"`. The person's next
 message takes it along, and so does `harness::resume_queued`. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),

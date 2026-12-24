@@ -80,13 +80,16 @@ pub(crate) async fn hold_session(
 /// Hold all that waited in `session_id` then, whoever sent it: a turn another harness
 /// runs was stopped at `asked_at`, and its end would start the next message. Left in the transcript
 /// unanswered, as in an iii chat, its agent would never read it. The person's next
-/// message takes it along.
+/// message takes it along. What its own worker sent goes on ([`ext_turn::is_own_workers`]).
 pub(crate) async fn hold_all(
     deps: &Deps,
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| came_before(deps, row, asked_at)).await
+    hold_those(deps, session_id, |row| {
+        !ext_turn::is_own_workers(row) && came_before(deps, row, asked_at)
+    })
+    .await
 }
 
 /// A stopped turn ends: hold what waited at the stop, whoever asked for it, before the
@@ -94,12 +97,13 @@ pub(crate) async fn hold_all(
 /// next turn answers that, and the rest along with it.
 pub(crate) fn hold_at_end<'a>(deps: &'a Deps, record: &'a TurnRecord) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-        let Some(asked_at) = record.stopped_at else {
+        // A turn that fails before it sees the stop has not noted it.
+        let asked_at = record
+            .stopped_at
+            .max(deps.cancels.stopped_at(&record.turn_id));
+        let Some(asked_at) = asked_at.filter(|at| !record.written_since(*at)) else {
             return;
         };
-        if record.written_after_stop() {
-            return;
-        }
         if let Err(error) = hold_session(deps, &record.session_id, asked_at).await {
             tracing::warn!(session_id = %record.session_id, %error, "could not hold the queue of a stopped turn");
         }
