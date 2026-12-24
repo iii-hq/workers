@@ -4,13 +4,15 @@
 
 use std::sync::Arc;
 
-use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::devices::strings;
-use super::{FunctionSpec, register_api_fn, spec};
+use super::{FunctionSpec, schema_of, spec};
 use crate::api::{Api, Request, secrets, segment};
 
 pub const LIST_ID: &str = "tailscale::keys::list";
@@ -20,11 +22,11 @@ pub const DELETE_ID: &str = "tailscale::keys::delete";
 
 const LIST_DESC: &str = "List the tailnet's auth keys, OAuth clients and other API credentials that the worker's credential may read, without their values. Without all=true, an OAuth client credential sees only OAuth clients.";
 const GET_DESC: &str = "Read one auth key or OAuth client by id, without its value.";
-const CREATE_DESC: &str = "Create an auth key (key_type=auth) for adding devices, or an OAuth client (key_type=client). The value is stored in the secrets worker as secret://<store_as>, readable by this worker and the listed consumers, and only that reference is returned; nothing is created when the name is taken. After an error that says a key may exist, check keys::list with all=true before trying again.";
+const CREATE_DESC: &str = "Create an auth key (key_type=auth) for adding devices, or an OAuth client (key_type=client). The value is stored in the secrets worker as secret://<store_as>, readable by this worker and the listed consumers, and only that reference is returned; nothing is created when the name is taken. Give each key its own description: after an error that says a key may exist, that is how to find it with keys::list and all=true before trying again.";
 const DELETE_DESC: &str = "Revoke and delete an auth key or OAuth client. An auth key then adds no more devices, but devices it already added stay on the tailnet until devices::delete. Whatever uses a deleted OAuth client loses API access, this worker included when it is the worker's own credential. A secret holding the value stays in the secrets worker.";
 
 /// Ends the error of a create whose outcome is unknown.
-const MAY_EXIST: &str = "the key may have been created and its value is lost: look for it with keys::list and all=true, and delete it with keys::delete before trying again";
+const MAY_EXIST: &str = "the key may have been created and its value is lost: look for it by its description with keys::list and all=true, and delete it with keys::delete before trying again; when more than one key could be it, delete none and ask the person";
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct Key {
@@ -141,7 +143,8 @@ pub struct CreateInput {
     /// `auth` (default) or `client`.
     #[serde(default = "default_key_type")]
     pub key_type: KeyType,
-    /// What it is for, shown in the admin console.
+    /// What it is for, at most 50 letters, digits, spaces and hyphens. Unique, so an
+    /// uncertain create can be told from other keys.
     #[serde(default)]
     pub description: Option<String>,
     /// Auth keys: usable more than once.
@@ -197,11 +200,66 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
 }
 
+/// The input, without quoting it back: serde's own message repeats a value it
+/// cannot use, and an error's text goes into the call's trace.
+fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+    serde_json::from_value(input).map_err(|error| {
+        let text = error.to_string();
+        if text.starts_with("missing field `") {
+            format!("invalid_request: {text}")
+        } else {
+            "invalid_request: the input does not match the function's request schema".to_string()
+        }
+    })
+}
+
+fn schema<T: JsonSchema>() -> Value {
+    serde_json::to_value(schema_of::<T>()).expect("schema serializes")
+}
+
+/// Registers a function whose input may hold a key pasted by mistake: an
+/// observer would get a copy of it, so nobody may observe the function.
+macro_rules! register_key_fn {
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $output:ty, $handler:path) => {{
+        let api = $api.clone();
+        $iii.register_function(
+            $id,
+            RegisterFunction::new_async(move |input: Value| {
+                let api = api.clone();
+                async move {
+                    let input = parse::<$input>(input).map_err(Error::Handler)?;
+                    $handler(&api, input).await.map_err(Error::Handler)
+                }
+            })
+            .description($desc)
+            .request_format(schema::<$input>())
+            .response_format(schema::<$output>())
+            .observable(false),
+        );
+    }};
+}
+
 pub fn register(iii: &IIIClient, api: &Arc<Api>) {
-    register_api_fn!(iii, api, LIST_ID, LIST_DESC, ListInput, list);
-    register_api_fn!(iii, api, GET_ID, GET_DESC, KeyInput, get);
-    register_api_fn!(iii, api, CREATE_ID, CREATE_DESC, CreateInput, create);
-    register_api_fn!(iii, api, DELETE_ID, DELETE_DESC, KeyInput, delete);
+    register_key_fn!(iii, api, LIST_ID, LIST_DESC, ListInput, ListOutput, list);
+    register_key_fn!(iii, api, GET_ID, GET_DESC, KeyInput, Key, get);
+    register_key_fn!(
+        iii,
+        api,
+        CREATE_ID,
+        CREATE_DESC,
+        CreateInput,
+        CreateOutput,
+        create
+    );
+    register_key_fn!(
+        iii,
+        api,
+        DELETE_ID,
+        DELETE_DESC,
+        KeyInput,
+        DeleteOutput,
+        delete
+    );
 }
 
 pub async fn list(api: &Api, input: ListInput) -> Result<ListOutput, String> {
@@ -224,12 +282,13 @@ pub async fn list(api: &Api, input: ListInput) -> Result<ListOutput, String> {
     Ok(ListOutput { keys })
 }
 
-/// A key's id as a path segment. A key pasted in its place is refused, not echoed.
+/// A key's id as a path segment. What is refused is not repeated: it may be a key.
 fn key_id(value: &str) -> Result<String, String> {
     if value.contains("tskey-") {
         return Err("invalid_request: key_id takes a key's id, not the key".to_string());
     }
     segment("key_id", value)
+        .map_err(|_| "invalid_request: key_id must be letters, digits and `-_.@:` only".to_string())
 }
 
 pub async fn get(api: &Api, input: KeyInput) -> Result<Key, String> {
@@ -272,14 +331,12 @@ pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, Strin
     {
         return Err("invalid_request: no field takes a key's value".to_string());
     }
-    if let Some(bad) = input
+    if input
         .tags
         .iter()
-        .find(|t| !t.starts_with("tag:") || t.len() <= 4)
+        .any(|t| !t.starts_with("tag:") || t.len() <= 4)
     {
-        return Err(format!(
-            "invalid_request: `{bad}` is not a tag (tags look like `tag:server`)"
-        ));
+        return Err("invalid_request: tags look like `tag:server`".to_string());
     }
     let mut body = match input.key_type {
         KeyType::Auth => {

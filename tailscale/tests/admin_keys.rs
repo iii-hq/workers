@@ -355,6 +355,45 @@ async fn a_name_taken_while_the_key_was_created_is_not_taken_for_the_key() {
 }
 
 #[tokio::test]
+async fn when_the_store_answer_is_lost_what_is_stored_decides() {
+    for (taken_by, code) in [
+        (None, None),
+        (
+            Some(vec!["other", "tailscale"]),
+            Some(("secret_exists:", "the new key was not kept")),
+        ),
+        // A refusal to read it proves nothing: right after a reconnect the secrets worker
+        // does not know this worker yet.
+        (
+            Some(vec!["other"]),
+            Some(("secret_unavailable:", "holds the new key is unknown")),
+        ),
+    ] {
+        let w = world(hook_token(), |_| {}).await;
+        on_create(&w, new_key(), 1).await;
+        {
+            let mut engine = w.engine.lock().unwrap();
+            engine.answer_lost = Some("invocation timed out".into());
+            engine.name_race = taken_by.map(|by| by.into_iter().map(Into::into).collect());
+        }
+        let created = keys::create(&w.api, auth_key("HUB_AUTH_KEY")).await;
+        match code {
+            None => assert_eq!(created.unwrap().secret, "secret://HUB_AUTH_KEY"),
+            Some((code, says)) => {
+                let error = created.unwrap_err();
+                assert!(error.starts_with(code), "{error}");
+                assert!(error.contains(says), "{error}");
+                assert!(error.contains("k123"), "{error}");
+                assert!(
+                    !error.contains("theirs") && !error.contains("VALUE"),
+                    "{error}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_answer_that_breaks_off_is_judged_by_its_status() {
     use std::io::{Read, Write};
     for (status, may_exist) in [(200, true), (403, false)] {
@@ -455,6 +494,39 @@ async fn no_keys_is_an_empty_list() {
         .await;
     let listed = keys::list(&w.api, ListInput { all: true }).await.unwrap();
     assert!(listed.keys.is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_value_is_not_repeated() {
+    let w = world(hook_token(), |_| {}).await;
+    let refused = "not usable/here";
+    let errors = [
+        keys::get(&w.api, key_id(refused)).await.unwrap_err(),
+        keys::delete(&w.api, key_id(refused)).await.unwrap_err(),
+        keys::create(&w.api, auth_key(refused)).await.unwrap_err(),
+        keys::create(
+            &w.api,
+            CreateInput {
+                tags: vec![refused.into()],
+                ..auth_key("A")
+            },
+        )
+        .await
+        .unwrap_err(),
+        keys::create(
+            &w.api,
+            CreateInput {
+                consumers: vec![refused.into()],
+                ..auth_key("A")
+            },
+        )
+        .await
+        .unwrap_err(),
+    ];
+    for error in errors {
+        assert!(error.starts_with("invalid_request:"), "{error}");
+        assert!(!error.contains(refused), "{error}");
+    }
 }
 
 #[tokio::test]

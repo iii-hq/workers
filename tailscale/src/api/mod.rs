@@ -33,11 +33,11 @@ pub type EngineCall = Arc<
         + Sync,
 >;
 
-/// A new value may be kept by another worker, for which `secrets` waits up to 9 s:
-/// giving up sooner would report a value lost that is stored a moment later.
+/// A value may be kept by another worker, for which `secrets` waits up to 9 s:
+/// giving up sooner would miss one that is stored, or read, a moment later.
 fn engine_timeout_ms(function_id: &str) -> u64 {
     match function_id {
-        secrets::STORE_FN => 10_000,
+        secrets::STORE_FN | secrets::RESOLVE_FN => 10_000,
         _ => 5_000,
     }
 }
@@ -409,9 +409,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn storing_a_value_outlasts_the_secrets_worker() {
+    fn storing_and_reading_a_value_outlast_the_secrets_worker() {
         // `backend.timeout_ms` in `secrets` is at most 9000.
         assert!(engine_timeout_ms("secrets::compare-and-set") > 9_000);
+        assert!(engine_timeout_ms("secrets::resolve") > 9_000);
         assert_eq!(engine_timeout_ms("secrets::get"), 5_000);
     }
 

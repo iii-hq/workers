@@ -17,6 +17,9 @@ pub const WITHHELD: &str = "[withheld]";
 /// Stores a new key's value.
 pub const STORE_FN: &str = "secrets::compare-and-set";
 
+/// Reads a value this worker may read.
+pub const RESOLVE_FN: &str = "secrets::resolve";
+
 /// `secret://NAME` / `env://NAME` (scheme in any case) with a valid NAME, normalised.
 pub fn reference(value: &str) -> Option<String> {
     let (scheme, name) = value.trim().split_once("://")?;
@@ -45,7 +48,7 @@ pub async fn resolve(engine: &EngineCall, configured: &str) -> Result<String, St
     let reference = reference(configured).ok_or_else(|| {
         "invalid_reference: a credential must be secret://NAME or env://NAME".to_string()
     })?;
-    let answer = engine("secrets::resolve".to_string(), json!({ "ref": reference }))
+    let answer = engine(RESOLVE_FN.to_string(), json!({ "ref": reference }))
         .await
         .map_err(|error| {
             format!(
@@ -166,9 +169,10 @@ fn walk(value: Value, path: &str, taken: &mut Vec<Withheld>) -> Value {
 /// Refuse early when `name` is taken, so a key is never minted only to be lost.
 pub async fn ensure_free(engine: &EngineCall, name: &str) -> Result<(), String> {
     if !valid_name(name) {
-        return Err(format!(
-            "invalid_request: `{name}` is not a valid secret name (^[A-Za-z_][A-Za-z0-9_.-]{{0,127}}$)"
-        ));
+        return Err(
+            "invalid_request: the secret's name must match ^[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
+                .to_string(),
+        );
     }
     match engine("secrets::get".to_string(), json!({ "name": name })).await {
         Ok(found) if !found.is_null() => Err(format!(
@@ -188,14 +192,14 @@ pub async fn ensure_free(engine: &EngineCall, name: &str) -> Result<(), String> 
 /// key, takes at most 64 worker names of at most 128 bytes, and lets a worker
 /// name readers besides itself only with the manager token.
 pub async fn ensure_storable(engine: &EngineCall, consumers: &[String]) -> Result<(), String> {
-    if let Some(bad) = consumers.iter().find(|name| {
+    if consumers.iter().any(|name| {
         name.is_empty()
             || name.len() > 128
             || name.chars().any(|c| c.is_whitespace() || c.is_control())
     }) {
-        return Err(format!(
-            "invalid_request: consumer `{bad}` is not a worker name (nothing was created)"
-        ));
+        return Err(
+            "invalid_request: a consumer is not a worker name (nothing was created)".to_string(),
+        );
     }
     if consumers.iter().filter(|name| *name != WORKER_NAME).count() > 63 {
         return Err(
@@ -267,27 +271,36 @@ pub async fn store(
     {
         iii_secrets_manager::attach(&mut payload, &status);
     }
-    let answer = engine(STORE_FN.to_string(), payload)
-        .await
-        .map_err(|error| {
+    let taken = || {
+        format!(
+            "secret_exists: secret://{name} appeared while the key was created; the new key was not kept"
+        )
+    };
+    let answer = match engine(STORE_FN.to_string(), payload).await {
+        Ok(answer) => answer,
+        Err(error) => {
             let error = scrub(&error.replace(value, WITHHELD));
             // Refused: another worker has the name by now, or the manager token is wrong.
             if error.contains("SECRET_FORBIDDEN") {
-                return format!(
-                    "secret_forbidden: the secrets worker refused secret://{name} ({error}); \
-                     the new key was not kept, and a secret of that name is not this key"
-                );
+                return Err(format!(
+                    "secret_forbidden: the secrets worker refused secret://{name} ({error}); the \
+                     new key was not kept, and a secret of that name is not this key"
+                ));
             }
-            // A call that timed out may still have stored it.
-            format!(
-                "secret_unavailable: storing secret://{name} failed ({error}); if it does not \
-                 appear, the new key's value is lost"
-            )
-        })?;
+            // The answer may be lost and the value stored: what is there now decides, not
+            // the name alone, which another writer may have taken.
+            return match resolve(engine, &format!("secret://{name}")).await {
+                Ok(kept) if kept == value => Ok(format!("secret://{name}")),
+                Ok(_) => Err(taken()),
+                Err(_) => Err(format!(
+                    "secret_unavailable: storing secret://{name} failed ({error}) and it could not \
+                     be read back, so whether secret://{name} holds the new key is unknown"
+                )),
+            };
+        }
+    };
     if answer.get("swapped").and_then(Value::as_bool) != Some(true) {
-        return Err(format!(
-            "secret_exists: secret://{name} appeared while the key was created; the new key was not kept"
-        ));
+        return Err(taken());
     }
     Ok(format!("secret://{name}"))
 }

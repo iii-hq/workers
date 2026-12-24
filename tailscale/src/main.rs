@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing::Level;
+use tracing_subscriber::filter::{EnvFilter, filter_fn};
+use tracing_subscriber::prelude::*;
 
 use tailscale::config::WorkerConfig;
 use tailscale::{configuration, functions, manifest, ui};
@@ -43,13 +46,25 @@ async fn wait_for_shutdown_signal() -> Result<()> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // SAFETY: runs first in main, before the runtime or any other thread.
+    unsafe { tailscale::disable_trace_payloads() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve())
+}
+
+async fn serve() -> Result<()> {
+    // At `trace` the WebSocket library logs whole messages, a call's input included.
+    let no_messages =
+        filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
+        .finish()
+        .with(no_messages)
         .init();
 
     let cli = Cli::parse();

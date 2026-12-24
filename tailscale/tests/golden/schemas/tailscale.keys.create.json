@@ -1,5 +1,5 @@
 {
-  "description": "Create an auth key (key_type=auth) for adding devices, or an OAuth client (key_type=client). The value is stored in the secrets worker as secret://<store_as>, readable by this worker and the listed consumers, and only that reference is returned; nothing is created when the name is taken. After an error that says a key may exist, check keys::list with all=true before trying again.",
+  "description": "Create an auth key (key_type=auth) for adding devices, or an OAuth client (key_type=client). The value is stored in the secrets worker as secret://<store_as>, readable by this worker and the listed consumers, and only that reference is returned; nothing is created when the name is taken. Give each key its own description: after an error that says a key may exist, that is how to find it with keys::list and all=true before trying again.",
   "function_id": "tailscale::keys::create",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -34,7 +34,7 @@
       },
       "description": {
         "default": null,
-        "description": "What it is for, shown in the admin console.",
+        "description": "What it is for, at most 50 letters, digits, spaces and hyphens. Unique, so an uncertain create can be told from other keys.",
         "type": [
           "string",
           "null"
