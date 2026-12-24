@@ -278,7 +278,8 @@
   last run had left, and reported it ended; the harness took no report while
   it handed the message over, and the hand-over waited for the start. The end
   of a turn left behind is now reported 3 s after the start, and only if the
-  harness has not handed the turn over by then.
+  harness has not handed the turn over by then. One handed over later still is
+  refused, so the harness knows the message was not delivered.
 
 ### Changed
 

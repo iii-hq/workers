@@ -436,6 +436,9 @@ pub struct Sess {
     pub last_activity: u64,
     pub last_child_scan: u64,
     pub last_end: Option<LastEnd>,
+    /// The turn left behind whose end was reported ([`Turn::left`]): not
+    /// accepted any more, should the harness hand it over only now.
+    pub left_ended: Option<String>,
     pub quiet_until: u64,
     pub compacted_at: u64,
     /// Following a transcript Claude Code also rewrites in place (it shortens
@@ -640,6 +643,7 @@ impl Sess {
             last_activity: 0,
             last_child_scan: 0,
             last_end: None,
+            left_ended: None,
             quiet_until: 0,
             compacted_at: 0,
             tail_bytes: None,

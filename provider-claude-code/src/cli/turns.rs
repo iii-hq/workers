@@ -1413,6 +1413,12 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn refused: an agent's sub-agent waits on the person's answer to a card");
                 return None;
             }
+            // Its end is on its way to the harness, which would close it under
+            // Claude Code's work. Refused, the message is known undelivered.
+            if s.left_ended.as_deref() == Some(turn_id.as_str()) {
+                tracing::info!(turn = %turn_id, "turn refused: handed over after it was reported ended as one left behind");
+                return None;
+            }
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
@@ -2051,6 +2057,9 @@ impl Worker {
                     return None;
                 }
                 let turn = s.turn.take_if(|t| ends(t))?;
+                if turn.left {
+                    s.left_ended = Some(turn.id.clone());
+                }
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
@@ -3295,6 +3304,7 @@ impl Worker {
     /// report, which needs that lock, would hold the start until the harness
     /// gave the message up. Handed over meanwhile (`on_turn` put a turn of
     /// its own there), it goes on; one the person stopped ends on the Stop.
+    /// Handed over later still, it is refused ([`Sess::left_ended`]).
     fn end_left_turn(
         self: &Arc<Self>,
         id: &str,
@@ -3967,6 +3977,12 @@ mod tests {
             let ends = !handed_over && !stopped;
             assert_eq!(exited, usize::from(ends));
             assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(!ends));
+            if ends {
+                // Handed over only now: the harness ends it on that report.
+                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1" });
+                assert_eq!(w.on_turn(late).await, json!({ "accepted": false }));
+                assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
+            }
             w.stop();
         }
     }
