@@ -711,9 +711,10 @@ any choice other than `"auto"` with the same error.
 
 Register a Rust provider's stream with
 `provider_scaffold::registration::typed_stream`, passing its declaration,
-handler and error mapper. Direct callers can skip the router. The registration
-checks the choice against the serving build's declaration and the offered
-tools before the handler opens the writer. An unsupported choice, a forced
+handler, error mappers and input mappings. Direct callers can skip the
+router. The registration checks for undeclared media before decoding,
+then checks the choice against the serving build's declaration and the
+offered tools before the handler opens the writer. An unsupported choice, a forced
 call without tools or an invalid function selection returns
 `provider/invalid_request`. The Anthropic, OpenAI and xAI token counters
 also check forced calls against the offered tools on direct calls.

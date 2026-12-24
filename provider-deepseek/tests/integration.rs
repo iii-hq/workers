@@ -291,6 +291,19 @@ async fn direct_stream_refuses_choices_it_cannot_apply() {
         }
         request["tool_choice"] = choice;
         request["tools"] = offered;
+        // An allowed choice must still pass through the media check.
+        let mut media = request.clone();
+        media["messages"][0]["content"][0] =
+            json!({"type": "audio", "mime": "audio/wav", "data": "c2VjcmV0"});
+        let error = call(&consumer, stream, media)
+            .await
+            .expect_err("unsupported audio");
+        assert!(
+            matches!(&error, iii_sdk::errors::Error::Remote { code, message, .. }
+                if code == "provider/invalid_request" && message.contains("messages[0].content[0]")
+                    && !message.contains("c2VjcmV0")),
+            "{error:?}"
+        );
         let ack = call(&consumer, stream, request)
             .await
             .expect("choice is a no-op");
