@@ -1476,6 +1476,80 @@ async fn a_resolve_resuming_the_turn_says_it_is_queueing_the_next_step() {
     assert_eq!(phases(&calls), ["queueing next step", "harness::turn"]);
 }
 
+/// Once the last held call is decided, the batch hook sees the step's calls
+/// and tells the model something after their results, or ends the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_batch_hook_runs_once_the_last_call_is_done() {
+    let hook = "harness::hook::on-post-call-batch";
+    let decided = |answer: Value| {
+        let stored = json!([hold_reply(), logged_result("call_hold")]);
+        let held = json!({"call_hold": held_call()});
+        run_on_fake_engine(
+            held,
+            stored,
+            None,
+            json!({ hook: answer }),
+            |deps| async move {
+                crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+            },
+        )
+    };
+    let note = json!({"role": "user", "content": [{"type": "text", "text": "Lint is red."}]});
+    let (result, calls, turn) =
+        decided(json!({"decision": "continue", "mutations": {"append_messages": [note]}})).await;
+    assert!(result.unwrap().turn_resumed);
+    assert_eq!(turn["step"], 2);
+    let asked: Vec<&Value> = calls
+        .iter()
+        .filter(|(function, _)| function == hook)
+        .map(|(_, input)| input)
+        .collect();
+    assert_eq!(asked.len(), 1, "{calls:?}");
+    assert_eq!(asked[0]["point"], "post_call_batch");
+    assert_eq!(asked[0]["calls"][0]["id"], "call_hold", "{}", asked[0]);
+    let told = calls.iter().find(|(function, data)| {
+        function == "session::append" && data["entry_id"] == "e_t1_1_batch_0"
+    });
+    let told = &told.expect("the note is logged").1["custom"];
+    assert_eq!(told["custom_type"], crate::window::MODEL_NOTICE);
+    assert_eq!(told["data"]["text"], "Lint is red.");
+
+    let (result, calls, turn) =
+        decided(json!({"decision": "deny", "reason": "Budget spent."})).await;
+    assert!(!result.unwrap().turn_resumed);
+    assert_eq!(turn["status"], "failed", "{turn}");
+    assert_eq!(turn["failure"]["code"], "harness.post_call_batch_denied");
+    assert!(!queues_a_step(&calls), "{calls:?}");
+}
+
+/// The transcript cannot be read for the batch hook after a person approved
+/// the last call: the turn is stored as running with the call done, so its step
+/// is delivered again. Parked on a call that ran, nothing would ever move it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_hook_that_cannot_run_leaves_a_turn_that_goes_on() {
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({"call_hold": held_call()}),
+        json!([hold_reply()]),
+        None,
+        json!({"harness::hook::on-post-call-batch": {"decision": "continue"}}),
+        |function, _| function == "session::messages",
+        |deps| async move {
+            let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
+                .await?
+                .expect("the turn is stored");
+            record.status = TurnStatus::AwaitingFunctions;
+            crate::state::put_turn(&deps.iii, &record, 2_000).await?;
+            crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+        },
+    )
+    .await;
+    let resolved = result.expect("the call is resolved");
+    assert!(resolved.resolved && !resolved.turn_resumed);
+    assert!(calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
+    assert_eq!(turn["status"], "running", "{turn}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{turn}");
+}
+
 /// An approved call really runs: the parked reason read as still waiting on a
 /// person, with nothing left to wait on but the running tool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -21,9 +21,9 @@ use serde_json::Value;
 
 mod point;
 pub use point::{
-    HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
-    ON_PRE_COMPACT_FN, ON_PRE_GENERATE_FN, ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN,
-    ON_PRE_TURN_FN,
+    HookAnswer, HookPoint, ON_POST_CALL_BATCH_FN, ON_POST_CALL_FN, ON_POST_GENERATE_FN,
+    ON_POST_TURN_FN, ON_PRE_CALL_FN, ON_PRE_COMPACT_FN, ON_PRE_GENERATE_FN,
+    ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN, ON_PRE_TURN_FN,
 };
 
 /// The fields every hook input carries.
@@ -253,6 +253,28 @@ pub struct PostCallInput {
     pub result: CallResultInput,
 }
 
+/// One finished call of a model reply.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BatchCall {
+    pub id: String,
+    pub function_id: String,
+    /// The engine namespace the call ran in.
+    pub namespace: String,
+    /// The arguments as the model wrote them.
+    pub arguments: Value,
+    pub is_error: bool,
+    /// The result as the model reads it.
+    pub content: Vec<Value>,
+}
+
+/// `harness::hook::on-post-call-batch` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PostCallBatchInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub calls: Vec<BatchCall>,
+}
+
 /// `harness::hook::on-pre-task-create` and `on-pre-task-complete` input.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PreTaskInput {
@@ -324,7 +346,8 @@ pub struct PreCompactInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HookArgs {
-    /// on-pre-call / on-post-call only: called function id globs to consult on.
+    /// on-pre-call, on-post-call and on-post-call-batch only: called function
+    /// id globs to consult on; a batch matches when one of its calls does.
     /// A `<namespace>/<pattern>` entry matches one engine namespace; a bare
     /// pattern matches every namespace. A harness older than this one matches
     /// no call for a `<namespace>/<pattern>` entry and skips the hook; register
@@ -600,11 +623,10 @@ impl HookRegistry {
         )
     }
 
-    /// Whether an observer of the pre-turn hook judges this session's turns,
-    /// by its `sessions` globs. Its filters need the input, so they count as
-    /// matching.
-    pub fn judges_turns_of(&self, session_id: &str) -> bool {
-        self.bindings(HookPoint::PreTurn)
+    /// Whether an observer of `point` judges this session, by its `sessions`
+    /// globs. Its filters need the input, so they count as matching.
+    pub fn judges(&self, point: HookPoint, session_id: &str) -> bool {
+        self.bindings(point)
             .iter()
             .any(|binding| runner::sessions_match(binding, session_id))
     }

@@ -11,6 +11,10 @@
 
 ### Added
 
+- **A hook after a batch of calls.** `harness::hook::on-post-call-batch` runs
+  once when every call of a model reply is done, before the model reads the
+  results: lint once, not after each edit. It may tell the model something or
+  end the turn, and `functions` globs select the batches.
 - **A hook before a compaction.** `harness::hook::on-pre-compact` runs before
   `/compact`, `harness::compact` and autocompact at the end of a turn. It may
   stop the compaction (outcome `refused`, with the hook's reason) or say what

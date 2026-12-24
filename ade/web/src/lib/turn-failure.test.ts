@@ -313,6 +313,19 @@ describe('classifyTurnFailure', () => {
     ])
   })
 
+  it('says what a hook left standing when it ended the turn after its calls', () => {
+    const detail = 'post_call_batch hook denied: Budget spent.'
+    const presentation = classifyTurnFailure({
+      content: detail,
+      technicalDetails: { code: 'harness.post_call_batch_denied', detail },
+    })
+    expect(presentation.title).toBe('A hook stopped this turn')
+    expect(presentation.ownership).toBe('Budget spent.')
+    expect(presentation.actions).toEqual([
+      'What the agent did so far stays. Send a message to go on, or change the hook first.',
+    ])
+  })
+
   it('says so when a hook gave no reason', () => {
     const presentation = classifyTurnFailure({
       content: 'The turn failed.',

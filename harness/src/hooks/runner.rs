@@ -312,6 +312,25 @@ impl HookRegistry {
         self.gate(HookPoint::PreTurn, input).await
     }
 
+    /// `post_call_batch`: `Ok` with the messages for the model and the
+    /// annotations of the hooks that ran, `Err` with the reason to end the turn.
+    pub(crate) async fn run_post_call_batch(
+        &self,
+        record: &TurnRecord,
+        calls: &[super::BatchCall],
+    ) -> Result<(Vec<Value>, Map<String, Value>), String> {
+        let point = HookPoint::PostCallBatch;
+        let mut input = self.envelope(point, record, record.step);
+        input["calls"] = json!(calls);
+        match self.call_point(point, input).await {
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok((outcome.append_messages, outcome.annotations)),
+            None => Ok(Default::default()),
+        }
+    }
+
     /// `pre_task_create` or `pre_task_complete`: veto only, before the
     /// agent's list `items` is saved. `tasks`: the ones it adds or completes.
     pub(crate) async fn run_pre_task(
@@ -970,6 +989,7 @@ pub(crate) async fn run_chain(
             chain_pre_call(invoker, bindings, input, resume_after.as_deref()).await
         }
         HookPoint::PostCall => chain_post_call(invoker, &bindings, input).await,
+        HookPoint::PostCallBatch => chain_post_call_batch(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
         HookPoint::PreCompact => chain_pre_compact(invoker, &bindings, input).await,
     }
@@ -987,6 +1007,37 @@ async fn chain_gate(
         }
     }
     HookChainOutcome::default()
+}
+
+async fn chain_post_call_batch(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let calls: Vec<(&str, &str)> = input["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|call| Some((call["namespace"].as_str()?, call["function_id"].as_str()?)))
+        .collect();
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        let concerned = calls
+            .iter()
+            .any(|(namespace, function_id)| functions_match(binding, namespace, function_id));
+        if !concerned {
+            continue;
+        }
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(m) => {
+                outcome.append_messages.extend(m.append_messages);
+                merge(&mut outcome.annotations, m.annotations);
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // the calls are done: nothing to hold
+        }
+    }
+    outcome
 }
 
 async fn chain_pre_compact(

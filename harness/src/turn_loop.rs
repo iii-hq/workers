@@ -3428,7 +3428,7 @@ async fn finish_step(
                 record.kept_reply = Some(ContentBlock::join_text(&outcome.message.content));
             }
         }
-        return advance(deps, &mut record).await;
+        return Box::pin(go_on_after_calls(deps, &session, &mut record)).await;
     }
 
     // No function calls: steering check, then finalise per the contract.
@@ -4102,6 +4102,110 @@ async fn retry_or_giveup_with(
     }
 }
 
+/// Every call of the step is done and the model reads the results next: run
+/// the `post_call_batch` hook, then [`advance`], or end the turn it stopped.
+pub(crate) async fn go_on_after_calls(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+) -> Result<TurnStepResult, HarnessError> {
+    if let Err(reason) = Box::pin(after_call_batch(deps, session, record)).await? {
+        return finalize_failed(
+            deps,
+            session,
+            record,
+            &format!("post_call_batch hook denied: {reason}"),
+            FailureInfo {
+                code: "harness.post_call_batch_denied",
+                phase: "post_call_batch",
+                retryable: false,
+                kind: None,
+                detail: None,
+                provider: None,
+                model: None,
+                limit: None,
+            },
+        )
+        .await;
+    }
+    advance(deps, record).await
+}
+
+/// The `post_call_batch` hook over the step's logged calls, which are read
+/// only when an observer judges this session. What it tells the model is
+/// logged after the results. The inner `Err` ends the turn.
+async fn after_call_batch(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &TurnRecord,
+) -> Result<Result<(), String>, HarnessError> {
+    let point = crate::hooks::HookPoint::PostCallBatch;
+    if !deps.hooks.judges(point, &record.session_id) {
+        return Ok(Ok(()));
+    }
+    let own_reply = ids::assistant_entry_id(&record.turn_id, record.step);
+    let view = crate::context_path::StepView {
+        prev_watermark: None,
+        own_entries: &[own_reply.as_str()],
+    };
+    let context = crate::context_path::read(session, &record.session_id, &view).await?;
+    let Some((_, reply, results)) = crate::window::logged_results(&context.entries, &own_reply)
+    else {
+        tracing::warn!(session_id = %record.session_id, %own_reply, "post_call_batch hook skipped: the step's reply is not on the path");
+        return Ok(Ok(()));
+    };
+    let expose = record
+        .options
+        .functions
+        .as_ref()
+        .map(|functions| functions.expose)
+        .unwrap_or(ExposeMode::AgentCall);
+    let mut planned = policy::plan_calls(reply, expose);
+    if expose == ExposeMode::Native {
+        policy::resolve_native_names(&mut planned, &record.native_names);
+    }
+    let calls: Vec<crate::hooks::BatchCall> = results
+        .iter()
+        .filter(|(_, result)| !crate::description::is_bookkeeping(&result.function_id))
+        .map(|(_, result)| {
+            let call = planned
+                .iter()
+                .find(|call| call.id == result.function_call_id);
+            crate::hooks::BatchCall {
+                id: result.function_call_id.clone(),
+                function_id: result.function_id.clone(),
+                namespace: crate::clients::engine::resolve_namespace(
+                    &result.function_id,
+                    call.and_then(|call| call.namespace.as_deref()),
+                ),
+                arguments: call.map(|call| call.arguments.clone()).unwrap_or_default(),
+                is_error: result.is_error,
+                content: result.content.iter().map(|block| json!(block)).collect(),
+            }
+        })
+        .collect();
+    if calls.is_empty() {
+        return Ok(Ok(()));
+    }
+    let (messages, annotations) = match deps.hooks.run_post_call_batch(record, &calls).await {
+        Ok(told) => told,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let messages = messages.iter().filter_map(crate::window::replayed);
+    for (index, message) in messages.enumerate() {
+        session
+            .append_custom(
+                &record.session_id,
+                crate::window::MODEL_NOTICE,
+                crate::window::notice_data(HOOK_NOTICE_KIND, &message),
+                &ids::call_batch_entry_id(&record.turn_id, record.step, index),
+                Some(&origin_with(&record.turn_id, &annotations)),
+            )
+            .await?;
+    }
+    Ok(Ok(()))
+}
+
 /// Persist the advanced step and re-enqueue the next `harness::turn`.
 pub(crate) async fn advance(
     deps: &Deps,
@@ -4132,7 +4236,12 @@ async fn persist_next_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), H
     record.step += 1;
     record.status = TurnStatus::Running;
     record.updated_at = AgentMessage::now_ms();
-    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+    let stored = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await;
+    if stored.is_err() {
+        // Still the step the store has.
+        record.step -= 1;
+    }
+    stored
 }
 
 /// A completing turn is terminal unless its session is still observing (an
@@ -5538,7 +5647,8 @@ async fn pre_turn(
     record: &TurnRecord,
     step: u64,
 ) -> Result<Result<(), String>, HarnessError> {
-    if !deps.hooks.judges_turns_of(&record.session_id) {
+    let point = crate::hooks::HookPoint::PreTurn;
+    if !deps.hooks.judges(point, &record.session_id) {
         return Ok(Ok(()));
     }
     let view = crate::context_path::StepView {

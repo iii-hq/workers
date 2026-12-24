@@ -120,13 +120,17 @@ const RATE_LIMIT_CODES = new Set([
   'router/capacity_exceeded',
 ])
 
-/** A hook of the person's own setup refused the turn before the model ran. */
+/** A hook ended the turn after its calls ran: what they did stays done. */
+const CALL_BATCH_DENIED_CODE = 'harness.post_call_batch_denied'
+/** A hook of the person's own setup refused to let the turn go on. */
 const REFUSED_CODES = new Set([
   'harness.pre_turn_denied',
   'harness.pre_generate_denied',
+  CALL_BATCH_DENIED_CODE,
 ])
 /** What the harness puts before the hook's own reason. */
-const REFUSED_PREFIX = /^pre_(?:turn|generate) hook denied:\s*/
+const REFUSED_PREFIX =
+  /^(?:pre_turn|pre_generate|post_call_batch) hook denied:\s*/
 
 const INTERNAL_CODES = new Set(['router/request_in_progress'])
 
@@ -412,7 +416,9 @@ function copyFor(
         title: 'A hook stopped this turn',
         ownership: 'It gave no reason.',
         actions: [
-          'Your message stays in this chat, so the hook is asked about it again. Change or repair the hook, or start a new chat.',
+          code === CALL_BATCH_DENIED_CODE
+            ? 'What the agent did so far stays. Send a message to go on, or change the hook first.'
+            : 'Your message stays in this chat, so the hook is asked about it again. Change or repair the hook, or start a new chat.',
         ],
       }
     case 'internal':

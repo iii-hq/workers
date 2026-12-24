@@ -104,6 +104,12 @@ pub fn notice_entry_id(turn_id: &str, step: u64, index: usize) -> String {
     format!("{}{index}", notice_entry_prefix(turn_id, step))
 }
 
+/// What the `post_call_batch` hook told the model after a step's calls:
+/// `e_<turn_id>_<step>_batch_<index>`, so a redelivered step adds none twice.
+pub fn call_batch_entry_id(turn_id: &str, step: u64, index: usize) -> String {
+    format!("e_{turn_id}_{step}_batch_{index}")
+}
+
 /// The id prefix every notice of one step shares.
 pub fn notice_entry_prefix(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_notice_")

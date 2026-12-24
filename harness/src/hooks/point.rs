@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreCompactInput,
-    PreGenerateInput, PreTaskInput, PreTurnInput,
+    PostCallBatchInput, PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput,
+    PreCompactInput, PreGenerateInput, PreTaskInput, PreTurnInput,
 };
 use crate::surface::schema_value;
 
@@ -21,6 +21,7 @@ pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
 pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
 pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
+pub const ON_POST_CALL_BATCH_FN: &str = "harness::hook::on-post-call-batch";
 pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
 pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
 pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
@@ -111,6 +112,14 @@ hook_points! {
         fail_closed: false,
         description: "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory.",
         input_format: schema_value::<PostCallInput>,
+    },
+    PostCallBatch => HookSpec {
+        function_id: ON_POST_CALL_BATCH_FN,
+        name: "post_call_batch",
+        answers: &[HookAnswer::Deny, HookAnswer::Mutate],
+        fail_closed: false,
+        description: "Synchronous hook: once after every call of a model reply is done, held ones included, before the model reads the results; run a linter once instead of after each edit. Not called when the turn ends there, nor when the reply only kept the description or the execution list. May deny, which ends the turn, or tell the model something with mutations.append_messages. Args `functions` globs select the replies with at least one matching call. Each matching observer's target is called with the hook input plus `calls` [{ id, function_id, namespace, arguments, is_error, content }], the arguments as the model wrote them and the content as the model reads it; the harness gets back the merged outcome { decision, reason?, append_messages?, annotations? }.",
+        input_format: schema_value::<PostCallBatchInput>,
     },
     PreTaskCreate => HookSpec {
         function_id: ON_PRE_TASK_CREATE_FN,

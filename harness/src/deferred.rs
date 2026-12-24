@@ -571,7 +571,7 @@ pub async fn resolve(
 }
 
 /// Persist the record; if no calls remain pending, resume the turn (bump step,
-/// re-enqueue) and report `true`.
+/// re-enqueue) and report `true`, unless the `post_call_batch` hook ends it.
 async fn persist_and_maybe_resume(
     deps: &Deps,
     cfg: &crate::config::WorkerConfig,
@@ -584,8 +584,39 @@ async fn persist_and_maybe_resume(
         crate::session_status::write_phase(deps, record, crate::session_status::PARKED_PHASE).await;
         return Ok(false);
     }
-    crate::turn_loop::advance(deps, record).await?;
-    Ok(true)
+    // The hook can take seconds, and the stored record still parks on the call
+    // that just ran. Stored as running with its calls done, a crash or an error
+    // from here on leaves a step that is delivered again and asks the hook again.
+    let step = record.step;
+    let judged = deps
+        .hooks
+        .judges(crate::hooks::HookPoint::PostCallBatch, &record.session_id);
+    if judged {
+        record.status = TurnStatus::Running;
+        record.updated_at = AgentMessage::now_ms();
+        let stored = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await;
+        if let Err(error) = stored {
+            // It may have landed all the same.
+            crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, step);
+            return Err(error);
+        }
+        crate::session_status::write_phase(deps, record, "running tools").await;
+    }
+    let session = deps.session().await;
+    match Box::pin(crate::turn_loop::go_on_after_calls(deps, &session, record)).await {
+        Ok(next) => Ok(next.next_step.is_some()),
+        // The call is resolved and stored so: an error would have the approval
+        // worker ask the person again about a call that ran.
+        Err(error) if judged => {
+            tracing::warn!(session_id = %record.session_id, %error, "a resolved call's turn could not go on; its step is delivered again");
+            // Past this step the enqueue itself is followed up.
+            if record.step == step {
+                crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, step);
+            }
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Recover a held call's (unwrapped) arguments from the transcript — the
