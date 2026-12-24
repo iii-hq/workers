@@ -193,6 +193,7 @@ fn unpack<'a>(
     if let Some(sha) = files.brought.difference(&files.used).next() {
         return Err(wrong(format!("nothing in it needs the file {sha}")));
     }
+    let mut places = Vec::new();
     for shown in &scene.boards {
         let id = shown.version.as_deref().unwrap_or_default();
         if !fetch(&canvas.dir, base, id)? {
@@ -205,7 +206,9 @@ fn unpack<'a>(
                 return missing(parcel);
             }
         }
+        places.extend(version.assets.into_keys());
     }
+    check::places(places.iter().map(String::as_str))?;
 
     canvas.file.title = line(&parcel.title, 120, "the title")?;
     let names: Vec<_> = parcel.screens.iter().map(|one| one.file.clone()).collect();

@@ -213,14 +213,16 @@ struct Needs {
 impl Needs {
     /// All of a screen as it is now, or nothing goes.
     fn now(&mut self, canvas: &Canvas, scene: &Scene) -> Res<()> {
+        let mut places = Vec::new();
         for screen in &scene.screens {
             let id = screen.version.as_deref().unwrap_or_default();
             let version = self.version(canvas, id, &screen.id)?.ok_or_else(dropped)?;
             if version.shas().any(|sha| !self.files.contains_key(sha)) {
                 return Err(dropped());
             }
+            places.extend(version.assets.into_keys());
         }
-        Ok(())
+        check::places(places.iter().map(String::as_str)).map_err(unsendable)
     }
 
     /// How rounds looked, as far as it is still kept: the newest first, while

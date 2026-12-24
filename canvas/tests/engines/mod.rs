@@ -2,6 +2,8 @@
 //! them but bytes.
 #![allow(dead_code)]
 
+pub mod lie;
+
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;

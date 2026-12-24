@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 
 use super::layout::{FAR, NOWHERE};
 use super::model::{Board, Section, is_page_name};
-use super::names::{Rel, fold, is_slug, slug, title_of};
+use super::names::{Rel, fold, is_device, is_slug, slug, title_of};
 use super::sync::{MOST_BOARDS, board_place};
 use super::{Canvas, MAX_FILE, What, line, objects};
 use crate::error::{Res, bad, codes, not_found, refuse};
@@ -75,6 +75,17 @@ pub fn board_id(id: &str) -> Res<&str> {
     Err(bad(format!(
         "a screen's id is small letters, digits and hyphens, such as {better:?}"
     )))
+}
+
+/// Whether a file of this name can be made: one that is there stays, and the
+/// canvas may go to another machine.
+fn free(name: &str, what: &str) -> Res<()> {
+    match name.split('/').find(|part| is_device(part)) {
+        Some(device) => Err(bad(format!(
+            "Windows keeps the name {device:?} for a device: give {what} another one"
+        ))),
+        None => Ok(()),
+    }
 }
 
 type Size = (Option<i32>, Option<i32>);
@@ -276,7 +287,10 @@ impl Canvas<'_> {
         });
         let file = match same_kind {
             Some(old) => old.to_string(),
-            None => format!("{id}.{ext}"),
+            None => {
+                free(&id, "the screen")?;
+                format!("{id}.{ext}")
+            }
         };
         let place =
             board_place(&file).ok_or_else(|| bad("this screen's name can't be a file's"))?;
@@ -469,6 +483,9 @@ impl Canvas<'_> {
             if ids.contains(&id) {
                 return Err(bad(format!("{id} is there twice")));
             }
+            if self.index(&id).is_err() {
+                free(&id, "the screen")?;
+            }
             ids.push(id);
         }
         let was = self.scene();
@@ -571,6 +588,7 @@ impl Canvas<'_> {
 fn asset_place(name: &str) -> Res<Rel> {
     let inside = name.trim_start_matches("./");
     let inside = inside.strip_prefix("assets/").unwrap_or(inside);
+    free(inside, "the file")?;
     let place = Rel::parse(&format!("assets/{inside}"));
     place.ok_or_else(|| {
         bad(format!(

@@ -52,10 +52,31 @@ pub fn title_of(stem: &str) -> String {
     }
 }
 
+/// Whether Windows opens a device for this name, in whatever folder it is, and
+/// whatever comes after its first dot. Elsewhere it is a name like any other: a
+/// file that has it is read, and none is made or taken in.
+pub fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    let ports = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"];
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || port.is_some_and(|n| ports.contains(&n))
+}
+
+/// Names for which this is the same are one file on Windows or on a Mac.
+pub fn one_file(name: &str) -> String {
+    let small = |c: char| c.to_uppercase().flat_map(char::to_lowercase);
+    name.nfd().flat_map(small).nfd().collect()
+}
+
 /// A file's name in a canvas: one plain component. A leading dot is a file
 /// some program is in the middle of writing, or keeps to itself.
 pub fn is_file_name(name: &str) -> bool {
     !name.is_empty()
+        && !(cfg!(windows) && is_device(name))
         && name.len() <= 200
         && !name.starts_with('.')
         && !name.ends_with(['~', '.', ' '])
@@ -160,6 +181,57 @@ mod tests {
     #[test]
     fn a_search_doesnt_see_accents_or_capitals() {
         assert_eq!(fold("PREÇO São"), "preco sao");
+    }
+
+    #[test]
+    fn windows_keeps_some_names_for_devices() {
+        for device in [
+            "CON",
+            "con.html",
+            "Nul.tar.gz",
+            "AUX .png",
+            "prn",
+            "COM1",
+            "com9.x",
+            "LPT³.css",
+            "COM¹",
+            "conin$",
+            "CONOUT$.txt",
+        ] {
+            assert!(is_device(device), "{device}");
+            // It is there or not, as any other, where it can be a file.
+            assert_eq!(is_file_name(device), !cfg!(windows), "{device}");
+            let place = format!("assets/{device}/a.png");
+            assert_eq!(Rel::parse(&place).is_some(), !cfg!(windows), "{device}");
+        }
+        for name in [
+            "cone.html",
+            "con-1.html",
+            "icon",
+            "a.con",
+            "COM",
+            "COM10",
+            "COM0",
+            "LPTx",
+            "nul-",
+            "COM⁴",
+        ] {
+            assert!(!is_device(name) && is_file_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn two_names_may_be_one_file() {
+        for (a, b) in [
+            ("Mug.png", "mug.PNG"),
+            ("caf\u{e9}.png", "cafe\u{301}.png"),
+            ("CAF\u{c9}.png", "cafe\u{301}.png"),
+            ("\u{212b}", "\u{e5}"),
+            ("\u{3c3}", "\u{3c2}"),
+        ] {
+            assert_eq!(one_file(a), one_file(b), "{a} {b}");
+        }
+        assert_ne!(one_file("cafe.png"), one_file("caf\u{e9}.png"));
     }
 
     #[test]

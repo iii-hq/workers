@@ -2,14 +2,14 @@
 //! sends is told of what the other engine would refuse. What it says becomes
 //! what the folder keeps only here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::wire::{Note, Parcel, Round, Scene, Screen, Section, Words, Writer};
 use super::{said, wrong};
 use crate::error::{Refusal, Res};
 use crate::folder::boards::{TALL, WIDE};
 use crate::folder::model::{self, Brought, By, Change, Said, Shown, Who};
-use crate::folder::names::{Rel, is_file_name, is_slug};
+use crate::folder::names::{Rel, is_device, is_file_name, is_slug, one_file};
 use crate::folder::notes::{MOST_NOTES, words};
 use crate::folder::objects::is_sha;
 use crate::folder::sync::{MOST_BOARDS, is_board_name};
@@ -63,14 +63,44 @@ pub fn parcel(parcel: &Parcel) -> Res<()> {
             return Err(wrong(format!("the screen {:?} isn't drawn", screen.id)));
         }
         if let Some(file) = &screen.file {
-            let good = is_file_name(file) && is_board_name(file);
-            if !good || !files.insert(file.to_lowercase()) {
+            if !is_file_name(file) || !is_board_name(file) || !files.insert(file.as_str()) {
                 let shown: String = file.chars().take(80).collect();
                 return Err(wrong(format!("{shown:?} can't be the file of a screen")));
             }
         }
     }
+    places(files)?;
     scene(&parcel.sections, &parcel.screens)
+}
+
+/// Whether these files can be beside one another on every machine.
+pub fn places<'a>(all: impl IntoIterator<Item = &'a str>) -> Res<()> {
+    let (mut files, mut folders) = (BTreeMap::new(), BTreeMap::new());
+    for place in all.into_iter().collect::<BTreeSet<_>>() {
+        if let Some(device) = place.split('/').find(|part| is_device(part)) {
+            return Err(wrong(format!(
+                "Windows keeps the name {device:?} for a device, so nothing in a canvas that is sent has it"
+            )));
+        }
+        let folder = place.rmatch_indices('/').map(|(at, _)| &place[..at]);
+        folders.extend(folder.map(|folder| (one_file(folder), place)));
+        if let Some(other) = files.insert(one_file(place), place) {
+            return Err(one_place(other, place));
+        }
+    }
+    match files
+        .iter()
+        .find_map(|(one, place)| Some((place, folders.get(one)?)))
+    {
+        Some((place, inside)) => Err(one_place(place, inside)),
+        None => Ok(()),
+    }
+}
+
+fn one_place(a: &str, b: &str) -> Refusal {
+    wrong(format!(
+        "{a:?} and {b:?} would be in one place on Windows or on a Mac: one of them needs another name"
+    ))
 }
 
 fn scene(sections: &[Section], screens: &[Screen]) -> Res<()> {

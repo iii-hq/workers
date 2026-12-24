@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::boards::PHONE;
 use super::dir::Half;
 use super::model::{Board, Brought, By, Change, Kind, Round, Scene, Shown, Status, compare};
-use super::names::Rel;
+use super::names::{Rel, is_device};
 use super::sync::board_place;
 use super::{Canvas, MAX_FILE, What, objects};
 use crate::error::{Res, codes, not_found, refuse};
@@ -329,9 +329,10 @@ impl Canvas<'_> {
         let ext = kind::picture(&source).map_or("html", |picture| picture.ext);
         let old = board.file.take();
         let keeps = old.as_ref().filter(|old| old.ends_with(&format!(".{ext}")));
-        let file = keeps
-            .cloned()
-            .unwrap_or_else(|| format!("{}.{ext}", shown.id));
+        let file = keeps.cloned().unwrap_or_else(|| {
+            let screen = if is_device(&shown.id) { "-screen" } else { "" };
+            format!("{}{screen}.{ext}", shown.id)
+        });
         if let Some(place) = board_place(&file) {
             let half = self.dir.half(&place, &source)?;
             halves.insert(place, (half, objects::sha256(&source)));
