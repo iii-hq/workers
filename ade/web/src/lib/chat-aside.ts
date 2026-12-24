@@ -2,6 +2,13 @@ import { unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
+import {
+  type CheckBucket,
+  type CheckCounts,
+  type ChecksState,
+  checksState,
+  countChecks,
+} from '@/lib/pull-request-checks'
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type {
   Attachment,
@@ -1053,14 +1060,15 @@ export async function readGitSummary(
 }
 
 export type PullRequestState = 'open' | 'draft' | 'merged' | 'closed'
-export type ChecksState = 'pass' | 'fail' | 'pending'
 
 export interface PullRequestRow extends PullRequestRef {
   title: string
   state: PullRequestState
   checks: ChecksState | null
-  /** How many checks fail; 0 when they were not read. */
-  failing: number
+  /** How many checks run, passed and failed; null when they were not read. */
+  counts: CheckCounts | null
+  /** False when this read asked for the checks and got no answer. */
+  checksRead?: false
   additions: number | null
   deletions: number | null
   /** GitHub merges it once its checks pass. */
@@ -1100,17 +1108,11 @@ function prState(pr: GhPullRequest): PullRequestState {
   return pr.isDraft ? 'draft' : 'open'
 }
 
-const failed = (check: { bucket?: string }) =>
-  check.bucket === 'fail' || check.bucket === 'cancel'
-
 /** One word for a PR's checks, from `gh pr checks`' buckets. */
 export function summarizeChecks(
-  checks: readonly { bucket?: string }[],
+  checks: readonly CheckBucket[],
 ): ChecksState | null {
-  if (checks.length === 0) return null
-  if (checks.some(failed)) return 'fail'
-  if (checks.some((c) => c.bucket === 'pending')) return 'pending'
-  return 'pass'
+  return checks.length === 0 ? null : checksState(countChecks(checks))
 }
 
 const MENTIONED_PR_LIMIT = 3
@@ -1170,7 +1172,7 @@ export function folderGh(call: Call, cwd: string): GhRunner {
 export interface PullRequestSource {
   list(repo: string, branch: string): Promise<GhPullRequest[] | null>
   view(repo: string, number: number): Promise<GhPullRequest | null>
-  checks(repo: string, number: number): Promise<{ bucket?: string }[] | null>
+  checks(repo: string, number: number): Promise<CheckBucket[] | null>
 }
 
 const PR_FIELDS =
@@ -1181,8 +1183,7 @@ const PR_FIELDS =
  * no login) reads as no pull requests.
  */
 export function ghSource(gh: GhRunner): PullRequestSource {
-  const json = async <T>(args: string[]): Promise<T | null> => {
-    const out = await gh(args)
+  const parsed = <T>(out: Awaited<ReturnType<GhRunner>>): T | null => {
     // `gh pr checks` exits 1 or 8 on failing or pending checks: the JSON on
     // stdout is the answer either way.
     if (!out?.stdout.trim()) return null
@@ -1192,6 +1193,7 @@ export function ghSource(gh: GhRunner): PullRequestSource {
       return null
     }
   }
+  const json = async <T>(args: string[]) => parsed<T>(await gh(args))
   return {
     list: (repo, branch) =>
       json<GhPullRequest[]>([
@@ -1218,8 +1220,8 @@ export function ghSource(gh: GhRunner): PullRequestSource {
         '--json',
         PR_FIELDS,
       ]),
-    checks: (repo, number) =>
-      json<{ bucket?: string }[]>([
+    checks: async (repo, number) => {
+      const out = await gh([
         'pr',
         'checks',
         String(number),
@@ -1227,7 +1229,11 @@ export function ghSource(gh: GhRunner): PullRequestSource {
         repo,
         '--json',
         'bucket',
-      ]),
+      ])
+      // Without any check `gh` fails and says so: that is an answer.
+      if (/no checks reported/i.test(out?.stderr ?? '')) return []
+      return parsed<CheckBucket[]>(out)
+    },
   }
 }
 
@@ -1296,6 +1302,45 @@ export function createPullRequestPrompt(opts: {
 }
 
 /**
+ * A new read of the pull requests over the rows shown: one that was asked for
+ * and not answered (no network, GitHub's limit) stays as it was, and so do
+ * checks that could not be read.
+ */
+export function keepUnread(
+  read: Awaited<ReturnType<typeof readPullRequests>>,
+  shown: readonly PullRequestRow[],
+  sameBranch: boolean,
+): PullRequestRow[] {
+  const before = new Map(shown.map((row) => [pullRequestKey(row), row]))
+  const rows = read.rows.map((row) => {
+    const old = before.get(pullRequestKey(row))
+    before.delete(pullRequestKey(row))
+    return row.checksRead === false && old
+      ? { ...row, checks: old.checks, counts: old.counts }
+      : row
+  })
+  const kept = [...before].filter(
+    ([key, row]) =>
+      read.unread.has(key) ||
+      (!row.mentioned && read.branchUnread && sameBranch),
+  )
+  return [...rows, ...kept.map(([, row]) => row)]
+}
+
+/** The rows with the counts a later read of their checks brought. */
+export function withCounts(
+  rows: PullRequestRow[],
+  counts: Readonly<Record<string, CheckCounts | null>>,
+): PullRequestRow[] {
+  return rows.map((row) => {
+    const fresh = counts[pullRequestKey(row)]
+    return fresh === undefined
+      ? row
+      : { ...row, counts: fresh, checks: fresh && checksState(fresh) }
+  })
+}
+
+/**
  * The branch's pull requests and up to three the conversation names, open
  * ones first, each with its checks while open.
  */
@@ -1310,9 +1355,15 @@ export async function readPullRequests(
   rows: PullRequestRow[]
   /** The branch's own PRs were read: none found means it has none. */
   branchListed: boolean
+  /** The branch's own PRs were asked for and not answered. */
+  branchUnread: boolean
+  /** The mentioned ones that were asked for and not answered. */
+  unread: ReadonlySet<string>
 }> {
   const rows: PullRequestRow[] = []
   let branchListed = false
+  let branchUnread = false
+  const unread = new Set<string>()
   const add = (repo: string, pr: GhPullRequest, mentioned: boolean) => {
     if (rows.some((row) => row.repo === repo && row.number === pr.number))
       return
@@ -1323,7 +1374,7 @@ export async function readPullRequests(
       title: pr.title,
       state: prState(pr),
       checks: null,
-      failing: 0,
+      counts: null,
       additions: typeof pr.additions === 'number' ? pr.additions : null,
       deletions: typeof pr.deletions === 'number' ? pr.deletions : null,
       autoMerge: Boolean(pr.autoMergeRequest),
@@ -1335,6 +1386,7 @@ export async function readPullRequests(
   if (opts.repo && branch && !DEFAULT_BRANCHES.has(branch)) {
     const listed = await source.list(opts.repo, branch)
     branchListed = Array.isArray(listed)
+    branchUnread = !branchListed
     // Keep the branch's own PRs only.
     for (const pr of listed ?? []) {
       if (pr.headRefName === undefined || pr.headRefName === branch) {
@@ -1353,19 +1405,27 @@ export async function readPullRequests(
   )
   viewed.forEach((view, index) => {
     if (view) add(mentioned[index].repo, view, true)
+    else unread.add(pullRequestKey(mentioned[index]))
   })
   await Promise.all(
     rows
       .filter((row) => row.state === 'open' || row.state === 'draft')
       .map(async (row) => {
         const checks = await source.checks(row.repo, row.number)
-        row.checks = Array.isArray(checks) ? summarizeChecks(checks) : null
-        row.failing = Array.isArray(checks) ? checks.filter(failed).length : 0
+        if (!Array.isArray(checks)) row.checksRead = false
+        if (!Array.isArray(checks) || checks.length === 0) return
+        row.checks = summarizeChecks(checks)
+        row.counts = countChecks(checks)
       }),
   )
   const rank = (row: PullRequestRow) =>
     row.state === 'open' || row.state === 'draft' ? 0 : 1
-  return { rows: rows.sort((a, b) => rank(a) - rank(b)), branchListed }
+  return {
+    rows: rows.sort((a, b) => rank(a) - rank(b)),
+    branchListed,
+    branchUnread,
+    unread,
+  }
 }
 
 /** Images found in one message, cached by message like its links. */
