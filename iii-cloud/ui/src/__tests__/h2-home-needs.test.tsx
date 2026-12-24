@@ -1,6 +1,6 @@
 // Home, round H2: what needs the person (truth, the agents of every project, order, calm), and the reads.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { agent, TEAM } from '../fixtures/base'
+import { agent, base, pr, TEAM } from '../fixtures/base'
 import { agentRun, heldNoOrigin, home, hoursAgo, minAgo, quiet } from '../fixtures/home-h2'
 import { ACME, AS_OF } from '../fixtures/start'
 import type { Status } from '../types'
@@ -214,6 +214,29 @@ describe('Needs you: the agents of every project', () => {
     const item = items().find((i) => i.startsWith('billing · dev')) ?? ''
     expect(item).toContain(said)
     expect(item).toContain(label)
+  })
+
+  it('a fix that is done asks for no merge once it is live, though its pull request is still open (D-180)', async () => {
+    const env = quiet().project!.environment!
+    const status = (pr_open?: boolean) => {
+      const mine = { ...agentRun('done', { handoff_id: 'ho-mine', environment_id: env.id }), pr_open }
+      return quiet({
+        agent: mine,
+        // As the worker lists them: a done one of the environment in use, only while its pull request waits.
+        agents: pr_open === false ? [] : [mine],
+        pr: { ...pr, head: 'iii-cloud/fix-production' },
+        check: { ...base.check!, environment_id: env.id, commit: pr.head_sha },
+        handoff_brief: {
+          commit: 'f00',
+          worktree: { path: '/tmp/fix', branch: 'iii-cloud/fix-production' },
+        } as Status['handoff_brief'],
+      })
+    }
+    const merges = () => items().filter((i) => i.includes('waits for you to merge'))
+    await show(status(true))
+    expect(merges()[0]).toContain('Your agent is done: PR #12 waits for you to merge')
+    await show(status(false))
+    expect(merges()).toEqual([])
   })
 
   it("working is the row's note, not a need; the state stays", async () => {

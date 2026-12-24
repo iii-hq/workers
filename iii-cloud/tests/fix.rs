@@ -804,6 +804,69 @@ async fn a_fix_asked_for_again_begins_anew() {
     }
 }
 
+/// A fix that is done waits for a merge only while it is ready and nothing newer is live (D-180).
+#[tokio::test]
+async fn a_done_fix_leaves_something_to_merge_only_while_it_is_ready_and_did_not_go_up() {
+    let (w, _) = one_ready_on_the_page().await;
+    let branch = w.handoff().branch;
+    w.h.ctx.store.update(|s| {
+        s.pr = Some(PullRequest {
+            number: 41,
+            url: "https://github.com/acme/shop/pull/41".into(),
+            title: "Fix".into(),
+            state: PrState::Open,
+            head: branch,
+            head_sha: "a".repeat(40),
+            base: "main".into(),
+            body: String::new(),
+            checks: PrChecks::None,
+            mergeable: None,
+            main_moved: false,
+        });
+        s.deploys.clear();
+    });
+    let listed = async || {
+        let status = iii_cloud::status::status(&w.h.ctx, StatusRequest::default());
+        let status = status.await.unwrap();
+        let waits: Vec<_> = status.agents.iter().map(|a| a.pr_open).collect();
+        (status.agent.and_then(|a| a.pr_open), waits)
+    };
+    assert_eq!(listed().await, (None, vec![Some(true)]), "it is ready");
+
+    let over = (Some(false), vec![]);
+    let environment = w.handoff().environment_id;
+    let live = |kind: &str| -> Deploy {
+        serde_json::from_value(json!({
+            "id": "later", "number": 99, "environment_id": environment,
+            "commit": { "sha": "b".repeat(40), "message": null }, "type": kind, "status": "ready",
+            "status_detail": null, "stages": [], "release_row": null, "outcome": "ready", "error": null,
+            "log_tail": [], "pr": null, "approved_by_worker": false, "checked_ready": false,
+            "created_at": "2026-12-23T22:00:00Z", "finished_at": "2026-12-23T22:01:00Z", "console_url": "",
+        }))
+        .unwrap()
+    };
+    w.h.ctx.store.update(|s| s.deploys = vec![live("rollback")]);
+    assert_eq!(listed().await.1, [Some(true)], "older code came back");
+    w.h.ctx.store.update(|s| s.deploys = vec![live("manual")]);
+    assert_eq!(listed().await, over, "newer code is live");
+    w.h.ctx.store.update(|s| s.deploys.clear());
+
+    // It went up with the pull request still open on GitHub, or ended with nothing that is ready.
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].went_up = Some(WentUp {
+            commit: "b".repeat(40),
+            at_ms: 1,
+            more: false,
+        });
+    });
+    assert_eq!(listed().await, over, "it went up");
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].went_up = None;
+        s.handoffs[0].fix.as_mut().unwrap().pull = None;
+    });
+    assert_eq!(listed().await, over, "its fix is not ready");
+}
+
 /// Another waits already: the one asked for again goes behind it, and the line goes on.
 #[tokio::test]
 async fn a_fix_asked_for_again_goes_behind_the_one_that_waits() {

@@ -1789,6 +1789,9 @@ pub(crate) fn emit(ctx: &Ctx, agent: &AgentState) {
         tagged.environment_id = h.map(|h| h.environment_id.clone());
         tagged.studying = h.is_some_and(crate::fix::studying);
         tagged.went_up = h.is_some_and(|h| h.went_up.is_some());
+        tagged.pr_open = h
+            .is_some_and(|h| crate::fix::nothing_to_merge(s, h))
+            .then_some(false);
     });
     let agent = &tagged;
     let terminal = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);

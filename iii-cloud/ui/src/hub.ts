@@ -169,7 +169,7 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
         a.state === 'done' &&
         !!a.environment_id &&
         a.environment_id === env &&
-        !(a.pr_open || handoffPr(s)?.state === 'OPEN')
+        !(a.pr_open ?? handoffPr(s)?.state === 'OPEN')
       const agents =
         a.state === 'stopped' || unlisted
           ? rest

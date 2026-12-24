@@ -197,7 +197,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                         // it ended, with `pr_open` unknown.
                         AgentPhase::Done => {
                             if env.as_deref() == Some(h.environment_id.as_str()) {
-                                pr_open
+                                pr_open && !crate::fix::nothing_to_merge(s, h)
                             } else {
                                 ended_within_a_day(&h.agent)
                             }
@@ -209,9 +209,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 open.into_iter()
                     .map(|h| {
                         let mut a = agent_of(s, h);
-                        a.pr_open = (a.state == AgentPhase::Done
-                            && env.as_deref() == Some(h.environment_id.as_str()))
-                        .then_some(true);
+                        if a.state == AgentPhase::Done
+                            && env.as_deref() == Some(h.environment_id.as_str())
+                        {
+                            a.pr_open = Some(true);
+                        }
                         if let Some(o) = origin_of(s, &h.environment_id) {
                             a.path = Some(o.path);
                             a.cloud_project_id = o.cloud_project_id;
@@ -296,6 +298,7 @@ fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
     a.environment_id = Some(h.environment_id.clone());
     a.studying = crate::fix::studying(h);
     a.went_up = h.went_up.is_some();
+    a.pr_open = crate::fix::nothing_to_merge(s, h).then_some(false);
     // The flag matters only for a live chat.
     a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
     // Nothing is being worked on once it ended.

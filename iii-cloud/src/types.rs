@@ -1345,8 +1345,9 @@ pub struct AgentState {
     /// `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat_unsupported: bool,
-    /// In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when
-    /// the worker can't tell (another project's: it is listed for 24 h after the agent finished).
+    /// For a done hand-off: `true`, in `Status.agents`, when its pull request waits for the person to merge it;
+    /// `false` when it leaves nothing to merge (it went up, its fix is not ready, or newer code is live since);
+    /// absent when the worker can't tell (another project's: it is listed for 24 h after the agent finished).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_open: Option<bool>,
     /// The environment the hand-off is for (set on `Status.agent`, `Status.agents` and every `agent` change event).

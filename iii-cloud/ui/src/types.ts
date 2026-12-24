@@ -583,9 +583,10 @@ export type AgentRun = {
   /** This machine's harness has no way to read an agent's chat (its chat functions are missing: an older harness).
       Never counted as `unreachable`: the state is what the hand-off itself last recorded. */
   chat_unsupported?: boolean
-  /** In `Status.agents`, on a done hand-off: `true` when its pull request is known to be open ("PR #N waits for you").
-      Absent when the worker can't tell (another project's pull request): it is listed for 24 h after the agent
-      finished, and the page may say only that the agent finished. */
+  /** On a done hand-off: `true`, in `Status.agents`, when its pull request waits for the person ("PR #N waits for you");
+      `false` when it leaves nothing to merge (it went up, its fix is not ready, or newer code is live since). Absent
+      when the worker can't tell (another project's pull request): it is listed for 24 h after the agent finished, and
+      the page may say only that the agent finished. */
   pr_open?: boolean
   /** The environment the hand-off is for (also on every `agent` change event, so a page drops another environment's). */
   environment_id?: string

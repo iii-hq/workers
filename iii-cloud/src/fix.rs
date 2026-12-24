@@ -1818,6 +1818,23 @@ pub(crate) fn ready_by<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option
     (state_of(h, fix, Some(check)).0 == FixState::Ready).then_some(check)
 }
 
+/// A hand-off that is done leaves nothing to merge: it went up, its fix is not ready, or newer code is live
+/// since, and that failure is over.
+pub(crate) fn nothing_to_merge(s: &crate::store::State, h: &Handoff) -> bool {
+    let newer = |number| {
+        s.deploys.iter().any(|d| {
+            d.environment_id == h.environment_id
+                && d.number > number
+                && d.outcome == Outcome::Ready
+                && d.kind != "rollback"
+        })
+    };
+    h.agent.state == AgentPhase::Done
+        && (h.went_up.is_some()
+            || (h.fix.is_some() && ready_by(s, h).is_none())
+            || number_of(s, h).is_some_and(newer))
+}
+
 /// The fix waits for the person's word, and for nothing else.
 pub(crate) fn only_asks(ctx: &Ctx, h: &Handoff) -> bool {
     let Some(fix) = h.fix.as_ref().filter(|_| h.went_up.is_none()) else {
