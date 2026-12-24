@@ -576,6 +576,7 @@ fn a_check(env: &str, commit: &str) -> Check {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        unsent: vec![],
         went_up: false,
     }
 }

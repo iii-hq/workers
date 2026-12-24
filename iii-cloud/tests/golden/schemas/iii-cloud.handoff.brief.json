@@ -425,7 +425,7 @@
           }
         ],
         "default": null,
-        "description": "The base branch and its sha when the worktree was made: reset to it to start again (`OLD_ATTEMPT_COMMITS`)."
+        "description": "The base branch and its sha when the worktree was made, with the person's commits: they go too."
       },
       "check_id": {
         "type": [

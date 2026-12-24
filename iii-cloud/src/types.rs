@@ -1967,8 +1967,7 @@ pub struct HandoffBrief {
     /// When the check the problems below are of was made.
     #[serde(default)]
     pub checked_at: Option<String>,
-    /// The base branch and its sha when the worktree was made: reset to it to
-    /// start again (`OLD_ATTEMPT_COMMITS`).
+    /// The base branch and its sha when the worktree was made, with the person's commits: they go too.
     #[serde(default)]
     pub base: Option<BriefBase>,
     pub kind: HandoffKind,
@@ -2652,6 +2651,9 @@ pub struct Check {
     /// base was not read or the commit is not on this machine.
     #[serde(default)]
     pub commits: Vec<CommitLine>,
+    /// Those of `commits` that the person made in their folder and GitHub does not have yet: they go too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsent: Vec<CommitLine>,
     /// This commit was deployed: it is not a next step any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went_up: bool,

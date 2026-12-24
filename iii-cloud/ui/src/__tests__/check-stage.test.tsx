@@ -622,6 +622,23 @@ describe('the confirmation says what the deploy does', () => {
     )
   })
 
+  it("names the person's commits that GitHub doesn't have: they go in the deploy", async () => {
+    const mine = { sha: 'e41a7c3'.padEnd(40, '0'), message: 'Explica as trocas' }
+    const commits = [{ sha: 'a'.repeat(40), message: 'Add the lock' }, mine]
+    await stage({ ...dev, check: { ...passed, commits, unsent: [mine] } })
+    const one = 'Includes your commit Explica as trocas, not on GitHub yet'
+    expect(text()).toContain(`2 commits dev doesn't have, 1 by your agent. ${one}`)
+    expect((await confirmation())?.textContent).toContain(one)
+  })
+
+  it('counts them when there are several, and says nothing when there is none', async () => {
+    const unsent = ['One', 'Two', 'Three', 'Four'].map((message, i) => ({ sha: `${i}`.repeat(40), message }))
+    await stage({ ...dev, check: { ...passed, commits: unsent, unsent } })
+    expect(text()).toContain('Includes your 4 commits, not on GitHub yet: One, Two, Three and 1 more')
+    await stage({ ...dev, check: { ...passed, commits: unsent } })
+    expect(text()).not.toContain('Includes your')
+  })
+
   // An environment that is not production, on the default branch, with no pull request anywhere.
   const onDefault = (brief?: boolean): Status => {
     const p = dev.project!

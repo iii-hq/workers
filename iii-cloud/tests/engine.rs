@@ -308,6 +308,7 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                unsent: vec![],
                 went_up: false,
             },
             true,

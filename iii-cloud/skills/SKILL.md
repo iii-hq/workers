@@ -289,9 +289,10 @@ body. Never change a file of another app.
 2. Work only in `worktree.path`. When it is the person's folder (its path is
    `checkout_path`, or its branch is not `iii-cloud/ready-*`), call
    `iii-cloud::handoff::worktree {handoff_id}` first and use the path it
-   answers. Its branch starts at the base: never reset it onto another branch,
+   answers. Its branch starts at the base with the person's own commits, which go
+   in the deploy too: never take one out, never reset the branch onto another,
    never `gh pr reopen`, never cherry-pick commits you did not make, never edit
-   a vendored binary (fix the compose file). `OLD_ATTEMPT_COMMITS`: follow its fix.
+   a vendored binary (fix the compose file).
 3. ONE `shell::exec` that prints what the brief does not carry: the compose
    file, the manifests of the workers it names, and `git status --short`. Not
    one call per file.

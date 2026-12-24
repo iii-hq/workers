@@ -527,6 +527,7 @@ fn checked(h: &Handoff, commit: String, base: String, of: Option<String>) -> Che
         manifest: None,
         handoff_id: of,
         commits: vec![],
+        unsent: vec![],
         went_up: false,
     }
 }

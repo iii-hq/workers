@@ -177,6 +177,13 @@
               }
             ]
           },
+          "unsent": {
+            "description": "Those of `commits` that the person made in their folder and GitHub does not have yet: they go too.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
           "went_up": {
             "description": "This commit was deployed: it is not a next step any more.",
             "type": "boolean"

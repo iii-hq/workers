@@ -174,14 +174,7 @@ pub(crate) async fn start(
         None => crate::kept::under(ctx, &env, Path::new(&worktree.path)).await,
     };
     guard(Path::new(&worktree.path), &project).await;
-    project.workspace = Some(ctx.store.read(|s| Workspace {
-        mode: WorkspaceMode::Worktree,
-        path: worktree.path.clone(),
-        branch: worktree.branch.clone(),
-        from_head: s.worktree_from_head.get(&worktree.path).cloned(),
-        source: None,
-        source_sha: s.worktree_source_sha.get(&worktree.path).cloned(),
-    }));
+    project.workspace = Some(copy_of(ctx, &worktree.path, &worktree.branch));
     // Text from outside is read before anything is changed; commits of the person's are not that.
     let study = (request.kind != HandoffKind::Ready).then(|| Study {
         turns: 1,
@@ -560,16 +553,21 @@ fn is_about(
             })
 }
 
-/// The record of a fix that the page made, with nothing said of it yet.
-fn followed(h: &Handoff, mut project: Project) -> Fix {
-    project.workspace = Some(Workspace {
+/// The copy at `path`, with what it took from the person's folder.
+fn copy_of(ctx: &Ctx, path: &str, branch: &str) -> Workspace {
+    ctx.store.read(|s| Workspace {
         mode: WorkspaceMode::Worktree,
-        path: h.workspace_path.clone(),
-        branch: h.branch.clone(),
-        from_head: None,
+        path: path.into(),
+        branch: branch.into(),
+        from_head: s.worktree_from_head.get(path).cloned(),
         source: None,
-        source_sha: None,
-    });
+        source_sha: s.worktree_source_sha.get(path).cloned(),
+    })
+}
+
+/// The record of a fix that the page made, with nothing said of it yet.
+fn followed(ctx: &Ctx, h: &Handoff, mut project: Project) -> Fix {
+    project.workspace = Some(copy_of(ctx, &h.workspace_path, &h.branch));
     Fix {
         project,
         project_id: None,
@@ -620,7 +618,7 @@ pub(crate) fn follow_the_check(ctx: &Ctx, h: &mut Handoff, over: Option<String>)
         s.project.as_ref().filter(of).cloned()
     });
     if let Some(project) = project {
-        let fix = followed(h, project);
+        let fix = followed(ctx, h, project);
         h.fix = Some(Box::new(Fix { over, ..fix }));
     }
 }
@@ -793,7 +791,7 @@ async fn join(
                 incident_id: request.incident_id.clone(),
                 errors_since: request.errors_since.clone(),
                 worker: request.worker.clone(),
-                ..followed(&h, project.clone())
+                ..followed(ctx, &h, project.clone())
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {

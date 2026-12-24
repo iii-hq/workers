@@ -1904,6 +1904,76 @@ enum Found {
     New,
 }
 
+/// Begins the copy at `wt` again without `old`, commits of an earlier request: its branch goes back to `origin`
+/// and takes the person's commits (`theirs`) and the ones made since. What it was stays on a branch beside it.
+/// False, with the copy as it was, when it has work that is not committed, GitHub has that branch already, or
+/// the rest does not come together without them.
+pub(crate) async fn without(
+    wt: &Path,
+    branch: &str,
+    origin: &str,
+    theirs: &[String],
+    old: &[String],
+) -> bool {
+    let clean = git(wt, &["status", "--porcelain"]).await;
+    let sent = format!("refs/remotes/origin/{branch}");
+    let sent = git(wt, &["rev-parse", "--verify", "--quiet", &sent]).await;
+    let Ok(before) = git(wt, &["rev-parse", "HEAD"]).await else {
+        return false;
+    };
+    let before = before.trim();
+    if sent.is_ok() || !clean.is_ok_and(|s| s.trim().is_empty()) {
+        return false;
+    }
+    let mut since = vec![
+        "rev-list",
+        "--reverse",
+        "--no-merges",
+        "HEAD",
+        "--not",
+        origin,
+    ];
+    since.extend(theirs.iter().chain(old).map(String::as_str));
+    let Ok(since) = git(wt, &since).await else {
+        return false;
+    };
+    let kept = format!("{branch}-before-{}", &before[..7.min(before.len())]);
+    let back = ["checkout", "-q", "--no-track", "-B", branch, origin];
+    if git(wt, &["branch", "-f", &kept, before]).await.is_err() || git(wt, &back).await.is_err() {
+        return false;
+    }
+    let again = async {
+        for commit in theirs {
+            let has = is_ancestor(wt, commit, "HEAD").await?;
+            if !has
+                && git(wt, &["merge", "--ff-only", "-q", commit])
+                    .await
+                    .is_err()
+            {
+                let message = format!("Merge your commits into {branch}");
+                if merge_commit(wt, commit, &message).await?.is_err() {
+                    return Ok(false);
+                }
+            }
+        }
+        let since: Vec<&str> = since.split_whitespace().collect();
+        if since.is_empty() {
+            return Ok(true);
+        }
+        Ok(git(wt, &[&["cherry-pick"][..], &since].concat())
+            .await
+            .is_ok())
+    };
+    let done: Res<bool> = again.await;
+    if !matches!(done, Ok(true)) {
+        let _ = git(wt, &["cherry-pick", "--abort"]).await;
+        let _ = git(wt, &["checkout", "-q", "-f", "-B", branch, before]).await;
+        let _ = git(wt, &["branch", "-D", &kept]).await;
+        return false;
+    }
+    true
+}
+
 /// Gives a worktree on a name of before (`ready-<env>`, the same on every machine) this machine's
 /// name, commits and all: a push to the old one would meet a colleague's. It keeps the old name only
 /// while origin has unfinished work under it that is all here, since its pull request follows the
