@@ -29,7 +29,8 @@ pub const TRANSCRIBE_LIVE_DESC: &str = "Speech to text while it is said, on Elev
 
 pub const SPEAK_ID: &str = "provider::elevenlabs::speak";
 pub const SPEAK_DESC: &str = "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name \
-     in, base64 audio out (mp3, wav, pcm16, opus).";
+     in, base64 audio out (mp3, wav, pcm16, opus). Optional voice_settings tune the voice. Ask for words to get \
+     word timings. Includes duration and billed characters when available.";
 
 pub const VOICES_ID: &str = "provider::elevenlabs::voices";
 pub const VOICES_DESC: &str = "The voices of the ElevenLabs account behind router::voices::list, its own and cloned ones \

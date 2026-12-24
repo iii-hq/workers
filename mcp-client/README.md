@@ -250,7 +250,15 @@ An http entry authenticates in one of four ways.
     "client_id": "abc123", "client_secret": "secret://LINEAR_CLIENT_SECRET", "scope": "read,write"}}}
 ```
 
-**`oauth`.** Interactive sign-in. Every field is optional: `scopes` (an array; by default, what the server asks for), `client_id` and `client_secret` (a reference) for a client you registered with the provider, and `client_metadata_url` (https) for a Client ID Metadata Document.
+**`oauth`.** Interactive sign-in. Every field is optional: `scopes` (an array; by default, what the server asks for), `client_id` and `client_secret` (a reference) for a client you registered with the provider, and `client_metadata_url` (https) for a Client ID Metadata Document. `authorize_params` adds parameters to the authorize request, from a short list only: `access_type` (`offline`) and `prompt` (`consent`, `select_account`, space-separated). Google's authorization server issues a refresh token only for `access_type=offline` (it does not list `offline_access`, which mcp-client requests by itself where a server lists it), and again on a later sign-in only with `prompt=consent`; without them a Google sign-in ends when its access token does, after about an hour. Any other name or value is refused when the entry is checked.
+
+```json
+{"compute-work": {"type": "http", "url": "https://compute.googleapis.com/mcp",
+  "headers": {"x-goog-user-project": "my-project"},
+  "auth": {"type": "oauth", "client_id": "123.apps.googleusercontent.com",
+    "client_secret": "secret://GOOGLE_MCP_CLIENT_SECRET", "scopes": ["https://www.googleapis.com/auth/compute"],
+    "authorize_params": {"access_type": "offline", "prompt": "consent"}}}}
+```
 
 ```json
 {"linear-me": {"type": "http", "url": "https://mcp.linear.app/mcp",

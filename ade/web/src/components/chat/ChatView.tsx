@@ -1305,6 +1305,30 @@ export function ChatView({
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
   }, [conversation.id])
+  // Answers waiting until the chat can send (`Composer`). One that still
+  // waits when the chat closes stays in its draft.
+  const heldSendsRef = useRef<string[]>([])
+  const draftsRef = useRef(conversationsCtx)
+  draftsRef.current = conversationsCtx
+  useEffect(
+    () => () => {
+      const held = heldSendsRef.current.splice(0)
+      if (held.length === 0) return
+      const typed = draftsRef.current?.getDraftText(conversation.id)?.trim()
+      draftsRef.current?.setDraftText(
+        conversation.id,
+        [...(typed ? [typed] : []), ...held].join('\n\n'),
+      )
+      // Another view of the chat shows it too, or its next letter would save
+      // over it. One that opens in this same moment is there a turn later.
+      queueMicrotask(() => {
+        for (const refill of composerRefills.get(conversation.id) ?? []) {
+          refill()
+        }
+      })
+    },
+    [conversation.id],
+  )
   const queuedDraftsRef = useRef(queuedDrafts)
   queuedDraftsRef.current = queuedDrafts
   // The send path is defined further down (it needs the turn machinery);
@@ -5539,6 +5563,7 @@ export function ChatView({
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
                 holdSubmit={sessionHydrating || stopGoingOut}
+                heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={
                   (caret === 'box' ||

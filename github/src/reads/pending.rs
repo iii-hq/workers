@@ -1,17 +1,24 @@
 //! `github::pending`: what waits for the person gh is signed in as, in every
-//! repository at once, read with one GraphQL query. And
+//! repository at once, a page at a time from the last updated. And
 //! `github::repo::recent`: the repositories they could follow.
+//!
+//! GitHub gives up on a query after ten seconds (`HTTP 502`), and thirty pull
+//! requests with their checks took nine: each search is a query of its own,
+//! all at once, for ten items. The five are one list, by when each item was
+//! updated, so a page ends where the first of them may have more ([`end_of`]),
+//! and `next` is that moment.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::facts::{self, Card, FRAGMENTS, Kind, Person, Reason, Ref, nodes, some};
+use super::facts::{self, Card, Kind, Person, Reason, Ref, nodes, some};
 use super::gh::{Answer, Problem, Rate, Repo, failure, graphql};
 use super::kept::Kept;
 use super::who::answered;
@@ -19,15 +26,17 @@ use crate::config::Config;
 use crate::repo;
 
 pub const PENDING_ID: &str = "github::pending";
-pub const PENDING_DESC: &str = "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.";
+pub const PENDING_DESC: &str = "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. The last updated come first, and only what the last 30 days touched: `next`, sent back as `before`, gives the ones before. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.";
 
 pub const RECENT_ID: &str = "github::repo::recent";
 pub const RECENT_DESC: &str = "Read-only. The repositories the signed-in person works in, the last pushed to first, with how many pull requests and issues are open in each.";
 pub const OPTIONS_ID: &str = "github::repo::options";
 pub const OPTIONS_DESC: &str = "Read-only. The repositories of github::repo::recent as the choices of a widget's form: { options: [{ value, label, detail? }] }, value 'any' first, for whichever fits.";
 
-/// Found by each search.
-const EACH: u64 = 30;
+/// Found by each search, for one page.
+const EACH: usize = 10;
+/// How far back the first page goes.
+const DAYS: i64 = 30;
 /// Repositories asked for by name at once.
 const REPOS: usize = 30;
 const LIMIT: usize = 50;
@@ -49,9 +58,13 @@ pub struct PendingRequest {
     /// nothing waits in them. Empty or omitted: every one where something
     /// waits, and the ones the person worked in last.
     pub repos: Option<Vec<repo::Repo>>,
-    /// How many items at most, the most useful first (50 by default, 100 at
-    /// most). The others count in `left_out`.
+    /// How many items at most, the last updated first (50 by default, 100 at
+    /// most). `next` goes on from there.
     pub limit: Option<usize>,
+    /// The page after another one: its `next`. Only what was last updated then
+    /// or before is in it, however old. Omitted: the first page, of the last 30
+    /// days.
+    pub before: Option<DateTime<Utc>>,
     /// Read GitHub again instead of answering what was read in the last 20
     /// seconds.
     pub fresh: Option<bool>,
@@ -74,14 +87,18 @@ pub struct PendingResponse {
     pub refresh_ms: u64,
     /// What is left of the hour's GraphQL points.
     pub rate: Option<Rate>,
-    /// Open items GitHub's search found that are not here: past the first 30
-    /// of each search (not looked at, so some may not wait), or past `limit`.
+    /// Send it back as `before` for the page after this one. Nothing when this
+    /// is the last. A page can be empty and still have one after it: what
+    /// GitHub found there waits for others.
+    pub next: Option<String>,
+    /// Open items GitHub's search found that are neither here nor in the pages
+    /// before: not looked at, so some may not wait.
     pub left_out: u64,
-    /// The repositories, the ones with most waiting first.
+    /// The repositories, the ones with something updated last first.
     pub repos: Vec<RepoPending>,
-    /// Every item in the order that frees the most: what can be merged, what a
-    /// failed check holds, who waits for an answer, small reviews before large
-    /// ones, then assigned issues.
+    /// The items of this page in the order that frees the most: what can be
+    /// merged, what a failed check holds, who waits for an answer, small
+    /// reviews before large ones, then assigned issues.
     pub order: Vec<Ref>,
     /// What GitHub kept back, such as an organization the token is not
     /// authorized for.
@@ -97,7 +114,7 @@ pub struct RepoPending {
     pub open_prs: u64,
     /// Open issues in it.
     pub open_issues: u64,
-    /// What waits, in the order of `order`.
+    /// What waits, the last updated first.
     pub items: Vec<Card>,
     /// Only for one that was asked for by name: why GitHub gives nothing of
     /// it. `not_found` is one that is not there, or that they cannot see.
@@ -155,57 +172,109 @@ fragment Counts on Repository {
   issues(states: OPEN) { totalCount }
 }";
 
-/// The query for `named` repositories, or for the ones they worked in last.
-pub(crate) fn query(named: usize) -> String {
-    let mut vars = String::new();
-    let mut fields = String::new();
-    for (name, search) in SEARCHES {
-        let (on, card) = if search.starts_with("is:pr") {
-            ("PullRequest", "PullCard")
-        } else {
-            ("Issue", "IssueCard")
-        };
-        vars.push_str(&format!("${name}: String!, "));
-        fields.push_str(&format!(
-            "  {name}: search(query: ${name}, type: ISSUE, first: {EACH}) {{ issueCount nodes {{ ...{card} ... on {on} {{ repository {{ ...Counts }} }} }} }}\n"
-        ));
-    }
+/// What one of the [`SEARCHES`] asks.
+pub(crate) fn search_query(search: &str) -> String {
+    let (on, card) = if search.starts_with("is:pr") {
+        ("PullRequest", "PullCard")
+    } else {
+        ("Issue", "IssueCard")
+    };
+    facts::with_fragments(
+        format!(
+            "query($search: String!) {{
+  search(query: $search, type: ISSUE, first: {EACH}) {{ issueCount nodes {{ ...{card} ... on {on} {{ repository {{ ...Counts }} }} }} }}
+}}"
+        ),
+        COUNTS,
+    )
+}
+
+/// Who asks, the `named` repositories, and with `recent` the ones they worked
+/// in last.
+pub(crate) fn about_query(named: usize, recent: bool) -> String {
+    let (mut vars, mut fields) = (Vec::new(), String::new());
     for i in 0..named {
-        vars.push_str(&format!("$o{i}: String!, $n{i}: String!, "));
+        vars.push(format!("$o{i}: String!, $n{i}: String!"));
         fields.push_str(&format!(
             "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ ...Counts }}\n"
         ));
     }
-    let recent = if named == 0 {
+    let vars = match vars.join(", ") {
+        vars if vars.is_empty() => vars,
+        vars => format!("({vars})"),
+    };
+    let recent = if recent {
         " repositoriesContributedTo(first: 8, includeUserRepositories: true, contributionTypes: [COMMIT, PULL_REQUEST, PULL_REQUEST_REVIEW], orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { isArchived ...Counts } }"
     } else {
         ""
     };
-    format!(
-        "query({}) {{\n  viewer {{ ...Who url{recent} }}\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}\n{COUNTS}\n{FRAGMENTS}",
-        vars.trim_end_matches(", ")
+    facts::with_fragments(
+        format!(
+            "query{vars} {{\n  viewer {{ ...Who url{recent} }}\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}"
+        ),
+        COUNTS,
     )
 }
 
-fn variables(repos: &[Repo]) -> Value {
+/// The words of a search, up to `before`.
+fn words(search: &str, repos: &[Repo], before: Option<DateTime<Utc>>) -> String {
+    let until = before.map_or_else(String::new, |at| format!(" updated:<={}", moment(at)));
     let only: String = repos
         .iter()
         .map(|r| format!(" repo:{}/{}", r.owner, r.name))
         .collect();
+    format!("is:open archived:false {search} sort:updated-desc{until}{only}")
+}
+
+fn names(repos: &[Repo]) -> Value {
     let mut vars = Map::new();
-    for (name, search) in SEARCHES {
-        vars.insert(
-            name.into(),
-            json!(format!(
-                "is:open archived:false {search} sort:updated-desc{only}"
-            )),
-        );
-    }
     for (i, repo) in repos.iter().enumerate() {
         vars.insert(format!("o{i}"), json!(repo.owner));
         vars.insert(format!("n{i}"), json!(repo.name));
     }
     Value::Object(vars)
+}
+
+/// As GitHub writes a moment: to the second.
+fn moment(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// The whole of a page: who asks and their repositories, and beside them what
+/// each search found, under its name. What GitHub kept back of any of them is
+/// said once.
+async fn read(
+    cfg: &Config,
+    host: Option<&str>,
+    repos: &[Repo],
+    before: Option<DateTime<Utc>>,
+) -> Result<Answer, Error> {
+    let about = about_query(repos.len(), repos.is_empty() && before.is_none());
+    let find = |n: usize| async move {
+        let (_, search) = SEARCHES[n];
+        let vars = json!({ "search": words(search, repos, before) });
+        graphql(cfg, host, &search_query(search), vars).await
+    };
+    // One that fails lets the others end: gh is not stopped halfway.
+    let (about, a, b, c, d, e) = tokio::join!(
+        graphql(cfg, host, &about, names(repos)),
+        find(0),
+        find(1),
+        find(2),
+        find(3),
+        find(4),
+    );
+    let mut answer = about?;
+    for ((name, _), one) in SEARCHES.into_iter().zip([a, b, c, d, e]) {
+        let mut one = one?;
+        answer.data[name] = one.data["search"].take();
+        for problem in one.problems {
+            if !answer.problems.iter().any(|p| p.message == problem.message) {
+                answer.problems.push(problem);
+            }
+        }
+    }
+    Ok(answer)
 }
 
 /// What a read is new for: 20 seconds, or until shortly before it should be
@@ -250,9 +319,44 @@ fn counts(node: &Value) -> Option<RepoPending> {
     })
 }
 
-/// Everything but when it was read, from the answer to [`query`] for the
-/// repositories `named`.
-pub(crate) fn assess(answer: &Answer, named: &[String], limit: usize) -> PendingResponse {
+/// Where a page ends, when there is something after it: only what was updated
+/// later than that is in it. A search with more than it gave has all of its own
+/// down to its last one and nothing is known of the rest, so the page goes no
+/// further than the latest of those; and the first page not past `since`.
+fn end_of(data: &Value, since: Option<&str>) -> Option<String> {
+    let mut end = None;
+    for (name, _) in SEARCHES {
+        let page = &data[name];
+        let given = page["nodes"].as_array().map_or(0, Vec::len) as u64;
+        let updated = || nodes(page).iter().filter_map(|n| n["updatedAt"].as_str());
+        let more = page["issueCount"].as_u64().unwrap_or(0) > given;
+        let last = updated().min().filter(|_| more);
+        let old = since.filter(|since| updated().any(|at| at <= *since));
+        end = end.max(last.max(old).map(str::to_string));
+    }
+    end
+}
+
+/// How far back the first page goes: to the start of a day, so that `next` is
+/// the same from one reading to the next.
+fn since(now: DateTime<Utc>) -> DateTime<Utc> {
+    let day = (now - chrono::Duration::days(DAYS)).date_naive();
+    day.and_time(chrono::NaiveTime::MIN).and_utc()
+}
+
+/// Which page is read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Page {
+    pub limit: usize,
+    /// Of the first one: how far back it goes.
+    pub since: Option<DateTime<Utc>>,
+    /// Of the others: where the one before ended.
+    pub before: Option<DateTime<Utc>>,
+}
+
+/// Everything but when it was read, from the answers for the repositories
+/// `named`.
+pub(crate) fn assess(answer: &Answer, named: &[String], page: Page) -> PendingResponse {
     let data = &answer.data;
     let viewer = Person::read(&data["viewer"]);
     let mut repos: Vec<RepoPending> = Vec::new();
@@ -285,40 +389,84 @@ pub(crate) fn assess(answer: &Answer, named: &[String], limit: usize) -> Pending
         });
     }
     let mut found: HashMap<(String, u64), (Card, &Value, bool)> = HashMap::new();
-    let mut left_out = 0;
+    let mut total = 0;
     for (name, _) in SEARCHES {
         let page = &data[name];
-        let mut read = 0;
+        total += page["issueCount"].as_u64().unwrap_or(0);
         for node in nodes(page) {
             // A node GitHub kept back is null: it counts as left out.
             if let Some(card) = facts::card(node) {
-                read += 1;
                 let key = (card.repo.clone(), card.number);
                 let asked = name == "asked";
                 found
                     .entry(key)
-                    .and_modify(|(_, _, a)| *a |= asked)
+                    .and_modify(|(_, _, a)| {
+                        *a |= asked;
+                        // Two searches found it: it is one.
+                        total = total.saturating_sub(1);
+                    })
                     .or_insert((card, node, asked));
             }
         }
-        left_out += page["issueCount"]
-            .as_u64()
-            .unwrap_or(0)
-            .saturating_sub(read);
     }
-    let mut waiting: Vec<(Card, &Value)> = found
-        .into_values()
-        .filter_map(|(mut card, node, asked)| {
-            card.waits = match card.kind {
-                Kind::Pr => facts::pull_waits(node, &card, &viewer.login, asked),
-                Kind::Issue => facts::issue_waits(node, &card, &viewer.login),
-            };
-            card.waits.is_some().then_some((card, node))
-        })
-        .collect();
+    let since = page.since.map(moment);
+    let mut end = end_of(data, since.as_deref());
+    let mut next = end.clone();
+    let before = page.before.map(moment);
+    if end.is_some() && end >= before && before.is_some() {
+        // More was updated in that one second than a page takes: all that came
+        // is in this one, and the next goes on from the second before.
+        end = None;
+        next = page
+            .before
+            .map(|at| moment(at - chrono::Duration::seconds(1)));
+    }
+    let mut waiting: Vec<(Card, &Value)> = Vec::new();
+    for (mut card, node, asked) in found.into_values() {
+        if end.as_ref().is_some_and(|end| card.updated_at <= *end) {
+            continue;
+        }
+        total = total.saturating_sub(1);
+        card.waits = match card.kind {
+            Kind::Pr => facts::pull_waits(node, &card, &viewer.login, asked),
+            Kind::Issue => facts::issue_waits(node, &card, &viewer.login),
+        };
+        if card.waits.is_some() {
+            waiting.push((card, node));
+        }
+    }
+    waiting.sort_by_cached_key(|(card, _)| {
+        (
+            std::cmp::Reverse(card.updated_at.clone()),
+            card.repo.clone(),
+            card.number,
+        )
+    });
+    if let Some((first_out, _)) = waiting.get(page.limit) {
+        // The ones of that same second go with it, unless nothing is left then.
+        let at = first_out.updated_at.clone();
+        let kept = waiting.iter().filter(|(c, _)| c.updated_at > at).count();
+        if kept > 0 {
+            total += (waiting.len() - kept) as u64;
+            waiting.truncate(kept);
+            next = Some(at);
+        }
+    }
+    let left_out = total;
+    for (card, node) in &waiting {
+        add(&mut repos, &node["repository"]);
+        if let Some(repo) = repos.iter_mut().find(|r| r.repo == card.repo) {
+            repo.items.push(card.clone());
+        }
+    }
+    // The ones where nothing waits keep the order they came in, at the end.
+    repos.sort_by_key(|r| {
+        waiting
+            .iter()
+            .position(|(card, _)| card.repo == r.repo)
+            .unwrap_or(usize::MAX)
+    });
     waiting.sort_by_cached_key(|(card, _)| (rank(card), card.repo.clone(), card.number));
-    left_out += waiting.len().saturating_sub(limit) as u64;
-    waiting.truncate(limit);
     let order = waiting
         .iter()
         .map(|(card, _)| Ref {
@@ -326,18 +474,11 @@ pub(crate) fn assess(answer: &Answer, named: &[String], limit: usize) -> Pending
             number: card.number,
         })
         .collect();
-    for (card, node) in waiting {
-        add(&mut repos, &node["repository"]);
-        if let Some(repo) = repos.iter_mut().find(|r| r.repo == card.repo) {
-            repo.items.push(card);
-        }
-    }
     for node in nodes(&data["viewer"]["repositoriesContributedTo"]) {
         if node["isArchived"] != true {
             add(&mut repos, node);
         }
     }
-    repos.sort_by_key(|r| std::cmp::Reverse(r.items.len()));
     let rate = Rate::read(data);
     PendingResponse {
         viewer,
@@ -346,6 +487,7 @@ pub(crate) fn assess(answer: &Answer, named: &[String], limit: usize) -> Pending
         late: None,
         refresh_ms: Rate::list_refresh_ms(rate.as_ref(), chrono::Utc::now()),
         rate,
+        next,
         left_out,
         repos,
         order,
@@ -376,10 +518,16 @@ pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingR
     let limit = r.limit.unwrap_or(LIMIT).clamp(1, MAX_LIMIT);
     let names: Vec<String> = repos.iter().map(Repo::full).collect();
     let host = host.as_deref();
-    let of = json!([names, limit]);
+    let before = r.before;
+    let of = json!([names, limit, before.map(moment)]);
     let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
-        let answer = graphql(cfg, host, &query(repos.len()), variables(&repos)).await?;
-        let found = assess(&answer, &names, limit);
+        let answer = read(cfg, host, &repos, before).await?;
+        let page = Page {
+            limit,
+            since: before.is_none().then(|| since(Utc::now())),
+            before,
+        };
+        let found = assess(&answer, &names, page);
         let new_for = new_for(found.rate.as_ref());
         Ok((found, new_for))
     })
@@ -484,9 +632,52 @@ mod tests {
         })
     }
 
+    /// The first page of the day, as it is on 2026-12-18.
+    fn page(limit: usize) -> Page {
+        Page {
+            limit,
+            since: Some(at("2026-11-18T00:00:00Z")),
+            before: None,
+        }
+    }
+
+    fn at(moment: &str) -> DateTime<Utc> {
+        moment.parse().unwrap()
+    }
+
+    /// Reviews asked of the viewer, by their number and when they were updated.
+    fn asked_at(count: u64, items: &[(u64, &str)]) -> Value {
+        let node = |(number, updated): &(u64, &str)| {
+            let mut node = review(*number, "acme/shop", 9);
+            node["updatedAt"] = json!(updated);
+            node
+        };
+        found(count, items.iter().map(node).collect())
+    }
+
+    fn only(name: &str, page: Value) -> Answer {
+        let mut data = json!({ "viewer": { "__typename": "User", "login": "ana" } });
+        for (search, _) in SEARCHES {
+            data[search] = found(0, vec![]);
+        }
+        data[name] = page;
+        answered(data)
+    }
+
+    fn numbers(r: &PendingResponse) -> Vec<u64> {
+        let items = r.repos.iter().flat_map(|r| &r.items);
+        items.map(|c| c.number).collect()
+    }
+
     #[test]
-    fn by_repository_and_in_the_order_that_frees_the_most() {
-        let r = assess(&answered(day()), &[], 50);
+    fn the_last_updated_first_and_apart_from_it_the_order_that_frees_the_most() {
+        let mut data = day();
+        data["asked"]["nodes"][0]["updatedAt"] = json!("2026-12-18T12:00:00Z");
+        data["asked"]["nodes"][1]["updatedAt"] = json!("2026-12-18T13:00:00Z");
+        data["given"]["nodes"][0]["updatedAt"] = json!("2026-12-18T11:00:00Z");
+        data["mine"]["issueCount"] = json!(1);
+        data["named"] = found(0, vec![]);
+        let r = assess(&answered(data), &[], page(50));
         assert_eq!(r.viewer.login, "ana");
         let order: Vec<u64> = r.order.iter().map(|o| o.number).collect();
         assert_eq!(order, [482, 212, 477]);
@@ -498,22 +689,84 @@ mod tests {
         assert_eq!(
             repos,
             [
-                ("acme/shop", 6, 2),
                 ("acme/billing", 3, 1),
+                ("acme/shop", 3, 2),
                 ("acme/docs", 1, 0)
             ]
         );
-        // 40 pull requests of theirs were not looked at, and GitHub kept an
-        // issue back.
-        assert_eq!(r.left_out, 41);
+        assert_eq!(numbers(&r), [212, 477, 482]);
+        assert_eq!((r.left_out, r.next), (0, None));
         assert_eq!(r.refresh_ms, 120_000);
     }
 
+    /// The reviews go back to the 10th, and past that nothing is known of them:
+    /// an issue of the 9th waits for the next page.
     #[test]
-    fn past_the_limit_it_says_how_many() {
-        let r = assess(&answered(day()), &[], 1);
-        assert_eq!(r.order.len(), 1);
-        assert_eq!(r.left_out, 43);
+    fn a_page_ends_where_a_search_may_have_more() {
+        let mut answer = only(
+            "asked",
+            asked_at(
+                5,
+                &[
+                    (3, "2026-12-17T10:00:00Z"),
+                    (2, "2026-12-15T10:00:00Z"),
+                    (1, "2026-12-10T10:00:00Z"),
+                ],
+            ),
+        );
+        answer.data["given"] = asked_at(
+            2,
+            &[(9, "2026-12-16T10:00:00Z"), (8, "2026-12-09T10:00:00Z")],
+        );
+        let r = assess(&answer, &[], page(50));
+        assert_eq!(numbers(&r), [3, 9, 2]);
+        assert_eq!(r.next.as_deref(), Some("2026-12-10T10:00:00Z"));
+        // #1, #8 and the two that no page has shown.
+        assert_eq!(r.left_out, 4);
+    }
+
+    #[test]
+    fn the_first_page_has_the_last_thirty_days_and_the_next_what_is_older() {
+        let old = [(2, "2026-12-15T10:00:00Z"), (1, "2026-03-02T10:00:00Z")];
+        let answer = only("asked", asked_at(2, &old));
+        let r = assess(&answer, &[], page(50));
+        assert_eq!((numbers(&r), r.left_out), (vec![2], 1));
+        assert_eq!(r.next.as_deref(), Some("2026-11-18T00:00:00Z"));
+        let after = Page {
+            limit: 50,
+            since: None,
+            before: Some(at("2026-11-18T00:00:00Z")),
+        };
+        let r = assess(&only("asked", asked_at(1, &old[1..])), &[], after);
+        assert_eq!((numbers(&r), r.left_out, r.next), (vec![1], 0, None));
+        assert_eq!(since(at("2026-12-18T17:26:00Z")), page(50).since.unwrap());
+    }
+
+    /// A robot touched them all in one second.
+    #[test]
+    fn more_in_one_second_than_a_page_takes_does_not_stop_it() {
+        let same = "2026-12-10T10:00:00Z";
+        let answer = only("asked", asked_at(9, &[(2, same), (1, same)]));
+        let after = Page {
+            limit: 50,
+            since: None,
+            before: Some(at(same)),
+        };
+        let r = assess(&answer, &[], after);
+        assert_eq!((numbers(&r), r.left_out), (vec![1, 2], 7));
+        assert_eq!(r.next.as_deref(), Some("2026-12-10T09:59:59Z"));
+    }
+
+    #[test]
+    fn past_the_limit_the_next_page_goes_on() {
+        let items = [
+            (3, "2026-12-17T10:00:00Z"),
+            (2, "2026-12-15T10:00:00Z"),
+            (1, "2026-12-10T10:00:00Z"),
+        ];
+        let r = assess(&only("asked", asked_at(3, &items)), &[], page(1));
+        assert_eq!((numbers(&r), r.left_out), (vec![3], 2));
+        assert_eq!(r.next.as_deref(), Some("2026-12-15T10:00:00Z"));
     }
 
     /// One that is there and has nothing, one GitHub does not find, and one an
@@ -532,7 +785,7 @@ mod tests {
         ] });
         let answer = super::super::gh::read_answer(body).unwrap();
         let named = ["acme/docs", "acme/gone", "norte/routes"].map(String::from);
-        let r = assess(&answer, &named, 50);
+        let r = assess(&answer, &named, page(50));
         let rows: Vec<_> = r
             .repos
             .iter()
@@ -561,15 +814,18 @@ mod tests {
             Repo::from(&"acme/shop".parse().unwrap()),
             Repo::from(&"acme/docs".parse().unwrap()),
         ];
-        let q = query(2);
+        let q = about_query(2, false);
         assert!(q.contains("r1: repository(owner: $o1, name: $n1)"));
         assert!(!q.contains("repositoriesContributedTo"));
-        let vars = variables(&repos);
-        assert_eq!(vars["n1"], "docs");
+        assert_eq!(names(&repos)["n1"], "docs");
         assert_eq!(
-            vars["asked"],
-            "is:open archived:false is:pr review-requested:@me sort:updated-desc repo:acme/shop repo:acme/docs"
+            words(SEARCHES[0].1, &repos, Some(at("2026-11-18T00:00:00.5Z"))),
+            "is:open archived:false is:pr review-requested:@me sort:updated-desc updated:<=2026-11-18T00:00:00Z repo:acme/shop repo:acme/docs"
         );
-        assert!(query(0).contains("repositoriesContributedTo"));
+        assert!(about_query(0, true).contains("repositoriesContributedTo"));
+        // Only the fragments it uses: GitHub refuses the others.
+        let q = search_query("is:issue");
+        assert!(q.contains("fragment IssueCard ") && q.contains("fragment Counts "));
+        assert!(!q.contains("fragment PullCard "));
     }
 }

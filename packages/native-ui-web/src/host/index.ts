@@ -31,6 +31,7 @@ export {
   typeTag,
   wireValue,
 } from './catalog'
+export { FileError, type FileUse, type HostFile, isFile, type ReadFile } from './files'
 export {
   type CallHandler,
   type Card,

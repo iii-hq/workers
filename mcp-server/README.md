@@ -586,6 +586,16 @@ and the authenticated JSON-RPC method `mcp::status` report whether the
 expected hooks are active. This checks registrations only. The method
 requires a session and registers no engine function.
 
+A client is told why the guard refused when it answers `{decision: "deny",
+reason}`, for example which limit was reached and when it resets. Keep
+private details out of the reason. It becomes one line without control
+characters, and the whole refusal has at most 500 characters. A reason that
+contains `Bearer ` in any letter case, `secret://`, the header of a PEM,
+OpenPGP, SSH2 or PuTTY private key or the client's own bearer is replaced by
+the general refusal. This is only a backstop. The guard is also asked about
+the directory and schema lookups behind a read, so the reason can name one
+of those functions.
+
 Supply the expected lowercase SHA-256 from a trusted launch configuration
 outside the bundle. Add `--check-bundle` to verify offline. The worker hashes
 the files it opens before connecting, then serves the same bytes from memory.
@@ -624,7 +634,14 @@ The worker never queries the directory for skill content.
 The four tools for legacy clients are `search` (query, optional worker namespace and offset),
 `describe` (function_id), `skills` (list, or read a listed id) and `call`
 (function_id and input). Search combines the directory's installed results
-with optional phrase hints and a worker fallback. Directory settings govern
+with optional phrase hints and a worker fallback. When the directory finds nothing
+the client may read or cannot be asked, or when a match has no description now,
+the answer has a `note` that says so, since a short list alone reads as "no such
+function". It never says whether a function outside the grant was found. A failed
+search in which no name matched is an error. With a namespace every function the
+client may read of that worker is matched, whatever the directory answers, so only
+a match without a description is noted, and a failed search is no error.
+Directory settings govern
 whether search queries also reach a registry or a judge. Results larger
 than 100,000 bytes are refused. Disabled operations cannot be invoked
 through the ordinary gateway tool names.

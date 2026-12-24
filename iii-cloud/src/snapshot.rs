@@ -93,7 +93,7 @@ fn fingerprint(path: &Path) -> String {
             .map_or(0, |d| d.as_nanos());
         return format!("big:{}:{mtime}", meta.len());
     }
-    match std::fs::read(path) {
+    match crate::bounded::plain(path, HASH_LIMIT) {
         Ok(bytes) => hex::encode(Sha256::digest(bytes)),
         Err(_) => "-".to_string(),
     }
@@ -573,10 +573,12 @@ pub async fn set_aside_run_with(
         deps.iter()
             .map(|d| (format!("{DEP_KEY}{d}"), String::new())),
     );
+    let mut gone = ctx.store.read(crate::store::State::folders);
+    gone.retain(|p| !Path::new(p).exists());
     ctx.store.update(|s| {
         // A record of a worktree that is gone goes with it.
-        s.run_wrote.retain(|p, _| Path::new(p).exists());
-        s.run_unrecorded.retain(|p| Path::new(p).exists());
+        s.run_wrote.retain(|p, _| !gone.contains(p));
+        s.run_unrecorded.retain(|p| !gone.contains(p));
         s.run_wrote.insert(
             ws.to_string_lossy().into_owned(),
             crate::store::RunWrote {
@@ -758,7 +760,7 @@ fn save_left(ws: &Path, dir: &Path, rel: &str, secrets: &[Named]) -> Option<(Str
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
     dirs.create(to.parent()?).ok()?;
-    let bytes = std::fs::read(&from).ok()?;
+    let bytes = crate::bounded::plain(&from, HASH_LIMIT).ok()?;
     let text = std::str::from_utf8(&bytes).ok();
     let kept = match text {
         Some(t) => redact_named(

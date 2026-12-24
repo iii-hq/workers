@@ -1,5 +1,7 @@
 import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
 import {
+  $createParagraphNode,
+  $createTextNode,
   $getNodeByKey,
   $getRoot,
   $getSelection,
@@ -117,6 +119,7 @@ import {
 } from './lexical/AttachmentNode'
 import { ComposerAttachmentsContext } from './lexical/attachment-context'
 import {
+  $exportComposerMarkdown,
   $exportComposerMarkdownWithChips,
   $fillComposerMarkdown,
 } from './lexical/composer-markdown'
@@ -368,11 +371,16 @@ interface ComposerProps {
   submitBlocked?: boolean
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
-   * it goes, with the editor's text at that moment, as soon as the composer
-   * can send. For a block that ends by itself, such as the transcript read of
+   * it goes as soon as the composer can send, unless the draft was changed
+   * since. For a block that ends by itself, such as the transcript read of
    * a chat that has just opened, where an Enter would otherwise do nothing.
    */
   holdSubmit?: boolean
+  /**
+   * Where inserts that send themselves wait beside a draft while the
+   * composer cannot send. The host's, so a remount does not lose them.
+   */
+  heldSends?: { readonly current: string[] }
   /**
    * Claims a send someone already decided for this chat's draft (see
    * `sendDraftWhenReady`), answering the text it was decided for. Asked the
@@ -629,6 +637,7 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
@@ -687,6 +696,10 @@ export function Composer({
     (showWorkingDir || workingDirPending) && onWorkingDirChange,
   )
   const lexicalEditorRef = useRef<LexicalEditor | null>(null)
+  // The draft a send waits for, as the editor writes it: an Enter held by
+  // `holdSubmit`, or an insert that asked to be sent. A draft changed since
+  // is the person's again, and only they send it.
+  const pendingSubmitRef = useRef<string | null>(null)
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
  the empty↔non-empty transition, and state updates for an unchanged
@@ -871,6 +884,7 @@ export function Composer({
   const updateAttachments = useCallback(
     (next: Attachment[], change: DraftAttachmentChange) => {
       setAttachments(next)
+      pendingSubmitRef.current = null
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
     },
     [setAttachments, onAttachmentsChange],
@@ -888,10 +902,14 @@ export function Composer({
       // send is held and goes the moment it can (the pending-send effect
       // below), its text left in the editor until then.
       if (holdSubmit && browseId === null && textRef.current.trim()) {
-        pendingSubmitRef.current = true
+        // Not `textRef`: a restored draft can be spelled otherwise.
+        pendingSubmitRef.current =
+          lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+          textRef.current
       }
       return
     }
+    pendingSubmitRef.current = null
     const text = textRef.current.trim()
     const empty = !text && attachments.length === 0
     // Each chip carries where it sits in the words, so the message keeps it.
@@ -1223,52 +1241,64 @@ export function Composer({
     [attachFiles, externalInput, composerId],
   )
 
-  // An insert that asked to be sent. The text arrives through Lexical, so the
-  // send waits for the editor's own change to land in `textRef` — see the
-  // `onChange` below. Held in a ref because the insert and the change are two
-  // separate turns of the event loop.
-  const pendingSubmitRef = useRef(false)
-  // A send that arrived while a draft was being written: it goes on its own
-  // (the draft stays as it was), the moment the composer can send.
-  const heldSendsRef = useRef<string[]>([])
-  const [heldToken, setHeldToken] = useState(0)
+  // An insert that asked to be sent goes out on its own, past the editor: it
+  // is nobody's draft. While the composer cannot send, it waits in an empty
+  // editor, where the person sees it, or beside the draft they are writing.
+  const ownHeldSendsRef = useRef<string[]>([])
+  const heldSendsRef = heldSends ?? ownHeldSendsRef
+  const sendNowRef = useRef<((text: string) => void) | null>(null)
+  sendNowRef.current =
+    submitDisabled || !model
+      ? null
+      : (text) => onSubmit({ text, attachments: [] })
   useEffect(() => {
     if (!externalInput) return
-    return onComposerInsert((insert) => {
-      if (insert.submit) {
-        const drafting =
-          textRef.current.trim().length > 0 || attachmentsRef.current.length > 0
-        if (drafting) {
-          heldSendsRef.current.push(insert.text)
-          setHeldToken((t) => t + 1)
-          return
-        }
-        pendingSubmitRef.current = true
+    return onComposerInsert(({ text, submit }) => {
+      if (!submit) return
+      if (sendNowRef.current) {
+        sendNowRef.current(text)
+        return
       }
+      const editor = lexicalEditorRef.current
+      const drafting =
+        browseIdRef.current !== null ||
+        attachmentsRef.current.length > 0 ||
+        editor?.read(
+          () =>
+            $exportComposerMarkdown().trim() !== '' ||
+            $attachmentIdsInDraft().size > 0,
+        )
+      if (!editor || drafting) {
+        heldSendsRef.current.push(text)
+        return
+      }
+      editor.update(
+        () => {
+          // As text, not read as markdown: it goes out as it was given.
+          const paragraph = $createParagraphNode()
+          $getRoot()
+            .clear()
+            .append(paragraph.append($createTextNode(text)))
+          paragraph.selectEnd()
+        },
+        { discrete: true },
+      )
+      pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
     }, composerId)
-  }, [externalInput, composerId])
-  // Sends held off a draft go, in order, as soon as the composer can send;
-  // the editor is never touched.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: heldToken marks a new held send
-  useEffect(() => {
-    if (submitDisabled || !model || heldSendsRef.current.length === 0) return
-    const texts = heldSendsRef.current.splice(0)
-    for (const text of texts) onSubmit({ text, attachments: [] })
-  }, [submitDisabled, model, onSubmit, heldToken])
+  }, [externalInput, composerId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
   useEffect(() => {
-    if (
-      submitDisabled ||
-      !model ||
-      !pendingSubmitRef.current ||
-      !textRef.current.trim()
-    )
-      return
-    pendingSubmitRef.current = false
-    handleSubmit()
-  }, [submitDisabled, model, handleSubmit])
+    if (submitDisabled || !model) return
+    if (pendingSubmitRef.current !== null && textRef.current.trim()) {
+      pendingSubmitRef.current = null
+      handleSubmit()
+    }
+    for (const text of heldSendsRef.current.splice(0)) {
+      onSubmit({ text, attachments: [] })
+    }
+  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1422,18 +1452,7 @@ export function Composer({
           textRef.current = text
           setHasText(text.trim().length > 0)
           if (browseIdRef.current === null) onTextChange?.(text)
-          // The editor has the inserted text now, so a send that came in
-          // with it can go. Out of band: `handleSubmit` clears the editor,
-          // which must not run inside its own change.
-          if (
-            pendingSubmitRef.current &&
-            text.trim().length > 0 &&
-            !submitDisabled &&
-            model
-          ) {
-            pendingSubmitRef.current = false
-            queueMicrotask(handleSubmit)
-          }
+          if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}
         clearToken={clearToken}

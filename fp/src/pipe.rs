@@ -23,7 +23,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -78,6 +78,23 @@ const ROUTER_READS: &[&str] = &[
     "router::models::budget",
     "router::models::supports",
     "router::provider::list",
+];
+
+/// What only reads a canvas. The only `canvas::` steps a pipe accepts: the
+/// worker tells an agent from a person by the mark of the call, a step carries
+/// none, and it would be taken for the person.
+const CANVAS_READS: &[&str] = &[
+    "canvas::list",
+    "canvas::get",
+    "canvas::find",
+    "canvas::look",
+    "canvas::check",
+    "canvas::agents",
+    "canvas::board::read",
+    "canvas::rounds::list",
+    "canvas::rounds::get",
+    "canvas::notes::list",
+    "canvas::agreed::read",
 ];
 
 /// Calls the root iii-permissions.yaml denies that a step may still make, each
@@ -381,13 +398,15 @@ fn forbidden_unprefixed_step(
     }
     // What only the person does on iii cloud's page: deploy, write values and
     // secrets, make a project or an environment, stop a hand-off. The policy
-    // denies them to the agent; the rest of iii-cloud::* stays open.
+    // denies them to the agent; the rest of iii-cloud::* stays open. The list is
+    // `PERSONS` of iii-cloud/src/power.rs, and iii-cloud's tests compare them.
     if matches!(
         function_id,
         "iii-cloud::deploy"
             | "iii-cloud::api::write"
             | "iii-cloud::secret::provide"
             | "iii-cloud::handoff::bind"
+            | "iii-cloud::handoff::reach"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
             | "iii-cloud::project::create_environment"
@@ -414,6 +433,10 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::ui-content"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
+            | "iii-cloud::agent::feed"
+            | "iii-cloud::secret::generate"
+            | "iii-cloud::folders"
+            | "iii-cloud::clone"
     ) {
         return Some(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \
@@ -498,6 +521,13 @@ fn forbidden_unprefixed_step(
         return Some(
             "only secrets::list/get/status/detect are supported in a pipe — other secrets \
              functions would run with worker authority, past the agent-level deny on them",
+        );
+    }
+    if function_id.starts_with("canvas::") && !CANVAS_READS.contains(&function_id) {
+        return Some(
+            "only what reads a canvas (canvas::list/get/find/look/check/agents, board::read, \
+             rounds::list/get, notes::list, agreed::read) is supported in a pipe — a step doesn't \
+             say who calls, so canvas would take it for the person: call it from the turn",
         );
     }
     if function_id.starts_with("configuration::")
@@ -629,7 +659,6 @@ fn forbidden_unprefixed_step(
         || matches!(
             function_id,
             "stories::ui-file"
-                | "canvas::ui-file"
                 | "browser::pick::start"
                 | "browser::pick::resolve"
                 | "browser::pick::stop"
@@ -1705,6 +1734,52 @@ mod tests {
     }
 
     #[test]
+    fn of_a_canvas_only_reads_ride_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
+            for read in CANVAS_READS {
+                let id = format!("{prefix}{read}");
+                for gate in [false, true] {
+                    assert_eq!(forbidden_step(&id, gate), None, "{id}");
+                }
+            }
+            for write in [
+                "canvas::board::write",
+                "canvas::board::edit",
+                "canvas::rounds::finish",
+                "canvas::notes::add",
+                "canvas::notes::read",
+                "canvas::notes::send",
+                "canvas::delete",
+                "canvas::hand",
+                "canvas::export",
+                "canvas::settings",
+                "canvas::file",
+                // What it doesn't have yet, and what only looks like a read.
+                "canvas::board::burn",
+                "canvas::list::all",
+                "canvas::lists",
+                "canvas::",
+            ] {
+                let id = format!("{prefix}{write}");
+                for gate in [false, true] {
+                    let reason = forbidden_step(&id, gate).unwrap_or_else(|| panic!("{id}"));
+                    assert!(
+                        reason.contains("only what reads a canvas"),
+                        "{id}: {reason}"
+                    );
+                    let problem = format!("call 12 ({id}): {reason}");
+                    assert!(problem.chars().count() <= MAX_PROBLEM_CHARS, "{problem}");
+                }
+            }
+        }
+        for id in ["canvas::native-ui", "canvas::on-notes"] {
+            assert!(forbidden_step(id, false).is_some(), "{id}");
+        }
+        // Another worker whose name ends alike is none of this.
+        assert_eq!(forbidden_step("my-canvas::write", true), None);
+    }
+
+    #[test]
     fn prefixed_forbidden_rules_preserve_existing_exceptions() {
         for prefix in ["", "laptop::", "a::b::"] {
             for function in [
@@ -1799,7 +1874,6 @@ mod tests {
             ("ui-runtime::post", "console UI"),
             ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
-            ("canvas::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),
             ("computer::look", "console UI"),

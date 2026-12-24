@@ -58,6 +58,11 @@ pub struct ChromiumStatusOutput {
     /// This worker's latest install job, running or finished.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job: Option<InstallProgress>,
+    /// The `chromium_provider` worker's part in the latest launch, when one
+    /// is set: whether its build runs, or why the browser's own Chromium
+    /// was launched instead. `path` above stays the browser's own Chromium.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<chromium::provider::ProviderStatus>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -126,6 +131,11 @@ pub fn status(cfg: &WorkerConfig) -> ChromiumStatusOutput {
         searched: env.searched(),
         install: install_support(),
         job: chromium::install::latest_job(),
+        provider: cfg.chromium_provider.as_ref().map(|provider| {
+            chromium::provider::latest()
+                .filter(|latest| latest.worker == provider.worker)
+                .unwrap_or_else(|| chromium::provider::ProviderStatus::unasked(&provider.worker))
+        }),
     }
 }
 

@@ -406,6 +406,11 @@ export function failureText(code: string, message: string): { title: string; det
     case 'timeout':
       return { title: 'It took too long', detail: message }
     default:
+      if (/HTTP 50[0234]/.test(message))
+        return {
+          title: 'GitHub did not answer in time',
+          detail: 'It is GitHub, not your connection. Try again in a moment.',
+        }
       return { title: 'It didn’t work', detail: message }
   }
 }

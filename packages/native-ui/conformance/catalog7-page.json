@@ -1,0 +1,152 @@
+{
+  "name": "catalog7-page",
+  "description": "Catalogue 7, HtmlView with page (19), resize (20), fold (21) and cover (22), on a Fold that opens. The person drags the handle: frame (10, [w, h, scale]) while it moves, end (17, [w, h]) at the stop it is let go on; the script leaves page, so nothing goes back. The three buttons set page to a phone, to a computer with no height, and to null (the page is as wide as its box). The env brings hinge ({at, size}), then its place changes, then it is null.",
+  "catalog": 7,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog7-page.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"medium\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,2,13,[]]]",
+    "[[2,2,10,[851,882,0.5]]]",
+    "[[2,2,17,[851,882]]]",
+    "[[2,4,1,[]]]",
+    "[[5,{\"posture\":\"book\",\"hinge\":{\"at\":426,\"size\":0}}]]",
+    "[[2,5,1,[]]]",
+    "[[5,{\"hinge\":{\"at\":420,\"size\":12}}]]",
+    "[[2,6,1,[]]]",
+    "[[5,{\"posture\":\"flat\",\"hinge\":null}]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Checkout\"],[2,1,17,\"flat\"],[1,2,66],[2,2,17,{\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart.html\"},\"key\":\"h1\"}],[2,2,18,\"Checkout, playing\"],[2,2,19,{\"w\":390,\"h\":844,\"radius\":24}],[2,2,20,{\"min\":320,\"max\":1440,\"stops\":[{\"w\":390,\"h\":844,\"label\":\"Phone\"},{\"w\":851,\"h\":882,\"label\":\"Unfolded\"},{\"w\":1440,\"label\":\"Computer\"}]}],[2,2,22,{\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart.webp\"},\"key\":\"c1\"}],[2,2,2,140288],[2,2,3,\"page\"],[2,2,5,1],[3,1,0,0,2],[1,3,10],[2,3,3,\"said\"],[3,1,0,1,3],[1,4,20],[2,4,16,\"Phone\"],[2,4,2,2],[2,4,3,\"phone\"],[3,1,1,0,4],[1,5,20],[2,5,16,\"Computer\"],[2,5,2,2],[2,5,3,\"tall\"],[3,1,1,1,5],[1,6,20],[2,6,16,\"As the box\"],[2,6,2,2],[2,6,3,\"box\"],[3,1,1,2,6],[7,1,1]]",
+    "[[2,3,16,\"ready\"]]",
+    "[[2,3,16,\"frame 851 882 0.5\"]]",
+    "[[2,3,16,\"end 851 882\"]]",
+    "[[2,2,19,{\"w\":390,\"h\":844,\"radius\":24}]]",
+    "[[2,1,17,\"bends at 426, 0 wide\"],[2,2,21,true]]",
+    "[[2,2,19,{\"w\":1440}]]",
+    "[[2,1,17,\"bends at 420, 12 wide\"]]",
+    "[[2,2,19,null]]",
+    "[[2,1,17,\"flat\"],[2,2,21,false]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Checkout",
+        "subtitle": "flat"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "HtmlView",
+            "id": 2,
+            "props": {
+              "events": ["frame", "ready", "end"],
+              "testTag": "page",
+              "weight": 1,
+              "src": {
+                "fn": "demo::file",
+                "payload": {
+                  "path": "cart.html"
+                },
+                "key": "h1"
+              },
+              "label": "Checkout, playing",
+              "resize": {
+                "min": 320,
+                "max": 1440,
+                "stops": [
+                  {
+                    "w": 390,
+                    "h": 844,
+                    "label": "Phone"
+                  },
+                  {
+                    "w": 851,
+                    "h": 882,
+                    "label": "Unfolded"
+                  },
+                  {
+                    "w": 1440,
+                    "label": "Computer"
+                  }
+                ]
+              },
+              "fold": false,
+              "cover": {
+                "fn": "demo::file",
+                "payload": {
+                  "path": "cart.webp"
+                },
+                "key": "c1"
+              }
+            }
+          },
+          {
+            "type": "Text",
+            "id": 3,
+            "props": {
+              "testTag": "said",
+              "text": "end 851 882"
+            }
+          }
+        ],
+        "actions": [
+          {
+            "type": "Button",
+            "id": 4,
+            "props": {
+              "events": ["press"],
+              "testTag": "phone",
+              "text": "Phone"
+            }
+          },
+          {
+            "type": "Button",
+            "id": 5,
+            "props": {
+              "events": ["press"],
+              "testTag": "tall",
+              "text": "Computer"
+            }
+          },
+          {
+            "type": "Button",
+            "id": 6,
+            "props": {
+              "events": ["press"],
+              "testTag": "box",
+              "text": "As the box"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

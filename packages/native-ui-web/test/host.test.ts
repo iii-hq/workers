@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { WebHost } from '../src/host/host'
+import { HOST_CATALOG, WebHost } from '../src/host/host'
+import type { VmFactory } from '../src/host/vm'
 import { bundleOf, createInlineVm, settle } from './helpers'
 
 const COUNTER = `
@@ -41,7 +42,7 @@ describe('WebHost', () => {
     const first = JSON.parse(host.wire.find((w) => w.dir === 'toVm')!.text)
     expect(first[0][0]).toBe(1)
     expect(first[0][1].env.platform).toBe('web')
-    expect(first[0][1].catalog).toBe(4)
+    expect(first[0][1].catalog).toBe(HOST_CATALOG)
     expect(first[1]).toEqual([6, 1, 'root', {}])
     const root = host.tree.view(state.roots.get(1)!)!
     expect(root.type).toBe('Page')
@@ -61,11 +62,20 @@ describe('WebHost', () => {
     host.dispose()
   })
 
-  it.each([5, 6])('draws catalogue 4: an app that needs %i fails to load as on an older iii app', async (catalog) => {
-    const host = await start(COUNTER.replace('defineApp({', `defineApp({ catalog: ${catalog},`))
+  it('fails to load an app of a newer catalogue, as an older iii app does', async () => {
+    const bundle = await bundleOf(COUNTER.replace('defineApp({', 'defineApp({ catalog: 7,'))
+    const vm: VmFactory = (source, onMessage, options) =>
+      createInlineVm(
+        source,
+        (m) => onMessage(m.t === 'send' ? { ...m, text: m.text.replace('"catalog":7', '"catalog":8') } : m),
+        options,
+      )
+    const host = new WebHost({ bundle, ns: 'test', vm, watchdogMs: 0 })
+    host.start()
+    await settle()
     expect(host.getState().failure).toEqual({
       kind: 'catalog',
-      message: `Needs a newer iii app: the bundle needs catalogue ${catalog}`,
+      message: 'Needs a newer iii app: the bundle needs catalogue 8',
     })
     expect(host.wire.filter((w) => w.dir === 'toVm')).toEqual([])
     host.dispose()

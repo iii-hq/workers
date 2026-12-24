@@ -24,8 +24,7 @@ export interface MermaidFrame {
 let opened: Promise<MermaidFrame> | undefined
 
 /** Mermaid in a hidden document of its own, opened once, whose policy keeps
-    a diagram from asking any other host for anything. The canvas worker has a
-    small copy (canvas/ui/src/lib/mermaid-frame.ts): change both. */
+    a diagram from asking any other host for anything. */
 export function mermaidFrame(): Promise<MermaidFrame> {
   opened ??= open().catch((cause: unknown) => {
     opened = undefined

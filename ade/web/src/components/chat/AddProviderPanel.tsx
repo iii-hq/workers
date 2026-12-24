@@ -1,5 +1,9 @@
 import { Check, Plus, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  RegistrySearch,
+  useRegistryProviders,
+} from '@/components/RegistrySearch'
 import { Button } from '@/components/shadcn/button'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -14,7 +18,6 @@ import {
 import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import {
-  fetchRegistryProviders,
   providerIdForRegistryWorker,
   type RegistryWorker,
   registryWorkerMatchesProvider,
@@ -91,6 +94,7 @@ export interface AddProviderPanelProps {
   providers?: ProviderListEntry[]
   /** Deterministic registry rows for stories/tests; omitted loads the registry. */
   registryWorkers?: RegistryWorker[] | null
+  onManualResult?: (workers: RegistryWorker[]) => void
   /** Engine worker names already connected; omitted probes the engine. */
   installedWorkerNames?: readonly string[]
   /** Jump to a present provider's configuration once it is installed. */
@@ -128,6 +132,7 @@ export interface AddProviderPanelProps {
 export function AddProviderPanel({
   providers,
   registryWorkers,
+  onManualResult,
   installedWorkerNames,
   onConfigureProvider,
   query,
@@ -139,10 +144,10 @@ export function AddProviderPanel({
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
   const presentProviders = providers ?? ctx?.presentProviders ?? []
-  const [registry, setRegistry] = useState<{
-    workers: RegistryWorker[] | null
-    error: boolean
-  }>({ workers: registryWorkers ?? null, error: false })
+  const registry = useRegistryProviders({
+    provided: registryWorkers,
+    onManualResult,
+  })
   const [installed, setInstalled] = useState<ReadonlySet<string>>(
     () => new Set(installedWorkerNames ?? []),
   )
@@ -152,27 +157,6 @@ export function AddProviderPanel({
   // The worker an Add is waiting on to open its settings; null once it opens,
   // fails or the wait runs out.
   const [awaiting, setAwaiting] = useState<string | null>(null)
-
-  const loadRegistry = useCallback((signal?: AbortSignal) => {
-    setRegistry({ workers: null, error: false })
-    void fetchRegistryProviders({ signal })
-      .then((workers) => {
-        if (!signal?.aborted) setRegistry({ workers, error: false })
-      })
-      .catch(() => {
-        if (!signal?.aborted) setRegistry({ workers: [], error: true })
-      })
-  }, [])
-
-  useEffect(() => {
-    if (registryWorkers !== undefined) {
-      setRegistry({ workers: registryWorkers, error: false })
-      return
-    }
-    const controller = new AbortController()
-    loadRegistry(controller.signal)
-    return () => controller.abort()
-  }, [registryWorkers, loadRegistry])
 
   // Workers already connected, read again whenever one connects or leaves,
   // so a worker added from a terminal drops out of the list too.
@@ -214,7 +198,15 @@ export function AddProviderPanel({
   // A worker added from here stays listed through its lifecycle so the
   // operator sees it finish and can jump straight to its configuration.
   const rows = useMemo(() => {
-    const workers = registry.workers ?? []
+    // A one-time search expires on close. Keep only the install names from
+    // this session so progress, Retry and Configure survive the next opening.
+    const workers = registry.manualReason
+      ? Array.from(adds.keys(), (name) => ({
+          name,
+          version: null,
+          description: null,
+        }))
+      : (registry.workers ?? [])
     return workers
       .map((worker) => {
         const present = presentProviders.find((provider) =>
@@ -238,7 +230,13 @@ export function AddProviderPanel({
         }
       })
       .filter((row) => !row.installed || row.add !== undefined)
-  }, [adds, installed, presentProviders, registry.workers])
+  }, [
+    adds,
+    installed,
+    presentProviders,
+    registry.manualReason,
+    registry.workers,
+  ])
   const everythingInstalled =
     (registry.workers?.length ?? 0) > 0 && rows.length === 0
   const searchMode = query !== undefined
@@ -464,6 +462,28 @@ export function AddProviderPanel({
     </ul>
   )
 
+  if (registry.manualReason) {
+    return (
+      <div
+        className={cn(
+          'min-w-0',
+          searchMode ? 'col-span-full' : 'min-h-0 flex-1 overflow-y-auto',
+          className,
+        )}
+      >
+        <RegistrySearch
+          reason={registry.manualReason}
+          trigger={registry.trigger}
+          searching={registry.searching}
+          searchOnce={registry.searchOnce}
+          failed={registry.error}
+          disabled={disabled || busy}
+        />
+        {shownRows.length > 0 && providerList}
+      </div>
+    )
+  }
+
   if (searchMode && registry.error && words.length > 0) {
     return (
       <section
@@ -477,11 +497,18 @@ export function AddProviderPanel({
           role="alert"
           className="flex min-h-11 items-center justify-between gap-3 rounded-md border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
         >
-          <span>The workers registry is unreachable.</span>
+          <span>
+            {registry.searching
+              ? 'Searching the registry…'
+              : 'The workers registry is unreachable.'}
+          </span>
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => loadRegistry()}
+            ref={registry.trigger}
+            aria-busy={registry.searching}
+            aria-disabled={registry.searching}
+            onClick={registry.searching ? undefined : registry.searchOnce}
             className="shrink-0"
           >
             Retry
@@ -497,6 +524,7 @@ export function AddProviderPanel({
     // then one dashed action. `contents` lets the columns join that grid.
     return (
       <div className={cn('contents', className)}>
+        {registry.result}
         {shownRows.map((row) => {
           const { worker, providerId, iconSvg, installed, add, label } = row
           const failed = add?.kind === 'failed'
@@ -557,6 +585,7 @@ export function AddProviderPanel({
   return (
     <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+        {registry.result}
         {registry.workers === null ? (
           <div
             role="status"
@@ -577,12 +606,19 @@ export function AddProviderPanel({
           </div>
         ) : registry.error ? (
           <div className="flex flex-col gap-3 rounded-xl bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
-            <span>The workers registry is unreachable right now.</span>
+            <span>
+              {registry.searching
+                ? 'Searching the registry…'
+                : 'The workers registry is unreachable right now.'}
+            </span>
             <div>
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => loadRegistry()}
+                ref={registry.trigger}
+                aria-busy={registry.searching}
+                aria-disabled={registry.searching}
+                onClick={registry.searching ? undefined : registry.searchOnce}
               >
                 Retry
               </Button>

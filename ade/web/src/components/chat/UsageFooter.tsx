@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { TriangleAlert } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -129,6 +130,7 @@ const QUOTA_COLORS = ['blue', 'orange', 'green', 'violet', 'pink'] as const
  * where the worker shows its quota.
  */
 function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
+  useDateTimeFormat()
   const ctx = useConversationsCtxOptional()
   const entry = ctx?.presentProviders.find((p) => p.id === quota.id)
   const label = entry?.display_name ?? formatProviderLabel(quota.id) ?? quota.id

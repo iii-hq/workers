@@ -58,7 +58,7 @@
             "$ref": "#/definitions/InputStream"
           }
         ],
-        "description": "16-bit little-endian mono PCM, while it is said. Its end asks for the final text; aborted, nothing is written."
+        "description": "16-bit little-endian mono PCM, while it is said. Its end asks for the final text; aborted, no more of it is sent and nothing is written."
       },
       "language": {
         "default": null,
@@ -82,7 +82,7 @@
             "$ref": "#/definitions/OutputStream"
           }
         ],
-        "description": "Gets `{text}` messages: the text so far, each in place of the one before."
+        "description": "Gets `{text}` messages: the text so far, each in place of the one before. Keep it open until the reply: once `audio` ended, a reader that closes it in the first minute, with sound still to go, ends the call with `provider/cancelled`. One that is slow, or never opened it, does not."
       },
       "sample_rate": {
         "default": null,
