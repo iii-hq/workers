@@ -457,7 +457,7 @@
         "description": "A screen on one side of a round.",
         "properties": {
           "files": {
-            "description": "Empty: its bytes were dropped.",
+            "description": "Empty: its bytes aren't here any more.",
             "items": {
               "$ref": "#/definitions/PictureRef"
             },
@@ -642,7 +642,7 @@
         ]
       },
       "dropped": {
-        "description": "The bytes of its screens were dropped: it can't be brought back.",
+        "description": "The bytes of its screens aren't here any more: it can't be brought back.",
         "type": "boolean"
       },
       "items": {
@@ -695,6 +695,10 @@
           "string",
           "null"
         ]
+      },
+      "without_look": {
+        "description": "They never were: the canvas came from another engine, and this round came without them.",
+        "type": "boolean"
       }
     },
     "required": [

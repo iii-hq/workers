@@ -113,7 +113,7 @@ pub fn whole(version: &Version, files: &mut dyn Files) -> Res<Whole> {
 pub fn dropped() -> Refusal {
     refuse(
         codes::DROPPED,
-        "this version is too old: only what it said is kept, not how it looked",
+        "only what this version said is here, not how it looked",
     )
 }
 

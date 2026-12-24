@@ -102,8 +102,9 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         None => return ask(Why::Dropped),
     };
     let canvas = &mut staged.canvas;
-    let rounds = canvas.round_numbers()?.into_iter();
-    let rounds = rounds.map(|n| Ok((n, canvas.round_sha(n)?)));
+    let numbers = canvas.round_numbers()?;
+    let without_look = canvas.without_look(numbers.iter().copied())?;
+    let rounds = numbers.into_iter().map(|n| Ok((n, canvas.round_sha(n)?)));
     let came = Came {
         key,
         name: sender,
@@ -111,6 +112,7 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         nth: parcel.nth,
         packages: vec![package],
         rounds: rounds.collect::<Res<_>>()?,
+        without_look,
         title: canvas.file.title.clone(),
         agreed: sha256(canvas.agreed()?.as_bytes()),
     };

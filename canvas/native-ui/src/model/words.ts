@@ -206,7 +206,7 @@ export const CODES: Record<string, string> = {
   changed_meanwhile: 'Somebody changed it a moment ago. Look at it again, then try once more',
   connection_lost: 'The connection was lost. Try again',
   disk: 'The engine can’t write to its disk. Make room there, then try again',
-  dropped: 'Its pictures were thrown away to save room. Newer rounds can still come back',
+  dropped: 'Its pictures aren’t here any more. Newer rounds can still come back',
   forbidden: 'This isn’t allowed here. See what the canvas worker may do, then try again',
   function_not_found: 'The canvas worker on this engine is older than this app. Update it, then try again',
   not_connected: 'The engine is not connected. Try again when it is',

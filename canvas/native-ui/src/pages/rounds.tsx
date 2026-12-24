@@ -281,9 +281,11 @@ function LastRound(props: { id: string; round: number; canvas: Drawing | null })
         fallback={
           <Column gap={8} padding={[20, 16]}>
             <Text testTag="no-change" tone="muted">
-              {view.value()?.dropped
-                ? 'Its pictures were thrown away to save room.'
-                : (view.value()?.round.summary ?? 'This round changed no screen.')}
+              {view.value()?.cameWithout
+                ? 'It came without its pictures.'
+                : view.value()?.dropped
+                  ? 'Its pictures were thrown away to save room.'
+                  : (view.value()?.round.summary ?? 'This round changed no screen.')}
             </Text>
             <Said notes={view.value()?.notes ?? []} onReply={(note) => replyOn(props.id, note)} />
           </Column>
@@ -408,7 +410,11 @@ function Earlier(props: { id: string; round: Round; now: number; open: boolean }
             <For each={pictures()}>{(picture) => <Shot picture={picture} radius={6} />}</For>
           </Row>
           <Text role="small" tone="muted" visible={!pictures().length}>
-            {view.value()?.dropped ? 'Its pictures were thrown away' : roundLine(props.round)}
+            {view.value()?.cameWithout
+              ? 'It came without its pictures'
+              : view.value()?.dropped
+                ? 'Its pictures were thrown away'
+                : roundLine(props.round)}
           </Text>
           <Button
             testTag={`bring-${n}`}

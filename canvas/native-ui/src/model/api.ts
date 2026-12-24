@@ -505,8 +505,10 @@ export interface RoundView {
   round: Round
   notes: readonly Note[]
   boards: readonly Changed[]
-  /** Its pictures were thrown away to save room: it can't be brought back. */
+  /** Its pictures aren't here any more: it can't be brought back. */
   dropped: boolean
+  /** They never were: whoever sent the canvas sent this round without them. */
+  cameWithout: boolean
   diskTrouble: boolean
 }
 
@@ -543,6 +545,7 @@ export function readRoundView(v: unknown): RoundView {
     notes: readNotes(o?.items),
     boards,
     dropped: o?.dropped === true,
+    cameWithout: o?.without_look === true,
     diskTrouble: str(o?.disk_trouble) !== null,
   }
 }

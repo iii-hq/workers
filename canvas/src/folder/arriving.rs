@@ -344,10 +344,12 @@ impl Canvas<'_> {
         if before != now {
             self.agree(&before, &now)?;
         }
+        let mut without = was.without_look.clone();
         for n in staged.round_numbers()? {
             if was.rounds.get(&n) == came.rounds.get(&n) {
                 continue;
             }
+            without.insert(n);
             let round = staged.read_round(n)?;
             self.dir.write(&rounds::place(n), &json(&round))?;
             // It may be open here since this canvas was.
@@ -358,7 +360,11 @@ impl Canvas<'_> {
         if self.file.title == was.title {
             self.file.title.clone_from(&came.title);
         }
-        self.file.came = Some(was.then(came));
+        // Only here is it known what an earlier package had brought.
+        self.file.came = Some(Came {
+            without_look: self.without_look(without)?,
+            ..was.then(came)
+        });
         self.changed(What::Round);
         // Here the disk has to take all of it: what it refused is tried again.
         if self.disk_trouble.take().is_some() {

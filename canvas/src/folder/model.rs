@@ -1,7 +1,7 @@
 //! What a canvas's folder holds besides the screens: `canvas.json` and
 //! `rounds/004.json`. A person can read both, and put a word right by hand.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,10 @@ pub struct Came {
     /// changed here.
     #[serde(default)]
     pub rounds: BTreeMap<u32, String>,
+    /// The ones of them that came without how they looked. What another round
+    /// has lost since was dropped here.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub without_look: BTreeSet<u32>,
     /// The title as it came: another one now was given here.
     pub title: String,
     /// The sha256 of what was agreed, as it came.
