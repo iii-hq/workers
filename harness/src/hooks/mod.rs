@@ -22,7 +22,7 @@ use serde_json::Value;
 mod point;
 pub use point::{
     HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
-    ON_PRE_GENERATE_FN, ON_PRE_TURN_FN,
+    ON_PRE_GENERATE_FN, ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN, ON_PRE_TURN_FN,
 };
 
 /// The fields every hook input carries.
@@ -250,6 +250,17 @@ pub struct PostCallInput {
     pub turn: HookTurn,
     pub call: CallInput,
     pub result: CallResultInput,
+}
+
+/// `harness::hook::on-pre-task-create` and `on-pre-task-complete` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreTaskInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    /// The tasks the call adds, or completes.
+    pub tasks: Vec<crate::todo::TodoItem>,
+    /// The whole list the call wants to save.
+    pub items: Vec<crate::todo::TodoItem>,
 }
 
 /// `harness::hook::on-post-turn` input.

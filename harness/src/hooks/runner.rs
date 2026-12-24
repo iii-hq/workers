@@ -304,7 +304,27 @@ impl HookRegistry {
     ) -> Result<(), String> {
         let mut input = self.envelope(HookPoint::PreTurn, record, step);
         input["prompt"] = json!(prompt);
-        match self.call_point(HookPoint::PreTurn, input).await {
+        self.gate(HookPoint::PreTurn, input).await
+    }
+
+    /// `pre_task_create` or `pre_task_complete`: veto only, before the
+    /// agent's list `items` is saved. `tasks`: the ones it adds or completes.
+    pub(crate) async fn run_pre_task(
+        &self,
+        point: HookPoint,
+        record: &TurnRecord,
+        tasks: &[crate::todo::TodoItem],
+        items: &[crate::todo::TodoItem],
+    ) -> Result<(), String> {
+        let mut input = self.envelope(point, record, record.step);
+        input["tasks"] = json!(tasks);
+        input["items"] = json!(items);
+        self.gate(point, input).await
+    }
+
+    /// Run a point that can only be denied; `Err` is the reason.
+    async fn gate(&self, point: HookPoint, input: Value) -> Result<(), String> {
+        match self.call_point(point, input).await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
@@ -903,7 +923,9 @@ pub(crate) async fn run_chain(
         .and_then(|map| map.remove(RESUME_AFTER))
         .and_then(|holder| holder.as_str().map(str::to_string));
     match point {
-        HookPoint::PreTurn => chain_pre_turn(invoker, &bindings, input).await,
+        HookPoint::PreTurn | HookPoint::PreTaskCreate | HookPoint::PreTaskComplete => {
+            chain_gate(invoker, &bindings, input).await
+        }
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostGenerate => {
             for binding in &bindings {
@@ -919,7 +941,8 @@ pub(crate) async fn run_chain(
     }
 }
 
-async fn chain_pre_turn(
+/// The first deny ends the chain; nothing else an observer answers counts.
+async fn chain_gate(
     invoker: &dyn HookInvoker,
     bindings: &[HookBinding],
     input: Value,

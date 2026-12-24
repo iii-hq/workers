@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreGenerateInput, PreTurnInput,
+    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreGenerateInput, PreTaskInput,
+    PreTurnInput,
 };
 use crate::surface::schema_value;
 
@@ -20,6 +21,8 @@ pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
 pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
 pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
+pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
+pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
 pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
 
 /// What an observer of a hook point may answer besides `continue`. A point
@@ -107,6 +110,22 @@ hook_points! {
         fail_closed: false,
         description: "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory.",
         input_format: schema_value::<PostCallInput>,
+    },
+    PreTaskCreate => HookSpec {
+        function_id: ON_PRE_TASK_CREATE_FN,
+        name: "pre_task_create",
+        answers: &[HookAnswer::Deny],
+        fail_closed: true,
+        description: "Synchronous hook: before the agent's execution list (harness::todo) takes new tasks. May deny, which saves nothing of that call and tells the agent why. Each matching observer's target is called with the hook input plus `tasks`, the tasks the call adds, and `items`, the whole list it wants to save, each { label, status, group?, detail? }; the harness gets back the merged outcome { decision, reason? }.",
+        input_format: schema_value::<PreTaskInput>,
+    },
+    PreTaskComplete => HookSpec {
+        function_id: ON_PRE_TASK_COMPLETE_FN,
+        name: "pre_task_complete",
+        answers: &[HookAnswer::Deny],
+        fail_closed: true,
+        description: "Synchronous hook: before the agent marks tasks of its execution list (harness::todo) completed, so the work can be checked first. May deny, which saves nothing of that call, tells the agent why and keeps the turn going, unless the same step submits the turn's structured result or asks the person. Each matching observer's target is called with the hook input plus `tasks`, the tasks the call completes, and `items`, the whole list it wants to save, each { label, status, group?, detail? }; the harness gets back the merged outcome { decision, reason? }.",
+        input_format: schema_value::<PreTaskInput>,
     },
     /// Fail-closed despite the name: it GATES completion the way `pre_*`
     /// hooks gate spend. An erroring validator must nudge the bounded retry

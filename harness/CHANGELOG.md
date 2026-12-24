@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Two hooks for the agent's tasks.** `harness::hook::on-pre-task-create` and
+  `on-pre-task-complete` run before `harness::todo` saves a list that adds or
+  completes tasks, and may refuse it: run the tests before a task closes, say
+  (with a `timeout_ms` that lets them finish). The agent reads the reason and
+  the turn goes on, unless the same step submits its result or asks the person.
 - **`on-pre-turn` gets the message.** Its input carries `prompt`, the messages
   the turn opens with (`entry_id`, `text`, `attachments?`, `origin?`), so a hook
   can decide by what was written and which files came with it. They are read only when an observer judges the session.

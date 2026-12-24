@@ -290,6 +290,56 @@ pub fn refused(reason: &str) -> ResultData {
     }
 }
 
+/// The `details.reason` of [`refused_by_hook`].
+pub const HOOK_REFUSED: &str = "hook_refused";
+
+/// The result when a hook refused what the call would `verb` (add, complete).
+pub fn refused_by_hook(verb: &str, tasks: &[TodoItem], reason: &str) -> ResultData {
+    let labels: Vec<String> = tasks
+        .iter()
+        .map(|task| format!("\"{}\"", task.label))
+        .collect();
+    ResultData {
+        content: vec![ContentBlock::text(format!(
+            "The list was not saved: a hook refused to {verb} {}. {reason}",
+            labels.join(", ")
+        ))],
+        is_error: true,
+        details: json!({ "ok": false, "reason": HOOK_REFUSED }),
+    }
+}
+
+/// What a call changes in the list.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The tasks the list did not have.
+    pub created: Vec<TodoItem>,
+    /// The tasks it completes, a new one already completed included.
+    pub completed: Vec<TodoItem>,
+}
+
+/// What `next` changes in `prev`. Tasks have no id: the same label is the
+/// same task, and a label that repeats pairs off in list order, so a renamed
+/// task counts as a new one.
+pub fn changes(prev: &[TodoItem], next: &[TodoItem]) -> Changes {
+    let mut known: Vec<&TodoItem> = prev.iter().collect();
+    let mut changes = Changes::default();
+    for item in next {
+        let before = known
+            .iter()
+            .position(|old| old.label == item.label)
+            .map(|at| known.remove(at));
+        if before.is_none() {
+            changes.created.push(item.clone());
+        }
+        let was_done = before.is_some_and(|old| old.status == TodoStatus::Completed);
+        if item.status == TodoStatus::Completed && !was_done {
+            changes.completed.push(item.clone());
+        }
+    }
+    changes
+}
+
 /// The result when the state write failed.
 pub fn write_failed(error: &HarnessError) -> ResultData {
     ResultData {
@@ -373,6 +423,37 @@ pub async fn delete(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn changes_name_the_new_and_the_newly_completed_tasks() {
+        let items = |tasks: &[(&str, &str)]| -> Vec<TodoItem> {
+            let items: Vec<Value> = tasks
+                .iter()
+                .map(|(label, status)| json!({"label": label, "status": status}))
+                .collect();
+            serde_json::from_value(json!(items)).unwrap()
+        };
+        let labels = |items: &[TodoItem]| -> Vec<String> {
+            items.iter().map(|item| item.label.clone()).collect()
+        };
+        let prev = items(&[
+            ("plan", "completed"),
+            ("test", "pending"),
+            ("test", "completed"),
+        ]);
+        let next = items(&[
+            ("plan", "completed"),
+            ("test", "completed"),
+            ("test", "completed"),
+            ("test", "pending"),
+            ("ship", "completed"),
+        ]);
+        let changed = changes(&prev, &next);
+        assert_eq!(labels(&changed.created), ["test", "ship"]);
+        assert_eq!(labels(&changed.completed), ["test", "ship"]);
+        assert_eq!(changes(&next, &next), Changes::default());
+        assert_eq!(changes(&next, &[]), Changes::default());
+    }
 
     fn list(args: Value) -> TodoList {
         decide(&args, 1).expect("accepted")

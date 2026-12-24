@@ -182,6 +182,8 @@ const ARG_FUNCTIONS: ReadonlySet<string> = new Set([
   'harness::hook::on-post-generate',
   'harness::hook::on-pre-call',
   'harness::hook::on-post-call',
+  'harness::hook::on-pre-task-create',
+  'harness::hook::on-pre-task-complete',
   'harness::hook::on-post-turn',
   'harness::on-timer',
   'ade::ui::asset',

@@ -1310,8 +1310,11 @@ resolves the parent's added profiles again, under its own policy.
 `harness::todo { items }` lets an agent keep its own list of steps for the
 conversation. Like `harness::agent::extend` it is registered in the catalog
 but answered by the turn loop for the turn's own session: never dispatched,
-never parked, never seen by `on-pre-call` hooks. Argument reconciliation and
-the repeated-failure breaker still apply. A direct call fails with
+never parked, never seen by `on-pre-call` hooks; two hooks of its own run
+before a list that adds or completes tasks is saved
+([Hook points](#hook-points)). Argument reconciliation and the
+repeated-failure breaker still apply, but a hook's refusal does not count as a
+failure. A direct call fails with
 `harness/invalid_request: harness::todo only works inside an agent turn: the
 harness answers it for the turn's own session`.
 
@@ -1386,7 +1389,8 @@ rules of [`harness::set-description`](#chat-projects-saved-folders-and-descripti
 A call closes when its arguments are whole, the list would be accepted and
 no item is open (every item `completed`, or `items` empty). Reply text beside
 closing todo calls, alone or with descriptions that say `work_remains: false`,
-ends the turn on that text with no extra model step. A todo call with an
+ends the turn on that text with no extra model step. A list a hook
+refused goes back to the model instead. A todo call with an
 open item beside reply text goes on like any call step, and the text is kept
 as the reply if the next step ends with no text. A todo-only step with no
 text goes on and leaves a kept reply as it is. Under a `submit_result`
@@ -2833,6 +2837,8 @@ target is never called.
 | `harness::hook::on-post-generate` | After the final assistant message. Observe only. | `generated { message }` | `decision: continue` |
 | `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
 | `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
+| `harness::hook::on-pre-task-create` | Before the agent's execution list (`harness::todo`) takes new tasks. A deny saves nothing of that call and tells the agent why. | `tasks` (the ones the call adds), `items` (the whole list it wants to save), each `{ label, status, group?, detail? }` | `decision`, `reason?` |
+| `harness::hook::on-pre-task-complete` | Before the agent marks tasks of that list completed, so the work can be checked first. A check that takes longer than 5 seconds, such as a test run, must set `timeout_ms`, or it is refused as timed out. A deny saves nothing of that call, tells the agent why and keeps the turn going, also when the reply beside the call says all is done, unless the same step submits the turn's structured result or asks the person. A task has no id: the same label is the same task, so a renamed one counts as new. | `tasks` (the ones the call completes), `items` | `decision`, `reason?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
 
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,

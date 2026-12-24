@@ -680,6 +680,10 @@ pub struct TurnRecord {
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_error: Option<String>,
+    /// The step in which a hook refused a change of the agent's list: reply
+    /// text beside that call is no final reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_refused_step: Option<u64>,
     /// Why a `completed` turn stopped when it was not the model's own
     /// end-of-turn: `max_turns` when the step cap ended it. Absent for an
     /// ordinary completion, so `status: completed` alone never hides an
@@ -990,6 +994,7 @@ pub(crate) mod tests {
             pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
+            task_refused_step: None,
             stop_reason: None,
             failure: None,
             account: None,
