@@ -96,9 +96,7 @@ export function useHeldQueue({
     )
     if (latest.current.conversationId !== conversationId) return
     if (failed) {
-      latest.current.warn(
-        'could not resume your queued messages — press Resume to try again',
-      )
+      latest.current.warn('could not resume your queued messages')
     }
     // What was released can be held again by now: nothing counts as sent
     // before the queue is read.

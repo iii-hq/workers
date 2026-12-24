@@ -302,6 +302,33 @@ describe('useQueuedEdits', () => {
     expect(hook.result.current.edits.held.size).toBe(0)
   })
 
+  it.each([
+    ['unchanged', 'original ask', 0],
+    ['emptied', '', 0],
+    ['changed', 'edited ask', 1],
+  ])(
+    'a delivered message, %s, with its answer lost',
+    async (_how, text, kept) => {
+      const { hook, send, keepAsDraft } = setup({
+        removeQueued: async () => {
+          throw new Error('connection lost')
+        },
+      })
+      act(() => void hook.result.current.edits.reserve('q1'))
+      await flush()
+      act(() =>
+        hook.result.current.edits.abandon(
+          'q1',
+          { text, attachments: [] },
+          true,
+        ),
+      )
+      await flush()
+      expect(keepAsDraft).toHaveBeenCalledTimes(kept)
+      expect(send).not.toHaveBeenCalled()
+      expect(hook.result.current.edits.held.size).toBe(0)
+    },
+  )
   it('leaves an abandoned message alone when it was never taken back', async () => {
     const { hook, keepAsDraft } = setup({ removeQueued: async () => false })
     act(() => void hook.result.current.edits.reserve('q1'))

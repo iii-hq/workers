@@ -363,12 +363,19 @@ export function useQueuedEdits({
   // back, the original is delivered as queued, and only a changed edit is
   // kept (as a draft, the original is not queued again).
   const abandon = useCallback(
-    (id: string, payload: QueuedEditPayload) => {
+    (id: string, payload: QueuedEditPayload, delivered = false) => {
       const claim = holdsRef.current.get(id)
       const original = originalOf(id)
       void take(id).then((reserved) => {
         const empty =
           payload.text.trim().length === 0 && payload.attachments.length === 0
+        // The chat has the original (`delivered`): only a change is kept.
+        const nothingNew =
+          empty || (original !== undefined && samePayload(original, payload))
+        if (delivered && nothingNew) {
+          unhold(id, claim)
+          return
+        }
         if (reserved === 'removed' || reserved === 'unknown') {
           drop(id)
           // An emptied editor is not a decision to remove (that takes

@@ -549,10 +549,13 @@ interface ComposerProps {
   /**
    * The composer is unmounting while it holds a browsed queued message (with
    * whatever the person typed): the host keeps it so the only copy is not lost.
+   * `delivered`: the chat has the message already, only a change is worth
+   * keeping.
    */
   onAbandonQueued?: (
     id: string,
     payload: { text: string; attachments: Attachment[] },
+    delivered?: boolean,
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
@@ -794,10 +797,14 @@ export function Composer({
   // it goes to the host first.
   useEffect(() => {
     if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
-      onAbandonQueuedRef.current?.(browseId, {
-        text: textRef.current.trim(),
-        attachments: attachmentsRef.current,
-      })
+      onAbandonQueuedRef.current?.(
+        browseId,
+        {
+          text: textRef.current.trim(),
+          attachments: attachmentsRef.current,
+        },
+        true,
+      )
       dropBrowsed()
     }
   }, [queuedForEdit, browseId, dropBrowsed])
