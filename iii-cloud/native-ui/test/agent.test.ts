@@ -218,20 +218,27 @@ describe('what it is at', () => {
     expect(read(host, 'sentence')).toEqual(['Not seen again in 1 h 58 min'])
     ;[state, v] = [
       'came_back',
-      { seen: two(), came_back_at: iso(LIVE + 119 * MINUTE), note: 'The log said the same 2 times.' },
+      {
+        seen: two(),
+        came_back_at: iso(LIVE + 119 * MINUTE),
+        note: 'The log said the same once, 2 hours after the change.',
+      },
     ]
     await host.tick(31_000)
     expect([read(host, 'sentence'), read(host, 'proof'), read(host, 'hand')]).toEqual([
       ['It came back'],
-      ['The log said the same 2 times.'],
+      ['The log said the same once, 2 hours after the change.'],
       ['Give it to an agent again'],
     ])
   })
   it('tells what couldn’t be looked for from what can’t be told by what was read', async () => {
-    const note = "Requests failed after the change, and iii cloud doesn't say whether it was for the same reason."
+    const note = 'Requests failed after the change, and iii cloud did not say whether it was for the same reason.'
     const requests = { ...(two().requests as Json), counted: 624, failed: 3 }
-    await was(over('not_known', { note: 'It is stopped now.' }))
-    expect([read(host, 'sentence'), read(host, 'proof')]).toEqual([['Couldn’t look for it'], ['It is stopped now.']])
+    await was(over('not_known', { note: 'Nothing ran there 6 minutes after the change: it was stopped.' }))
+    expect([read(host, 'sentence'), read(host, 'proof')]).toEqual([
+      ['Couldn’t look for it'],
+      ['Nothing ran there 6 minutes after the change: it was stopped.'],
+    ])
     // Nothing was looked at: no stretch of the clock says that it was.
     expect([there('facts'), there('watched'), there('trial-requests')]).toEqual([false, false, true])
     host.dispose()
@@ -1228,15 +1235,14 @@ describe('what came back once its agent was done', () => {
   const card = `again:${ID}`
   // It may have been well since: what is told is what was.
   const NAME = 'tracker ran out of memory again'
+  const SAID = 'The log said the same 2 times between 2 and 4 minutes after the change.'
   it.each([
     ['a phone', PHONE],
     ['a foldable', FOLD],
   ])('needs the person on %s, who may give it to an agent again', async (_, env) => {
     await root([cameBack()], { env })
     expect(read(host, 'headline')[1]).toMatch(/one came back/i)
-    expect(read(host, card)).toEqual(
-      expect.arrayContaining(['Came back', NAME, 'The log said the same 2 times.', 'Give it to an agent again']),
-    )
+    expect(read(host, card)).toEqual(expect.arrayContaining(['Came back', NAME, SAID, 'Give it to an agent again']))
     expect(read(host, card).join(' ')).not.toMatch(/A problem came back|About:/)
     const [title] = host.findAll('need-title').filter((n) => n.props?.text === NAME)
     // It is this app's own sentence: as loud as any other trouble's.
@@ -1274,7 +1280,7 @@ describe('what came back once its agent was done', () => {
         { env },
       )
       expect(read(host, 'trouble')).toEqual(['A problem came back'])
-      expect(read(host, 'at-it')[0]).toBe(`${NAME}. The log said the same 2 times. See what the agent did`)
+      expect(read(host, 'at-it')[0]).toBe(`${NAME}. ${SAID} See what the agent did`)
       await host.press('at-it')
       expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
       host.dispose()

@@ -578,7 +578,7 @@ export function factsOf(v: Verify | null, now: number): string {
       ? `The requests ${yet ? 'aren’t counted yet' : 'weren’t counted'}.`
       : r.counted
         ? // What came back may be these: then it is said already, with the same two numbers.
-          v.note !== `${r.failed} of ${r.counted} requests failed.` &&
+          !v.note?.endsWith(`, ${r.failed} of ${r.counted} requests had failed.`) &&
           `${many(r.counted, 'request')}${when}, ${grouped(r.failed)} failed.`
         : `${nobody ? 'Nobody used it' : 'No request'}${when}.`,
     // What still fails is told beside it with the same two numbers; and of none before there is nothing to say.
