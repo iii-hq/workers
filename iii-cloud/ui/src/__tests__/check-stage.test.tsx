@@ -3766,6 +3766,36 @@ describe('the review fixes', () => {
     expect(h.calls.find((c) => c.id === 'iii-cloud::deploy')?.payload).toEqual({ check_id: ready.id, pr: pr.number })
   })
 
+  it('what is live lacks a commit of the folder: the action takes it to production, in one press (R11)', async () => {
+    const p = base.project!
+    const env = p.environment!
+    const mine = { sha: '87a7c60'.padEnd(40, '0'), message: 'Prepare the offers' }
+    const live = {
+      ...base.deploys[0],
+      id: 'dep-live',
+      environment_id: env.id,
+      outcome: 'ready' as const,
+      commit: { sha: ready.commit, message: null },
+    }
+    const project = {
+      ...p,
+      checkout: { ...p.checkout, not_served: [mine], unsent: [mine] },
+      cloud_projects: [{ ...p.cloud_project!, environments: [{ ...env, head: ready.commit }] }],
+    } as typeof p
+    for (const pull of [{ ...pr, state: 'MERGED' as const }, null]) {
+      const h = await stage(
+        { ...base, project, check: { ...ready, commits: [] }, checks: [], pr: pull, deploys: [live], agent: null },
+        { 'iii-cloud::handoff': { id: 'h1', marker: 'iii-cloud hand-off h1', delivered: true, session_id: 's1' } },
+      )
+      expect(text()).toContain('Leaves out your commit Prepare the offers, not on GitHub yet')
+      expect(btn('Deploy to production') ?? btn('Do it for me')).toBeNull()
+      await click(btn('Publish with your agent'))
+      const asked = h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)
+      const target = { path: p.path, cloud_project_id: p.cloud_project!.id, environment_id: env.id }
+      expect(asked).toEqual([{ kind: 'ready', target }])
+    }
+  })
+
   it('a merged pull request whose deployment is live offers nothing to deploy', async () => {
     const merged = { ...pr, state: 'MERGED' as const }
     const envId = base.project!.environment!.id

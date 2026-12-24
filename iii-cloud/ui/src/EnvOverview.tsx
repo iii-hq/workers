@@ -2,12 +2,12 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, PanelHeader } from '@iii-dev/console-ui'
 import { Rocket, RotateCcw, TriangleAlert } from '@iii-workers/icons'
 import { type ReactNode, useEffect } from 'react'
-import { AutoButton } from './AutoButton'
+import { AutoButton, PUBLISH, PublishButton } from './AutoButton'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
 import * as cl from './cloud'
-import { leavesOut, sameCommit, yours } from './commits'
+import { aheadOf, leavesOut, sameCommit, yours } from './commits'
 import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
 import { needsYou, valuesLine } from './findings'
@@ -127,6 +127,8 @@ export type NextButton =
   | { label: string; kind: 'check' }
   | { label: string; kind: 'go'; to: Route }
   | { label: string; kind: 'link'; href: string }
+  /** The commits of the person's folder go to production (`PublishButton`). */
+  | { label: string; kind: 'publish' }
 
 /** What a promotion carries: the environment it comes from, its serving deployment and the commits the target lacks. */
 export type Promote = {
@@ -515,11 +517,24 @@ export function nextAction(
     const rest = [files ? stays(files) : secrets ? null : 'nothing uncommitted in your folder', secrets]
       .filter(Boolean)
       .join(' · ')
+    const [it, one] = notServed.length === 1 ? ['it', true] : ['them', false]
+    const title = `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${one ? "isn't" : "aren't"} on ${name} · ${sha7(top.sha)} ${top.message.split('\n')[0]}`
+    // A check of production is of what its branch has: it takes nothing from the folder, and ends on what is live.
+    if (env?.production && aheadOf(s, envId))
+      return {
+        state: 'deploy',
+        wait: true,
+        primary: true,
+        title,
+        detail: `Your agent checks ${it} here and opens the pull request. You deploy it.${files || secrets ? ` ${cap(rest)}.` : ''}`,
+        action: { label: PUBLISH, kind: 'publish' },
+        ...(files && p ? { ide: { type: 'source-control', cwd: p.path } as const } : {}),
+      }
     return {
       state: 'deploy',
       wait: true,
       primary: true,
-      title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name} · ${sha7(top.sha)} ${top.message.split('\n')[0]}`,
+      title,
       detail: `${rest ? `${cap(rest)}. ` : ''}The check runs it here first, the way iii cloud will.${away ? ` Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
       action: { label: `Deploy to ${name}`, kind: 'check' },
       ...(files && p ? { ide: { type: 'source-control', cwd: p.path } as const } : {}),
@@ -681,8 +696,8 @@ export function NextCard({
   const leaves = useNext()
   const idle = next.state === 'current' && !leaves
   const onItsWay = next.state === 'running' && !act
-  // While a message waits to be sent, the check's own button is the way to it.
-  const sameWay = fixes && draftFirst(status, 'ready')
+  // While a message waits to be sent, the check's own button is the way to it; and publishing is all of the way already.
+  const sameWay = (fixes && draftFirst(status, 'ready')) || act?.kind === 'publish'
   const auto =
     label === 'Next' && !idle && !onItsWay && !sameWay && !['failed', 'fix'].includes(next.state) ? (
       <AutoButton host={host} status={status} />
@@ -741,7 +756,9 @@ export function NextCard({
           <div className="iii-cloud-next-actions" data-auto={auto ? '' : undefined}>
             {auto}
             {buttons ??
-              (act?.kind === 'link' ? (
+              (act?.kind === 'publish' ? (
+                <PublishButton host={host} status={status} size="sm" />
+              ) : act?.kind === 'link' ? (
                 <Button variant={variant} size="sm" asChild>
                   <a href={act.href} target="_blank" rel="noreferrer">
                     {act.label}

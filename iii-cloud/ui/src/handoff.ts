@@ -227,19 +227,24 @@ const FIX_TIMEOUT_MS = 120_000
 /** The fix is kept, and the agent it waits for has a question open. */
 const AFTER_THE_ANSWER = 'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.'
 
+/** The commits of the person's folder that production doesn't have (`PublishButton`). */
+export const publish = async (host: Host, status: Status): Promise<boolean> =>
+  hasAgentContext(status) && !isLaunching() && startFix(host, status, 'ready')
+
 /**
- * The fix of a deployment that failed or that its plan blocks, or of what is live, in one press: the same request iii cloud sends (`target`). The
+ * The fix of a deployment that failed or that its plan blocks, or of what is live, or the person's commits on their
+ * way, in one press: the same request iii cloud sends (`target`). The
  * worker starts the chat itself, in the project, reads the failure before anything changes, and follows the fix until
  * it is ready to deploy ("Fix ready" in Needs you). No draft: there is nothing for the person to send.
  */
 async function startFix(
   host: Host,
   status: Status,
-  kind: 'deploy_fix' | 'live_fix',
-  deploy: Deploy | undefined,
-  text: string | undefined,
-  live: LiveFix | undefined,
-  pressed: boolean | undefined,
+  kind: 'deploy_fix' | 'live_fix' | 'ready',
+  deploy?: Deploy,
+  text?: string,
+  live?: LiveFix,
+  pressed?: boolean,
 ): Promise<boolean> {
   const p = status.project
   const env = live?.env ?? deploy?.environment_id ?? p?.environment?.id

@@ -20,7 +20,7 @@ import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Bot, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
-import { AutoButton } from './AutoButton'
+import { AutoButton, PublishButton } from './AutoButton'
 import { agentNudge, checkBar, isFloating } from './agentView'
 import { useDeployments } from './api'
 import {
@@ -39,7 +39,7 @@ import { CheckHead, PipeLine } from './CheckHead'
 import { ConfigImportDialog } from './ConfigImport'
 import { useChatPick } from './chatContext'
 import * as cl from './cloud'
-import { leavesOut, sameCommit, yours } from './commits'
+import { aheadOf, leavesOut, sameCommit, yours } from './commits'
 import { servingOf } from './EnvOverview'
 import {
   blockingCount,
@@ -2096,6 +2096,8 @@ export function CheckStage(props: CheckStageProps) {
   const sha = c ? sha7(c.commit) : ''
   // This very commit serves the environment: nothing here waits for the person. Deploying it again stays possible.
   const up = !running && !itsFix && checkStand(s, envId, serving) === 'live' ? serving : null
+  // The folder has commits that a check of production does not take: their way there is the page's action.
+  const publishes = !!up && production && aheadOf(s, envId)
   const upWords = up ? `${env} already serves ${sha} (#${up.number})` : ''
   // The local run never ran on a commit iii cloud's plan accepts (a failed run has its own line).
   const runPending = !!c && !running && c.plan.status === 'clean' && !run && !problemsN && !missing.length && !c.ready
@@ -2318,6 +2320,9 @@ export function CheckStage(props: CheckStageProps) {
           {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
         </PageAction>
       )
+  } else if (publishes && !agentOn(s)) {
+    primary = <PublishButton host={host} status={s} />
+    note = leavesOut(s, c)
   } else if (deployable) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
     const off = lock ?? takenLock ?? prLock ?? deployLock
@@ -2413,7 +2418,8 @@ export function CheckStage(props: CheckStageProps) {
   const floating = !!bar && isFloating(bar.phase)
 
   // The whole way, while no agent is on (with or without a check: it asks how far to go before anything is sent): beside "Check again", the most visible place.
-  const doItForMe = floating || !agentOn(s) ? <AutoButton host={host} status={s} onCheck /> : null
+  const doItForMe =
+    publishes && !agentOn(s) ? null : floating || !agentOn(s) ? <AutoButton host={host} status={s} onCheck /> : null
   const action = (
     <span className="iii-cloud-row">
       {checkBtn}

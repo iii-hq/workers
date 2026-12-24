@@ -2798,6 +2798,34 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     assert_eq!((told.len(), told[0].state), (1, FixState::Stopped));
 }
 
+/// "Publish with your agent": production serves a fix, and the person's folder has a commit it lacks. One press
+/// takes the commit live, whose copy is the one of the work before it.
+#[tokio::test]
+async fn a_commit_made_after_a_deploy_goes_to_production_with_the_next_press() {
+    let (w, ready) = one_ready_on_the_page().await;
+    w.puts_up(&ready.handoff_id).await.unwrap();
+    w.rests().await;
+    for (file, pull) in [("offers", 42), ("prices", 43)] {
+        w.commits_in_their_folder(file, "The person's");
+        let mine = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+        let made = w
+            .ask(HandoffRequest {
+                kind: HandoffKind::Ready,
+                target: Some(w.target(PROD)),
+                ..Default::default()
+            })
+            .await;
+        let done = w.sends_as("Get it ready").await;
+        assert_eq!(done.pull_request.as_ref().unwrap().number, pull);
+        let request = deploy_of(&made.id, done.check.unwrap().id, Some(pull));
+        iii_cloud::deploy::deploy(&w.h.ctx, request).await.unwrap();
+        w.rests().await;
+        assert!(w.main_has().contains(file), "{}", w.main_has());
+        // It is theirs: neither moved nor written again.
+        assert_eq!(git(&w.repo.checkout, &["rev-parse", "HEAD"]), mine);
+    }
+}
+
 /// D-197: "Do it for me" ends with a pull request that the person merges, and they may be anywhere by then: it
 /// waits for them as what a check asked for does, and leads to its review.
 #[tokio::test]
