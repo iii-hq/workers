@@ -155,6 +155,12 @@ pub struct AskRequest {
     /// to ending the turn on the question.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep_working: bool,
+    /// The worker hands files in an answer to its agent. Only a harness
+    /// worker's card (`harness::ask::open`) says so; without it an answer
+    /// with files is refused, never cut. A model's own ask always takes them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(skip)]
+    pub takes_files: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -319,6 +325,9 @@ pub struct AskResponse {
     /// ends on it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep_working: bool,
+    /// An answer may carry files (`attachments`); absent when it may not.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub takes_files: bool,
     /// A harness worker's v2 object (`harness::ask::open`); none on a
     /// model's ask.
     #[serde(flatten)]
@@ -552,6 +561,7 @@ pub fn awaiting_result(
             expires_in_min: req.expires_in_min,
             on_expiry: req.on_expiry.clone(),
             keep_working: req.keep_working,
+            takes_files: true,
             card: CardObjects::default(),
         }),
     }
@@ -633,6 +643,7 @@ mod tests {
             expires_in_min: None,
             on_expiry: AskExpiry::default(),
             keep_working: false,
+            takes_files: false,
         }
     }
 
@@ -1077,7 +1088,8 @@ mod tests {
                         "multi_select": false,
                         "options": [ { "label": "Console" }, { "label": "Slack" } ]
                     }
-                ]
+                ],
+                "takes_files": true
             })
         );
     }

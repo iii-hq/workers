@@ -1059,7 +1059,7 @@ the card:
 { "status": "awaiting_answer", "question_id": "<function call id>",
   "session_id": "…", "turn_id": "…", "questions": [ … ],
   "about": { … }, "expires_in_min": 30,
-  "on_expiry": { "answer": "Pause the turn" } }
+  "on_expiry": { "answer": "Pause the turn" }, "takes_files": true }
 ```
 
 In `questions`, `multi_select` is always present and `description` is omitted
@@ -1136,6 +1136,20 @@ answers | dismissed, by }`. `answers` has one row per question, in question orde
   "by": { "channel": "control-plane", "user": "Ada" }
 }
 ```
+
+A row may carry `attachments`: the `image` and `file` blocks of a user message
+(`{type: "image", mime, data, attachment_id?}`, `{type: "file", attachment_id,
+name, mime, size}`; store the bytes in the asking session first). Any other
+block is refused. An answer of only files is an answer; a skipped row and a
+question with `free_text: false` take none. The answer's line names them
+(`Approach: Pause the turn (attached: plan.pdf)`), and they follow the text as
+blocks of the message, in question order. A harness worker's card takes files
+only when it was opened with `takes_files: true` in its request; else such an
+answer is refused and the card stays open. The entry and the result `details`
+carry `takes_files: true` where files are welcome. The pictures of one answer
+may hold 6 MiB of `data` together; more is refused, and the others can go as
+`file` blocks. `harness::ask::list`, and a closed entry anywhere, have a
+picture's `mime` and `attachment_id` and an empty `data`.
 
 `by.channel` is `chat`, `control-plane`, `kanban`, `notification` or `expiry`
 (`message` is the harness's own, below, and refused here). The first answer

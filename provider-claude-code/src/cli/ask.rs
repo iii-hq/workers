@@ -147,7 +147,9 @@ pub fn question_card(questions: &Value) -> Option<Card> {
         }));
     }
     Some(Card {
-        request: json!({ "questions": card_questions, "about": { "class": "scope" } }),
+        request: json!({
+            "questions": card_questions, "about": { "class": "scope" }, "takes_files": true,
+        }),
         labels,
     })
 }
@@ -173,7 +175,8 @@ fn item_for<'a>(answer: &'a Value, card: &Card, index: usize) -> Option<&'a Valu
 
 /// AskUserQuestion's `answers` (question text → answer) for the card's answer.
 /// Several choices are joined with ", ", as Claude Code joins them; a free-text
-/// answer is passed as written. A skipped question is left out.
+/// answer is passed as written. A skipped question is left out. An item's
+/// `attached` (its files, saved, as text) follows its answer.
 pub fn claude_answers(questions: &Value, card: &Card, answer: &Value) -> Map<String, Value> {
     let mut out = Map::new();
     let list = js::array(Some(questions));
@@ -218,8 +221,16 @@ pub fn claude_answers(questions: &Value, card: &Card, answer: &Value) -> Map<Str
         if !js::trim(&other).is_empty() {
             picked.push(js::trim(&other).to_string());
         }
-        if !picked.is_empty() {
-            out.insert(key(q), Value::String(picked.join(", ")));
+        let mut said = picked.join(", ");
+        let attached = js::or_empty(item.get("attached"));
+        if !attached.is_empty() {
+            if !said.is_empty() {
+                said.push_str("\n\n");
+            }
+            said.push_str(&attached);
+        }
+        if !said.is_empty() {
+            out.insert(key(q), Value::String(said));
         }
     }
     // A one-question card answered only in words.
@@ -574,6 +585,29 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(description, format!("{}…", "d ".repeat(150).trim_end()));
+    }
+
+    // Prevents: a file in an answer reaching Claude Code glued to a pick, or
+    // not at all when it is the whole answer.
+    #[test]
+    fn an_answers_files_follow_its_words() {
+        let questions = three();
+        let card = question_card(&questions).unwrap();
+        assert_eq!(card.request["takes_files"], true);
+        let files = "Attachments sent from the Chat (open them with Read):\n- /tmp/a.pdf";
+        let headers: Vec<&Value> = (0..2)
+            .map(|n| &card.request["questions"][n]["header"])
+            .collect();
+        let answer = json!({ "answers": [
+            { "header": headers[0], "choice": "SQLite", "attached": files },
+            { "header": headers[1], "attached": files },
+            { "skipped": true },
+        ] });
+        let out = claude_answers(&questions, &card, &answer);
+        let said = |n: usize| &out[questions[n]["question"].as_str().unwrap()];
+        assert_eq!(*said(0), json!(format!("SQLite\n\n{files}")));
+        assert_eq!(*said(1), json!(files));
+        assert_eq!(out.len(), 2);
     }
 
     #[test]

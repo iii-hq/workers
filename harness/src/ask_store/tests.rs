@@ -1270,6 +1270,145 @@ fn a_text_question_is_answered_with_text_and_a_fixed_choice_refuses_it() {
     assert!(answer_text(&entry, &empty).is_err());
 }
 
+fn with_files(attachments: Value) -> Result<AnswerRequest, serde_json::Error> {
+    serde_json::from_value(
+        json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+        "answers":[{"header":"Builds","choice":"Isolate","attachments":attachments}]}),
+    )
+}
+
+const PDF: &str = r#"{"type":"file","attachment_id":"a_1","name":"build plan.pdf","mime":"application/pdf","size":12}"#;
+const PICTURE: &str = r#"{"type":"image","mime":"image/png","data":"aGk=","attachment_id":"a_2"}"#;
+
+fn block(json: &str) -> Value {
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn an_answer_takes_only_pictures_and_files() {
+    for other in [
+        json!({"type":"text","text":"hi"}),
+        json!({"type":"function_call","id":"c","function_id":"f","arguments":{}}),
+        json!({"type":"file","name":"no id","mime":"text/plain","size":1}),
+    ] {
+        assert!(with_files(json!([other])).is_err(), "{other}");
+    }
+    assert!(with_files(json!([block(PDF), block(PICTURE)])).is_ok());
+}
+
+// Prevents: an answer of only files refused as empty, files on a question
+// that takes only its options, and a worker's card swallowing files its
+// agent never gets.
+#[test]
+fn files_answer_a_question_that_takes_them() {
+    let entry = |deliver_to: Value, takes_files: bool, free_text: bool| -> Entry {
+        let mut questions = json!(request(json!({})).questions);
+        questions[0]["free_text"] = json!(free_text);
+        serde_json::from_value(json!({"session_id":"s","question_id":"q","turn_id":"t",
+            "questions":questions,"about":{},"asked_at":0,"on_expiry":"block","state":"open",
+            "deliver_to":deliver_to,"takes_files":takes_files}))
+        .unwrap()
+    };
+    let text = |entry: &Entry, answer: Value| {
+        let answers: Vec<Answer> = serde_json::from_value(json!([answer])).unwrap();
+        answer_text(entry, &answers)
+    };
+    let only = json!({"header":"Builds","attachments":[block(PDF), block(PICTURE)]});
+    let own = entry(Value::Null, true, true);
+    assert_eq!(
+        text(&own, only.clone()).unwrap(),
+        "Builds: (attached: build plan.pdf, image)"
+    );
+    let picked = json!({"header":"Builds","choice":"Isolate","attachments":[block(PDF)]});
+    assert_eq!(
+        text(&own, picked).unwrap(),
+        "Builds: Isolate (attached: build plan.pdf)"
+    );
+    let skipped = json!({"header":"Builds","skipped":true,"attachments":[block(PDF)]});
+    assert!(text(&own, skipped).is_err());
+    let empty =
+        json!({"header":"Builds","attachments":[{"type":"image","mime":"image/png","data":""}]});
+    assert!(text(&own, empty).is_err());
+    assert!(text(&entry(Value::Null, true, false), only.clone()).is_err());
+    let refused = text(&entry(json!("acp-fake"), false, true), only.clone()).unwrap_err();
+    assert!(refused.to_string().contains("takes no files"), "{refused}");
+    assert!(text(&entry(json!("acp-fake"), true, true), only).is_ok());
+}
+
+// Prevents: pictures that make a frame larger than the engine takes, for the
+// swap that closes the entry or for the listing every other chat reads.
+#[tokio::test]
+async fn a_pictures_bytes_stay_out_of_listings_and_of_a_deleted_chats_entry() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let picture = |bytes: usize| json!({"type":"image","mime":"image/png","data":"a".repeat(bytes),"attachment_id":"a_2"});
+    let half = MAX_ANSWER_IMAGE_BYTES / 2;
+    let too_large = with_files(json!([picture(half), picture(half + 1)])).unwrap();
+    let refused = answer(&deps, too_large).await.unwrap_err().to_string();
+    assert!(refused.contains("send some of them as files"), "{refused}");
+    assert_eq!(state_of(&db, "s", "q"), "open");
+
+    // An answer still on its way when its chat is deleted.
+    let before = get(&deps, "s", "q").await.unwrap();
+    let reserved = reserve(&before, with_files(json!([block(PICTURE)])).unwrap()).unwrap();
+    assert!(cas(&deps, Some(&before), &reserved).await.unwrap());
+    let kept = get(&deps, "s", "q").await.unwrap();
+    assert_eq!(kept, reserved, "a retry still has the bytes");
+    let bytes = |entry: &Entry| json!(entry)["answers"][0]["attachments"][0]["data"].clone();
+    let listed = list(&deps, ListRequest::default()).await.unwrap().entries;
+    assert_eq!(
+        (bytes(&kept), bytes(&listed[0])),
+        (json!("aGk="), json!(""))
+    );
+    purge(&deps, "s").await.unwrap();
+    let event = db.lock().unwrap().events[0].clone();
+    let file = &event["answers"][0]["attachments"][0];
+    assert_eq!(
+        (&file["data"], &file["attachment_id"]),
+        (&json!(""), &json!("a_2"))
+    );
+    server.abort();
+}
+
+// Prevents: a refused file closing the card, so the answer is lost.
+#[tokio::test]
+async fn a_worker_card_that_takes_no_files_stays_open() {
+    let (deps, db, server) = fixture().await;
+    db.lock().unwrap().worker_answer = json!({"delivered": true});
+    for (question, takes_files) in [("none", false), ("files", true)] {
+        let req = request(json!({ "takes_files": takes_files }));
+        accept_with(&deps, "s", "t", question, &req, Some("acp-fake".into()))
+            .await
+            .unwrap();
+    }
+    let send = |question: &str| AnswerRequest {
+        question_id: question.into(),
+        ..with_files(json!([block(PDF), block(PICTURE)])).unwrap()
+    };
+    assert!(answer(&deps, send("none")).await.is_err());
+    assert_eq!(state_of(&db, "s", "none"), "open");
+    assert!(db.lock().unwrap().worker_answers.is_empty());
+
+    let closed = answer(&deps, send("files")).await.unwrap();
+    assert_eq!(closed.outcome, Some(Outcome::Answered));
+    let handed = db.lock().unwrap().worker_answers[0].clone();
+    assert_eq!(
+        handed["answers"][0]["attachments"],
+        json!([block(PDF), block(PICTURE)])
+    );
+    // The closed entry keeps the picture's id, not its bytes.
+    let kept = json!(get(&deps, "s", "files").await.unwrap());
+    let kept = &kept["answers"][0]["attachments"];
+    assert_eq!(kept[0], block(PDF));
+    assert_eq!(
+        (&kept[1]["data"], &kept[1]["attachment_id"]),
+        (&json!(""), &json!("a_2"))
+    );
+    server.abort();
+}
+
 /// The same cases as harness/ui `lib/ask.test.ts` `dismissText`: the two
 /// must build the same text.
 #[test]

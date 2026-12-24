@@ -4,6 +4,11 @@
 
 ### Added
 
+- **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
+  takes `attachments`, the `image` and `file` blocks of a user message; they
+  arrive as blocks of the message the answer becomes. A harness worker says
+  `takes_files: true` in `harness::ask::open` when its agent gets them; without
+  it an answer with files is refused and the card stays open.
 - **A question can leave the agent working.** `harness::ask` takes
   `keep_working: true`: the turn goes on, and the answer joins it or starts a
   new one. The entry and the result details carry it. A turn that finishes with

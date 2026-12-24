@@ -5864,6 +5864,25 @@ mod keep_working_answers {
         assert_eq!(transcript(&stack), [ANSWER]);
     }
 
+    /// The files are blocks of the message the answer becomes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn its_files_are_blocks_of_the_message() {
+        let stack = asked(TurnStatus::Completed).await;
+        let file = json!({"type":"file","attachment_id":"a_1","name":"plan.pdf",
+            "mime":"application/pdf","size":12});
+        let picture = json!({"type":"image","mime":"image/png","data":"aGk="});
+        let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","attachments":[file, picture]}]});
+        let answer = crate::ask_store::answer(&stack.deps, serde_json::from_value(req).unwrap());
+        Box::pin(answer).await.unwrap();
+        let sent = stack.data.lock().unwrap().messages["s"][0]["message"].clone();
+        assert_eq!(sent["role"], "user");
+        assert_eq!(
+            sent["content"],
+            json!([{"type":"text","text":"Builds: (attached: plan.pdf, image)"}, file, picture])
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn it_starts_a_turn_when_the_agent_has_finished() {
         let stack = asked(TurnStatus::Completed).await;

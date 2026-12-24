@@ -150,6 +150,81 @@ pub struct Answer {
     pub other: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<bool>,
+    /// Files for this question, as a user message carries them. An answer of
+    /// only files is an answer; a question with `free_text: false` takes none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AnswerAttachment>,
+}
+
+/// A file in an answer: the `image` and `file` blocks of a user message, and
+/// no other block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AnswerAttachment {
+    /// An inline picture. A closed entry keeps it without its `data`.
+    Image {
+        mime: String,
+        data: String,
+        /// The stored original (`session::get-attachment`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment_id: Option<String>,
+    },
+    /// A file stored in the asking session (`session::put-attachment`).
+    File {
+        attachment_id: String,
+        name: String,
+        mime: String,
+        size: u64,
+    },
+}
+
+impl AnswerAttachment {
+    fn validate(&self) -> Result<(), HarnessError> {
+        match self {
+            Self::Image { data, .. } if data.trim().is_empty() => {
+                Err(invalid("an image in an answer needs its data"))
+            }
+            Self::File { attachment_id, .. } if attachment_id.trim().is_empty() => {
+                Err(invalid("a file in an answer needs its attachment_id"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What the answer's line calls it, on that one line.
+    fn label(&self) -> String {
+        match self {
+            Self::Image { .. } => "image".into(),
+            Self::File { name, .. } => {
+                let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+                if name.is_empty() { "file".into() } else { name }
+            }
+        }
+    }
+}
+
+/// Most `data` the pictures of one answer may hold together, in bytes. While
+/// an answer is being delivered its entry holds them, and the engine takes no
+/// frame over 16 MiB: a swap of that entry carries them twice, and a listing
+/// carries every entry there is.
+pub const MAX_ANSWER_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+
+/// Refuse pictures that are too large together ([`MAX_ANSWER_IMAGE_BYTES`]).
+fn check_image_bytes(answers: &[Answer]) -> Result<(), HarnessError> {
+    let bytes: usize = answers
+        .iter()
+        .flat_map(|answer| &answer.attachments)
+        .map(|attachment| match attachment {
+            AnswerAttachment::Image { data, .. } => data.len(),
+            AnswerAttachment::File { .. } => 0,
+        })
+        .sum();
+    if bytes > MAX_ANSWER_IMAGE_BYTES {
+        return Err(invalid(format!(
+            "the pictures of one answer may hold {MAX_ANSWER_IMAGE_BYTES} bytes of data together (got {bytes}): send some of them as files"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -172,6 +247,10 @@ pub struct Entry {
     /// ended on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_working: bool,
+    /// An answer may carry files; absent when it may not (a worker whose
+    /// agent takes none, and an entry from before files).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_files: bool,
     pub state: AskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<Answer>>,
@@ -209,11 +288,22 @@ impl Entry {
         matches!(self.state, AskState::Open | AskState::Expired)
     }
 
-    /// A closed entry without its options' previews. Entries stay as long as
-    /// their session and are listed all at once, and nobody chooses by them
-    /// any more; the result in the conversation keeps them.
+    /// A closed entry without its options' previews and its pictures' bytes.
+    /// Entries stay as long as their session and are listed all at once, and
+    /// nobody needs either any more; the conversation keeps both.
     fn pared(mut self) -> Self {
         drop_previews(&mut self.questions);
+        self.without_image_data()
+    }
+
+    /// The pictures of an answer keep their type and `attachment_id`.
+    fn without_image_data(mut self) -> Self {
+        let answers = self.answers.iter_mut().flatten();
+        for attachment in answers.flat_map(|a| &mut a.attachments) {
+            if let AnswerAttachment::Image { data, .. } = attachment {
+                data.clear();
+            }
+        }
         self
     }
 
@@ -493,6 +583,7 @@ pub async fn accept_card(
         expires_at,
         on_expiry: req.on_expiry.clone(),
         keep_working: req.keep_working,
+        takes_files: deliver_to.is_none() || req.takes_files,
         state: AskState::Open,
         answers: None,
         answer_text: None,
@@ -551,12 +642,14 @@ pub(crate) fn same_card(
 
 /// Exactly the chat card's `formatAnswer`: question/option order, trimmed
 /// free text last on a multi-select, and `(skipped)` on skipped questions.
+/// Files are named after the answer: `Header: Label (attached: report.pdf)`.
 fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError> {
     if answers.len() != entry.questions.len() {
         return Err(invalid(
             "answers must have one entry per question in question order",
         ));
     }
+    check_image_bytes(answers)?;
     entry
         .questions
         .iter()
@@ -573,8 +666,26 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
                     q.header
                 )));
             }
+            if !a.attachments.is_empty() {
+                if !q.free_text {
+                    return Err(invalid(format!(
+                        "{:?} takes one of its options, not files",
+                        q.header
+                    )));
+                }
+                if entry.deliver_to.is_some() && !entry.takes_files {
+                    return Err(invalid(
+                        "the agent that asked takes no files in an answer: answer without them, or send them as a message",
+                    ));
+                }
+                a.attachments.iter().try_for_each(AnswerAttachment::validate)?;
+            }
             if a.skipped == Some(true) {
-                if a.choice.is_some() || a.choices.is_some() || a.other.is_some() {
+                if a.choice.is_some()
+                    || a.choices.is_some()
+                    || a.other.is_some()
+                    || !a.attachments.is_empty()
+                {
                     return Err(invalid("skipped cannot be combined with an answer"));
                 }
                 return Ok(format!("{}: (skipped)", q.header));
@@ -614,10 +725,18 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
             if !other.is_empty() {
                 parts.push(other);
             }
-            if parts.is_empty() {
+            let mut line = parts.join(", ");
+            if !a.attachments.is_empty() {
+                let names: Vec<_> = a.attachments.iter().map(AnswerAttachment::label).collect();
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(&format!("(attached: {})", names.join(", ")));
+            }
+            if line.is_empty() {
                 return Err(invalid("each question needs an answer or skipped: true"));
             }
-            Ok(format!("{}: {}", q.header, parts.join(", ")))
+            Ok(format!("{}: {line}", q.header))
         })
         .collect::<Result<Vec<_>, _>>()
         .map(|lines| lines.join("\n"))
@@ -777,6 +896,7 @@ async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessErro
         expires_at: None,
         on_expiry: AskExpiry::default(),
         keep_working: asked.keep_working,
+        takes_files: true,
         state: AskState::Open,
         answers: None,
         answer_text: None,
@@ -863,12 +983,25 @@ fn same_reservation(current: &Entry, before: &Entry) -> bool {
         }
 }
 
+/// The user message an answer becomes: its text, and the files of its
+/// questions after it, in question order.
+fn answer_message(entry: &Entry) -> Value {
+    let answers = entry.answers.iter().flatten();
+    let files: Vec<&AnswerAttachment> = answers.flat_map(|answer| &answer.attachments).collect();
+    if files.is_empty() {
+        return json!(entry.answer_text);
+    }
+    let mut content = vec![json!({ "type": "text", "text": entry.answer_text })];
+    content.extend(files.into_iter().map(|file| json!(file)));
+    json!({ "role": "user", "content": content, "timestamp": AgentMessage::now_ms() })
+}
+
 /// Deliver an iii card's answer as the session's next message. `false` when
 /// the session is gone; an error is retried.
 async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, HarnessError> {
     let mut exists = deps.session().await.exists(&entry.session_id).await?;
     if exists {
-        let request = serde_json::from_value(json!({ "session_id": entry.session_id, "message": entry.answer_text,
+        let request = serde_json::from_value(json!({ "session_id": entry.session_id, "message": answer_message(entry),
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
                 "options": { "require_existing_session": true } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
@@ -2167,6 +2300,7 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     let more = entries.len() > limit;
     entries.truncate(limit);
     let cursor = more.then(|| entries.last().unwrap().key());
+    let entries = entries.into_iter().map(Entry::without_image_data).collect();
     Ok(ListResponse { entries, cursor })
 }
 
@@ -2309,6 +2443,7 @@ fn expiry_reservation(entry: &Entry) -> Result<Entry, HarnessError> {
                         choices: None,
                         other: None,
                         skipped: None,
+                        attachments: Vec::new(),
                     }]),
                     dismissed: false,
                     by: AnswerBy {
