@@ -159,6 +159,10 @@ rules:
   # reason router::complete itself is denied above), and both functions are
   # console plumbing the page calls on the person's behalf.
   - '!shell::scm::*'
+  # A draft spends an LLM call through router::complete, outside the harness
+  # loop's accounting too. Workers ask for one when the person wants it; an
+  # agent writes its texts itself.
+  - '!writing::draft'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).

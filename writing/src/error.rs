@@ -10,6 +10,8 @@ pub enum WritingError {
     BadAnswer(String),
     /// The call itself is wrong.
     InvalidRequest(String),
+    /// No running worker brings this kind of text.
+    UnknownKind(String),
 }
 
 impl WritingError {
@@ -18,6 +20,7 @@ impl WritingError {
             Self::NoModel(_) => "writing/no_model",
             Self::BadAnswer(_) => "writing/bad_answer",
             Self::InvalidRequest(_) => "writing/invalid_request",
+            Self::UnknownKind(_) => "writing/unknown_kind",
         }
     }
 }
@@ -27,7 +30,8 @@ impl From<WritingError> for Error {
         let code = error.code().to_string();
         let (WritingError::NoModel(message)
         | WritingError::BadAnswer(message)
-        | WritingError::InvalidRequest(message)) = error;
+        | WritingError::InvalidRequest(message)
+        | WritingError::UnknownKind(message)) = error;
         Error::Remote {
             code,
             message,

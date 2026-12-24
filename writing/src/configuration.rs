@@ -32,7 +32,7 @@ pub async fn register_config(iii: &IIIClient) -> Result<(), String> {
         id: config_id(),
         form_id: FORM_ID,
         name: "Writing",
-        description: "Which small model writes titles and other short texts, and your rules for them.",
+        description: "Which small model writes titles, drafts and other short texts, and your style and rules for them.",
         schema: WritingConfig::json_schema(),
         default_value: WritingConfig::default().to_json(),
     };

@@ -1,8 +1,6 @@
 //! Which models to ask, in order, from what the router really has.
 use serde_json::Value;
 
-use crate::config::WritingConfig;
-
 /// One model of one provider. Always with the provider: the router would pick
 /// one itself for a bare model, and that can be one the person left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,15 +38,20 @@ fn split(entry: &str) -> (Option<&str>, &str) {
 /// have left a provider out so that it never gets a text. `providers` and
 /// `models` are the router's own lists; a provider that is down or lacks its
 /// key counts for nothing.
-pub fn candidates(config: &WritingConfig, providers: &[Value], models: &[Value]) -> Vec<Candidate> {
+pub fn candidates(
+    chosen: Option<&str>,
+    fallback_models: &[String],
+    providers: &[Value],
+    models: &[Value],
+) -> Vec<Candidate> {
     let mut found: Vec<Candidate> = Vec::new();
     let mut add = |candidate: Candidate| {
         if !found.contains(&candidate) {
             found.push(candidate);
         }
     };
-    let mut order: Vec<&str> = config.fallback_models.iter().map(|e| e.trim()).collect();
-    if let Some(chosen) = config.model_id() {
+    let mut order: Vec<&str> = fallback_models.iter().map(|e| e.trim()).collect();
+    if let Some(chosen) = chosen {
         match split(chosen) {
             // Asked even when the lists lack it or didn't come.
             (Some(provider), model) if model != "default" => add(Candidate::new(provider, model)),
@@ -118,6 +121,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::WritingConfig;
 
     fn provider(id: &str, key: Option<&str>, default: &str) -> Value {
         json!({ "id": id, "available": true, "configured": true,
@@ -129,10 +133,15 @@ mod tests {
     }
 
     fn names(config: &WritingConfig, providers: &[Value], models: &[Value]) -> Vec<String> {
-        candidates(config, providers, models)
-            .iter()
-            .map(ToString::to_string)
-            .collect()
+        candidates(
+            config.model.as_deref(),
+            &config.fallback_models,
+            providers,
+            models,
+        )
+        .iter()
+        .map(ToString::to_string)
+        .collect()
     }
 
     #[test]

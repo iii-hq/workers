@@ -1,8 +1,9 @@
 Third-party notices of the writing worker
 
-The title rules and their clean-up (src/prompt.rs) and the order of the fallback
-models (src/config.rs) are adapted from T3 Code, https://github.com/pingdotgg/t3code,
-at commit 3ee106fed35c88b7adfc9e1a04a3f21f3f3e29f8.
+The title rules and their clean-up (src/title_prompt.rs), the rules of drafts
+(src/draft_prompt.rs), the parts both share (src/prompt.rs) and the order of the
+fallback models (src/config.rs) are adapted from T3 Code,
+https://github.com/pingdotgg/t3code, at commit 3ee106fed35c88b7adfc9e1a04a3f21f3f3e29f8.
 
 MIT License
 

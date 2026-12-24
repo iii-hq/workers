@@ -1,5 +1,6 @@
 //! What other workers see of this one.
 use serde_json::json;
+use writing::draft::{DraftRequest, DraftResponse};
 use writing::title::{TitleRequest, TitleResponse};
 use writing::{WritingConfig, configuration};
 
@@ -9,7 +10,9 @@ async fn every_public_function_has_a_title() {
         writing::register(&iii, configuration::new_cell(WritingConfig::default()));
     })
     .await;
-    assert!(functions.contains_key("writing::title"), "{functions:?}");
+    for id in ["writing::title", "writing::draft", "writing::kinds"] {
+        assert!(functions.contains_key(id), "{functions:?}");
+    }
     assert_eq!(iii_function_titles::problems(&functions), [""; 0]);
 }
 
@@ -19,4 +22,9 @@ fn the_contract_other_workers_build_against() {
     assert_eq!(request["required"], json!(["kind", "text"]));
     let response = serde_json::to_value(schemars::schema_for!(TitleResponse)).unwrap();
     assert_eq!(response["required"], json!(["model", "title"]));
+
+    let request = serde_json::to_value(schemars::schema_for!(DraftRequest)).unwrap();
+    assert_eq!(request["required"], json!(["kind", "text"]));
+    let response = serde_json::to_value(schemars::schema_for!(DraftResponse)).unwrap();
+    assert_eq!(response["required"], json!(["model", "text"]));
 }
