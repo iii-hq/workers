@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 mod held;
 #[path = "send_sender_tests.rs"]
 mod sender;
+#[path = "send_started_in_tests.rs"]
+mod started_in;
 
 const NO_REPLY: &str = "__no_reply__";
 
@@ -69,6 +71,17 @@ struct Data {
     titles: BTreeMap<String, String>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
+    /// Sessions that do not exist until `session::ensure` makes them.
+    absent: std::collections::BTreeSet<String>,
+    /// When a session was made that `born` does not name; unset, nobody says.
+    made_at: Option<i64>,
+    born: BTreeMap<String, i64>,
+    /// A function a worker registered beside `harness::send`, by its name.
+    registers: BTreeMap<String, &'static str>,
+    /// A private scope whose calls fail for as long as it is named here.
+    down_scope: Option<&'static str>,
+    /// The state worker keeps nothing over a restart, and says so.
+    volatile: bool,
 }
 type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
@@ -81,6 +94,14 @@ impl Data {
             metadata["parent_session_id"] = json!(parent);
         }
         metadata
+    }
+
+    /// `meta` with the time `session` was made at, when somebody says.
+    fn dated(&self, session: &str, mut meta: Value) -> Value {
+        if let Some(at) = self.born.get(session).copied().or(self.made_at) {
+            meta["created_at"] = json!(at);
+        }
+        meta
     }
 
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -111,6 +132,9 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        if function.starts_with("harness::state::") && self.down_scope == Some(scope) {
+            return Err(format!("{scope} unavailable"));
+        }
         let gets_turn = function == "state::get" && scope == crate::state::TURN_SCOPE;
         if gets_turn && std::mem::take(&mut self.fail_turn_get) {
             return Err("turn read unavailable".into());
@@ -193,9 +217,13 @@ impl Data {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
                 }
-                Ok(json!({"swapped":swapped,"current":old}))
+                let mut answer = json!({"swapped":swapped,"current":old});
+                if self.volatile {
+                    answer["volatile"] = json!(true);
+                }
+                Ok(answer)
             }
-            "session::get" if self.gone => Ok(Value::Null),
+            "session::get" if self.gone || self.absent.contains(session) => Ok(Value::Null),
             "session::get" => {
                 let mut metadata = self.of_child(session, &self.metadata);
                 if let Some(patched) = self.patched.get(session) {
@@ -207,17 +235,29 @@ impl Data {
                 if let Some(title) = self.titles.get(session) {
                     meta["title"] = json!(title);
                 }
-                Ok(json!({ "meta": meta }))
+                Ok(json!({ "meta": self.dated(session, meta) }))
             }
             "session::patch-meta" => {
                 let patched = self.patched.entry(session.into()).or_default();
                 patched.extend(p["set"].as_object().cloned().unwrap_or_default());
                 Ok(json!({}))
             }
-            "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
-            ),
-            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::ensure" => {
+                let created = self.absent.remove(session);
+                let metadata = self.of_child(session, &json!({}));
+                let meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                Ok(json!({ "created": created, "meta": self.dated(session, meta) }))
+            }
+            "session::create" => {
+                self.absent.remove("created-child");
+                let meta = self.dated("created-child", json!({}));
+                Ok(json!({ "session_id": "created-child", "meta": meta }))
+            }
+            "session::delete" => {
+                let deleted = !self.absent.contains(session);
+                self.absent.insert(session.into());
+                Ok(json!({ "deleted": deleted }))
+            }
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
                     .as_str()
@@ -278,7 +318,10 @@ impl Data {
             }
             "engine::workers::info" if self.connection.is_some() => Ok(json!({
                 "worker": {"name": p["name"], "namespace": "default", "id": self.connection},
-                "functions": [{"function_id": crate::functions::SEND_ID, "namespace": "default"}]})),
+                "functions": std::iter::once(crate::functions::SEND_ID)
+                    .chain(self.registers.get(p["name"].as_str().unwrap_or_default()).copied())
+                    .map(|id| json!({"function_id": id, "namespace": "default"}))
+                    .collect::<Vec<_>>()})),
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),

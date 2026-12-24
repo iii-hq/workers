@@ -1897,6 +1897,54 @@ async fn a_registered_function_still_reaches_the_pre_call_hook() {
     assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{turn}");
 }
 
+/// Prevents: an observer deciding on a call without knowing which chat started
+/// this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pre_call_hook_is_told_which_chat_started_this_one() {
+    const NEW: i64 = 4_000_000_000_000;
+    let told = async |record: Value, created_at: i64, refuse: fn(&str, &Value) -> bool| {
+        let mut hooks = holding_hook(Value::Null);
+        hooks[crate::started_in::SCOPE] = record;
+        hooks["session::get"] = json!({ "meta": { "session_id": "s", "metadata": {},
+            "created_at": created_at } });
+        let (_, calls, _) = Box::pin(run_on_faulty_engine(
+            json!({}),
+            json!([]),
+            Some(call_reply("test::hold")),
+            hooks,
+            refuse,
+            |deps| step_one_with_registry(deps, Some(&["test::hold"][..])),
+        ))
+        .await;
+        let input = calls
+            .iter()
+            .find(|(f, _)| f == "harness::hook::on-pre-call");
+        input.expect("the hook runs").1["started_in"].clone()
+    };
+    let chat = json!({ "origin": "chat", "chain": ["s_parent", "s_root"] });
+    let mut row = chat.clone();
+    row["created_at"] = json!(NEW);
+    assert_eq!(told(row.clone(), NEW, |_, _| false).await, chat);
+    assert_eq!(
+        told(Value::Null, 500, |_, _| false).await,
+        json!({ "origin": "unrecorded", "chain": [] })
+    );
+    // No record, or that of another session with this id.
+    for stored in [Value::Null, row.clone()] {
+        assert_eq!(
+            told(stored, NEW + 1, |_, _| false).await,
+            json!({ "origin": "unknown", "chain": [] })
+        );
+    }
+    let unreadable = told(row, NEW, |function, data| {
+        function == "harness::state::get" && data["scope"] == crate::started_in::SCOPE
+    });
+    assert_eq!(
+        unreadable.await,
+        json!({ "origin": "unknown", "chain": [] })
+    );
+}
+
 /// Before the registry snapshot is loaded nothing is known absent: even an id
 /// the engine would not know goes to the pre_call hook as before, unasked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4675,6 +4723,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
                     hooks[crate::todo::SCOPE].clone()
+                }
+                "harness::state::get" if data["scope"] == crate::started_in::SCOPE => {
+                    hooks[crate::started_in::SCOPE].clone()
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();

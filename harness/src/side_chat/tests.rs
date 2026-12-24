@@ -21,6 +21,8 @@ struct Data {
     calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
+    /// A private scope whose calls fail for as long as it is named here.
+    down_scope: Option<&'static str>,
 }
 
 impl Data {
@@ -49,6 +51,9 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default().to_string();
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
+        if function.starts_with("harness::state::") && self.down_scope == Some(scope.as_str()) {
+            return Err(("UNAVAILABLE".into(), format!("{scope} is busy")));
+        }
         Ok(match function {
             "state::get" | "harness::state::get" => self.get(&scope, &key),
             "state::set" | "harness::state::set" => {
@@ -622,6 +627,60 @@ async fn side_chat_opens_with_the_parent_snapshot() {
     let sid = bare.open().await.session_id;
     assert_eq!(bare.state("harness_context", &sid), Value::Null);
     assert!(bare.turn(&sid).await.unwrap().context_snapshot.is_none());
+}
+
+/// Prevents: a side chat a person opens counting as started by whatever
+/// started its conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_is_started_by_who_opens_it() {
+    let fake = Fake::with_conversation().await;
+    let scope = crate::started_in::SCOPE;
+    let of_an_agent = json!({ "created_at": 100, "origin": "chat", "chain": ["s_parent"] });
+    fake.data
+        .lock()
+        .unwrap()
+        .state
+        .insert((scope.into(), MAIN.into()), of_an_agent.clone());
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: OPEN_ID.into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("browser:1".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let opened = iii_sdk::scope(ctx, Box::pin(fake.open())).await;
+    let data = fake.data.lock().unwrap();
+    let kept = data.get(scope, &opened.session_id);
+    assert_eq!(
+        (&kept["origin"], &kept["chain"]),
+        (&json!("person"), &json!([]))
+    );
+    assert_eq!(
+        kept["created_at"],
+        data.sessions[&opened.session_id]["created_at"]
+    );
+    assert_eq!(data.get(scope, MAIN), of_an_agent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_nobody_can_record_goes_again() {
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().down_scope = Some(crate::started_in::SCOPE);
+    let request = SideChatOpenRequest {
+        session_id: MAIN.into(),
+        entry_id: None,
+        quote: None,
+    };
+    assert!(open(&fake.deps, request).await.is_err());
+    assert_eq!(fake.calls_to("session::fork").len(), 1);
+    let data = fake.data.lock().unwrap();
+    assert!(!data.sessions.keys().any(|id| id.starts_with("s_fork")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

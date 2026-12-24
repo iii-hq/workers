@@ -883,9 +883,13 @@ async fn start_with_delivery_lock(
             req.session_id.as_deref().unwrap_or("new session"),
         ));
     }
-    let existing_metadata = match req.session_id.as_deref() {
-        Some(session_id) => writable_session_metadata(&session, session_id).await?,
+    let existing = match req.session_id.as_deref() {
+        Some(session_id) => writable_session(&session, session_id).await?,
         None => None,
+    };
+    let (existing_metadata, mut made) = match existing {
+        Some(stored) => (Some(stored.metadata), stored.made),
+        None => (None, Default::default()),
     };
     let require_existing = req
         .options
@@ -1218,6 +1222,7 @@ async fn start_with_delivery_lock(
                     kind.as_deref(),
                 )
                 .await?;
+            made = ensured.made;
             super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
@@ -1267,14 +1272,16 @@ async fn start_with_delivery_lock(
             id.clone()
         }
         None => {
-            session
+            let created = session
                 .create(
                     super::harnesses::III,
                     title.as_deref(),
                     metadata.as_ref(),
                     kind.as_deref(),
                 )
-                .await?
+                .await?;
+            made = created.made;
+            created.session_id
         }
     };
     tag_failed_send_with_session(
@@ -1290,6 +1297,14 @@ async fn start_with_delivery_lock(
     )?;
 
     drop(topology);
+    // Boxed, as every future a send wraps.
+    Box::pin(crate::started_in::record(
+        deps,
+        &session_id,
+        made,
+        crate::started_in::by_call(deps, sender, metadata.as_ref()),
+    ))
+    .await?;
     // Membership on send (D8): a conversation without `project_id` whose
     // working folder belongs to a project joins it before its turn, through
     // session::patch-meta. `"none"` (kept out on purpose) is never stamped.
@@ -1527,15 +1542,15 @@ fn send_metadata<'a>(
     existing.or_else(|| init?.metadata.as_ref()?.as_object())
 }
 
-async fn writable_session_metadata(
+async fn writable_session(
     session: &crate::clients::SessionClient,
     session_id: &str,
-) -> Result<Option<serde_json::Map<String, Value>>, HarnessError> {
-    let metadata = session.metadata_of(session_id).await?;
-    if metadata.as_ref().is_some_and(is_read_only) {
+) -> Result<Option<crate::clients::session::StoredSession>, HarnessError> {
+    let stored = session.stored(session_id).await?;
+    if stored.as_ref().is_some_and(|s| is_read_only(&s.metadata)) {
         return Err(read_only_error(session_id));
     }
-    Ok(metadata)
+    Ok(stored)
 }
 
 fn validate_existing_session_start(req: &SendRequest) -> Result<(), HarnessError> {

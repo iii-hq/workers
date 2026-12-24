@@ -2794,6 +2794,53 @@ async fn tree_deletion_purges_each_members_todo_list() {
     }
 }
 
+/// How a chat was started goes with it, and a chat below keeps the whole chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_chat_takes_only_its_own_start_along() {
+    const SCOPE: &str = harness::started_in::SCOPE;
+    let started_in = |chain: Value| json!({ "origin": "chat", "chain": chain });
+    let stack = Stack::new("completed").await;
+    {
+        let mut store = stack.store.lock().unwrap();
+        for id in ["child2", "grandchild1"] {
+            store.put(SCOPE, id, started_in(json!(["parent"])));
+        }
+        store.put(SCOPE, "elsewhere", started_in(json!(["child2", "parent"])));
+    }
+    let accepted = stack.request("child2").await;
+    let done = stack.run(&accepted.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    let store = stack.store.lock().unwrap();
+    for id in ["child2", "grandchild1"] {
+        assert!(store.state(SCOPE, id).is_null(), "{id}");
+    }
+    assert_eq!(
+        store.state(SCOPE, "elsewhere"),
+        started_in(json!(["child2", "parent"]))
+    );
+}
+
+/// Prevents: the late notice of a deleted chat dropping the record of one made
+/// under the same id since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_sessions_start_goes_only_once_the_session_is_gone() {
+    const SCOPE: &str = harness::started_in::SCOPE;
+    let stack = Stack::new("completed").await;
+    let person = json!({ "origin": "person", "chain": [] });
+    let event = json!({ "session_id": "child2", "timestamp": 1 });
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .put(SCOPE, "child2", person.clone());
+    session_deleted(&stack.deps, event.clone()).await;
+    assert_eq!(stack.store.lock().unwrap().state(SCOPE, "child2"), person);
+    stack.store.lock().unwrap().sessions.remove("child2");
+    session_deleted(&stack.deps, event).await;
+    let store = stack.store.lock().unwrap();
+    assert!(store.state(SCOPE, "child2").is_null());
+}
+
 /// A finished record written before prompt refs: its frozen texts inline,
 /// one done call a finished record no longer keeps.
 fn inline_prompt_turn(stack: &Stack, id: &str, prompt: &str, index: &str) {

@@ -900,6 +900,7 @@ async fn seed_child(
     }
     let title = display.as_ref().map(|value| value.name.as_str());
     let mut reused = false;
+    let made;
     let child_session_id = match &req.session_id {
         Some(id) if reuse_only => {
             let stored = session.stored(id).await?.ok_or_else(|| {
@@ -909,6 +910,7 @@ async fn seed_child(
                      cannot recreate one — retry after the session exists again"
                 ))
             })?;
+            made = stored.made;
             let metadata = stored.metadata;
             send::ensure_writable(&metadata, id)?;
             crate::functions::harnesses::refuse_iii_turn(id, stored.harness.as_deref())?;
@@ -933,6 +935,7 @@ async fn seed_child(
                     kind.as_deref(),
                 )
                 .await?;
+            made = ensured.made;
             if !ensured.created {
                 // A reused session takes the child's task as a new message: it must be writable.
                 send::ensure_writable(&ensured.metadata, id)?;
@@ -965,18 +968,28 @@ async fn seed_child(
         }
         None => {
             let kind = parent_session_kind(&session, parent).await?;
-            session
+            let created = session
                 .create(
                     crate::functions::harnesses::III,
                     title,
                     linkage.as_ref(),
                     kind.as_deref(),
                 )
-                .await?
+                .await?;
+            made = created.made;
+            created.session_id
         }
     };
 
     drop(topology);
+    // By the turn that calls, else by the caller: not by a parent the request names.
+    let by = async {
+        match parent {
+            Some(link) => crate::started_in::by_chat(deps, &link.session_id).await,
+            None => crate::started_in::by_caller(deps).await,
+        }
+    };
+    Box::pin(crate::started_in::record(deps, &child_session_id, made, by)).await?;
     let previous_child = if reused {
         crate::state::get_turn(&deps.iii, &child_session_id, cfg.session_timeout_ms).await?
     } else {

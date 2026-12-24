@@ -97,7 +97,7 @@ impl HookPoint {
                 "Synchronous hook: after the final assistant message update. Observe only: each matching observer's target is called with the hook input plus `generated` { message }; the harness gets back { decision: continue }."
             }
             HookPoint::PreCall => {
-                "Synchronous hook: after the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments }, the arguments as the previous target left them; the harness gets back the merged outcome { decision, reason?, held_by?, arguments?, annotations? }."
+                "Synchronous hook: after the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments }, the arguments as the previous target left them, and `started_in` { origin, chain, worker?, chain_cut? }, which chat started this one; the harness gets back the merged outcome { decision, reason?, held_by?, arguments?, annotations? }."
             }
             HookPoint::PostCall => {
                 "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory."
@@ -218,6 +218,8 @@ pub struct PreCallInput {
     #[serde(flatten)]
     pub turn: HookTurn,
     pub call: CallInput,
+    /// Which chat started this one.
+    pub started_in: crate::started_in::StartedIn,
     /// Set when a released hold resumes the chain after this holder's
     /// target; removed before any target is called.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,7 +306,7 @@ pub struct HookArgs {
     /// name maps over a list (`generate.tools[].name` sends each tool as
     /// `{ name }`). The target gets those plus the envelope (`point`,
     /// `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`,
-    /// `agent_id`).
+    /// `agent_id`, and `started_in` on on-pre-call).
     /// Omit to get the whole input. An on-pre-generate input carries the whole
     /// prompt, so a target that reads a few fields of it should list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,6 +479,8 @@ pub struct HookRegistry {
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
+    /// Which chat started each one, for the pre-call input.
+    pub(crate) started_in: crate::started_in::Records,
 }
 
 impl HookRegistry {
@@ -517,6 +521,7 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),
+            started_in: crate::started_in::Records::default(),
         }
     }
 

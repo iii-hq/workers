@@ -199,6 +199,7 @@ async fn main() -> Result<()> {
     // Claim the private state namespace before its first read (recover), so
     // that read never misses the not-yet-registered `harness::state::*`.
     harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    harness::started_in::begin(&deps).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;

@@ -411,7 +411,8 @@ fn hook_inputs_validate_against_their_published_formats() {
         ),
         (
             HookPoint::PreCall,
-            json!({ "call": call, "resume_after": "gate::hold" }),
+            json!({ "call": call, "resume_after": "gate::hold",
+                "started_in": { "origin": "chat", "chain": ["s_p"], "chain_cut": true } }),
         ),
         (
             HookPoint::PostCall,

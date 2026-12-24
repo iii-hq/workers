@@ -538,7 +538,7 @@ pub async fn send(
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
     // The metadata the session holds now, for membership on send.
-    let (session_id, known_metadata) = match req.session_id {
+    let (session_id, known_metadata, made) = match req.session_id {
         Some(id) => {
             super::delete_session_tree::ensure_live(deps, &id).await?;
             // A send that requires an existing session never ensures it:
@@ -559,7 +559,7 @@ pub async fn send(
                         .filter(|h| !h.is_empty())
                         .unwrap_or(III),
                 )?;
-                (id, Some(now.metadata))
+                (id, Some(now.metadata), now.made)
             } else {
                 let ensured = session
                     .ensure(
@@ -577,11 +577,11 @@ pub async fn send(
                     &id,
                     ensured.stored_harness.as_deref().unwrap_or(III),
                 )?;
-                (id, Some(ensured.metadata))
+                (id, Some(ensured.metadata), ensured.made)
             }
         }
         None => {
-            let id = session
+            let created = session
                 .create(
                     &target.harness,
                     init.title.as_deref(),
@@ -590,8 +590,9 @@ pub async fn send(
                 )
                 .await?;
             (
-                id,
+                created.session_id,
                 init.metadata.as_ref().and_then(Value::as_object).cloned(),
+                created.made,
             )
         }
     };
@@ -599,6 +600,8 @@ pub async fn send(
     if guard.is_none() {
         guard = Some(deps.locks.guard(&session_id).await);
     }
+    let by = crate::started_in::by_call(deps, sender.as_ref(), init.metadata.as_ref());
+    Box::pin(crate::started_in::record(deps, &session_id, made, by)).await?;
     // Membership on send (D8), as for an iii turn: a conversation without
     // `project_id` whose working folder belongs to a project joins it before
     // its turn starts, so the turn's account and skip_permissions follow that
@@ -756,6 +759,16 @@ pub(crate) async fn inject(
         queue_notification(deps, session_id, message, entry_id, origin).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
+    // Nobody started it before, and a notification does not say who did.
+    let made = stored.as_ref().map(|stored| stored.made.clone());
+    let unknown = async { crate::started_in::StartedIn::unknown() };
+    Box::pin(crate::started_in::record(
+        deps,
+        session_id,
+        made.unwrap_or_default(),
+        unknown,
+    ))
+    .await?;
     let keyed = entry_id.is_some();
     let entry_id = entry_id
         .map(str::to_string)

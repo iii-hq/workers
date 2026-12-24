@@ -685,17 +685,29 @@ pub async fn open(
         .ok_or_else(|| HarnessError::Dependency("session::fork returned no session_id".into()))?
         .to_string();
     let copied = forked["meta"]["message_count"].as_u64().unwrap_or(0);
-    let tagged = tag(
+    // By who opens it, not by what started the conversation it copies.
+    let recorded = Box::pin(crate::started_in::record(
         deps,
-        &session,
-        &record,
         &side_chat_id,
-        &entry_id,
-        copied,
-        req.quote,
-        parent.meta_str(HELD_TO_READS) == Some(parent_id),
-    )
-    .await;
+        crate::clients::session::Made::now(&forked),
+        crate::started_in::by_caller(deps),
+    ));
+    let tagged = match recorded.await {
+        Ok(()) => {
+            tag(
+                deps,
+                &session,
+                &record,
+                &side_chat_id,
+                &entry_id,
+                copied,
+                req.quote,
+                parent.meta_str(HELD_TO_READS) == Some(parent_id),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     match tagged {
         Ok(meta) => Ok(SideChatOpenResponse {
             session_id: side_chat_id,

@@ -127,7 +127,7 @@ pub(crate) async fn state_set(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE | crate::started_in::SCOPE
         )
     {
         for _ in 0..8 {
@@ -173,7 +173,7 @@ pub(crate) async fn state_delete(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE | crate::started_in::SCOPE
         )
     {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
@@ -854,6 +854,20 @@ pub(crate) async fn cas_value(
     value: Value,
     timeout_ms: u64,
 ) -> Result<Option<Value>, HarnessError> {
+    let swapped = cas_value_told(iii, scope, key, expected, value, timeout_ms).await?;
+    Ok(swapped.0)
+}
+
+/// [`cas_value`], and whether the store forgets all it holds when its worker
+/// stops (`volatile`).
+pub(crate) async fn cas_value_told(
+    iii: &IIIClient,
+    scope: &str,
+    key: &str,
+    expected: Option<Value>,
+    value: Value,
+    timeout_ms: u64,
+) -> Result<(Option<Value>, bool), HarnessError> {
     let mut payload = json!({ "scope": scope, "key": key, "value": value });
     if let Some(expected) = expected {
         payload["expected"] = expected;
@@ -872,11 +886,13 @@ pub(crate) async fn cas_value(
         .map_err(|e| HarnessError::State(format!("{STATE_CAS_ID} {scope}/{key}: {e}")))
     })
     .await?;
-    if resp.get("swapped").and_then(Value::as_bool) == Some(true) {
-        Ok(None)
+    let volatile = resp.get("volatile").and_then(Value::as_bool) == Some(true);
+    let current = if resp.get("swapped").and_then(Value::as_bool) == Some(true) {
+        None
     } else {
-        Ok(Some(resp.get("current").cloned().unwrap_or(Value::Null)))
-    }
+        Some(resp.get("current").cloned().unwrap_or(Value::Null))
+    };
+    Ok((current, volatile))
 }
 
 /// Every live binding — the owner-gone sweep and the per-owner cap read this.
@@ -1010,7 +1026,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 11] = [
+const PRIVATE_SCOPES: [&str; 13] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1028,6 +1044,9 @@ const PRIVATE_SCOPES: [&str; 11] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // Observers of the pre-call hook decide by them.
+    crate::started_in::SCOPE,
+    crate::started_in::SINCE_SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -1909,6 +1928,8 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::started_in::SCOPE,
+            crate::started_in::SINCE_SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

@@ -67,6 +67,7 @@ pub mod side_chat;
 pub mod skills;
 pub mod skip_permissions;
 pub mod started_by;
+pub mod started_in;
 pub mod state;
 pub mod subagent;
 pub mod subscriptions;

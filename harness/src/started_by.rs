@@ -43,6 +43,14 @@ const KINDS: [(&str, &str); 2] = [
     ("workflow", "workflow::start"),
 ];
 
+/// The kind of its own the worker that registered `functions` has.
+pub(crate) fn kind_of(functions: &[String]) -> Option<&'static str> {
+    KINDS
+        .iter()
+        .find(|(_, registers)| functions.iter().any(|f| f == registers))
+        .map(|&(kind, _)| kind)
+}
+
 /// The worker that made this `harness::send`, `None` when it was an agent or an
 /// observer, or when the call is not a send. A name with a colon is one no
 /// worker chose: a browser's (`browser:<id>`), the CLI's (`iii-cli:call`) and
@@ -81,10 +89,7 @@ pub(crate) async fn current(deps: &Deps, init: Option<&SessionInit>) -> Option<V
         tracing::warn!(%error, worker, "could not tell who starts a chat");
         Vec::new()
     });
-    let kind = KINDS
-        .iter()
-        .find(|(_, registers)| functions.iter().any(|f| f == registers))
-        .map_or("worker", |&(kind, _)| kind);
+    let kind = kind_of(&functions).unwrap_or("worker");
     Some(json!({ "kind": kind, "worker": worker }))
 }
 

@@ -686,6 +686,7 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             )));
         }
         state::delete_turn(&deps.iii, &id, timeout).await?;
+        crate::started_in::forget(deps, &id).await?;
         op.snapshot.deleted_session_ids.push(id);
         save(deps, op).await?;
     }

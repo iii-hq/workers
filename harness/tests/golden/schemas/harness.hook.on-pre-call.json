@@ -22,7 +22,7 @@
         ]
       },
       "input": {
-        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
+        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`, and `started_in` on on-pre-call). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
         "items": {
           "type": "string"
         },
@@ -124,105 +124,50 @@
           "namespace"
         ],
         "type": "object"
-      }
-    },
-    "description": "`harness::hook::on-pre-call` input.",
-    "properties": {
-      "agent_id": {
-        "description": "The id of the agent profile the session runs as (`options.agent`), so an observer can filter on `input.agent_id`; absent when it runs as none.",
-        "type": [
-          "string",
-          "null"
-        ]
       },
-      "call": {
-        "$ref": "#/definitions/CallInput"
-      },
-      "depth": {
-        "description": "0 for a top-level turn.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "metadata": {
-        "description": "The turn's `options.metadata`."
-      },
-      "own_namespace": {
-        "description": "The namespace the harness runs in; a call without a namespace goes there.",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
-      "point": {
-        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+      "Origin": {
+        "enum": [
+          "person",
+          "chat",
+          "worker",
+          "unknown",
+          "unrecorded"
+        ],
         "type": "string"
       },
-      "resume_after": {
-        "description": "Set when a released hold resumes the chain after this holder's target; removed before any target is called.",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
-      "session_id": {
-        "type": "string"
-      },
-      "step": {
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "turn_id": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "call",
-      "depth",
-      "point",
-      "session_id",
-      "step",
-      "turn_id"
-    ],
-    "title": "PreCallInput",
-    "type": "object"
-  },
-  "response_format": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "CallInput": {
-        "description": "The function call a call hook runs around.",
+      "StartedIn": {
+        "description": "How a chat was started, as the harness recorded it before its first turn.",
         "properties": {
-          "arguments": true,
-          "description": {
-            "description": "on-pre-call only: the `agent_call` wrapper's display-only `description` of this call, when the model gave one.",
+          "chain": {
+            "description": "`chat`: the session that started this one, then the one that started that, up to the first. Empty for any other origin.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "chain_cut": {
+            "description": "The chain is cut, what started its last session is unknown, or more than one worker belongs in `worker`: that session may not be the first.",
+            "type": "boolean"
+          },
+          "origin": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Origin"
+              }
+            ],
+            "description": "`person`: through a client a person writes in, or by a schedule or a workflow with no chat behind it. `chat`: by an agent. `worker`: by the worker `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
+          },
+          "worker": {
+            "description": "`worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
             "type": [
               "string",
               "null"
             ]
-          },
-          "function_id": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "implicit_namespace": {
-            "description": "The namespace this id runs in when a call names none.",
-            "type": "string"
-          },
-          "namespace": {
-            "description": "The engine namespace the call runs in.",
-            "type": "string"
           }
         },
         "required": [
-          "arguments",
-          "function_id",
-          "id",
-          "implicit_namespace",
-          "namespace"
+          "chain",
+          "origin"
         ],
         "type": "object"
       }
@@ -269,6 +214,14 @@
       "session_id": {
         "type": "string"
       },
+      "started_in": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StartedIn"
+          }
+        ],
+        "description": "Which chat started this one."
+      },
       "step": {
         "format": "uint64",
         "minimum": 0.0,
@@ -283,6 +236,163 @@
       "depth",
       "point",
       "session_id",
+      "started_in",
+      "step",
+      "turn_id"
+    ],
+    "title": "PreCallInput",
+    "type": "object"
+  },
+  "response_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "CallInput": {
+        "description": "The function call a call hook runs around.",
+        "properties": {
+          "arguments": true,
+          "description": {
+            "description": "on-pre-call only: the `agent_call` wrapper's display-only `description` of this call, when the model gave one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "implicit_namespace": {
+            "description": "The namespace this id runs in when a call names none.",
+            "type": "string"
+          },
+          "namespace": {
+            "description": "The engine namespace the call runs in.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "arguments",
+          "function_id",
+          "id",
+          "implicit_namespace",
+          "namespace"
+        ],
+        "type": "object"
+      },
+      "Origin": {
+        "enum": [
+          "person",
+          "chat",
+          "worker",
+          "unknown",
+          "unrecorded"
+        ],
+        "type": "string"
+      },
+      "StartedIn": {
+        "description": "How a chat was started, as the harness recorded it before its first turn.",
+        "properties": {
+          "chain": {
+            "description": "`chat`: the session that started this one, then the one that started that, up to the first. Empty for any other origin.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "chain_cut": {
+            "description": "The chain is cut, what started its last session is unknown, or more than one worker belongs in `worker`: that session may not be the first.",
+            "type": "boolean"
+          },
+          "origin": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Origin"
+              }
+            ],
+            "description": "`person`: through a client a person writes in, or by a schedule or a workflow with no chat behind it. `chat`: by an agent. `worker`: by the worker `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
+          },
+          "worker": {
+            "description": "`worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "chain",
+          "origin"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`harness::hook::on-pre-call` input.",
+    "properties": {
+      "agent_id": {
+        "description": "The id of the agent profile the session runs as (`options.agent`), so an observer can filter on `input.agent_id`; absent when it runs as none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "call": {
+        "$ref": "#/definitions/CallInput"
+      },
+      "depth": {
+        "description": "0 for a top-level turn.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "metadata": {
+        "description": "The turn's `options.metadata`."
+      },
+      "own_namespace": {
+        "description": "The namespace the harness runs in; a call without a namespace goes there.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "point": {
+        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+        "type": "string"
+      },
+      "resume_after": {
+        "description": "Set when a released hold resumes the chain after this holder's target; removed before any target is called.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "started_in": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StartedIn"
+          }
+        ],
+        "description": "Which chat started this one."
+      },
+      "step": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "call",
+      "depth",
+      "point",
+      "session_id",
+      "started_in",
       "step",
       "turn_id"
     ],

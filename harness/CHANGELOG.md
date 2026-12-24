@@ -4,6 +4,16 @@
 
 ### Added
 
+- **The pre-call hook says which chat started this one.** Every
+  `harness::hook::on-pre-call` input carries `started_in { origin, chain,
+  worker?, chain_cut? }`: `origin` is `person`, `chat`, `worker`, `unknown` or
+  `unrecorded`, and `chain` the sessions above, the nearest first. Whoever
+  decides on a call needs to know which chat started this one; an observer that
+  does not know the field ignores it. The harness records it in its private
+  state before the first turn, from what the engine says of the call that starts
+  it, and never changes it. A turn whose start it cannot record is refused;
+  one in a session whose store gives no creation time runs, and reads `unknown`.
+  A chat from before the harness kept this is `unrecorded`.
 - **Messages and chats name who is behind them alike.** A `harness::send` with
   `session.metadata.started_by` also marks its message with `sender { kind,
   worker, name?, id? }` (`worker`, `schedule` or `workflow`), in a chat that is
