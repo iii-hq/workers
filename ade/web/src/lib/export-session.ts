@@ -51,7 +51,12 @@ function renderAttachments(attachments: readonly Attachment[]): string {
 function renderMessage(message: Message): string {
   switch (message.role) {
     case 'user': {
-      const parts: string[] = ['## User', message.content || '_(empty)_']
+      const { sender } = message
+      const title = sender?.title ? `${JSON.stringify(sender.title)} ` : ''
+      const from = sender
+        ? `## From chat ${title}(\`${sender.sessionId}\`)`
+        : '## User'
+      const parts: string[] = [from, message.content || '_(empty)_']
       if (message.attachments && message.attachments.length > 0) {
         parts.push('', renderAttachments(message.attachments))
       }

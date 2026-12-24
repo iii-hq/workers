@@ -1,6 +1,7 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { ChatSender } from '@/lib/sessions/sender'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -160,6 +161,11 @@ export interface UserMessage extends BaseMessage {
    * from the deterministic `e_fire_*` / `e_expire_*` entry id.
    */
   observerId?: string
+  /**
+   * The chat that sent it, when the harness saw one do it. Such a message is
+   * not the person's. Absent proves nothing: older messages have none.
+   */
+  sender?: ChatSender
   /** An observer's task delivered into this session — machine-sent, not typed. */
   reaction?: boolean
   /** A direct `harness::spawn` task seeding this session — machine-sent, not typed. */

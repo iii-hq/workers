@@ -55,6 +55,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { parseChatSender } from './sender'
 import {
   directCallEnvelope,
   isAgentCall,
@@ -971,6 +972,7 @@ export function entrySegments(
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
       const split = isReaction ? splitReactionTask(text) : { task: text }
+      const sender = parseChatSender(item.sender)
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
@@ -979,6 +981,7 @@ export function entrySegments(
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(isNotif ? { notification: true } : {}),
         ...(observerId ? { observerId } : {}),
+        ...(sender ? { sender } : {}),
         ...(isReaction ? { reaction: true } : {}),
         ...(isSpawn ? { spawn: true } : {}),
         ...(isValidation ? { validation: true } : {}),
@@ -1509,12 +1512,18 @@ export function applyEntryUpsert(
   // they are the durable truth; optimistic chips only fill the gap.
   segments = segments.map((segment) => {
     if (segment.role !== 'user') return segment
-    if (segment.attachments) return segment
+    if (segment.attachments && segment.sender) return segment
     const existing = messages.find(
       (m): m is UserMessage => m.role === 'user' && m.id === segment.id,
     )
-    if (!existing?.attachments) return segment
-    return { ...segment, attachments: existing.attachments }
+    // An update event names no sender: who sent it does not change.
+    const attachments = segment.attachments ?? existing?.attachments
+    const sender = segment.sender ?? existing?.sender
+    return {
+      ...segment,
+      ...(attachments ? { attachments } : {}),
+      ...(sender ? { sender } : {}),
+    }
   })
 
   if (opts?.streaming) {

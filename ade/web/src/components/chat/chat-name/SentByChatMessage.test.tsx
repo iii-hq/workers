@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  chatMentionViews,
+  publishLiveMentionViews,
+} from '@/lib/mentions/live-views'
+import type { Message, UserMessage } from '@/types/chat'
+import { MessageList } from '../MessageList'
+import { foldedSummary } from './SentByChatMessage'
+
+vi.mock('@/lib/iii-client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getIiiClient: () => new Promise(() => {}),
+}))
+const copied = vi.hoisted(() => vi.fn(async (_text: string) => true))
+vi.mock('@/lib/clipboard', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  copyTextToClipboard: copied,
+}))
+
+const TEXT = '\nTests are green\n\nThe branch is ready for you.'
+const messages: Message[] = [
+  { id: 'mine', role: 'user', content: 'Watch the login work', createdAt: 1 },
+  {
+    id: 'theirs',
+    role: 'user',
+    content: TEXT,
+    sender: { kind: 'session', sessionId: 's_login', title: 'Login' },
+    createdAt: 2,
+  },
+]
+
+let container: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.clearAllMocks()
+  Element.prototype.scrollTo ??= () => {}
+  publishLiveMentionViews(
+    'session',
+    chatMentionViews([{ id: 's_login', title: 'Fix login bug' }]),
+  )
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  publishLiveMentionViews('session', new Map())
+  vi.unstubAllGlobals()
+})
+
+const render = (
+  props: Partial<React.ComponentProps<typeof MessageList>> = {},
+) =>
+  act(async () =>
+    root.render(
+      <MessageList messages={messages} sessionId="here" {...props} />,
+    ),
+  )
+const row = () =>
+  container.querySelector<HTMLElement>('[data-message-role="sent-by-chat"]')
+const toggle = () =>
+  row()?.querySelector<HTMLButtonElement>('button[aria-expanded]')
+const body = () => row()?.querySelector<HTMLElement>('[data-message-fold]')
+
+describe('a message another chat sent', () => {
+  it('is one line that names the chat; the own message stays a bubble', async () => {
+    await render()
+    expect(row()?.querySelector('[data-chat-name]')?.textContent).toBe(
+      'Fix login bug',
+    )
+    expect(toggle()?.textContent).toBe('Tests are green')
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
+    // Hidden, but still there for find in page.
+    expect(body()?.getAttribute('hidden')).toBe('until-found')
+    expect(body()?.textContent).toContain('The branch is ready for you.')
+    expect(container.querySelectorAll('.chat-user-bubble')).toHaveLength(1)
+  })
+
+  it('opens in place and folds again', async () => {
+    await render()
+    await act(async () => toggle()?.click())
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+    expect(body()?.hasAttribute('hidden')).toBe(false)
+    await act(async () => toggle()?.click())
+    expect(body()?.getAttribute('hidden')).toBe('until-found')
+  })
+
+  it('holds its place as it opens: the list stops following its end', async () => {
+    // jsdom has no layout: the open message leaves 300 px below the fold.
+    let below = 0
+    const size = (name: string, value: () => number) =>
+      vi
+        .spyOn(HTMLElement.prototype, name as 'offsetHeight', 'get')
+        .mockImplementation(value)
+    const spies = [size('offsetHeight', () => 40)]
+    for (const [name, value] of [
+      ['clientHeight', () => 500],
+      ['scrollHeight', () => 500 + below],
+    ] as const) {
+      const spy = vi.spyOn(Element.prototype, name, 'get')
+      spy.mockImplementation(value)
+      spies.push(spy)
+    }
+    const frame = () =>
+      act(
+        () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+      )
+    const following = () =>
+      container.querySelector('[aria-label="jump to latest message"]') === null
+
+    await render()
+    expect(following()).toBe(true)
+    below = 300
+    await act(async () => toggle()?.click())
+    await frame()
+    expect(following()).toBe(false)
+
+    // Folded again there is nothing below: it follows once more.
+    below = 0
+    await act(async () => toggle()?.click())
+    await frame()
+    expect(following()).toBe(true)
+    for (const spy of spies) spy.mockRestore()
+  })
+
+  it('stays open when its row leaves the list and comes back', async () => {
+    await render()
+    await act(async () => toggle()?.click())
+    await render({ messages: messages.slice(0, 1) })
+    expect(row()).toBeNull()
+    await render()
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('opens for a jump, and for a hit of find in page', async () => {
+    await render({ focusMessageId: 'theirs' })
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+    // A jump nobody takes back must not hold it open.
+    await act(async () => toggle()?.click())
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => toggle()?.click())
+    await render({ focusMessageId: null })
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => toggle()?.click())
+    await act(async () => body()?.dispatchEvent(new Event('beforematch')))
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('copies the whole message while folded', async () => {
+    await render()
+    const copy = row()?.querySelector<HTMLButtonElement>(
+      '[data-message-action="copy"]',
+    )
+    await act(async () => copy?.click())
+    expect(copied).toHaveBeenCalledExactlyOnceWith(TEXT)
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('says so when the chat wrote to itself, without a link to itself', async () => {
+    await render({ sessionId: 's_login' })
+    expect(toggle()?.textContent).toContain('This chat wrote to itself')
+    expect(row()?.querySelector('[data-chat-name]')).toBeNull()
+  })
+
+  it('keeps a heading while folded, for a reader that moves by headings', async () => {
+    await render()
+    expect(row()?.querySelector('h3')?.textContent).toBe('Fix login bug')
+  })
+
+  it('sums up the words, not a block a worker draws', () => {
+    const message = messages[1] as UserMessage
+    const block = '<workflow_input>{"a":1}</workflow_input>'
+    const only = { ...message, content: block }
+    expect(
+      foldedSummary({ ...message, content: `${block}\nGo on` }, '\nGo on'),
+    ).toBe('Go on')
+    expect(foldedSummary(only, '')).toBe('Data from a worker')
+    expect(foldedSummary({ ...message, content: '' })).toBe('')
+  })
+
+  it('names the files of a message without words, and works without a title', async () => {
+    await render({
+      messages: [
+        {
+          id: 'theirs',
+          role: 'user',
+          content: '',
+          attachments: [
+            { id: 'a', name: 'report.pdf', size: 1, type: 'application/pdf' },
+          ],
+          sender: { kind: 'session', sessionId: 's_unread' },
+          createdAt: 2,
+        },
+      ],
+    })
+    expect(toggle()?.textContent).toBe('report.pdf')
+    expect(row()?.querySelector('h3')?.textContent).toBe('Another chat')
+  })
+})

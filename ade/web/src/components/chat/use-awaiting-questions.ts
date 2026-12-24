@@ -43,7 +43,9 @@ export function useAwaitingQuestions({
   const cards = useMemo(() => questionCardsIn(messages), [messages])
   const lastUserIndex = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index--) {
-      if (messages[index].role === 'user') return index
+      const message = messages[index]
+      // Another chat's message answers nothing.
+      if (message.role === 'user' && !message.sender) return index
     }
     return -1
   }, [messages])

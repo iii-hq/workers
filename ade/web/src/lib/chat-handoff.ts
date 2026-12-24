@@ -47,7 +47,8 @@ function line(message: Message): string | null {
       const attached =
         files.length > 0 ? `\n(attached: ${files.join(', ')})` : ''
       const text = message.content.trim()
-      return text || attached ? `Person: ${text}${attached}` : null
+      const who = message.sender ? 'Another chat' : 'Person'
+      return text || attached ? `${who}: ${text}${attached}` : null
     }
     case 'assistant': {
       const text = message.content.trim()

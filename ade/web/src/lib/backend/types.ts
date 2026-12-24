@@ -1,6 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
+import type { ChatSender } from '@/lib/sessions/sender'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
@@ -310,6 +311,8 @@ export interface QueuedMessagePreview {
   channel?: QueuedMessageChannel
   /** The row's origin as queued; `{notification: true}` marks a notification. */
   origin?: unknown
+  /** The chat that queued it: the row waits here, but is not the person's. */
+  sender?: ChatSender
 }
 
 export type QueuedMessageChannel = 'direct' | 'invoked-agent' | 'notification'

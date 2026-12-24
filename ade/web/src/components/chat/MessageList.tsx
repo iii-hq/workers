@@ -934,7 +934,7 @@ export function MessageList({
       )
     }
   })
-  // What the reader chose for a batch, kept here to outlive its time in the
+  // What the reader chose for a batch or a folded message, kept here to outlive its time in the
   // window. Nothing else is remembered: a batch left alone shows what a reload
   // would show.
   const expandedGroupsRef = useRef(new Map<string, boolean>())
@@ -1389,6 +1389,23 @@ export function MessageList({
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
 
+  /* A row the reader opens grows down from where it is: following the tail
+ would push it up, out from under the pointer. With nothing left below, the
+ list follows again. */
+  const holdPlace = useCallback(() => {
+    cancelTailAnimation()
+    transitionTailState('paused')
+    requestAnimationFrame(() => {
+      const container = containerRef.current
+      if (
+        container &&
+        tailDistanceFromBottom(container) <= TAIL_REARM_DISTANCE_PX
+      ) {
+        transitionTailState('following')
+      }
+    })
+  }, [cancelTailAnimation, transitionTailState])
+
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
@@ -1824,6 +1841,9 @@ export function MessageList({
           showHeader={m.role === 'assistant' ? headerIds.has(m.id) : undefined}
           waitingOnPerson={awaitingQuestionSet.has(m.id)}
           sessionId={sessionId}
+          messageFolds={expandedGroupsRef.current}
+          onMessageFold={holdPlace}
+          revealed={focusMessageId === m.id}
           copyText={copyText}
           turnDurationMs={
             m.role === 'assistant' ? turnDurationMs(messages, m.id) : null

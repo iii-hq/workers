@@ -24,6 +24,13 @@
 
 ### Added
 
+- **You see which chat sent a message.** One that another chat sent into this chat is folded to
+  one line with that chat's name and its first words, so your own messages stand out. The name opens
+  the chat, and says its title as it is now. Click the line to read the message in place; copy,
+  find in page and "Show in conversation" reach a folded one too. A chat that wrote to itself says
+  so. The Markdown export and the handoff summary name such a message as another chat's, not as
+  yours. It needs a harness and a session-manager that record the sender (`sender` on the entry);
+  older messages look as before.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

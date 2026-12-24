@@ -105,15 +105,22 @@ export function lockPresentation(
 export function forkStripText({
   at,
   fromUser,
+  fromChat = false,
   parentTitle,
   compact,
 }: {
   at: number
   fromUser: boolean
+  /** Another chat sent the message, so it is not the person's. */
+  fromChat?: boolean
   parentTitle: string
   compact: boolean
 }): string {
-  const point = fromUser ? 'your message' : "the agent's reply"
+  const point = fromChat
+    ? 'a message from another chat'
+    : fromUser
+      ? 'your message'
+      : "the agent's reply"
   // The time never breaks across lines ("03:50 / AM"), and the dot after
   // it never starts one.
   const time = clockTime(at).replace(/\s/g, '\u00a0')

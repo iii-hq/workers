@@ -78,6 +78,18 @@ describe('the locked model label (chat-projects §2.3.2, D97)', () => {
 })
 
 describe('the fork strip', () => {
+  it("does not call another chat's message yours", () => {
+    expect(
+      forkStripText({
+        at: 0,
+        fromUser: true,
+        fromChat: true,
+        parentTitle: 'Webhook retries',
+        compact: true,
+      }),
+    ).toMatch(/^Forked from a message from another chat at /)
+  })
+
   it('says where it was forked, wide and on a phone', () => {
     const at = new Date(2026, 10, 24, 14, 2).getTime()
     expect(

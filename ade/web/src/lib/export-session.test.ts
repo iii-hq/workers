@@ -373,6 +373,24 @@ describe('messagesToMarkdown', () => {
     }
     expect(messagesToMarkdown([user])).toBe('## User\nhello')
   })
+
+  it('names the chat that sent a message', () => {
+    const from = (title?: string): UserMessage => ({
+      id: 'u1',
+      role: 'user',
+      content: 'hello',
+      createdAt: 1,
+      sender: {
+        kind: 'session',
+        sessionId: 's_1',
+        ...(title ? { title } : {}),
+      },
+    })
+    expect(messagesToMarkdown([from('Fix login')])).toBe(
+      '## From chat "Fix login" (`s_1`)\nhello',
+    )
+    expect(messagesToMarkdown([from()])).toBe('## From chat (`s_1`)\nhello')
+  })
 })
 
 describe('formatTimestamp', () => {
