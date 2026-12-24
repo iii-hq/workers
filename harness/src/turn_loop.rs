@@ -2826,13 +2826,21 @@ async fn finish_step(
             if call.function_id == crate::todo::TODO_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 // Stored before the result is appended: no result claims an unsaved list.
-                let (mut data, refused) = Box::pin(todo_result(
+                let answered = Box::pin(todo_result(
                     deps,
                     &record,
                     call_args,
                     cfg.session_timeout_ms,
                 ))
                 .await;
+                let Some((mut data, refused)) = answered else {
+                    let data = crate::todo::stopped();
+                    append_unreturned(&session, &mut record, call, data).await?;
+                    mark_done(&mut record, &call.id, &entry_id);
+                    record.abort = true;
+                    return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                        .await;
+                };
                 // Never counted as a failing call: what the hook checks can
                 // change while the list stays the same, so it is asked again.
                 if refused {
@@ -3495,23 +3503,24 @@ async fn set_description_result(
 /// then store the list with the session's finished lists carried over (the
 /// key is cleared when nothing is left). Every failure is the model's to
 /// read, never the step's. The hooks before a task is added or completed run
-/// first; the flag says that one refused, so nothing was saved.
+/// first; the flag says that one refused, so nothing was saved. `None`: the
+/// person stopped the turn while a hook ran, and nothing was saved either.
 async fn todo_result(
     deps: &Deps,
     record: &TurnRecord,
     args: &Value,
     timeout_ms: u64,
-) -> (call::ResultData, bool) {
+) -> Option<(call::ResultData, bool)> {
     use crate::hooks::HookPoint::{PreTaskComplete, PreTaskCreate};
     let (iii, session_id) = (&deps.iii, record.session_id.as_str());
     let list = match crate::todo::decide(args, AgentMessage::now_ms()) {
         Ok(list) => list,
-        Err(reason) => return (crate::todo::refused(&reason), false),
+        Err(reason) => return Some((crate::todo::refused(&reason), false)),
     };
     // Never write over a row that could not be read: it may hold finished lists.
     let prev = match crate::todo::get(iii, session_id, timeout_ms).await {
         Ok(prev) => prev,
-        Err(error) => return (crate::todo::write_failed(&error), false),
+        Err(error) => return Some((crate::todo::write_failed(&error), false)),
     };
     let before = prev
         .as_ref()
@@ -3526,8 +3535,9 @@ async fn todo_result(
             continue;
         }
         let asked = deps.hooks.run_pre_task(point, record, tasks, &list.items);
-        if let Err(reason) = asked.await {
-            return (crate::todo::refused_by_hook(verb, tasks, &reason), true);
+        if let Err(reason) = unless_stopped(deps, &record.turn_id, asked).await? {
+            let data = crate::todo::refused_by_hook(verb, tasks, &reason);
+            return Some((data, true));
         }
     }
     let stored = match crate::todo::carry(prev, list.clone()) {
@@ -3538,7 +3548,7 @@ async fn todo_result(
         Ok(()) => crate::todo::result(&list),
         Err(error) => crate::todo::write_failed(&error),
     };
-    (result, false)
+    Some((result, false))
 }
 
 /// Answer one in-turn `harness::agent::extend`: decide against the turn's
@@ -5477,6 +5487,22 @@ where
         biased;
         Ok(_) = stop.wait_for(|fired| *fired) => None,
         raw = detached => Some(raw),
+    }
+}
+
+/// What `hook` answers, unless `harness::stop` fires first (`None`). The step
+/// holds the session lock while a hook runs, so a stop that waited for it would
+/// wait as long as the hook takes.
+async fn unless_stopped<T>(
+    deps: &Deps,
+    turn_id: &str,
+    hook: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let mut stop = deps.cancels.watch(turn_id);
+    tokio::select! {
+        biased;
+        Ok(_) = stop.wait_for(|fired| *fired) => None,
+        answer = hook => Some(answer),
     }
 }
 

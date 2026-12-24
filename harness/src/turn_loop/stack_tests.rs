@@ -4662,6 +4662,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 continue;
             }
+            // `silent`: an observer that never answers.
+            if hooks[function.as_str()]["silent"] == true {
+                continue;
+            }
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
@@ -5610,6 +5614,49 @@ async fn a_task_a_hook_refuses_to_complete_keeps_the_turn_going() {
     // list asks the hook again instead of tripping the repeated-failure guard.
     assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
     assert!(turn.get("failed_calls").is_none(), "{turn}");
+}
+
+/// A stop does not wait for the hook that looks at the list: the turn ends at
+/// once, and nothing is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_does_not_wait_for_a_task_hook() {
+    static ASKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    fn watch(function: &str, _: &Value) -> bool {
+        if function == "harness::hook::on-pre-task-complete" {
+            ASKED.notify_one();
+        }
+        false
+    }
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(todo_reply(true, &["completed", "completed"])),
+        json!({"harness::hook::on-pre-task-complete": {"silent": true}}),
+        watch,
+        |deps| async move {
+            let cancels = deps.cancels.clone();
+            let stop = async move {
+                ASKED.notified().await;
+                cancels.fire("t1");
+            };
+            tokio::spawn(stop);
+            // On its own task: a debug build's step overflows this test's stack.
+            let step = tokio::spawn(step_one(deps));
+            let step = tokio::time::timeout(std::time::Duration::from_secs(3), step).await;
+            step.map(|step| step.unwrap())
+        },
+    )
+    .await;
+    result.expect("the step ends before the hook does").unwrap();
+    assert_eq!(turn["status"], "cancelled", "{turn}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(
+        results[0]["details"]["error"], "cancelled",
+        "{}",
+        results[0]
+    );
 }
 
 /// Another call beside the list needs the model to read its result.

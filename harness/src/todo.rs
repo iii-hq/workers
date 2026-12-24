@@ -290,6 +290,16 @@ pub fn refused(reason: &str) -> ResultData {
     }
 }
 
+/// The person stopped the turn while a hook looked at the list.
+pub fn stopped() -> ResultData {
+    let message = "The turn was stopped before the list was saved. Nothing changed in it.";
+    ResultData {
+        content: vec![ContentBlock::text(message)],
+        is_error: true,
+        details: json!({ "ok": false, "error": "cancelled", "cancelled_by": "user" }),
+    }
+}
+
 /// The `details.reason` of [`refused_by_hook`].
 pub const HOOK_REFUSED: &str = "hook_refused";
 
