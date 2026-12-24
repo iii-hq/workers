@@ -1,5 +1,5 @@
 {
-  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. A sending that would do nothing comes back as `unreadable`, so nobody is asked: its arguments can't be read, with how to write them, or the fix has nothing new to send. With `decided`, of a call that a rule, a mode or a policy let go on, it says only which fix makes it. Agents never call it.",
+  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. A sending that would do nothing comes back as `unreadable`, so nobody is asked: its arguments can't be read, with how to write them, the fix has nothing new to send, or it is another chat's. With `decided`, of a call that a rule, a mode or a policy let go on, it says only which fix makes it. Agents never call it.",
   "function_id": "iii-cloud::handoff::allows",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -255,7 +255,7 @@
         "description": "Of any other sending: what it would do, for the person, if they are asked."
       },
       "unreadable": {
-        "description": "Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent. Its arguments can't be read, or there is nothing new to send.",
+        "description": "Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent. Its arguments can't be read, there is nothing new to send, or the fix is another chat's.",
         "type": [
           "string",
           "null"

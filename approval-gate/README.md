@@ -185,9 +185,9 @@ again, list its function in `always_ask`.
 
 **A sending that would do nothing asks nobody.** The same worker may answer
 `unreadable` with a reason, when the arguments of `iii-cloud::handoff::push`
-are not what that function takes, or when the fix has nothing new to send. The
-hook denies the call with that reason, and the agent goes on from it. It holds for a call that
-`always_ask` or the `policy` sends to a person too, and never lets a call go on.
+are not what that function takes, when the fix has nothing new to send, or when
+it is the fix of another chat. The hook denies the call with that reason, and the
+agent goes on from it. It holds for a call that `always_ask` or the `policy` sends to a person too, and never lets a call go on.
 
 **A sending that a person decides is written for them.** Which fix it is and what
 became of its pull request only that worker knows, so its answer says it in

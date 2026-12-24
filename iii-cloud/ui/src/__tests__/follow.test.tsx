@@ -2,7 +2,8 @@
 // `on-stream` / `on-log` calls, which the page observes. Each test fires those events by hand.
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { boards } from '../fixtures'
+import { CloudPage } from '../CloudPage'
+import { type Board, boards } from '../fixtures'
 import { apiPath } from '../fixtures/base'
 import { DEV as RUNNING_DEV } from '../fixtures/deploy'
 import { DEV } from '../fixtures/deploys'
@@ -10,7 +11,7 @@ import { WATCHING_AT } from '../fixtures/overview'
 import { follow } from '../follow'
 import { hubOf } from '../hub'
 import { fakeHost, push } from './host'
-import { board, cloudAnswers, el, flush, pushEvent, text, usePage } from './util'
+import { board, cloudAnswers, ctx, el, flush, pushEvent, root, text, usePage } from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
@@ -60,6 +61,44 @@ describe('the status', () => {
     await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
     expect(reads()).toBe(first + 2)
     expect(hubOf(h.host)).toBeTruthy()
+  })
+
+  it('Projects has no event of a deployment made elsewhere: on screen it is read each minute (D-203)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const b: Board = boards.home
+    let at = '2026-07-29T14:40:00'
+    const h = fakeHost(() => ({ ...b.status, refreshed_at: at }), cloudAnswers(b.cloud ?? {}))
+    const show = (visible: boolean, context: unknown = { at: 'start' }, id = 1) =>
+      act(async () =>
+        root.render(<CloudPage host={h.host} panelSide="right" tabId="t" visible={visible} {...ctx(context, id)} />),
+      )
+    const reads = () => h.calls.filter((c) => c.id === 'iii-cloud::status').length
+    const minute = async () => {
+      const before = reads()
+      await act(async () => void vi.advanceTimersByTime(60_000))
+      await flush()
+      return reads() - before
+    }
+    await show(true)
+    await flush()
+    const asOf = () => el.querySelector('.cl-tabs')?.textContent
+    expect(asOf()).toMatch(/as of .*14:40/)
+    at = '2026-07-29T14:41:00'
+    expect(await minute()).toBe(1)
+    expect(asOf()).toMatch(/as of .*14:41/)
+    // Behind another pane or another window nothing is read, and coming back reads it.
+    await show(false)
+    expect(await minute()).toBe(0)
+    const before = reads()
+    await show(true)
+    expect(reads()).toBe(before + 1)
+    const seen = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    expect(await minute()).toBe(0)
+    seen.mockRestore()
+    // What an environment shows comes by its own events.
+    await show(true, { at: 'env', env: '' }, 2)
+    await flush()
+    expect(await minute()).toBe(0)
   })
 })
 

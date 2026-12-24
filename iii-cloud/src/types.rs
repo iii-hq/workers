@@ -1633,7 +1633,7 @@ pub struct HandoffAllows {
     /// The fix it is part of, when it is allowed, or `decided`.
     pub handoff_id: Option<String>,
     /// Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent.
-    /// Its arguments can't be read, or there is nothing new to send.
+    /// Its arguments can't be read, there is nothing new to send, or the fix is another chat's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
     /// Of any other sending: what it would do, for the person, if they are asked.

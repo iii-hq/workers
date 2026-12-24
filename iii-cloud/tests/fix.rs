@@ -6722,8 +6722,10 @@ async fn a_sending_says_to_the_person_what_it_does() {
         "Send Fix #41 to GitHub and update pull request #12"
     );
 
-    // The chat of something else is told what the call says, and not whose fix it names.
-    let said = w.said_of_sending("chat-of-another", &arguments).await;
+    // Of a fix that is not known, it is what the call says.
+    let mut unknown = arguments.clone();
+    unknown["handoff_id"] = json!("gone");
+    let said = w.said_of_sending("chat-of-another", &unknown).await;
     let sends = said.sends.unwrap();
     assert_eq!(
         sends.title,
@@ -7772,8 +7774,11 @@ async fn a_sending_that_cannot_be_read_is_told_so(button: AskedFrom) {
         let answer = w.said_of_sending("chat-1", &arguments).await;
         assert!(answer.unreadable.is_none(), "{arguments}");
         assert!(answer.allowed, "{arguments}");
+        // Another chat, as one beside it, can only be refused: the person was asked for that too (D-206).
         let other = w.said_of_sending("another", &arguments).await;
-        assert!(!other.allowed && other.unreadable.is_none());
+        assert!(!other.allowed && other.sends.is_none());
+        let why = other.unreadable.expect("nobody is asked");
+        assert!(why.contains("only the chat a fix was handed to"), "{why}");
     }
     let none = with("pull_request", json!(false));
     let none = w.said_of_sending("chat-1", &none).await;

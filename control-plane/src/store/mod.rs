@@ -62,6 +62,17 @@ macro_rules! unfinished {
 
 pub const UNFINISHED: &str = unfinished!();
 
+/// 1 while the fix of a conversation goes on though its agent rests: between the turn that reads and the
+/// one that fixes, and while its check runs. Ten minutes with no turn is no pause.
+macro_rules! fixing {
+    () => {
+        "CASE WHEN observed_state = 'completed' AND finished_at > unixepoch() * 1000 - 600000
+           AND EXISTS (SELECT 1 FROM fixes f WHERE f.activity_id = activities.id AND f.closed_at IS NULL
+             AND json_extract(f.last, '$.state') IN ('starting','working')
+             AND json_extract(f.last, '$.waits_for') IS NULL) THEN 1 END"
+    };
+}
+
 /// The columns [`summary_row`] reads.
 pub const SUMMARY_COLUMNS: &str = concat!(
     "id, kind, label, name, provider, project_id, parent_id, root_id, owner_type,
@@ -94,7 +105,9 @@ pub const SUMMARY_COLUMNS: &str = concat!(
     CASE WHEN health = 'degraded' THEN (",
     marks!("activities.id"),
     " LIMIT 1) END, ",
-    unfinished!()
+    unfinished!(),
+    ", ",
+    fixing!()
 );
 
 /// The ports an activity targets that an activity it uses listens on.
@@ -125,6 +138,11 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
     let ports: Vec<u16> = ports
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
+    let fixing = row.get::<_, Option<i64>>(37)?.is_some();
+    let observed_state = match fixing {
+        true => "running".into(),
+        false => row.get::<_, Option<String>>(12)?.unwrap_or_default(),
+    };
     Ok(ActivitySummary {
         id: row.get(0)?,
         kind: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -137,14 +155,14 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
         owner,
         management: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
         desired_state: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
-        observed_state: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        observed_state,
         health: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
-        reason: row.get(14)?,
+        reason: row.get::<_, Option<String>>(14)?.filter(|_| !fixing),
         capabilities: capabilities
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default(),
         started_at: row.get(16)?,
-        finished_at: row.get(17)?,
+        finished_at: row.get::<_, Option<i64>>(17)?.filter(|_| !fixing),
         cpu_percent: row.get::<_, Option<i64>>(21)?.map(|p| p as f64 / 10.0),
         rss_bytes: row.get::<_, Option<i64>>(22)?.map(|b| b as u64),
         ports: (!ports.is_empty()).then_some(ports),
@@ -390,6 +408,7 @@ impl Store {
             clauses.push(format!("kind IN ({})", marks.join(",")));
         }
         const TERMINAL: &str = "('stopped','completed','failed')";
+        const FIXING: &str = fixing!();
         let text = filter.text.as_ref().filter(|t| !t.is_empty());
         // Work looked for by its name is there whether it runs or not: a chat between turns has ended one.
         let by_name = text.is_some() && filter.state.is_none();
@@ -399,10 +418,14 @@ impl Store {
         };
         match filter.state.unwrap_or(default) {
             ActivityStateFilter::Active => {
-                clauses.push(format!("observed_state NOT IN {TERMINAL}"));
+                clauses.push(format!(
+                    "(observed_state NOT IN {TERMINAL} OR ({FIXING}) IS NOT NULL)"
+                ));
             }
             ActivityStateFilter::Terminal => {
-                clauses.push(format!("observed_state IN {TERMINAL}"));
+                clauses.push(format!(
+                    "observed_state IN {TERMINAL} AND ({FIXING}) IS NULL"
+                ));
             }
             ActivityStateFilter::All => {}
         }
@@ -503,6 +526,63 @@ mod tests {
                 rusqlite::params![id, name, state, project, id.len() as i64],
             )
             .unwrap();
+    }
+
+    /// D-203: the row of a fix went to what ended for four seconds, between the turn that reads and the one
+    /// that fixes, and came back.
+    #[test]
+    fn a_fix_keeps_its_row_between_two_turns() {
+        let store = Store::open_in_memory().unwrap();
+        insert(&store, "chat", "completed", "Fix #20", Some("p1"));
+        let run = |sql: &str| store.conn().execute(sql, []).unwrap();
+        run(
+            "INSERT INTO fixes (activity_id, environment_id, about, at, last)
+             VALUES ('chat', 'e1', 'd20', 1, '{\"state\":\"working\"}')",
+        );
+        let ended = |ago: i64| {
+            run(&format!(
+                "UPDATE activities SET finished_at = unixepoch() * 1000 - {ago}"
+            ));
+        };
+        let said = |state| {
+            let filter = ActivityFilter {
+                state: Some(state),
+                ..Default::default()
+            };
+            let (rows, _) = store
+                .list_activities(&filter, ListOrder::Recent, None, None)
+                .unwrap();
+            let mut rows = rows.into_iter();
+            rows.next()
+                .map(|a| (a.observed_state, a.finished_at.is_some()))
+        };
+        let goes_on = || {
+            let running = said(ActivityStateFilter::Active);
+            assert_ne!(
+                running.is_some(),
+                said(ActivityStateFilter::Terminal).is_some(),
+                "in one of the two lists"
+            );
+            running == Some(("running".into(), false))
+        };
+        ended(4_000);
+        assert!(goes_on());
+        // Nobody moved it for ten minutes: it is no pause.
+        ended(601_000);
+        assert!(!goes_on());
+        ended(4_000);
+        for last in [
+            "{\"state\":\"ready\"}",
+            "{\"state\":\"asking\"}",
+            "{\"state\":\"starting\",\"waits_for\":{}}",
+        ] {
+            run(&format!("UPDATE fixes SET last = '{last}'"));
+            assert!(!goes_on(), "{last}");
+        }
+        run("UPDATE fixes SET last = '{\"state\":\"starting\"}'");
+        assert!(goes_on());
+        run("UPDATE fixes SET closed_at = 2");
+        assert!(!goes_on());
     }
 
     #[test]

@@ -78,6 +78,7 @@ export function CloudPage({
   paneId,
   tabId,
   workingDir,
+  visible = true,
 }: PageRenderProps & { host: Host }) {
   const paneKey = paneId || tabId
   const [stored, setStored] = usePaneState<Route | null>(
@@ -122,6 +123,22 @@ export function CloudPage({
   useEffect(() => {
     if (!asksPerson) clearAnswered()
   }, [asksPerson])
+  // No event says what is deployed from elsewhere, or in a project that is not the one in use: while Projects is on
+  // screen it is read each minute, and when the person is back on this pane.
+  const hidden = useRef(false)
+  useEffect(() => {
+    if (visible && hidden.current) void refresh(true, true)
+    hidden.current = !visible
+  }, [visible, refresh])
+  const onProjects = visible && route?.at === 'start'
+  useEffect(() => {
+    if (!onProjects) return
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh(true, true)
+    }, 60_000)
+    return () => clearInterval(t)
+  }, [onProjects, refresh])
+
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
   // One that is only looked at (`of`) is `LookArea`'s: it opens the project when its folder is here.

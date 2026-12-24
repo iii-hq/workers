@@ -72,6 +72,9 @@ pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Valu
             if summary.unfinished == Some(true) {
                 row["unfinished"] = json!(true);
             }
+            // A fix goes on between two turns of its agent (D-203).
+            row["observed_state"] = json!(summary.observed_state);
+            row["finished_at"] = json!(summary.finished_at);
         }
         row["chat_scope"] = json!(
             conn.query_row("SELECT scope FROM chat_scopes WHERE activity_id = ?1", [id], |r| {
