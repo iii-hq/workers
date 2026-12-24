@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A CSV or TSV file opens as a table.** A click on one, in a chat or in the
+  explorer, shows its rows and columns with the header in view, instead of
+  the raw text. The delimiter (comma, semicolon, tab or bar) is found from the
+  first records. Arrow keys move a selected cell whose whole value shows below
+  the table. Show source goes to the text, which is still where edits are
+  made, and a link to a line opens it there. A file that is cut short, broken,
+  empty or not text at all says so in a sentence.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
