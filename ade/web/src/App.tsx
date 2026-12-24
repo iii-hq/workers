@@ -226,15 +226,11 @@ export function usePaneCommandsApi(
 
 /** Every key unsaved work may be registered under: each pane, and each of
  *  its tabs (`lib/pane-tabs.ts`). */
-function paneIdsByTab(
-  tabs: WorkspaceTab[],
-  chatPaneIds: readonly string[],
-): Map<string, Set<string>> {
+function paneIdsByTab(tabs: WorkspaceTab[]): Map<string, Set<string>> {
   return new Map(
     tabs.map((tab) => [
       tab.id,
-      // A chat's panel holds its unsaved work while another chat is on screen.
-      new Set([...tabPaneIds(tab), ...paneTabIds(tab), ...chatPaneIds]),
+      new Set([...tabPaneIds(tab), ...paneTabIds(tab)]),
     ]),
   )
 }
@@ -332,7 +328,7 @@ export function App({
   useEffect(() => {
     const live = new Set(workspaceRef.current.tabs.map((tab) => tab.id))
     const { tabs, chatPaneIds } = workspaceRef.current
-    pruneDirty(live, paneIdsByTab(tabs, chatPaneIds))
+    pruneDirty(live, paneIdsByTab(tabs), new Set(chatPaneIds))
     // The temporary layout may not contain the workspace being restored.
     if (layoutSource === 'pending') return
     setMobilePanelIndexes((current) => {
@@ -367,9 +363,11 @@ export function App({
   const requestCloseTab = useCallback((id: string) => {
     if (discardPromptRef.current) return
     if (workspaceRef.current.tabs.length <= 1) return
-    const reasons = dirtyReasonsForTab(id)
+    // Its chats keep their own panels, and the unsaved work in them.
+    const chatPanes = new Set(workspaceRef.current.chatPaneIds)
+    const reasons = dirtyReasonsForTab(id, chatPanes)
     const proceed = () => {
-      clearTabDirty(id)
+      clearTabDirty(id, chatPanes)
       workspaceRef.current.closeTab(id)
     }
     if (reasons.length === 0) {
@@ -391,7 +389,7 @@ export function App({
         ...(tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : []),
       ])
       const reasons = [...new Set(keys)].flatMap((key) =>
-        dirtyReasonsForPane(tabId, key),
+        dirtyReasonsForPane(key),
       )
       const proceed = () => {
         for (const key of keys) setPaneDirty(tabId, key, false)
@@ -419,7 +417,7 @@ export function App({
         setPaneDirty(tabId, paneTabId, false)
         close()
       }
-      if (dirtyReasonsForPane(tabId, paneTabId).length === 0) {
+      if (dirtyReasonsForPane(paneTabId).length === 0) {
         proceed()
         return
       }
@@ -553,10 +551,7 @@ export function App({
           // closing it does.
           const tab = workspaceRef.current.activeTab
           const swap = swappedPlacement(tab, screen, placement)
-          if (
-            swap &&
-            dirtyReasonsForPane(tab.id, swap.replacedPaneId).length > 0
-          ) {
+          if (swap && dirtyReasonsForPane(swap.replacedPaneId).length > 0) {
             if (discardPromptRef.current) return
             setDiscardPrompt({
               title: 'Replace this panel?',

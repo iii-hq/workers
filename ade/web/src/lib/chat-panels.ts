@@ -158,8 +158,7 @@ export function chatHasScreen(
 
 /**
  * Open `screen` for a chat no column shows: in front of the panel that has it,
- * else as a tab of the one beside the chat, else as a panel of its own. The
- * ADE worker does the same for an agent (`ade/src/functions/chat_panels.rs`).
+ * else as a tab of the one beside the chat, else as a panel of its own.
  */
 export function withPanelOpened(
   all: ChatPanels,
