@@ -838,7 +838,14 @@ fn tag_patch(
     patch.unset = SPAWN_LINK_KEYS
         .iter()
         .chain(OWN_NAME_KEYS.iter())
-        .chain([SIDE_CHAT_SUMMARIES, crate::accounts::IN_USE_KEY].iter())
+        .chain(
+            [
+                SIDE_CHAT_SUMMARIES,
+                summary::SIDE_CHAT_SUMMARY_ITEMS,
+                crate::accounts::IN_USE_KEY,
+            ]
+            .iter(),
+        )
         .map(|key| key.to_string())
         .collect();
     // A kept side chat that is now a conversation still carries its own
