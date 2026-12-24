@@ -302,21 +302,21 @@ test('a long provider form scrolls in the chat settings sheet', async ({
   const panel = page.locator('.configuration-surface')
   await expect(panel).toBeVisible()
   const sheet = await boxOf(page, PHONE_BOX)
-  // A real form is longer than this one, without an engine only an error.
+  // A real form is longer than this one, without an engine only an error. The
+  // panel's own scroller gets the length, so that it is what is tried here.
   await panel.evaluate((el) => {
-    const form = document.createElement('div')
-    form.className = 'min-h-0 flex-1 overflow-y-auto'
-    form.dataset.longForm = ''
-    form.innerHTML = '<div style="height:900px"></div><button>Save</button>'
-    el.replaceChildren(form)
+    const end = document.createElement('div')
+    end.dataset.longForm = ''
+    end.innerHTML = '<div style="height:900px"></div><button>End</button>'
+    el.firstElementChild?.append(end)
   })
   // With the wheel, as a person does: a script could scroll what they cannot.
   await panel.hover({ position: { x: 40, y: 40 } })
   await page.mouse.wheel(0, 2_000)
-  const save = page.locator('[data-long-form] button')
+  const last = page.locator('[data-long-form] button')
   await expect
     .poll(async () => {
-      const end = await save.boundingBox()
+      const end = await last.boundingBox()
       return (end?.y ?? 0) + (end?.height ?? 0)
     })
     .toBeLessThanOrEqual(sheet.y + sheet.height)
