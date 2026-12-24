@@ -63,6 +63,10 @@
               "null"
             ]
           },
+          "static_prompt": {
+            "description": "It only adds its `inject_prompt` to the system prompt (on-pre-generate): `target` is never called, so it cannot fail either.",
+            "type": "boolean"
+          },
           "target": {
             "description": "The function the observer calls.",
             "type": "string"

@@ -2822,7 +2822,9 @@ reaches iii-directory as if from an older harness and gets the old output.
 `harness::hooks::list` (internal) answers the points in the order a turn
 reaches them, with what an observer may answer besides `continue`
 (`answers`: `deny`, `hold`, `mutate`; none for a point that is watched only),
-the default `on_error`, and the observers active now in the order they run.
+the default `on_error`, and the observers active now in the order they run. One
+with `static_prompt: true` only adds its `inject_prompt` to the prompt; its
+target is never called.
 
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|

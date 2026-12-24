@@ -11,10 +11,11 @@ use crate::hooks::{HookAnswer, HookBinding, HookPoint};
 pub const ID: &str = "harness::hooks::list";
 pub const DESC: &str = "Internal control-plane: iii's hook points in the order a turn reaches them, \
      { hooks: [{ point, function_id, answers: [\"deny\" | \"hold\" | \"mutate\"], on_error, observers: \
-     [{ target, priority, on_error, functions?, sessions? }] }] }. `answers` is what an observer may \
+     [{ target, priority, on_error, static_prompt?, functions?, sessions? }] }] }. `answers` is what an observer may \
      answer besides `continue`; a point without any is watched only. `on_error` is what a failing \
      observer means unless its args say otherwise. `observers` are the ones active now, in the order \
-     they run. What a point's target is called with is its function's request_format \
+     they run; one with `static_prompt` only adds its `inject_prompt` to the prompt, and its target is \
+     never called. What a point's target is called with is its function's request_format \
      (engine::functions::info).";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -66,6 +67,10 @@ pub struct HookObserver {
     pub target: String,
     pub priority: i64,
     pub on_error: OnError,
+    /// It only adds its `inject_prompt` to the system prompt (on-pre-generate):
+    /// `target` is never called, so it cannot fail either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub static_prompt: bool,
     /// The called functions it is limited to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functions: Option<Vec<String>>,
@@ -97,6 +102,8 @@ fn row(point: HookPoint, bindings: Vec<HookBinding>) -> HookRow {
                 target: binding.target,
                 priority: binding.priority,
                 on_error: OnError::of(binding.fail_closed),
+                // Any other point ignores the text and calls the target.
+                static_prompt: point == HookPoint::PreGenerate && binding.inject_prompt.is_some(),
                 functions: binding.functions,
                 sessions: binding.sessions,
             })
@@ -162,5 +169,18 @@ mod tests {
                 ],
             })
         );
+    }
+
+    /// The chain skips a static text, so its row must not read as a hook that runs.
+    #[test]
+    fn only_an_observer_that_is_never_called_is_marked_static() {
+        let marked = |point: HookPoint, prompt: &str| {
+            let args = json!({ "inject_prompt": prompt });
+            let binding = HookBinding::parse(point, "o", "fp::guidance", &args).unwrap();
+            row(point, vec![binding]).observers[0].static_prompt
+        };
+        assert!(marked(HookPoint::PreGenerate, "Use fp."));
+        assert!(!marked(HookPoint::PreGenerate, ""), "no text: it runs");
+        assert!(!marked(HookPoint::PreCall, "Use fp."), "ignored there");
     }
 }
