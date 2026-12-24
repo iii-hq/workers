@@ -50,6 +50,7 @@ const says = async (w: Worker) => {
   await host.tick(1000)
   const env = {
     card: read(host, 'change')[0],
+    serving: read(host, 'f-serving'),
     button: [host.prop(BACK, 'text'), host.prop(BACK, 'kind')],
     line: read(host, 'back-line')[0],
   }
@@ -81,6 +82,8 @@ describe('a failing that was there before the version that came to mend it', () 
     expect(it.needs).toContain('It began in the same 15 minutes in which #57 went live.')
     expect(it.title).toBe(`It began ${AGO}`)
     expect(it.text).not.toMatch(NEVER)
+    // How long it had served by then is nothing.
+    expect(it.serving).toEqual(['#57', 'serving'])
   })
   it('B: the same by the hour, #57 at minute 52 of it', async () => {
     const hour = DAY_FROM + 22 * HOUR

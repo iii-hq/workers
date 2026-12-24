@@ -20,12 +20,12 @@ export interface Typed {
   value: JsonValue
   /** It isn't on its way any more. */
   failed?: boolean
-  /** What is said at its field. */
-  says: string
+  /** What is said at its field; missing: it is on its way, or waits for what was asked before it. */
+  says?: string
 }
 type Id = Pick<Field, 'worker' | 'key'>
 
-const SAVING = 'Saving what you typed'
+export const SAVING = 'Saving what you typed'
 const [all, setAll] = createSignal<ReadonlyMap<string, Typed>>(new Map())
 /** How many signed in one after the other: what one of them typed is never sent as the next. */
 let people = 0
@@ -47,7 +47,7 @@ export function unsaved(env: Env): string | null {
 }
 export const takeBack = (env: Env, f: Id): void => void put(nameOf(env, f))
 export function type(env: Env, { worker, key }: Id, value: JsonValue): void {
-  put(nameOf(env, { worker, key }), { env, worker, key, value, says: SAVING })
+  put(nameOf(env, { worker, key }), { env, worker, key, value })
   void go(env)
 }
 

@@ -405,6 +405,17 @@ describe('who may', () => {
   })
 })
 
+describe('the row of a field', () => {
+  const row = (tag: string) => read(host, tag).filter((x) => !/version|not saved/.test(x))
+  it('has room for its name beside a long text: what it was is over the list', async () => {
+    await open(drafted(['notify', 'greeting', 'Almost there soon, Ana four'], ['notify', 'near_km', 30]))
+    expect(read(host, 'changes')).toContain('Almost there →')
+    const [name, ...rest] = row('field:notify greeting')
+    expect([name, ...rest]).toEqual(['greeting', 'Almost there soon, Ana f…'])
+    expect(row('field:notify near_km')).toEqual(['near_km', '2 →', '30 km'])
+  })
+})
+
 describe('where a language is read from right to left', () => {
   it('has the arrow pointing at what it becomes', async () => {
     const order = async (env: Json) => {

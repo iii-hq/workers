@@ -499,7 +499,13 @@ export function Figures(props: {
   )
   const serving = () => (
     <Show when={m().serving}>
-      {(d) => <Figure testTag="f-serving" value={`#${d().number}`} label={`for ${short(m().served ?? 0)}`} />}
+      {(d) => (
+        <Figure
+          testTag="f-serving"
+          value={`#${d().number}`}
+          label={(m().served ?? 0) < MINUTE ? 'serving' : `for ${short(m().served as number)}`}
+        />
+      )}
     </Show>
   )
   return (

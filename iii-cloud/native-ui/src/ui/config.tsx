@@ -55,7 +55,7 @@ import {
 import { clean } from '../model/logs'
 import { and, DAY, MINUTE, many, notFromHere, why } from '../model/words'
 import { type Ask, again, cloud, envPath, FN, OnScreen, sure, toast, useRead, useReads, type World } from '../store'
-import { takeBack, type, typedOf, unsaved, watch } from '../typing'
+import { SAVING, takeBack, type, typedOf, unsaved, watch } from '../typing'
 import { along } from './along'
 import { HoldOr } from './give'
 import { Each, Heading, low, room, Small } from './parts'
@@ -415,7 +415,7 @@ export function ConfigView(props: {
           )}
         </Show>
         <Text role="small" testTag="typed" tone={typed()?.failed ? 'danger' : 'muted'}>
-          {typed()?.says ?? 'Nothing reads it until it is applied.'}
+          {typed() ? (typed()?.says ?? waitsFor(configKey(e)) ?? SAVING) : 'Nothing reads it until it is applied.'}
         </Text>
         <Row gap={8} wrap>
           <Show when={typed()?.failed}>
@@ -477,7 +477,11 @@ export function ConfigView(props: {
                   locked() && changes()
                     ? UNSEEN
                     : clean(said(f().key, view() ? (other() ? other()?.after : f().value) : f().draft), 24)
-                const was = () => (changes() && !locked() ? `${clean(said(f().key, f().value, false), 12)} →` : '')
+                // Two long ones would leave no room for its name: what it was is over the list too.
+                const was = () => {
+                  const w = `${clean(said(f().key, f().value, false), 12)} →`
+                  return changes() && !locked() && w.length + is().length < 25 ? w : ''
+                }
                 return (
                   <Column testTag={`row:${idOf(f())}`}>
                     <ListRow

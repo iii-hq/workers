@@ -4,7 +4,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { lasts, VALUE } from '../src/model/became'
 import { CASES, type Case, plain, WRITE } from './changes'
-import { app, called, hold, type Worker, worker } from './fake'
+import { app, called, hold, read, type Worker, worker } from './fake'
 import { giveInside, inside } from './inside'
 import { type Json, NOW, status, world } from './world'
 
@@ -327,4 +327,24 @@ describe('a device that keeps nothing', () => {
     await host.tick(2100)
     expect(w.cloud.writes).toHaveLength(1)
   })
+})
+
+it('what is typed while the change of before is still looked for says so at its field, where there is no foot', async () => {
+  const of = inside()
+  const w = giveInside(worker(world()), of)
+  slow(w)
+  const page: Case['page'] = ['config', { id: 'cour-prod' }]
+  await start({ page } as Case, w)
+  await host.press('field:notify near_km')
+  await host.edit('exact', [], 3)
+  await host.tick(2000)
+  await again({ page } as Case, w, 40_000)
+  await host.press('field:notify greeting')
+  await host.edit('exact', [], 'Almost there soon')
+  await host.tick(1500)
+  expect([read(host, 'typed'), host.findAll('foot')]).toEqual([['No answer yet. Looking for up to 3 minutes.'], []])
+  // Once it is known that it never got there, the one that waited goes.
+  await host.tick(180_000)
+  expect(of.config['cour-prod'].draft).toEqual([['notify', 'greeting', 'Almost there soon']])
+  expect(read(host, 'typed')).toEqual(['Nothing reads it until it is applied.'])
 })
