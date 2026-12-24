@@ -219,6 +219,44 @@ async fn a_restart_passes_in_silence_without_compose() {
     a_speech_worker_restarts(None).await;
 }
 
+/// The list of one screen ends while that of another is being read: a worker
+/// that comes then may be in neither.
+#[tokio::test]
+async fn a_worker_that_comes_while_a_list_is_read_is_told_of() {
+    let worker = Worker::start(json!({})).await;
+    let bus = &worker.bus;
+    bus.draws("voice::on-choice");
+    bus.start_again();
+    soon("the end of the connections", || {
+        !bus.is_registered("voice::choices::list")
+    })
+    .await;
+    worker.is_up().await;
+    let list = || bus.call_as(Value::Null, "voice::choices::list", json!({}));
+    list().await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    let before = worker.told_of_options();
+    bus.slows("router::provider::list", Duration::from_millis(500));
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        bus.slows("router::provider::list", Duration::from_millis(2_000));
+        list().await;
+    };
+    let comes = async {
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        worker.hears(CAME, "c-eleven").await;
+    };
+    tokio::join!(list(), second, comes);
+    soon("the word of who came", || worker.told_of_options() > before).await;
+
+    // Nobody reads it, and nobody is awaited.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    let before = worker.told_of_options();
+    worker.hears(CAME, "c-phone").await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(worker.told_of_options(), before);
+}
+
 /// `state`: how Compose says it is when it is not there.
 async fn a_speech_worker_restarts(state: Option<&str>) {
     let reads = json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });

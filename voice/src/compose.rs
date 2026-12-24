@@ -9,15 +9,19 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use crate::router;
 
 /// Compose says how its workers are between two changes, and never in the
 /// middle of one: while it starts, adds or updates a worker, it is silent.
 const TIMEOUT_MS: u64 = 10_000;
 /// Nobody waits for Compose longer than this.
 const SOON: Duration = Duration::from_millis(400);
-/// A worker on its way is looked at again this often, for some minutes.
+/// A worker on its way is looked at again this often.
 const AGAIN: Duration = Duration::from_secs(2);
-const LOOKS: usize = 150;
+/// And for this long. One that Compose still says is coming then may never.
+const PATIENCE: Duration = Duration::from_secs(300);
 
 /// Where a worker is that is not on the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +32,8 @@ pub enum Standing {
     /// It failed, or somebody stopped it. Compose leaves it so until somebody
     /// adds it again or starts it.
     Stopped,
+    /// Compose says that it comes, and it has not for as long as Voice waits.
+    Overdue,
     NeverAdded,
 }
 
@@ -95,6 +101,15 @@ impl Daemon {
     }
 }
 
+/// The connections to the engine and the names of their workers.
+pub async fn workers(iii: &IIIClient) -> Vec<(String, String)> {
+    let reply = router::ask(iii, "engine::workers::list", json!({})).await;
+    let rows = reply["workers"].as_array().into_iter().flatten();
+    let word = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    rows.map(|row| (word(&row["id"]), word(&row["name"])))
+        .collect()
+}
+
 /// How each worker of the project is, running or not.
 fn rows(status: &Value) -> Option<Rows> {
     let rows = status["containers"].as_array()?.iter();
@@ -119,12 +134,45 @@ struct Known {
     /// The workers that are not here, as the list was last drawn. `None`: as
     /// one to add.
     shown: HashMap<String, Option<Standing>>,
+    /// How long each of those on its way is waited for.
+    until: HashMap<String, Instant>,
     followed: bool,
 }
 
-#[derive(Default)]
+impl Known {
+    /// `project`, without the hope for those that were waited for in vain.
+    fn added(&self, mut project: Rows, now: bool) -> Added {
+        for (name, until) in &self.until {
+            if *until <= Instant::now()
+                && let Some(standing @ Standing::Coming) = project.get_mut(name)
+            {
+                *standing = Standing::Overdue;
+            }
+        }
+        Added { project, now }
+    }
+
+    /// Those drawn as on their way are waited for until then, and not longer
+    /// when they are drawn again.
+    fn wait(&mut self, until: Instant) {
+        for (name, standing) in &self.shown {
+            if *standing == Some(Standing::Coming) {
+                self.until.entry(name.clone()).or_insert(until);
+            }
+        }
+    }
+
+    /// Something that was drawn may still change without anybody saying so.
+    /// `silent`: Compose has not said it, and may soon.
+    fn is_open(&self, silent: bool) -> bool {
+        let mut shown = self.shown.values();
+        shown.any(|standing| silent || *standing == Some(Standing::Coming))
+    }
+}
+
 struct Inner {
     daemon: Option<Daemon>,
+    patience: Duration,
     known: Mutex<Known>,
 }
 
@@ -148,9 +196,14 @@ impl Default for Project {
 
 impl Project {
     pub fn of(daemon: Option<Daemon>) -> Self {
+        Self::with_patience(daemon, PATIENCE)
+    }
+
+    pub fn with_patience(daemon: Option<Daemon>, patience: Duration) -> Self {
         Self(Arc::new(Inner {
             daemon,
-            ..Inner::default()
+            patience,
+            known: Mutex::default(),
         }))
     }
 
@@ -163,8 +216,11 @@ impl Project {
     /// and so is Compose, which would know them.
     pub fn saw<'a>(&self, workers: impl Iterator<Item = &'a String>) {
         if self.is_known() {
-            let running = workers.map(|name| (name.clone(), Standing::Coming));
-            self.0.known().project.extend(running);
+            let mut known = self.0.known();
+            for name in workers {
+                known.project.insert(name.clone(), Standing::Coming);
+                known.until.remove(name);
+            }
         }
     }
 
@@ -182,6 +238,8 @@ impl Project {
             let mut known = project.0.known();
             known.asking = None;
             if let Some(news) = &news {
+                let comes = |name: &String| news.get(name) == Some(&Standing::Coming);
+                known.until.retain(|name, _| comes(name));
                 known.project.clone_from(news);
                 known.told = true;
             }
@@ -198,31 +256,37 @@ impl Project {
         let Some(daemon) = &self.0.daemon else {
             return Added::default();
         };
-        let asking = self.ask(daemon, iii);
-        if let Ok(Some(project)) = tokio::time::timeout(SOON, asking).await {
-            return Added { project, now: true };
+        let soon = Instant::now() + SOON;
+        let told = self.0.known().told;
+        let status = tokio::time::timeout_at(soon, self.ask(daemon, iii));
+        // Reads the file, and waits for no change.
+        let file = tokio::time::timeout_at(soon, daemon.ask(iii, "compose::validate"));
+        // The word of Compose ends the wait for the file.
+        let said = tokio::try_join!(
+            async { status.await.ok().flatten().map_or(Ok(()), Err) },
+            async {
+                Ok(match told {
+                    true => None,
+                    false => file.await.ok().flatten(),
+                })
+            },
+        );
+        let file = match said {
+            Err(project) => return self.0.known().added(project, true),
+            Ok(((), file)) => file.unwrap_or_default(),
+        };
+        let mut known = self.0.known();
+        let names = file["start_order"].as_array().into_iter().flatten();
+        for name in names.filter_map(Value::as_str) {
+            let row = known.project.entry(name.to_string());
+            row.or_insert(Standing::Coming);
         }
-        if !self.0.known().told {
-            // Reads the file, and waits for no change.
-            let file = daemon.ask(iii, "compose::validate");
-            let file = tokio::time::timeout(SOON, file).await.ok().flatten();
-            let file = file.unwrap_or_default();
-            let names = file["start_order"].as_array().into_iter().flatten();
-            let mut known = self.0.known();
-            for name in names.filter_map(Value::as_str) {
-                let row = known.project.entry(name.to_string());
-                row.or_insert(Standing::Coming);
-            }
-        }
-        Added {
-            project: self.0.known().project.clone(),
-            now: false,
-        }
+        known.added(known.project.clone(), false)
     }
 
     /// The list was drawn with `added` of those `missing`. While Compose has not
     /// said it, or one is on its way, it is asked again, and `changed` tells
-    /// that it says something else than was drawn.
+    /// that something else is to be drawn: also that nobody waits any more.
     pub fn follow(
         &self,
         iii: &IIIClient,
@@ -245,33 +309,33 @@ impl Project {
             changed();
         }
         known.shown = drawn;
-        let is_open = |known: &Known| {
-            let mut shown = known.shown.values();
-            shown.any(|standing| *standing == Some(Standing::Coming))
-        };
-        let open = is_open(&known) || (!missing.is_empty() && !added.now);
-        if !open || std::mem::replace(&mut known.followed, true) {
+        let until = Instant::now() + self.0.patience;
+        known.wait(until);
+        if !known.is_open(!added.now) || std::mem::replace(&mut known.followed, true) {
             return;
         }
         drop(known);
         let (project, iii, mut waits) = (self.clone(), iii.clone(), added.now);
         tokio::spawn(async move {
-            for _ in 0..LOOKS {
+            loop {
                 if std::mem::replace(&mut waits, true) {
                     tokio::time::sleep(AGAIN).await;
                 }
-                let Some(news) = project.ask(&daemon, &iii).await else {
-                    continue;
-                };
+                let (said, here) = tokio::join!(project.ask(&daemon, &iii), workers(&iii));
+                let here = |name: &String| here.iter().any(|(_, it)| it == name);
                 let mut known = project.0.known();
+                known.shown.retain(|name, _| !here(name));
+                known.until.retain(|name, _| !here(name));
+                let now = known.added(known.project.clone(), said.is_some());
                 let mut other = false;
                 for (name, shown) in &mut known.shown {
-                    let now = news.get(name).copied();
+                    let now = now.project.get(name).copied();
                     other |= std::mem::replace(shown, now) != now;
                 }
+                known.wait(Instant::now() + project.0.patience);
                 // Under one lock with the look, so that a list drawn now is
                 // followed by this or by its own.
-                known.followed = is_open(&known);
+                known.followed = known.is_open(said.is_none() && Instant::now() < until);
                 let goes_on = known.followed;
                 drop(known);
                 if other {
@@ -281,7 +345,6 @@ impl Project {
                     return;
                 }
             }
-            project.0.known().followed = false;
         });
     }
 }

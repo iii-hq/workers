@@ -199,14 +199,15 @@ impl World {
     /// On an engine that Compose started, with these workers in its project and
     /// their states.
     async fn composed(settings: Value, project: &[(&str, &str)]) -> Self {
-        let mut world = Self::new(settings).await;
-        let daemon = Daemon {
-            namespace: "stack".into(),
-            file: None,
-        };
-        let desk = choices::Desk::with_store(Store::at("http://127.0.0.1:9"));
-        world.state.desk = Arc::new(desk.with_project(Project::of(Some(daemon))));
+        let world = Self::on(Project::of(Some(stack_daemon())), settings).await;
         world.project(project);
+        world
+    }
+
+    async fn on(project: Project, settings: Value) -> Self {
+        let mut world = Self::new(settings).await;
+        let desk = choices::Desk::with_store(Store::at("http://127.0.0.1:9"));
+        world.state.desk = Arc::new(desk.with_project(project));
         world
     }
 
@@ -1898,6 +1899,13 @@ fn eleven_waits(comes: bool) -> Value {
     json!([need])
 }
 
+fn stack_daemon() -> Daemon {
+    Daemon {
+        namespace: "stack".into(),
+        file: None,
+    }
+}
+
 const COMES: [WayOut; 2] = [WayOut::Again, WayOut::Choose];
 const ADDS: [WayOut; 2] = [WayOut::Install, WayOut::Choose];
 const EITHER: [WayOut; 3] = [WayOut::Again, WayOut::Install, WayOut::Choose];
@@ -2019,6 +2027,103 @@ async fn a_worker_on_its_way_is_looked_at_until_it_stands() {
     assert_eq!(world.events(), options);
 }
 
+/// One that Compose still says is coming may never come: the screens that say
+/// "starting" are told, and it can be added again.
+#[tokio::test]
+async fn a_worker_is_not_waited_for_for_ever() {
+    let options = |times| vec![("options".to_string(), String::new()); times];
+    let look = || tokio::time::sleep(Duration::from_millis(2_500));
+    let file = json!({ "start_order": ["state", "llm-router", "provider-elevenlabs"] });
+    // Whether Compose says how it is, or only the file of its project is read.
+    for says in [true, false] {
+        let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(1));
+        let world = World::on(project, reads_with_eleven()).await;
+        world.bus.answer("compose::validate", file.clone());
+        match says {
+            true => world.project(&stack("starting")),
+            false => world.bus.fail("compose::status", "in a change"),
+        }
+        world.eleven_key(true);
+        world.eleven_stops();
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true), "{says}");
+        assert_eq!(world.events(), []);
+        look().await;
+        assert_eq!(world.events(), options(1), "{says}");
+        let needs = world.needs(ELEVEN).await;
+        let need = &needs[0];
+        assert_eq!(need["installed"], Value::Null, "{needs}");
+        assert_eq!(need["stopped"], Value::Null, "{needs}");
+        let words = "ElevenLabs does not answer on the engine. Adding it again may start it.";
+        assert_eq!(need["says"], words);
+        let away = ("worker_away".to_string(), EITHER.to_vec());
+        assert_eq!(world.refused(ELEVEN).await, away, "{says}");
+        // It stays said, and Compose is left alone, also one that is silent.
+        look().await;
+        let asked = world.bus.asked("compose::status").len();
+        look().await;
+        assert_eq!(world.events(), options(1), "{says}");
+        assert_eq!(world.bus.asked("compose::status").len(), asked, "{says}");
+
+        // What Compose says of it since counts, and so does its return.
+        world.project(&stack("failed"));
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(false), "{says}");
+        world.project(&stack("starting"));
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true), "{says}");
+        look().await;
+        assert_eq!(world.needs(ELEVEN).await, needs, "{says}");
+        world.eleven(true);
+        assert_eq!(world.needs(ELEVEN).await, json!([]), "{says}");
+        world.eleven_stops();
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true), "{says}");
+    }
+}
+
+/// Neither a look nor another screen begins the wait again.
+#[tokio::test]
+async fn a_worker_is_waited_for_once_however_often_it_is_drawn() {
+    let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(3));
+    let world = World::on(project, reads_with_eleven()).await;
+    world.project(&stack("starting"));
+    world.eleven_key(true);
+    world.eleven_stops();
+    for _ in 0..2 {
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+        assert_eq!(world.events(), []);
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+    }
+    assert_eq!(world.events().len(), 1);
+}
+
+/// The screen is told and does not read the list again: closed, or on a phone
+/// that sleeps.
+#[tokio::test]
+async fn compose_is_not_asked_for_ever_when_nobody_draws_the_list() {
+    let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(1));
+    let world = World::on(project, reads_with_eleven()).await;
+    world.bus.fail("compose::status", "in a change");
+    world.eleven_key(true);
+    world.eleven_stops();
+    let needs = world.needs(ELEVEN).await;
+    assert_eq!(needs[0]["installed"], Value::Null, "{needs}");
+    world.project(&stack("starting"));
+    tokio::time::sleep(Duration::from_millis(5_000)).await;
+    assert_eq!(world.events().len(), 2, "it comes, and it did not");
+    let asked = world.bus.asked("compose::status").len();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(world.bus.asked("compose::status").len(), asked);
+
+    // One that came is not late.
+    let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(1));
+    let world = World::on(project, reads_with_eleven()).await;
+    world.project(&stack("starting"));
+    world.eleven_key(true);
+    world.eleven_stops();
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+    world.eleven(true);
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    assert_eq!(world.events(), []);
+}
+
 #[tokio::test]
 async fn compose_is_asked_once_and_only_when_a_worker_is_not_there() {
     let world = World::composed(json!({}), &[]).await;
@@ -2078,6 +2183,92 @@ async fn the_list_does_not_wait_for_a_compose_that_takes_long() {
         assert_eq!(needs, eleven_waits(state == "ready"));
         tokio::time::sleep(slow + Duration::from_millis(300)).await;
         assert_eq!(world.events(), options[..then], "it said nothing new");
+    }
+}
+
+/// How its workers are and what the file of its project says are one wait.
+#[tokio::test]
+async fn the_list_waits_once_for_a_compose_that_says_nothing() {
+    let world = World::composed(json!({}), &stack("ready")).await;
+    for asked in ["compose::status", "compose::validate"] {
+        world.bus.slows(asked, Duration::from_secs(20));
+    }
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        let asked = std::time::Instant::now();
+        world.list().await;
+        waits.push(asked.elapsed());
+    }
+    // The shortest: this machine may be busy.
+    let shortest = waits.iter().min().unwrap();
+    assert!(*shortest < Duration::from_millis(700), "{waits:?}");
+    assert_eq!(world.bus.asked("compose::validate").len(), 3);
+}
+
+/// With nothing named, llm-router picks one itself. Whoever has a key to add is
+/// not the one that failed.
+#[tokio::test]
+async fn the_service_that_failed_is_the_one_that_is_named() {
+    let world = World::new(json!({
+        "stt": { "backend": "router" }, "tts": { "backend": "router" },
+    }))
+    .await;
+    world.eleven(false);
+    let sides = [Side::Reading, Side::Listening];
+    let fails = async |why: &str| {
+        world.bus.fail("router::speak", why);
+        world.bus.fail("router::transcribe", why);
+        let [speak, transcribe, _] = with_yes(&world, None).await;
+        let problems = [speak.unwrap(), transcribe.unwrap()];
+        assert_eq!(problems.clone().map(|it| it.side), sides.map(Some));
+        problems
+    };
+    for problem in fails("router/no_speech_provider: provider \"sarvam\" has no such surface").await
+    {
+        assert_eq!(problem.code, "worker_away", "{problem}");
+        assert_eq!(problem.service, Some(Service::of("sarvam")));
+        assert_eq!(problem.ways_out, EITHER);
+    }
+    for problem in fails("router/no_speech_provider: nobody has such a surface").await {
+        assert_eq!(problem.service, None, "{problem}");
+        assert_eq!(problem.ways_out, [WayOut::Choose]);
+    }
+    // Nobody was picked: the only one there is waits for its key.
+    for problem in fails("router/no_provider_for_model: nobody has declared a model").await {
+        assert_eq!(problem.code, "key_missing", "{problem}");
+        assert_eq!(problem.service, Some(Service::of("elevenlabs")));
+    }
+}
+
+/// A sentence that is tidied has a limit, and the end of its dictation waits
+/// for it.
+#[tokio::test]
+async fn why_nobody_listens_is_found_out_within_the_limit_of_the_call() {
+    let gone = "router/no_speech_provider: provider \"elevenlabs\" has no such surface";
+    for (fails, service) in [(true, Some(Service::of("elevenlabs"))), (false, None)] {
+        let router = json!({ "model": "elevenlabs::scribe_v2" });
+        let world = World::new(json!({ "stt": { "backend": "router", "router": router } })).await;
+        // Without an answer there is no llm-router.
+        if fails {
+            world.bus.fail("router::transcribe", gone);
+        }
+        world
+            .bus
+            .slows("router::provider::list", Duration::from_secs(20));
+        world
+            .bus
+            .slows("engine::functions::list", Duration::from_secs(20));
+        let cfg = world.state.cfg.read().await.clone();
+        let asked = std::time::Instant::now();
+        let refused =
+            voice::router::transcribe_within(&world.state.iii, &cfg, &[0.1; 16_000], None, 700);
+        let refused = refused.await.unwrap_err();
+        assert!(asked.elapsed() < Duration::from_millis(2_500), "{refused}");
+        let problem = Problem::of(&refused).unwrap();
+        // Nobody can tell what became of it.
+        assert_eq!(problem.code, "worker_away", "{problem}");
+        assert_eq!(problem.service, service);
+        assert_eq!(problem.ways_out, EITHER);
     }
 }
 

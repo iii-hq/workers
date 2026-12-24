@@ -17,7 +17,7 @@ use crate::call::{CallState, CallTurn, EndReason, Playing, tap};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::language_choice;
 use crate::problem::{Problem, Side};
-use crate::router;
+use crate::router::{self, Asked};
 use crate::session::validate_output_function_id;
 use crate::tts::{self, HOST_MISSING};
 
@@ -258,7 +258,7 @@ async fn check_voice(
         }
         TtsBackend::Router => {
             if let Some(message) = router::problem(&state.iii, "tts").await {
-                let asked = (cfg.tts.router.model.as_str(), &cfg.tts.router.only);
+                let asked = Asked::by(&cfg.tts.router.model, &cfg.tts.router.only);
                 let problem = router::nobody(&state.iii, Side::Reading, asked).await;
                 return Err(unread(&message, problem));
             }

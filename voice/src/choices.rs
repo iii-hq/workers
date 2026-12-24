@@ -179,6 +179,9 @@ impl Facts {
                 Some(Standing::Stopped) => {
                     format!("{name} stopped on the engine. Adding it again starts it.")
                 }
+                Some(Standing::Overdue) => {
+                    format!("{name} does not answer on the engine. Adding it again may start it.")
+                }
                 _ => adds,
             },
         }

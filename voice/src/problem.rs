@@ -287,6 +287,10 @@ impl Problem {
                         ),
                         &[Install, Choose],
                     ),
+                    Some(Standing::Overdue) => (
+                        format!("{away} Try again in a moment, or add it again."),
+                        &[Again, Install, Choose],
+                    ),
                     Some(_) => (
                         format!("{away} Try again in a moment, or choose another."),
                         &[Again, Choose],

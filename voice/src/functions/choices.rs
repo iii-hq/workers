@@ -24,7 +24,7 @@ use crate::choices::{
     Voices, Wish,
 };
 use crate::cleanup::Tidier;
-use crate::compose::{Added, Project};
+use crate::compose::{self, Added, Project};
 use crate::config::{MAX_UNLOAD_MINUTES, WorkerConfig};
 use crate::events::{ChoiceEvent, ChoiceState, Emitter, EventKind, now_ms};
 use crate::host_voices::{self, HostVoice};
@@ -97,9 +97,11 @@ pub struct Desk {
     names: Mutex<HashMap<(String, String), String>>,
 }
 
-/// The workers that serve speech, as the list was last read.
+/// The workers that serve speech, as the list that began last read them.
 #[derive(Default)]
 struct Speech {
+    /// How many lists began.
+    begun: u64,
     /// Their connections to the engine.
     connections: HashSet<String>,
     /// One was added and is not here: whoever comes now may be it.
@@ -206,19 +208,15 @@ async fn in_time<T: Default>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(LOOK, work).await.unwrap_or_default()
 }
 
-/// The connections to the engine and the names of their workers.
-async fn workers(iii: &IIIClient) -> Vec<(String, String)> {
-    let reply = router::ask(iii, "engine::workers::list", json!({})).await;
-    let rows = reply["workers"].as_array().into_iter().flatten();
-    let word = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    rows.map(|row| (word(&row["id"]), word(&row["name"])))
-        .collect()
-}
-
 pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
     let iii = &state.iii;
     // One that comes while this looks may be missed here, so it is told.
-    locked(&state.desk.speech).awaited = true;
+    let turn = {
+        let mut speech = locked(&state.desk.speech);
+        speech.awaited = true;
+        speech.begun += 1;
+        speech.begun
+    };
     let dir = cfg.models_path();
     let faster = async {
         let mut faster = HashMap::new();
@@ -237,7 +235,7 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         in_time(router::speech_functions(iii)),
         speech("stt"),
         speech("tts"),
-        in_time(workers(iii)),
+        in_time(compose::workers(iii)),
         state.desk.store.speech_providers(),
         state.desk.host_voices(),
         faster,
@@ -289,10 +287,13 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
     }
     // No option waits for what a provider brings along.
     missing.retain(|worker| worker == "llm-router" || worker.starts_with("provider-"));
-    *locked(&state.desk.speech) = Speech {
-        connections,
-        awaited: missing.iter().any(|worker| facts.added.has(worker)),
-    };
+    let mut speech = locked(&state.desk.speech);
+    // One that ends late knows less than the one that began after it.
+    if speech.begun == turn {
+        speech.connections = connections;
+        speech.awaited = missing.iter().any(|worker| facts.added.has(worker));
+    }
+    drop(speech);
     let emitter = state.emitter.clone();
     project.follow(iii, &missing, &facts.added, move || {
         let emitter = emitter.clone();

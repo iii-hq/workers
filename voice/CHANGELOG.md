@@ -39,6 +39,13 @@
   while it starts, adds or updates one. After 0.4 s Voice goes by what it said
   last, or takes the whole project as starting when it has not said anything yet,
   and `voice::on-choice` says `options` if Compose then tells something else.
+- **A worker that is starting is waited for five minutes.** Then the options say
+  that it does not answer, without `installed`, `voice::on-choice` says `options`,
+  and `worker_away` offers to try again and to add it again.
+- **What went wrong names the service that failed.** With no service in the
+  settings llm-router picks one. When that one does not answer, it is the one that
+  is named, and none is when llm-router does not say who it was. To find it out
+  takes no longer than what is left of the limit of the call.
 - **`voice::on-choice` says `options` when the worker of a service leaves, when it
   is back and when it gives up starting.** The router says nothing of a provider
   that it knew before, so a screen that was read during a restart stayed as it

@@ -82,8 +82,10 @@ each option still `needs`, in order, its size on disk and in memory, and
 `goes_to`. A need of the kind `worker` with `installed: true` is one that comes
 by itself: it is starting, or restarts, and there is nothing to add. One that
 failed or that somebody stopped has `stopped: true`, and `compose::add` starts it
-again. Voice knows this from Compose. Without Compose every worker that is not
-there reads as one to add. `voice::choices::set` makes a choice:
+again. Voice knows this from Compose, and waits five minutes for one that comes:
+then `voice::on-choice` says `options`, and the need has neither field and says
+that the worker does not answer. Without Compose every worker that is not there
+reads as one to add. `voice::choices::set` makes a choice:
 
 ```bash
 iii call voice::choices::set for=reading option=service:elevenlabs
@@ -158,8 +160,9 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
   goes on as it was. A stretch ends when the app closes a sentence, with `done`
-  or, muted, an empty chunk: in a hands-free talk, whoever is chosen to listen
-  hears nothing before one of those.
+  or, muted, an empty chunk. Until then the sentences that a silence ends still
+  go to who the stretch began with, and whoever was chosen meanwhile hears
+  nothing: so it is in a hands-free talk that sends neither.
 - **A call has two sides**, and a yes to read the answers is none to hear the
   person. `voice::call::start` takes a list for each, and goes by them through
   the whole call, and for the sentence of a call that it takes the place of:
@@ -680,7 +683,8 @@ A service that fails answers the same shape, with `service` in place of `model`:
 sent. `worker_missing` is a worker to install. `worker_away` is one that is not
 there now, and `ways_out` says what helps: `again` for one that is starting,
 `install` for one that failed or was stopped, which adding it again starts, and
-both, `again` first, where Voice cannot tell. Voice asks Compose. In a dictation `problem` carries it in
+both, `again` first, where Voice cannot tell or has waited five minutes for it.
+Voice asks Compose. In a dictation `problem` carries it in
 the event of that sentence and in the answer of `stop`; the rest of the dictation
 goes on. `live_words_stopped`, in a `partial` with no text, loses nothing: show
 its sentence.
