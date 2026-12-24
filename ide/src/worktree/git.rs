@@ -57,14 +57,11 @@ pub struct At<'a> {
     pub cfg: &'a ShellConfig,
 }
 
-/// Started the way `shell::exec` starts a command, so that a hook or a
-/// credential helper sees no more of the worker's environment than there.
-pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
-    let argv: Vec<String> = std::iter::once("git")
-        .chain(args.iter().copied())
-        .map(str::to_string)
-        .collect();
-    let mut cmd = build_command(&argv, at.cfg, &ExecOverrides::default())
+/// `git` in `at`, started the way `shell::exec` starts a command, so that a
+/// hook or a credential helper sees no more of the worker's environment than
+/// there. The arguments are the caller's to add.
+pub fn command(at: At<'_>) -> Result<tokio::process::Command, FsError> {
+    let mut cmd = build_command(&["git".to_string()], at.cfg, &ExecOverrides::default())
         .map_err(|e| FsError::new("S216", e))?;
     cmd.current_dir(at.dir)
         .env_remove("GIT_DIR")
@@ -74,6 +71,12 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
         .env("GIT_TERMINAL_PROMPT", "0")
         // The messages this module reads; hooks keep the person's locale.
         .env("LANGUAGE", "C");
+    Ok(cmd)
+}
+
+pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
+    let mut cmd = command(at)?;
+    cmd.args(args);
     let failed = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
         _ => FsError::new("S216", format!("git failed to start: {e}")),

@@ -62,7 +62,9 @@ async fn starts_from_the_remotes_newest_commit_not_the_local_branch() {
     let newest = commit(&r.remote, "new.txt", "new on the remote");
     let old = sh(&r.repo, &["rev-parse", "main"]);
 
-    let made = create(ask(&r.repo, Some("feat/a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("feat/a")), cfg(), None)
+        .await
+        .unwrap();
 
     let folder = PathBuf::from(&made.path);
     assert_eq!(folder, r.repo.with_file_name("repo.feat-a"));
@@ -87,7 +89,7 @@ async fn from_remote_false_starts_from_what_is_here() {
     let here = sh(&r.repo, &["rev-parse", "main"]);
     let mut req = ask(&r.repo, Some("a"));
     req.from_remote = false;
-    let made = create(req, cfg()).await.unwrap();
+    let made = create(req, cfg(), None).await.unwrap();
     assert_eq!((made.commit, made.base), (Some(here), Some("main".into())));
 }
 
@@ -95,7 +97,7 @@ async fn from_remote_false_starts_from_what_is_here() {
 async fn local_commits_the_remote_lacks_are_named() {
     let r = repos();
     commit(&r.repo, "mine.txt", "not pushed");
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     let note = made.note.unwrap();
     assert!(
         note.contains("a commit here that is not in origin/main"),
@@ -109,14 +111,14 @@ async fn an_unreachable_remote_still_gives_a_worktree_and_says_so() {
     let r = repos();
     let gone = "https://user:hunter2@127.0.0.1:9/x.git";
     sh(&r.repo, &["remote", "set-url", "origin", gone]);
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     let note = made.note.unwrap();
     assert!(note.contains("Fetching from origin failed"), "{note}");
     assert!(!note.contains("hunter2"), "{note}");
 
     // Offline with local commits: the note names those as well.
     commit(&r.repo, "mine.txt", "not pushed");
-    let made = create(ask(&r.repo, Some("b")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("b")), cfg(), None).await.unwrap();
     let note = made.note.unwrap();
     assert!(note.contains("Fetching from origin failed"), "{note}");
     assert!(
@@ -177,7 +179,7 @@ async fn a_repository_without_a_remote_uses_its_default_branch() {
     sh(&r.remote, &["switch", "-q", "-c", "side"]);
     commit(&r.remote, "side.txt", "side");
     let main = sh(&r.remote, &["rev-parse", "main"]);
-    let made = create(ask(&r.remote, None), cfg()).await.unwrap();
+    let made = create(ask(&r.remote, None), cfg(), None).await.unwrap();
     assert!(made.branch.starts_with("chat-"), "{}", made.branch);
     assert_eq!((made.commit, made.base), (Some(main), Some("main".into())));
 }
@@ -186,10 +188,12 @@ async fn a_repository_without_a_remote_uses_its_default_branch() {
 async fn an_existing_branch_is_opened_and_its_worktree_given_back() {
     let r = repos();
     sh(&r.repo, &["branch", "topic"]);
-    let first = create(ask(&r.repo, Some("topic")), cfg()).await.unwrap();
+    let first = create(ask(&r.repo, Some("topic")), cfg(), None)
+        .await
+        .unwrap();
     assert_eq!((first.created, first.base), (true, None));
     // Also when asked from inside another worktree.
-    let again = create(ask(Path::new(&first.path), Some("topic")), cfg())
+    let again = create(ask(Path::new(&first.path), Some("topic")), cfg(), None)
         .await
         .unwrap();
     assert_eq!((again.created, &again.path), (false, &first.path));
@@ -198,7 +202,7 @@ async fn an_existing_branch_is_opened_and_its_worktree_given_back() {
     let mut req = ask(&r.repo, Some("taken"));
     req.base = Some("main".into());
     assert!(
-        create(req, cfg())
+        create(req, cfg(), None)
             .await
             .unwrap_err()
             .message
@@ -211,8 +215,8 @@ async fn two_callers_at_once_end_with_one_whole_worktree() {
     let r = repos();
     let cfg = cfg();
     let (a, b) = tokio::join!(
-        create(ask(&r.repo, Some("same")), cfg.clone()),
-        create(ask(&r.repo, Some("same")), cfg.clone())
+        create(ask(&r.repo, Some("same")), cfg.clone(), None),
+        create(ask(&r.repo, Some("same")), cfg.clone(), None)
     );
     assert_eq!(
         [&a, &b].iter().filter(|r| r.is_ok()).count(),
@@ -231,18 +235,20 @@ async fn two_callers_at_once_end_with_one_whole_worktree() {
 async fn a_refusal_leaves_nothing_behind() {
     let r = repos();
     std::fs::create_dir(r.repo.with_file_name("repo.a")).unwrap();
-    let err = create(ask(&r.repo, Some("a")), cfg()).await.unwrap_err();
+    let err = create(ask(&r.repo, Some("a")), cfg(), None)
+        .await
+        .unwrap_err();
     assert_eq!(err.code, "S213");
     for name in ["@{-1}", "-x", "two words"] {
         assert!(
-            create(ask(&r.repo, Some(name)), cfg()).await.is_err(),
+            create(ask(&r.repo, Some(name)), cfg(), None).await.is_err(),
             "{name}"
         );
     }
     for base in ["no-such-ref", "--detach"] {
         let mut req = ask(&r.repo, Some("b"));
         req.base = Some(base.into());
-        let err = create(req, cfg()).await.unwrap_err();
+        let err = create(req, cfg(), None).await.unwrap_err();
         assert!(err.message.contains("not a commit"), "{}", err.message);
     }
     assert_eq!(
@@ -255,12 +261,14 @@ async fn a_refusal_leaves_nothing_behind() {
 #[tokio::test]
 async fn a_folder_that_can_have_no_worktree_says_so_by_its_code() {
     let r = repos();
-    let plain = create(ask(r.dir.path(), None), cfg()).await.unwrap_err();
+    let plain = create(ask(r.dir.path(), None), cfg(), None)
+        .await
+        .unwrap_err();
     assert_eq!(plain.code, "S223");
     let empty = r.dir.path().join("empty");
     std::fs::create_dir(&empty).unwrap();
     sh(&empty, &["init", "-q", "-b", "main"]);
-    let unborn = create(ask(&empty, None), cfg()).await.unwrap_err();
+    let unborn = create(ask(&empty, None), cfg(), None).await.unwrap_err();
     assert_eq!(unborn.code, "S223", "{}", unborn.message);
     // Once a worktree, whose repository is gone: going on without a word
     // would hide that.
@@ -279,19 +287,19 @@ async fn goes_on_in_the_same_subfolder_when_the_worktree_has_it() {
     for sub in ["web/app", "only-here"] {
         std::fs::create_dir_all(r.repo.join(sub)).unwrap();
     }
-    let web = create(ask(&r.repo.join("web/app"), Some("a")), cfg())
+    let web = create(ask(&r.repo.join("web/app"), Some("a")), cfg(), None)
         .await
         .unwrap();
     assert_eq!(
         PathBuf::from(&web.folder),
         Path::new(&web.path).join("web/app")
     );
-    let lost = create(ask(&r.repo.join("only-here"), Some("b")), cfg())
+    let lost = create(ask(&r.repo.join("only-here"), Some("b")), cfg(), None)
         .await
         .unwrap();
     assert_eq!(lost.folder, lost.path);
     // From one worktree into another.
-    let next = create(ask(Path::new(&web.folder), Some("c")), cfg())
+    let next = create(ask(Path::new(&web.folder), Some("c")), cfg(), None)
         .await
         .unwrap();
     assert!(next.folder.ends_with("repo.c/web/app"), "{}", next.folder);
@@ -303,7 +311,7 @@ async fn a_folder_outside_the_host_roots_is_refused() {
     let mut cfg = ShellConfig::default();
     cfg.fs.host_roots = vec![r.repo.clone()];
     assert!(
-        create(ask(&r.repo, Some("a")), Arc::new(cfg))
+        create(ask(&r.repo, Some("a")), Arc::new(cfg), None)
             .await
             .is_err()
     );
@@ -319,7 +327,7 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     std::fs::write(&hook, "#!/bin/sh\necho it already exists >&2\nexit 3\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert!(made.note.unwrap().contains("post-checkout hook failed"));
     assert!(Path::new(&made.path).join("base.txt").exists());
 }
@@ -331,7 +339,7 @@ async fn a_remote_branch_as_start_point_becomes_the_upstream() {
     sh(&r.repo, &["fetch", "-q"]);
     let mut req = ask(&r.repo, Some("theirs"));
     (req.base, req.from_remote) = (Some("origin/theirs".into()), false);
-    let made = create(req, cfg()).await.unwrap();
+    let made = create(req, cfg(), None).await.unwrap();
     let upstream = ["rev-parse", "--abbrev-ref", "@{upstream}"];
     assert_eq!(sh(Path::new(&made.path), &upstream), "origin/theirs");
 }
@@ -345,7 +353,7 @@ async fn a_submodule_gets_no_worktree_and_a_bare_repository_one_beside_it() {
         &r.repo,
         &[&allow[..], &["submodule", "add", "-q", &remote, "mod"]].concat(),
     );
-    let err = create(ask(&r.repo.join("mod"), Some("a")), cfg())
+    let err = create(ask(&r.repo.join("mod"), Some("a")), cfg(), None)
         .await
         .unwrap_err();
     assert!(err.message.contains("submodule"), "{}", err.message);
@@ -355,7 +363,9 @@ async fn a_submodule_gets_no_worktree_and_a_bare_repository_one_beside_it() {
         &r.remote,
         &["clone", "-q", "--bare", ".", &bare.to_string_lossy()],
     );
-    let made = create(ask(&bare, Some("feat/b")), cfg()).await.unwrap();
+    let made = create(ask(&bare, Some("feat/b")), cfg(), None)
+        .await
+        .unwrap();
     assert_eq!(
         PathBuf::from(made.path),
         r.repo.with_file_name("proj.feat-b")
@@ -368,7 +378,7 @@ async fn a_submodule_gets_no_worktree_and_a_bare_repository_one_beside_it() {
 async fn a_repository_git_cannot_read_is_not_a_folder_without_one() {
     let r = repos();
     std::fs::write(r.repo.join(".git/config"), "[core\n").unwrap();
-    let err = create(ask(&r.repo, None), cfg()).await.unwrap_err();
+    let err = create(ask(&r.repo, None), cfg(), None).await.unwrap_err();
     assert_eq!(err.code, "S216", "{}", err.message);
 }
 
@@ -380,14 +390,14 @@ async fn a_base_only_the_remote_has_is_found_there() {
     for (branch, from_remote) in [("a", true), ("b", false)] {
         let mut req = ask(&r.repo, Some(branch));
         (req.base, req.from_remote) = (Some("dev".into()), from_remote);
-        let made = create(req, cfg()).await.unwrap();
+        let made = create(req, cfg(), None).await.unwrap();
         assert_eq!(made.base.as_deref(), Some("origin/dev"));
         assert_eq!(made.commit.as_deref(), Some(dev.as_str()));
     }
     // An expression is looked up here, not asked of the remote.
     let mut req = ask(&r.repo, Some("c"));
     req.base = Some("origin/dev~1".into());
-    let made = create(req, cfg()).await.unwrap();
+    let made = create(req, cfg(), None).await.unwrap();
     assert_eq!(made.base.as_deref(), Some("origin/dev~1"));
     assert_eq!(made.note, None);
 }
@@ -399,7 +409,7 @@ async fn the_remotes_default_branch_counts_before_a_local_main() {
     let develop = commit(&r.remote, "d.txt", "develop");
     sh(&r.repo, &["fetch", "-q"]);
     sh(&r.repo, &["remote", "set-head", "origin", "develop"]);
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert_eq!(made.commit, Some(develop));
 }
 
@@ -421,7 +431,7 @@ async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
         dir: &r.repo,
         cfg: &cfg,
     };
-    assert!(add(repo, &folder, "a", Some(&start)).await.is_err());
+    assert!(add(repo, &folder, "a", Some(&start), None).await.is_err());
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
     let merge = ["config", "--default", "", "branch.a.merge"];
     assert_eq!(sh(&r.repo, &merge), "");
@@ -438,7 +448,7 @@ async fn a_process_a_hook_leaves_behind_holds_nothing_up() {
     std::fs::write(&hook, "#!/bin/sh\nsleep 30 &\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let began = std::time::Instant::now();
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert_eq!((made.created, made.note), (true, None));
     assert!(began.elapsed() < Duration::from_secs(20));
 }
@@ -459,11 +469,50 @@ async fn a_hook_sees_the_environment_shell_exec_gives() {
         let mut cfg = ShellConfig::default();
         cfg.fs.allow_unjailed = true;
         cfg.env.inherit = inherit;
-        let made = create(ask(&r.repo, Some(branch)), Arc::new(cfg))
+        let made = create(ask(&r.repo, Some(branch)), Arc::new(cfg), None)
             .await
             .unwrap();
         let seen = std::fs::read_to_string(Path::new(&made.path).join("seen.txt")).unwrap();
         assert_eq!(seen.contains("CARGO_PKG_NAME="), inherit, "{seen}");
         assert!(seen.contains("PATH="), "{seen}");
     }
+}
+
+/// The first worktree leaves a checkout behind, the second is made of it. On
+/// a disk that cannot share files both are plain ones, with the same result.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worktree_from_the_kept_checkout_is_like_a_plain_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos();
+    std::fs::create_dir_all(r.repo.join(".git/hooks")).unwrap();
+    let hook = r.repo.join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho \"$1 $2 $3\" > \"$(git rev-parse --git-dir)/ran\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cache = Arc::new(CheckoutCache::new(r.repo.with_file_name("kept")));
+    let first = create(ask(&r.repo, Some("a")), cfg(), Some(cache.clone()))
+        .await
+        .unwrap();
+    cache.remember(Path::new(&first.path), &cfg()).await;
+    let newest = commit(&r.remote, "new.txt", "new on the remote");
+
+    let made = create(ask(&r.repo, Some("feat/b")), cfg(), Some(cache))
+        .await
+        .unwrap();
+    let folder = Path::new(&made.path);
+    assert_eq!((made.created, made.note), (true, None));
+    assert_eq!(sh(folder, &["rev-parse", "HEAD"]), newest);
+    assert_eq!(sh(folder, &["branch", "--show-current"]), "feat/b");
+    assert_eq!(sh(folder, &["status", "--porcelain"]), "");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("new.txt")).unwrap(),
+        "new on the remote"
+    );
+    let ran = sh(folder, &["rev-parse", "--git-path", "ran"]);
+    let ran = std::fs::read_to_string(folder.join(ran)).unwrap();
+    assert_eq!(ran.trim(), format!("{} {newest} 1", "0".repeat(40)));
 }

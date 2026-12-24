@@ -716,13 +716,16 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
 /// worktree with `git worktree add`, which its session follows.
 fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
     let st = state.clone();
+    let kept = iii_worker_paths::resolve_path("data/shell/worktree-checkouts");
+    let cache = std::sync::Arc::new(worktree::CheckoutCache::new(kept));
     iii.register_function(
         worktree::CREATE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::CreateRequest| {
-            let st = st.clone();
+            let (st, cache) = (st.clone(), cache.clone());
             telemetry::record_call(worktree::CREATE_FN_ID, async move {
                 let cfg = { st.runtime.read().await.config.clone() };
-                worktree::create(req, cfg).await.map_err(Error::from)
+                let cache = cfg.worktrees.fast_checkout.then_some(cache);
+                worktree::create(req, cfg, cache).await.map_err(Error::from)
             })
         })
         .description(

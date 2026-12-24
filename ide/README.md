@@ -377,6 +377,8 @@ Errors carry `{ code, message }`:
 | `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists. |
 | `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. `false` starts from what is here. |
 
+**Fast checkout.** The worker keeps up to three checkouts per repository under `data/shell/worktree-checkouts`, and the files of a new worktree share their disk space with one of them until they change. That works on APFS (macOS), and on Btrfs or XFS with reflinks (Linux), on the same volume and with git 2.42 or newer. Any other disk, a sparse checkout, Git LFS and other filters get an ordinary checkout. `worktrees.fast_checkout: false` turns it off.
+
 It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` is the subfolder `path` named, inside the worktree. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
 
 ## Two surfaces, one contract
