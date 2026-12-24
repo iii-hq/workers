@@ -29,8 +29,9 @@ vi.mock('@iii-dev/console-ui', () => ({
   ShadcnInput: 'input', ShadcnButton: 'button', IconButton: 'button', ConfirmDialog: 'dialog', StatusPanel: 'aside',
 }))
 vi.mock('./router', () => ({ useRouterSpeechModels: vi.fn(() => ({ models: [], error: null })), routerModelOptions: () => [] }))
+const playback = vi.hoisted(() => ({ stop: vi.fn(), phase: 'idle' }))
 vi.mock('./playback', () => ({ useBrowserPlayback: () => ({
-  state: { phase: 'idle' }, stop: vi.fn(), play: (synthesize: () => Promise<unknown>) => synthesize(),
+  state: { phase: playback.phase }, stop: playback.stop, play: (synthesize: () => Promise<unknown>) => synthesize(),
 }) }))
 
 function elements(node: ReactNode): ReactElement<any>[] {
@@ -42,6 +43,8 @@ const events = { addEventListener: vi.fn(), removeEventListener: vi.fn() }
 beforeEach(() => {
   hooks.cursor = 0
   hooks.slots = []
+  playback.stop.mockClear()
+  playback.phase = 'idle'
   hooks.effects = []
   vi.stubGlobal('window', { ...events, setInterval: vi.fn(), clearInterval: vi.fn() })
   vi.stubGlobal('document', { ...events, visibilityState: 'visible' })
@@ -192,6 +195,66 @@ it('asks storage for changes and previews the displayed revision', async () => {
   expect(call).toHaveBeenLastCalledWith('voice::speak', expect.objectContaining({
     preset: 'a', if_speech_version: 3, if_instance: 'boot', max_attempts: 1, require_provider: true,
   }), { timeoutMs: 130_000 })
+})
+
+it.each(['speaking', 'loading'])('stops a removed preset while its preview is %s', async (phase) => {
+  const { view, call, settings } = section()
+  await Promise.resolve()
+  const button = (label: string) => view().find(({ props }) => props['aria-label'] === label)!.props
+  call.mockResolvedValueOnce({ model: 'reader' })
+  button('Preview a').onClick()
+  playback.phase = phase
+  expect(button('Stop a')).toBeDefined()
+  button('Remove a').onClick()
+  const dialog = view().find(({ props }) => props.open && props.confirmLabel === 'Remove')!
+  expect(playback.stop).not.toHaveBeenCalled()
+  call.mockResolvedValueOnce({ removed: true, version: 4 }).mockResolvedValueOnce({ ...settings, version: 4, presets: {} })
+  await dialog.props.onConfirm()
+  expect(playback.stop).toHaveBeenCalledOnce()
+  expect(view().some(({ props }) => props['aria-label'] === 'Stop a')).toBe(false)
+})
+
+it('keeps another preview started while removal is pending', async () => {
+  const { view, call, settings } = section()
+  const presets = { b: settings.presets.a }
+  Object.assign(settings.presets, presets)
+  await Promise.resolve()
+  const click = (label: string) => view().find(({ props }) => props['aria-label'] === label)!.props.onClick()
+  call.mockResolvedValueOnce({ model: 'reader' })
+  click('Preview a')
+  playback.phase = 'speaking'
+  click('Remove a')
+  call.mockResolvedValueOnce({ removed: true, version: 4 }).mockResolvedValueOnce({ model: 'other' })
+    .mockResolvedValueOnce({ ...settings, version: 4, presets })
+  const removing = view().find(({ props }) => props.open && props.confirmLabel === 'Remove')!.props.onConfirm()
+  click('Preview b')
+  await removing
+  expect(playback.stop).not.toHaveBeenCalled()
+  expect(view().some(({ props }) => props['aria-label'] === 'Stop b')).toBe(true)
+})
+
+it('keeps the preview when removal fails and the preset remains', async () => {
+  const { view, call, settings } = section()
+  await Promise.resolve()
+  call.mockResolvedValueOnce({ model: 'reader' })
+  view().find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
+  playback.phase = 'speaking'
+  view().find(({ props }) => props['aria-label'] === 'Remove a')!.props.onClick()
+  call.mockRejectedValueOnce(new Error('in use')).mockResolvedValueOnce(settings)
+  const dialog = view().find(({ props }) => props.open && props.confirmLabel === 'Remove')!
+  await expect(dialog.props.onConfirm()).rejects.toThrow('in use')
+  expect(playback.stop).not.toHaveBeenCalled()
+})
+
+it('stops the preview when a refresh drops its preset', async () => {
+  const { view, call, settings } = section()
+  await Promise.resolve()
+  call.mockResolvedValueOnce({ model: 'reader' })
+  view().find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
+  playback.phase = 'speaking'
+  call.mockResolvedValueOnce({ ...settings, version: 4, presets: {} })
+  hooks.effects[0]()
+  await vi.waitFor(() => expect(playback.stop).toHaveBeenCalledOnce())
 })
 
 it('previews in the preset’s language until a text is typed, and again once it is cleared', async () => {

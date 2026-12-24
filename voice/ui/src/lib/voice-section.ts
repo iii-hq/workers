@@ -85,12 +85,17 @@ export function previewRoute(preset: Preset) {
 export class PreviewRuns {
   private current = 0
 
-  start(): number {
+  // A removal can finish after the user has started another preview.
+  preset: string | null = null
+
+  start(preset: string): number {
+    this.preset = preset
     this.current += 1
     return this.current
   }
 
   cancel(): void {
+    this.preset = null
     this.current += 1
   }
 

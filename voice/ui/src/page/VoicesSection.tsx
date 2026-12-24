@@ -93,6 +93,18 @@ export function VoicesSection({
   // A failed lookup cannot rule out a literal id containing "::".
   const models = catalog.error === null ? catalog.models : null
   const playback = useBrowserPlayback()
+  const { stop } = playback
+
+  const stopPreview = useCallback(() => {
+    previews.current.cancel()
+    setPreviewing(null)
+    stop()
+  }, [stop])
+
+  const forgetPreset = useCallback((id: string) => {
+    if (previews.current.preset === id) stopPreview()
+    setHeard((all) => withoutHeard(all, id))
+  }, [stopPreview])
 
   /** Read the record again; `false` (with the reason in `loadError`) when that failed. */
   const load = useCallback(async (minimum = 0, manual = false, instance?: string) => {
@@ -104,6 +116,8 @@ export function VoicesSection({
       const { accept, clearError } = reads.current.succeeded(read, next.version, next.worker_instance)
       if (accept) {
         if (manual) setRestartDetected(false)
+        const active = previews.current.preset
+        if (active !== null && !Object.hasOwn(next.presets, active)) forgetPreset(active)
         setSettings(next)
         setSpeedDraft((draft) => speedOnRead(draft, next.speed))
       }
@@ -114,7 +128,7 @@ export function VoicesSection({
       if (reads.current.failed(read)) setLoadError(errorMessage(err))
       return false
     }
-  }, [host])
+  }, [host, forgetPreset])
 
   useEffect(() => {
     void load(0, true)
@@ -194,22 +208,15 @@ export function VoicesSection({
     <StatusPanel variant="alert" headline="Live updates unavailable" detail="Press Refresh to see changes made elsewhere." />
   ) : null
 
-  /** Stop playback; a preview reply still on its way is dropped. */
-  const stopPreview = () => {
-    previews.current.cancel()
-    playback.stop()
-  }
-
   const preview = (id: string) => {
     if (previewing === id && playback.state.phase !== 'idle' && playback.state.phase !== 'error') {
       stopPreview()
-      setPreviewing(null)
       return
     }
     const { attempts, problem } = previewRoute(settings.presets[id])
     if (problem) return
     const text = sample.trim() ? sample : previewSentence(settings, id, voices.voices)
-    const run = previews.current.start()
+    const run = previews.current.start(id)
     setPreviewing(id)
     void playback.play(async () => {
       setHeard((all) => withoutHeard(all, id))
@@ -569,7 +576,11 @@ export function VoicesSection({
         tone="danger"
         onConfirm={async () => {
           if (!removing || removing.version !== settings.version || removing.instance !== settings.worker_instance) return
-          const ok = await write(removePreset(host.iii, removing.id, removing.version, removing.instance), 'The preset is removed.')
+          const ok = await write(
+            removePreset(host.iii, removing.id, removing.version, removing.instance),
+            'The preset is removed.',
+            () => forgetPreset(removing.id),
+          )
           if (!ok) throw new Error(lastFailure.current ?? 'The preset was not removed.')
           setRemoving(null)
         }}

@@ -114,13 +114,13 @@ describe('preview runs', () => {
 
   it('drops a reply from a run that was stopped or replaced', () => {
     const runs = new PreviewRuns()
-    const first = runs.start()
+    const first = runs.start('english')
     expect(runs.isCurrent(first)).toBe(true)
     runs.cancel()
     expect(runs.isCurrent(first)).toBe(false)
 
-    const second = runs.start()
-    const third = runs.start()
+    const second = runs.start('english')
+    const third = runs.start('english')
     expect(runs.isCurrent(second)).toBe(false)
     expect(runs.isCurrent(third)).toBe(true)
   })
@@ -128,10 +128,10 @@ describe('preview runs', () => {
   it('a restarted preview of the same preset keeps only the newer reply', () => {
     const runs = new PreviewRuns()
     let heard: Record<string, SpeakResponse> = { english: reply('old') }
-    const first = runs.start()
+    const first = runs.start('english')
     heard = withoutHeard(heard, 'english')
     runs.cancel() // Stop
-    const second = runs.start()
+    const second = runs.start('english')
     heard = withoutHeard(heard, 'english')
     // The second reply lands first, then the canceled one.
     if (runs.isCurrent(second)) heard = { ...heard, english: reply('new') }
