@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AppState, agreed_to};
-use crate::agreed::Agreed;
+use crate::agreed::{AgreedFor, BySide};
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::call::driver::{Refused, Start, ask, waiting};
 use crate::call::machine::{LONGEST_SECS, NO_AUDIO_SECS, SILENCE_SECS};
@@ -64,12 +64,18 @@ pub struct StartRequest {
     /// Sample rate of the audio the caller will push. Only 16000 is accepted.
     #[serde(default)]
     pub sample_rate: Option<u32>,
-    /// Who the person said yes to, for who listens and for who reads, as in
-    /// `voice::dictation::start`. When another is chosen for the engine
-    /// meanwhile, one that is not here gets nothing: the call goes on with who
-    /// had it. Absent, nothing is refused.
+    /// Who the person said yes to, as in `voice::dictation::start`. A yes in
+    /// this one list is for both sides, who listens and who reads: `agreed_for`
+    /// tells them apart. When another is chosen for the engine meanwhile, one
+    /// that is not here gets nothing: the call goes on with who had it. Absent,
+    /// nothing is refused.
     #[serde(default)]
     pub agreed: Option<Vec<String>>,
+    /// The same with a list for each side, through the whole call. With it
+    /// `agreed` is not looked at; send both all the same, a worker of before
+    /// knows only that one.
+    #[serde(default)]
+    pub agreed_for: Option<AgreedFor>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -257,9 +263,9 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let language = language_choice::tag(req.language.as_deref())?;
     let voice = req.voice.filter(|voice| !voice.trim().is_empty());
     let cfg = state.cfg.read().await.clone();
-    let agreed = Agreed::from(req.agreed);
-    let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
-    let cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
+    let agreed = BySide::of(req.agreed, req.agreed_for);
+    let cfg = agreed_to(state, cfg, Side::Listening, &agreed.listening).await?;
+    let cfg = agreed_to(state, cfg, Side::Reading, &agreed.reading).await?;
     // What costs nothing first: the speech model loads last.
     check_side_chat(state, &req.session_id).await?;
     let reader = check_voice(state, &cfg, voice.as_deref(), language.as_deref()).await?;

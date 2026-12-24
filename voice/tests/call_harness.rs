@@ -301,6 +301,20 @@ async fn talk() -> Talk {
     talk_read_at("http://127.0.0.1:9/v1", Value::Null).await
 }
 
+/// How an app starts a call: with one list of yeses, or with one for each side
+/// and, for a worker of before, the two in one.
+fn start(agreed: &Value) -> Value {
+    let mut start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP,
+        "language": "pt-BR", "agreed": agreed });
+    if agreed.is_object() {
+        let sides = ["listening", "reading"].iter();
+        let ids = sides.filter_map(|side| agreed[side].as_array()).flatten();
+        start["agreed"] = ids.cloned().collect();
+        start["agreed_for"] = agreed.clone();
+    }
+    start
+}
+
 /// With this server reading, and these yeses of its person.
 async fn talk_read_at(reads: &str, agreed: Value) -> Talk {
     talk_between(None, reads, agreed).await
@@ -336,9 +350,7 @@ async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk
             seen.registered.iter().any(ready).then_some(())
         })
         .await;
-    let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR",
-                        "agreed": agreed });
-    let call = harness.call("voice::call::start", start).await;
+    let call = harness.call("voice::call::start", start(&agreed)).await;
     Talk {
         harness,
         microphone: Microphone { call, seq: 0 },
@@ -422,6 +434,16 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
     assert_eq!(&back["words"]["takes_back"], entry_id, "{back}");
 }
 
+/// The host that a request was sent to, without its port.
+fn host(request: &str) -> String {
+    let host = request.lines().find_map(|line| {
+        let (name, value) = line.split_once(": ")?;
+        let name = name.eq_ignore_ascii_case("host");
+        name.then(|| value.split(':').next().unwrap_or_default().to_string())
+    });
+    host.unwrap_or_default()
+}
+
 /// A server that reads aloud: the host it was called by, and the text.
 async fn reader() -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -440,14 +462,9 @@ async fn reader() -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
             }
             let request = String::from_utf8_lossy(&request);
             let (head, body) = request.split_once("\r\n\r\n").unwrap_or_default();
-            let host = head.lines().find_map(|line| {
-                let (name, value) = line.split_once(": ")?;
-                let name = name.eq_ignore_ascii_case("host");
-                name.then(|| value.split(':').next().unwrap_or_default().to_string())
-            });
             let body: Value = serde_json::from_str(body).unwrap_or_default();
             let text = body["input"].as_str().unwrap_or_default().to_string();
-            log.lock().unwrap().push((host.unwrap_or_default(), text));
+            log.lock().unwrap().push((host(head), text));
             let wav = b"RIFF a sentence";
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -508,6 +525,102 @@ async fn the_answers_of_a_call_go_to_no_server_there_was_no_yes_to() {
     }
 }
 
+/// One service may get what the person says, another the text of the answers,
+/// and in the middle of the call each is chosen for the other's side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_for_one_side_of_a_call_is_none_for_the_other() {
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let (reads, read) = reader().await;
+    let at = |host: &str, port: u16| format!("http://{host}:{port}/v1");
+    let (ear, mouth) = ("127.0.0.1", "localhost");
+    let id = |host: &str| format!("address:{host}");
+    let each = json!({ "listening": [id(ear)], "reading": [id(mouth)] });
+    // An app of before says one list, which is for both sides.
+    let one = json!([id(ear), id(mouth)]);
+    for (agreed, hears_then, reads_then) in [(each, ear, mouth), (one, mouth, ear)] {
+        *listened.lock().unwrap() = Listened::default();
+        read.lock().unwrap().clear();
+        let begins = (Some(at(ear, hears)), at(mouth, reads));
+        let mut talk = talk_between(begins.0.as_deref(), &begins.1, agreed.clone()).await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        microphone.says(harness, 0.0).await;
+        {
+            let mut seen = harness.seen.lock().unwrap();
+            seen.configuration["stt"]["openai"]["base_url"] = json!(at(mouth, hears));
+            seen.configuration["tts"]["openai"]["base_url"] = json!(at(ear, reads));
+        }
+        let changed = json!({ "id": "voice" });
+        harness.call("voice::on-config-change", changed).await;
+        // The stretch ends here, and the next one looks at who listens now.
+        microphone.push(harness, &[0; 1_600], true).await;
+        harness.words(0).await;
+        microphone.says(harness, 0.0).await;
+        microphone.push(harness, &[0; 1_600], true).await;
+        harness.words(1).await;
+        assert_eq!(
+            listened.lock().unwrap().hosts,
+            [ear, hears_then],
+            "{agreed}"
+        );
+
+        let turn = json!({ "session_id": SIDE_CHAT, "turn_id": "t_1" });
+        harness.tells("harness::on-turn-started", turn).await;
+        let message = json!({ "session_id": SIDE_CHAT, "entry_id": "e_1",
+            "origin": { "turn_id": "t_1" },
+            "message": { "role": "assistant", "content": [
+                { "type": "text", "text": "Two runs passed." }] } });
+        harness.tells("session::on-message-added", message).await;
+        for _ in 0..200 {
+            if !read.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let read = read.lock().unwrap().clone();
+        assert_eq!(
+            read,
+            [(reads_then.into(), "Two runs passed.".into())],
+            "{agreed}"
+        );
+    }
+}
+
+/// Nor at its beginning, whatever the list for a worker of before says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_begins_with_a_yes_for_each_of_its_sides() {
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let (hears, reads) = (
+        format!("http://127.0.0.1:{hears}/v1"),
+        "http://localhost:9/v1",
+    );
+    let talk = talk_between(Some(&hears), reads, Value::Null).await;
+    let (ear, mouth) = ("address:127.0.0.1", "address:localhost");
+    let swapped = json!({ "listening": [mouth], "reading": [ear] });
+    let only_heard = json!({ "listening": [ear], "reading": [] });
+    for (agreed, side, asks) in [(swapped, "listening", ear), (only_heard, "reading", mouth)] {
+        let refused = talk.harness.ask("voice::call::start", start(&agreed)).await;
+        let refused = refused["error"]["message"].as_str().unwrap().to_string();
+        for part in [
+            "not_agreed".to_string(),
+            format!("\"for\":\"{side}\""),
+            asks.into(),
+        ] {
+            assert!(refused.contains(&part), "{agreed}: {part} in {refused}");
+        }
+    }
+    // A side that is left out is not taken for one that nobody asks about.
+    let mut half = start(&Value::Null);
+    half["agreed_for"] = json!({ "listening": [ear] });
+    let refused = talk.harness.ask("voice::call::start", half).await;
+    let refused = refused["error"]["message"].as_str().unwrap();
+    assert!(refused.contains("reading"), "{refused}");
+    // Alone it is enough.
+    let mut alone = start(&json!({ "listening": [ear], "reading": [mouth] }));
+    alone.as_object_mut().unwrap().remove("agreed");
+    talk.harness.call("voice::call::start", alone).await;
+    assert_eq!(listened.lock().unwrap().asked, 0);
+}
+
 /// What a server that listens was sent.
 #[derive(Default)]
 struct Listened {
@@ -515,6 +628,8 @@ struct Listened {
     asked: usize,
     /// Those whose caller hung up before the answer.
     hung_up: usize,
+    /// The host that each was sent to.
+    hosts: Vec<String>,
 }
 
 /// A server that listens and hears "Bom dia." in everything, `after` so long.
@@ -549,6 +664,8 @@ async fn listener(after: Duration) -> (u16, Arc<Mutex<Listened>>) {
                         _ => return,
                     }
                 }
+                let host = host(&String::from_utf8_lossy(&request));
+                log.lock().unwrap().hosts.push(host);
                 tokio::select! {
                     _ = tcp.read(&mut part) => {
                         log.lock().unwrap().hung_up += 1;
@@ -692,7 +809,14 @@ async fn a_new_call_without_that_yes_takes_back_what_was_being_said() {
     let hears = format!("http://127.0.0.1:{hears}/v1");
     let one = json!(["address:localhost"]);
     let both = json!(["address:127.0.0.1", "address:localhost"]);
-    for (agreed, sent) in [(both.clone(), 1), (one, 0), (Value::Null, 1)] {
+    // They may still get the text of the answers, and nothing that is said.
+    let for_answers = json!({ "listening": one, "reading": both });
+    for (agreed, sent) in [
+        (both.clone(), 1),
+        (one, 0),
+        (for_answers, 0),
+        (Value::Null, 1),
+    ] {
         listened.lock().unwrap().asked = 0;
         let mut talk = talk_between(Some(&hears), "http://localhost:9/v1", both.clone()).await;
         let (harness, microphone) = (&talk.harness, &mut talk.microphone);
@@ -701,9 +825,7 @@ async fn a_new_call_without_that_yes_takes_back_what_was_being_said() {
         harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("whisper_cpp");
         let changed = json!({ "id": "voice" });
         harness.call("voice::on-config-change", changed).await;
-        let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP,
-            "language": "pt-BR", "agreed": agreed });
-        harness.call("voice::call::start", start).await;
+        harness.call("voice::call::start", start(&agreed)).await;
         let ended = microphone.stops(harness, false).await;
         assert_eq!(ended["reason"], "replaced", "{agreed}: {ended}");
         let turns = ended["turns"].as_array().unwrap();
