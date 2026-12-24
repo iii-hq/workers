@@ -783,6 +783,10 @@ async fn an_entry_waits_for_those_read_before_it() {
         crate::cli::util::sleep_ms(50).await;
     }
     assert_eq!((asked(&w).len(), due(&w)), (sent, 3));
+    // Nor are they taken up, and saved, on every tick.
+    w.send_all_due("c1");
+    let ready = w.with("c1", |s| s.due[1..].iter().all(|d| d.next_ms == 0));
+    assert_eq!(ready, Some(true));
     w.with("c1", |s| s.due[0].next_ms = 0);
     let end = now_ms() + 10_000;
     while due(&w) > 0 && now_ms() < end {
@@ -878,6 +882,15 @@ async fn what_came_meanwhile_is_kept_until_it_is_told() {
     let w = restarted().await;
     assert_eq!(kept(&w), (0, 3));
     w.save_now().await.unwrap();
+    // It looks for the sender of one as it stops.
+    let w = restarted().await;
+    tokio::select! {
+        biased;
+        _ = w.peers_resumed("c1") => {}
+        _ = std::future::ready(()) => {}
+    }
+    let (due, away) = kept(&w);
+    assert!(due + away + calls_to(&w, "session::append").len() >= 3);
     // One is told as it stops.
     let w = restarted().await;
     assert_eq!(kept(&w), (0, 3));
