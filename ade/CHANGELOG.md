@@ -32,6 +32,10 @@
   side chat's message count (a screen reader still hears it), "10m ago", and the icon and colour an
   agent picked for itself, which its chip above the composer keeps. The header counts agents that
   run, no longer those that wait. Hid Agents but not Sidechats? The section shows again, once.
+- **Finished agents are folded.** In "Related chats" a finished sub-agent moves under "Previous
+  agents", with the failed ones counted. One with a chat still at work under it stays above. No row
+  moves while the pointer or the keyboard is in the list; a chat that arrives meanwhile waits
+  under "Show 1 new".
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -3,20 +3,23 @@
  * at 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: the row is a file of its own; side chats are the last group
- * of the one list, not a list beside it; and every chat shows its own under it.
+ * of the one list, not a list beside it; every chat shows its own under it,
+ * finished agents folded at each level; and no row moves while the list is in
+ * use.
  *
  * Left out, since iii has nothing like it: linked environments, workflow
  * groups, context transfers, the subagents panel, "Disconnect agent session"
  * and threads hidden from view. Merging a fork back has a marked place in
  * `LineageRow`.
  */
-import { Plus } from '@iii-workers/icons'
+import { Bot, ChevronDown, Plus } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
 import { type LineageActions, LineageRow } from './LineageRow'
-import { type Lineage, lineageRowKind } from './lineage-tree'
+import { type Lineage, lineageRowKind, lineageRows } from './lineage-tree'
+import { placeRows } from './places'
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_ROW_CLASS,
@@ -26,6 +29,7 @@ import {
   type ThreadShell,
   threadRelationshipRowStatus,
 } from './threadRelationships'
+import { useHeldPlaces } from './use-held-places'
 import { useThreadTitle } from './use-thread-title'
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6
@@ -82,29 +86,67 @@ function ThreadLineageRowList({
 function ThreadLineageGroup({
   label,
   rows,
+  fold = false,
   nested = false,
   children,
 }: {
   label: string
   rows: readonly ThreadRelationshipTreeRow[]
+  /** Under a header that names it, and closed until somebody opens it. */
+  fold?: boolean
   nested?: boolean
   children: (row: ThreadRelationshipTreeRow) => ReactNode
 }) {
+  const [expanded, setExpanded] = useState(!fold)
   const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT)
   if (rows.length === 0) return null
+  const all = lineageRows(rows)
+  const failedCount = all.filter(({ edge }) => edge.status === 'failed').length
   return (
-    <ThreadLineageRowList
-      label={label}
-      nested={nested}
-      hiddenCount={Math.max(0, rows.length - visibleCount)}
-      onShowMore={() =>
-        setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)
-      }
-    >
-      {rows.slice(0, visibleCount).map((row) => (
-        <li key={row.threadId}>{children(row)}</li>
-      ))}
-    </ThreadLineageRowList>
+    <div>
+      {fold ? (
+        <Pressable
+          className={THREAD_DETAILS_PANEL_ROW_CLASS}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <Bot aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {failedCount > 0 ? (
+            <span className="shrink-0 text-meta font-normal text-alert-strong">
+              {failedCount} failed
+            </span>
+          ) : null}
+          {expanded ? null : (
+            <span className="shrink-0 text-xs font-normal text-ink-faint tabular-nums">
+              {all.length}
+            </span>
+          )}
+          <ChevronDown
+            aria-hidden
+            className={cn(
+              THREAD_DETAILS_PANEL_ICON_CLASS,
+              'motion-safe:transition-transform',
+              !expanded && '-rotate-90',
+            )}
+          />
+        </Pressable>
+      ) : null}
+      {expanded ? (
+        <ThreadLineageRowList
+          label={label}
+          nested={nested}
+          hiddenCount={Math.max(0, rows.length - visibleCount)}
+          onShowMore={() =>
+            setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)
+          }
+        >
+          {rows.slice(0, visibleCount).map((row) => (
+            <li key={row.threadId}>{children(row)}</li>
+          ))}
+        </ThreadLineageRowList>
+      ) : null}
+    </div>
   )
 }
 
@@ -152,6 +194,8 @@ export function ThreadRelationshipsPanel({
   // The chat this list opened last keeps the selected wash.
   const [openId, setOpenId] = useState<string | null>(null)
   const { graph, rows, truncated, unloaded } = lineage
+  const listRef = useRef<HTMLDivElement>(null)
+  const { places, holdProps, update } = useHeldPlaces(rows, listRef)
 
   // The rows keep one object of actions, which calls what is current.
   const latest = useRef({ onOpenConversation, sideChats, showEntries })
@@ -184,8 +228,15 @@ export function ThreadRelationshipsPanel({
     )
   }
 
-  const renderRelationshipRow = (row: ThreadRelationshipTreeRow): ReactNode => {
+  // Inside an open "Previous agents" everything is finished: no fold in a fold.
+  const renderRelationshipRow = (
+    row: ThreadRelationshipTreeRow,
+    finished = false,
+  ): ReactNode => {
     const { threadId } = row
+    const below = finished
+      ? { current: row.children, previous: [] }
+      : placeRows(row.children, places)
     const thread = graph.nodes.get(threadId)?.thread ?? null
     const kind = lineageRowKind(lineage, row)
     const more = unloaded.get(threadId)
@@ -205,9 +256,17 @@ export function ThreadRelationshipsPanel({
             <ThreadLineageGroup
               nested
               label={`Under ${thread?.title ?? 'this chat'}`}
-              rows={row.children}
+              rows={below.current}
             >
-              {renderRelationshipRow}
+              {(child) => renderRelationshipRow(child, finished)}
+            </ThreadLineageGroup>
+            <ThreadLineageGroup
+              fold
+              nested
+              label="Previous agents"
+              rows={below.previous}
+            >
+              {(child) => renderRelationshipRow(child, true)}
             </ThreadLineageGroup>
           </div>
         ) : null}
@@ -216,10 +275,14 @@ export function ThreadRelationshipsPanel({
     )
   }
 
+  const { current, previous } = placeRows(rows, places)
+  const arrived = lineageRows(rows).filter(
+    ({ threadId }) => !places.has(threadId),
+  ).length
   const ofKind = (...kinds: string[]) =>
-    rows.filter((row) => kinds.includes(lineageRowKind(lineage, row)))
+    current.filter((row) => kinds.includes(lineageRowKind(lineage, row)))
   return (
-    <div className="flex min-w-0 flex-col">
+    <div ref={listRef} className="flex min-w-0 flex-col" {...holdProps}>
       <ThreadLineageGroup
         label="Parent and forks"
         rows={ofKind('parent', 'fork')}
@@ -229,9 +292,19 @@ export function ThreadRelationshipsPanel({
       <ThreadLineageGroup label="Agents" rows={ofKind('subagent')}>
         {(row) => renderRelationshipRow(row)}
       </ThreadLineageGroup>
+      <ThreadLineageGroup fold label="Previous agents" rows={previous}>
+        {(row) => renderRelationshipRow(row, true)}
+      </ThreadLineageGroup>
       <ThreadLineageGroup label="Side chats" rows={ofKind('side')}>
         {(row) => renderRelationshipRow(row)}
       </ThreadLineageGroup>
+      {/* Last, so it moves no row: the list is held while it is in use. */}
+      {arrived > 0 ? (
+        <Pressable className={THREAD_DETAILS_PANEL_ROW_CLASS} onClick={update}>
+          <Plus aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+          Show {arrived} new
+        </Pressable>
+      ) : null}
       {truncated ? (
         <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
           This family is too large to list whole.

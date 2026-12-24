@@ -334,7 +334,11 @@ describe('ChatContextPanel', () => {
         chat('boss', { title: 'Release' }),
         chat('f', { title: 'Another way', forkedFrom: 'main' }),
         chat('a', { title: 'Read the code', parentId: 'main', status: 'done' }),
-        chat('b', { title: 'Read the tests', parentId: 'a', status: 'done' }),
+        chat('b', {
+          title: 'Read the tests',
+          parentId: 'a',
+          status: 'working',
+        }),
       ],
     })
     const section = view.querySelector('section[aria-label="Related chats"]')
