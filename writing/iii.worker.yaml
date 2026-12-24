@@ -1,0 +1,13 @@
+iii: v1
+name: writing
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: writing
+tags: [writing, title, text, naming]
+description: Writes short texts with one small model, for every worker — `writing::title` names any text. The model is one setting, and a fallback order picks the first small model the router really has.
+dependencies:
+  configuration: "latest"
+  llm-router: "latest"

@@ -2804,3 +2804,15 @@ workers:
         outputs:
         - dist
     publish: true
+  writing:
+    source:
+      path: writing
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: writing
+      targets: *id001
+    publish: true
