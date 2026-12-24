@@ -97,7 +97,8 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   `provider::<id>::transcribe` or `provider::<id>::speak` with llm-router (see
   its README, "Speech providers") and it is among the options, with nothing to
   change here. `provider::<id>::voices` gives it a voice picker, and
-  `provider::<id>::check` the check below.
+  `provider::<id>::check` the check below, `provider::<id>::transcribe_live`
+  [live words](#live-words).
 - **No function of Voice takes a key.** The page sends it from your browser to
   the `secrets` worker, and llm-router reads it there. For a server of your own,
   `key_ref` names a secret (`secret://NAME`) that Voice reads when it calls, and
@@ -112,8 +113,9 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   that misses the other half is still a choice.
 - **`voice::voices::list`** lists the voices of a service by name, your own and
   cloned ones first, with a search. `sample.url` plays one for free; without it
-  `voice::voices::sample` says a sentence, and `sample.says` tells that it uses
-  your account.
+  `voice::voices::sample` says a sentence, in the language you name or the
+  voice's own, and answers its sound with the sentence in `text`; `sample.says`
+  tells that it uses your account.
 - **Voice never changes who does it by itself.** When a service fails, the error
   says what happened and the ways out (`ways_out`: another key, the account, try
   again, choose another). It does not turn to another service or to a local
@@ -122,7 +124,94 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   service out, and with `apply: true` lets go of it.
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
-options changed because a provider came, went, or got its key.
+options changed because a provider came, went, or got its key, or because a model
+was removed.
+
+### Who the person said yes to
+
+The choice is of the whole engine, and an app asks its own person: "Send what
+you say to ElevenLabs?" Between that yes and the call somebody else may have
+chosen another. So the call brings the yes along, in `agreed`, and Voice looks at
+it where it knows who gets the sound:
+
+```bash
+iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlabs"]}'
+```
+
+- `agreed` is a list of ids: `provider` of an option in `voice::choices::list`,
+  such as `elevenlabs`, or `address:<host>` for a server of the person's own.
+  `voice::dictation::start`, `voice::transcribe`, `voice::speak` and
+  `voice::call::start` take it.
+- **Anybody else gets nothing.** The call is refused with `not_agreed`, the
+  `service` that would have got it, and `ways_out: ["agree", "choose"]`: ask the
+  person, then make the same call with that id in the list. A model on the
+  engine (`engine:…`) needs no yes. A service does, whatever its address.
+- **Nobody takes its place.** The router gives a model whose provider it does not
+  know to whoever has one of that name, or to its default provider. A call with
+  `agreed` names the provider beside the model, so it goes there or fails.
+- **What goes on stays with who has it.** A dictation keeps who it began with to
+  its end, live words included. In a call each stretch and each sentence looks
+  again: somebody chosen meanwhile gets it with a yes, and without one the call
+  goes on as it was. The one list is for who listens and for who reads.
+- **The clean-up has its own**, in `voice::dictation::stop`: `cleanup.provider`
+  beside the options that listen is who tidies (`local: true` runs on the
+  engine's own machine and needs no yes). Without it neither the text nor the
+  `hints` go to them: `text` is what was said, and `cleanup_problem` says why.
+  Its code `stays_on_engine` asks for no yes: a step of a pipe opened or ended
+  the dictation, or Voice could not tell who did, and no yes changes that.
+  `stop` without `agreed` goes by the one of `start`.
+- **Absent, nothing is refused**, and every caller of before works as it did.
+  A Voice of before ignores the field: `provider` on the options of
+  `voice::choices::list` tells that this one looks at it.
+
+### Live words
+
+The words of a dictation, or of a call, can be on the screen while they are
+said. Two things write them:
+
+- **The live model of this engine**: English only, and nothing leaves it.
+- **The service that listens**, when its provider can (`live_from` of its option
+  names it): in the languages it writes. **It charges for all the sound sent,
+  silence too**, so it is off until you turn it on.
+
+```bash
+iii call voice::choices::set for=listening option=service:elevenlabs \
+  live_words=true live_words_from=service:elevenlabs
+```
+
+That yes holds while that service listens and live words are on. Turn either
+off, remove the service, or put another in its place, here, in a settings form or
+on the llm-router's page, and it is over: when the service comes back it writes
+nothing live until you say yes again, and only `voice::choices::set` takes it. A
+yes that another screen writes into the settings does not count. What changes
+while this worker is stopped is seen when it starts, by the settings alone: a
+service that left and came back in between keeps its yes.
+
+With a service each sentence is one call of `router::transcribe_live`:
+
+- **Only what you say is sent**, from a fifth of a second before the sentence to
+  a third after it, pauses inside it included. A quiet room sends nothing,
+  nor does a short knock. A loud noise of a fifth of a second or more is taken
+  for speech until the service answers with nothing: about a second of sound,
+  sent live and once more whole.
+- **The answer is the final text.** The sentence is not sent, or paid, a second
+  time, with three exceptions: one of less than 3 seconds that comes back empty
+  (a service may need the first seconds to begin), the one in which the service
+  fails, and one in which the microphone brings nothing for 8 seconds.
+- **One sentence at a time.** The next goes live once the one before has its
+  text, with what was said of it so far; one that ended by then goes whole. So a
+  service that takes the sound and never answers is paid for one sentence more,
+  not for all that you say in the 8 seconds in which Voice waits for it.
+- **When it fails nothing is lost.** The sentence goes whole, as without live
+  words, and so does the rest of the dictation. A `partial` with empty text and
+  the problem `live_words_stopped` says it once, and `stop` repeats it. If
+  the service cannot write the whole sentence either, the words you saw stand.
+- **ElevenLabs begins to write after 2 seconds of sound**, so a shorter sentence
+  shows no words before its final text.
+- **`live_words` in the answer of `start` is what will happen**, not what the
+  settings ask: `false` when the router or the provider is of before live words,
+  the key is gone, or neither says so within 0.7 s. The sentences then go whole,
+  with no notice.
 
 ## Memory
 
@@ -141,7 +230,7 @@ asks how Voice stands (`voice::doctor`, `voice::choices::list`) is not use.
 | Whisper tiny | processor | 250 MB | 6 MB | 2.2 s | 2.2 s | 2.2 s |
 | Whisper base | graphics card | 110 MB | 80 MB | 0.3 s | 0.1 s | 0.1 s |
 | Zipformer (live words) | processor | 90 MB | 20 MB | listens after 0.3 s | after 3 ms | after 0.2 s |
-| Piper | processor | 0 between sentences | 0 | 0.5 s | 0.3 s | 0.3 s |
+| Piper | processor | 160 MB (x-low), 170 MB (low), 200 MB (medium) or 270 MB (high) while it reads, 0 between sentences | 0 | 0.5 s | 0.3 s | 0.3 s |
 
 The worker alone takes 55 MB. Measured on Linux, on a Ryzen 7 9800X3D with a
 Radeon RX 9070 series card and the default 2 threads, with 2.3 seconds of
@@ -543,7 +632,7 @@ live words were.
 
 `language` names what is spoken, as a BCP-47 tag (`en`, `pt-BR`). The live
 model writes English only, so in any other language `live_words` answers
-`false`: the volume closes each sentence after `stt.silence_after_speech_secs`
+`false`, unless [the service that listens](#live-words) shows them: the volume closes each sentence after `stt.silence_after_speech_secs`
 of silence, and it arrives whole, written by the second-pass model. In English,
 a short sentence the live model wrote nothing of arrives that way too, when
 `language` is given. When no installed model writes the language, `start` is
@@ -558,14 +647,17 @@ same goes for English and for a call without `language`:
 
 A service that fails answers the same shape, with `service` in place of `model`:
 `key_missing`, `key_refused`, `key_permission`, `plan_denied`, `credits_over`, `rate_limited`,
-`offline`, `service_failed`, `voice_gone`. In a dictation `problem` carries it in
+`offline`, `service_failed`, `voice_gone`, and `not_agreed` before anything is
+sent. In a dictation `problem` carries it in
 the event of that sentence and in the answer of `stop`; the rest of the dictation
-goes on.
+goes on. `live_words_stopped`, in a `partial` with no text, loses nothing: show
+its sentence.
 
-`stop` takes two fields for that dictation alone: `hints`, up to 40 names and
+`stop` takes three fields for that dictation alone: [`agreed`](#who-the-person-said-yes-to), `hints`, up to 40 names and
 terms of up to 80 characters the person may have said, which the clean-up uses
 to spell them, and `cleanup`, which runs or skips the clean-up whatever the
-settings say. `cleanup_error` says why a clean-up that was wanted did not run,
+settings say. The `hints` go to the model of the clean-up and to nobody else, not
+to who listens. `cleanup_error` says why a clean-up that was wanted did not run,
 and `error` why part of the speech has no text. A dictation that heard sound, or
 lasted three seconds, and has no word in it answers an empty `text` and a
 `problem` with the code `no_words`, for the person to hear of it: "Voice heard no
@@ -686,12 +778,15 @@ What it sends is below, and what the engine's traces keep of it is in
 
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
-  `stt.cleanup.model`, through llm-router. A call has no clean-up.
+  `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
+  dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
+  model on the engine's own machine only, whatever the step says.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
 - **A service or an address you chose gets what it is for**: the sound of a
   dictation, or the text to read aloud. `goes_to` of `voice::choices::list` says
-  it before you choose.
+  it before you choose, and [`agreed`](#who-the-person-said-yes-to) holds a call
+  to it.
 - **The list of options asks the worker registry** which providers there are,
   with nothing about you in the request. Without the network the last answer
   stands.
@@ -709,6 +804,7 @@ endpointing change reloads the recognizer on next use.
 | `added` | empty | What Voice's own page put on the engine (workers, names of keys), so that taking a service out knows what is its to remove. Never a key. |
 | `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
 | `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
+| `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
 | `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
 | `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. While it is not installed the streaming text stands. Empty disables the second pass. |
@@ -898,6 +994,10 @@ that comes to for a dictation, as the worker is configured now:
 | `stt.cleanup.enabled` (the default) | no: the clean-up sends text only | yes: llm-router gets the transcript |
 | Neither | no | no |
 
+With [live words by the service](#live-words) the sound goes in a stream, which
+no trace keeps; `sound` stays `true`, for a sentence that goes whole. The words
+are in llm-router's answer either way.
+
 `cleanup` in `voice::dictation::stop` turns the clean-up on or off for that
 dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone. With
 `tts.backend: router`, llm-router gets the text to read aloud and answers its
@@ -967,7 +1067,7 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
 
 ## Limits
 
-- Without live words (every language but English) the volume tells one sentence
+- Without live words of this engine (every language but English) the volume tells one sentence
   from the next. In loud, constant noise sentences a few seconds apart arrive
   as one, once the noise ends or after `stt.max_utterance_secs`.
 - Whisper makes up a sentence for a hiss ("Thank you for watching."). A steady
@@ -979,6 +1079,14 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
   volume to notice, such a voice is not heard at all.
 - In a file, a voice far from the microphone is written also when another is
   near. The segments of a far voice may hold more than one sentence.
+- Who listens and who reads is one choice for the whole engine. A call cannot ask
+  for another one for itself, so a person who says no to the service that was
+  chosen changes it for everybody, or types.
+- The options do not tell a provider that you made from one of the registry, nor
+  since when it is there.
+- "On the engine's own machine", for the clean-up, is what llm-router says of a
+  provider's address. A program there that passes the text on to a service looks
+  the same.
 - A call works in side chats of the harness only, needs harness and
   session-manager up to date, and relies on the app for echo cancellation:
   without it the agent hears itself.

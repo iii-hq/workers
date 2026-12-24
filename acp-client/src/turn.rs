@@ -22,6 +22,7 @@ use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
+use crate::names;
 use crate::options::{AgentOption, OptionValue};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse, Card,
@@ -58,9 +59,21 @@ pub const NOTE_TAIL: &str = "The person's message follows.";
 pub const NOTE_TAIL_BEFORE_CONTEXT: &str =
     "The earlier part of this conversation follows, then the person's message.";
 
+/// The iii note as a system prompt to append, for an agent that takes one: a
+/// note before the person's words would be what the agent names its session
+/// after (Codex reads the first 4,000 characters of the first prompt).
+pub fn iii_cli_system_prompt(turn_idle: Duration) -> Value {
+    let rule =
+        "Use these only when the person's request is about iii or needs one of its functions.";
+    json!({
+        "mode": "append",
+        "content": [{"type": "text", "text": note_with_tail(turn_idle, rule)}],
+    })
+}
+
 /// The first block of the first prompt of an agent session opened with
-/// `session/new`, when the agent's shell can reach this engine with `iii`:
-/// ACP has no system prompt. `turn_idle` is how long a silent agent keeps its
+/// `session/new`, when the agent's shell can reach this engine with `iii`
+/// and the agent takes no [`iii_cli_system_prompt`]. `turn_idle` is how long a silent agent keeps its
 /// turn, which an `iii observe` must stay under.
 pub fn iii_cli_note(turn_idle: Duration) -> String {
     note_with_tail(
@@ -168,6 +181,7 @@ impl From<RpcError> for Failure {
 
 struct Turn {
     manager: Arc<Manager>,
+    turn_idle: tokio::sync::OnceCell<Duration>,
     entry: AgentEntry,
     req: TurnRequest,
     row: SessionRow,
@@ -249,6 +263,7 @@ pub(crate) async fn run(
         manager.options.run.stream_batch,
     );
     let mut turn = Turn {
+        turn_idle: tokio::sync::OnceCell::new(),
         sign_ins: manager.sign_in_count(&entry.key),
         mapper: Mapper::new(&req.turn_id),
         writer,
@@ -611,11 +626,13 @@ impl Turn {
                 let wants_note = self.row.context_owed || self.row.adopted;
                 // Asked only when a note could go out: a missing `iii` warns.
                 let iii_ok = wants_note
-                    && engine_url.is_some()
-                    && self.iii_on_path(agent_path.as_deref(), cwd);
+                    && (self.row.note_in_system
+                        || engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd));
+                let note_in_system = self.row.note_in_system;
                 let iii_note = self.row.context_owed && iii_ok;
                 // An adopted session never got the note: its first prompt from here carries it.
                 let note_owed = iii_ok
+                    && !note_in_system
                     && if new {
                         self.row.context_owed
                     } else {
@@ -640,6 +657,7 @@ impl Turn {
                     placed: self.placed.clone(),
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     folder,
+                    note_in_system,
                     note_owed,
                     iii_note,
                     subagents,
@@ -653,6 +671,28 @@ impl Turn {
                 Err(failure)
             }
         }
+    }
+
+    /// Whether the agent's shell in `cwd` reaches this engine with `iii`.
+    fn iii_reaches(&self, cwd: &str) -> bool {
+        let path = self.manager.agent_path_for(&self.entry);
+        self.manager.iii_url().is_some() && self.iii_on_path(path.as_deref(), cwd)
+    }
+
+    async fn system_note(&self) -> Value {
+        iii_cli_system_prompt(self.turn_idle().await)
+    }
+
+    /// How long a silent agent keeps its turn: read once, so what the agent
+    /// is told holds when the setting changes meanwhile.
+    async fn turn_idle(&self) -> Duration {
+        let read = async {
+            match self.timings().turn_idle {
+                Some(turn_idle) => turn_idle,
+                None => self.manager.settings().await.1,
+            }
+        };
+        *self.turn_idle.get_or_init(|| read).await
     }
 
     /// Whether `iii` is on the PATH the agent was started with in `cwd`.
@@ -750,11 +790,16 @@ impl Turn {
             }
             Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
         };
+        let mut note_in_system = false;
         let (id, new) = match reopened {
             Some(id) => (id, None),
             None => {
                 let mut params = json!({"cwd": cwd, "mcpServers": []});
                 self.allow_uploads(&values, &mut params);
+                note_in_system = values.caps.system_prompt && self.iii_reaches(cwd);
+                if note_in_system {
+                    params["systemPrompt"] = self.system_note().await;
+                }
                 let session = self.call(process, "session/new", params).await?;
                 let Some(id) = session.get("sessionId").and_then(Value::as_str) else {
                     return Err(Failure::Other(
@@ -791,6 +836,7 @@ impl Turn {
             let entry_id = &self.req.user_entry_id;
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
+            self.row.note_in_system = note_in_system;
             self.row.home = self.placed.folder().map(str::to_string);
             self.save().await;
         } else if self.row.cwd != cwd {
@@ -839,6 +885,12 @@ impl Turn {
         if let Some(method) = method {
             let mut params = wire::reopen_params(process.rpc.wire(), &id, cwd, false);
             self.allow_uploads(values, &mut params);
+            if self.row.note_in_system
+                && values.caps.system_prompt
+                && self.manager.iii_url().is_some()
+            {
+                params["systemPrompt"] = self.system_note().await;
+            }
             match self
                 .replay(process, inbound, values, method, &id, params)
                 .await
@@ -888,7 +940,7 @@ impl Turn {
                 Some(message) = inbound.recv(), if !fenced => match message {
                     Inbound::Fence(_) => fenced = true,
                     message => if let Some(n) = replayed(&process.rpc, values, id, message) {
-                        self.write_unprepared(&n).await;
+                        self.write_replayed(&n).await;
                     },
                 },
                 answer = &mut answer => break answer,
@@ -901,7 +953,7 @@ impl Turn {
                     Inbound::Fence(_) => break,
                     message => {
                         if let Some(n) = replayed(&process.rpc, values, id, message) {
-                            self.write_unprepared(&n).await;
+                            self.write_replayed(&n).await;
                         }
                     }
                 }
@@ -1233,10 +1285,7 @@ impl Turn {
         slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
-        let turn_idle = match self.timings().turn_idle {
-            Some(turn_idle) => turn_idle,
-            None => self.manager.settings().await.1,
-        };
+        let turn_idle = self.turn_idle().await;
         let grace = self.timings().stop_grace;
         // Images do not change the first text block.
         let slash = starts_with_slash(&prompt_blocks(&self.req.message, false));
@@ -1327,7 +1376,8 @@ impl Turn {
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
         let note = match &earlier {
-            Some(r) if live.iii_note => {
+            // The system prompt's note does not name what was left out.
+            Some(r) if live.iii_note && (!live.note_in_system || r.omitted.is_some()) => {
                 Some(iii_cli_note_before_context(turn_idle, r.omitted.as_ref()))
             }
             _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle)),
@@ -1797,6 +1847,10 @@ impl Turn {
                     .options_reported(session_id, key, &before, &after)
                     .await;
             }
+            Some(names::UPDATE) => {
+                let manager = &self.manager;
+                (manager.names).pass_on(manager.host(), &self.req.session_id, &update);
+            }
             Some("subagent_update" | "session_message" | "session_message_chunk") => {
                 let writes = live.subagents.conversation(&update, turn, &mut self.mapper);
                 let writes = writes.await;
@@ -1835,6 +1889,15 @@ impl Turn {
     async fn write_prepared(&mut self, update: &Value) {
         let writes = self.mapper.update_prepared(update);
         self.write(writes).await;
+    }
+
+    /// What [`replayed`] handed back: the session's name, or a notice.
+    async fn write_replayed(&mut self, update: &Value) {
+        if update["sessionUpdate"] == names::UPDATE {
+            let manager = &self.manager;
+            return (manager.names).pass_on(manager.host(), &self.req.session_id, update);
+        }
+        self.write_unprepared(update).await;
     }
 
     /// Writes an update as the agent sent it: each picture is its line.
@@ -2315,7 +2378,8 @@ fn is_echo(message: &Inbound, session: &str) -> bool {
 
 /// Keeps what a replayed message says about the session `session`'s
 /// options and window, not a sub-agent's; answers what it asks, a
-/// permission request or a question, as unseen. Hands back a notice to write.
+/// permission request or a question, as unseen. Hands back the session's name,
+/// or a notice to write.
 fn replayed(
     rpc: &RpcClient,
     values: &mut AgentCache,
@@ -2339,6 +2403,8 @@ fn replayed(
                 Some("available_commands_update") if rpc.wire() == Wire::V2 => {
                     values.absorb_update(update);
                 }
+                // The name it has now, which may have changed while it was closed.
+                Some(names::UPDATE) => return Some(update.clone()),
                 // v2 replays no history before this answer, so these are live.
                 Some("notice" | "compaction_update") if rpc.wire() == Wire::V2 => {
                     return Some(update.clone());

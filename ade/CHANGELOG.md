@@ -25,6 +25,8 @@
   three steps (Engine, Workers "8 of 13", What runs) instead of "Waiting for worker page". A worker
   that did not start appears by name with a way to Workers. A page can leave its last rows with the
   console (`host.pages.remember`), which draws them greyed under the steps, with their time.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

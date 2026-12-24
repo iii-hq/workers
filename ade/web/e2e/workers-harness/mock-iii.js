@@ -17,6 +17,8 @@ if (parameters.has('specialWorkers'))
   names.push('constructor', 'toString', '__proto__')
 const file = '/home/developer/iii/worker-compose.yaml'
 const packageWorker = parameters.get('package')
+const updateReason = parameters.get('updateReason')
+if (updateReason) names.push('package-updates')
 const configurationSchemas = [
   {
     id: 'actual-ade-config',
@@ -131,8 +133,26 @@ if (parameters.has('cycleWorkers')) {
   entries.storage.start_after = ['state']
 }
 
+const handlers = new Map()
+const observers = new Map()
+const connections = new Set()
+
 export const harness = {
   calls: [],
+  packageRef: packageWorker,
+  updateReason,
+  reportChanged(namespace = 'iii-local') {
+    for (const [target, source] of observers) {
+      if (
+        source.function_id === 'package-updates::on-changed' &&
+        source.namespace === namespace
+      )
+        handlers.get(target)?.({})
+    }
+  },
+  connection(state) {
+    for (const listener of connections) listener(state)
+  },
   dirty: false,
   saveMode: 'success',
   saveDelay: 0,
@@ -197,7 +217,7 @@ async function call(functionId, payload = {}, options) {
           source: name === packageWorker ? 'package' : 'path',
           ref:
             name === packageWorker
-              ? name
+              ? harness.packageRef
               : `/home/developer/iii/${name}/iii.toml`,
           version: name === packageWorker ? '1.2.0' : null,
           start_after: entries[name].start_after,
@@ -205,30 +225,32 @@ async function call(functionId, payload = {}, options) {
           run: entries[name].run,
         })),
       }
-    case 'engine::workers::list':
+    case 'engine::workers::list': {
       if (harness.snapshotMode === 'error')
         throw new Error('Mock runtime state is unavailable')
+      const connected =
+        harness.configurationReferenceMode === 'none' ? [] : ['ade', 'agent']
+      if (updateReason && !parameters.has('composeOnly'))
+        connected.push('package-updates')
       return {
-        workers:
-          harness.configurationReferenceMode === 'none'
-            ? []
-            : ['ade', 'agent'].map((name) => ({
-                id: `fixture-${name}`,
-                name,
-                namespace: 'workers-test',
-                status: 'connected',
-                function_count: 1,
-                connected_at_ms: 1000,
-                active_invocations: 0,
-              })),
+        workers: connected.map((name) => ({
+          id: `fixture-${name}`,
+          name,
+          namespace: name === 'package-updates' ? 'iii-local' : 'workers-test',
+          status: 'connected',
+          function_count: 1,
+          connected_at_ms: 1000,
+          active_invocations: 0,
+        })),
       }
+    }
     case 'engine::workers::info': {
       const name = String(payload.name)
       return {
         worker: {
           id: `fixture-${name}`,
           name,
-          namespace: 'workers-test',
+          namespace: name === 'package-updates' ? 'iii-local' : 'workers-test',
           status: 'connected',
           function_count: 1,
           connected_at_ms: 1000,
@@ -347,7 +369,22 @@ async function call(functionId, payload = {}, options) {
         container: payload.container,
         reference: payload.container,
         declared: null,
-        versions: [],
+        versions: updateReason
+          ? [{ version: '1.3.0', tags: ['latest'], created_at: null }]
+          : [],
+      }
+    case 'package-updates::status':
+      if (harness.updateReason === null) return null
+      return {
+        checkedAt: '2026-06-05T08:00:00Z',
+        packages: [
+          {
+            name: packageWorker,
+            current: '1.2.0',
+            latest: '1.3.0',
+            reason: await harness.updateReason,
+          },
+        ],
       }
     case 'ade::compose::edit': {
       if (harness.saveDelay)
@@ -418,16 +455,24 @@ async function call(functionId, payload = {}, options) {
 const iii = {
   browserId: 'workers-harness',
   call,
-  on: () => () => {},
-  observe: () => () => {},
   connection: {
     wsUrl: 'ws://localhost:3113/ws',
     namespace: 'default',
     engineUrl: 'ws://127.0.0.1:49134',
   },
-  addConnectionStateListener: (listener) => {
+  on(id, handler) {
+    const target = `${id}::${iii.browserId}`
+    handlers.set(target, handler)
+    return () => handlers.delete(target)
+  },
+  observe(source, target) {
+    observers.set(target, source)
+    return () => observers.delete(target)
+  },
+  addConnectionStateListener(listener) {
+    connections.add(listener)
     listener('connected')
-    return () => {}
+    return () => connections.delete(listener)
   },
 }
 

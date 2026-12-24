@@ -1,0 +1,35 @@
+# Store screenshots of the cron worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). Each comes from the iii app over the
+# made-up schedules of acme in ../native-ui/test, Friday 18 December held at
+# 14:26, dark on black. A caption says what the person gets, in up to 28
+# letters and without a period at its end.
+#
+# The iPhone's, the iPad's and the computer's are still to come. The first
+# picture is the worker's cover: a phone's, that can be read there.
+#
+# What each shows:
+#   next     the opening: how long until the next run, and all that runs later
+#            today and tomorrow. Those that start together have their hour in
+#            yellow
+#   runs     "Sync inventory": its last 48 runs, 4 of them failed from 10:45 to
+#            11:30, with what the last one said and "Run again"
+#   new      a schedule written as a sentence: its next runs, who it would
+#            start together with, and "Start five minutes later"
+#   wide     the day as lanes on an unfolded phone, and the schedule picked
+#            beside them
+#
+# Take new once the sentence in yellow is there: it is the worker's answer to
+# what was written, and comes a moment later.
+#
+- file: android-next.webp
+  platform: android
+  caption: What runs next
+- file: android-runs.webp
+  platform: android
+  caption: How every run went
+- file: android-new.webp
+  platform: android
+  caption: Say when, in a sentence
+- file: android-wide.webp
+  platform: android
+  caption: Side by side, unfolded

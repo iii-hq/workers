@@ -179,6 +179,8 @@ export interface DoctorResponse {
     loaded: boolean
     whisper_device?: 'cpu' | 'vulkan' | 'metal'
     live_model: string
+    /** The service that shows live words instead of `live_model`. */
+    live_service?: string
     live_installed: boolean
     live_loaded: boolean
     load_ms?: number
@@ -222,6 +224,8 @@ export interface TranscriptEvent {
   segment: number
   timestamp_ms: number
   reason?: string
+  /** What a person can do about it, or should know while the dictation goes on. */
+  problem?: { code: string; message: string }
 }
 
 export interface SessionStartedEvent {

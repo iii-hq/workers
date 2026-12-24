@@ -10,6 +10,7 @@ use crate::address::{ID as ADDRESS, OPENAI_VOICES, Server};
 use crate::choices::{self, Named, Pick, Wish};
 use crate::config::WorkerConfig;
 use crate::language_choice::{self, closeness, primary};
+use crate::memory;
 use crate::models::{self, ModelKind};
 use crate::problem::Side;
 use crate::router;
@@ -19,7 +20,7 @@ pub const LIST_DESC: &str = "The voices of one option of reading (voice::choices
      looks in the name, the description and the language.";
 
 pub const SAMPLE_ID: &str = "voice::voices::sample";
-pub const SAMPLE_DESC: &str = "Say one short sentence with a voice and return its sound, for a voice without a sample address. With a \
+pub const SAMPLE_DESC: &str = "Say one short sentence with a voice and return its sound and the sentence, for a voice without a sample address. With a \
      service it uses the person's account. Nothing is chosen by it.";
 
 const PAGE: usize = 50;
@@ -80,6 +81,9 @@ pub struct VoiceEntry {
     pub installed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// Piper: what it takes while it reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
     /// Absent: there is no way to hear it yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sample: Option<SampleOffer>,
@@ -257,6 +261,7 @@ fn piper(cfg: &WorkerConfig) -> Vec<VoiceEntry> {
                 languages: spec.languages.iter().map(|l| l.to_string()).collect(),
                 installed: Some(installed),
                 size_bytes: Some(spec.size_bytes()),
+                memory_bytes: memory::taken_by(spec.id),
                 sample: (installed && program).then(SampleOffer::default),
                 ..VoiceEntry::default()
             }
@@ -285,7 +290,15 @@ pub struct SampleRequest {
     pub key_ref: Option<String>,
 }
 
-pub type SampleResponse = Sound;
+/// The sound of a voice, and the sentence it says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct SampleResponse {
+    #[serde(flatten)]
+    pub sound: Sound,
+    /// What is read, in the language it is read in: for a screen that lights up
+    /// the words as they are said.
+    pub text: String,
+}
 
 pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleResponse, String> {
     let cfg = state.cfg.read().await.clone();
@@ -333,11 +346,12 @@ pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleRespon
         req.address.as_deref(),
         req.key_ref.as_deref(),
     )?;
+    let text = sentence(language.as_deref());
     let spoken = speak::say_with(
         state,
         &tried,
         speak::Say {
-            text: sentence(language.as_deref()),
+            text,
             voice: None,
             language: language.as_deref(),
             speed: None,
@@ -346,7 +360,10 @@ pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleRespon
     )
     .await?;
     match (spoken.audio_base64, spoken.mime) {
-        (Some(audio_base64), Some(mime)) => Ok(Sound { audio_base64, mime }),
+        (Some(audio_base64), Some(mime)) => Ok(SampleResponse {
+            sound: Sound { audio_base64, mime },
+            text: text.to_string(),
+        }),
         _ => Err("the voice answered no sound".into()),
     }
 }

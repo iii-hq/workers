@@ -60,20 +60,32 @@ describe('DictationController shutdown shared by Voice and chat', () => {
     for (const [answer, says] of cases) {
       rig.stop.mockResolvedValueOnce(answer as unknown as Awaited<ReturnType<typeof rig.stop>>)
       await rig.controller.start()
-      expect(rig.controller.getState().notice).toBeUndefined()
+      expect(rig.controller.getState().outcome).toBeUndefined()
       expect(await rig.controller.stop()).toBe(answer.text)
-      expect(rig.controller.getState().notice).toBe(says)
+      expect(rig.controller.getState().outcome).toBe(says)
     }
     // Thrown away, nobody is told anything.
     rig.stop.mockResolvedValueOnce(cases[0][0] as unknown as Awaited<ReturnType<typeof rig.stop>>)
     await rig.controller.start()
     await rig.controller.cancel()
-    expect(rig.controller.getState().notice).toBeUndefined()
+    expect(rig.controller.getState().outcome).toBeUndefined()
     rig.stop.mockResolvedValueOnce(cases[0][0] as unknown as Awaited<ReturnType<typeof rig.stop>>)
     await rig.controller.start()
     await rig.controller.stop()
-    rig.controller.dismissNotice()
-    expect(rig.controller.getState().notice).toBeUndefined()
+    rig.controller.dismissOutcome()
+    expect(rig.controller.getState().outcome).toBeUndefined()
+  })
+
+  it('does not say at the end what it said while the words came', async () => {
+    const rig = setup()
+    const problem = { code: 'live_words_stopped', message: 'Live words stopped.' } as TranscriptEvent['problem']
+    for (const seen of [true, false]) {
+      rig.stop.mockResolvedValueOnce({ session_id: '', text: 'Kept text.', segments: [], duration_secs: 1, problem } as unknown as Awaited<ReturnType<typeof rig.stop>>)
+      await rig.controller.start()
+      if (seen) rig.emit({ problem, text: '' })
+      await rig.controller.stop()
+      expect(rig.controller.getState().outcome).toBe(seen ? undefined : 'Live words stopped.')
+    }
   })
 
   it('honors Stop before the worker has returned a session', async () => {

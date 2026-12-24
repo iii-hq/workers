@@ -16,6 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::problem::Side;
+
 /// The longest a model may wait unused, in minutes.
 pub const MAX_UNLOAD_MINUTES: u64 = 1_440;
 
@@ -128,6 +130,12 @@ pub struct SttConfig {
     #[serde(default = "default_live_words")]
     pub live_words: bool,
 
+    /// Who shows them: empty for the local streaming model, or
+    /// `service:<provider>` for the service of `router`, which charges for
+    /// the sound it hears while you speak.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub live_words_from: String,
+
     /// Local streaming model id from `voice::models::list`, the one that
     /// produces live partial text.
     #[serde(default = "default_model")]
@@ -236,6 +244,11 @@ pub struct RouterSttConfig {
     /// Language hint (BCP-47) sent with each request. Empty means detect.
     #[serde(default)]
     pub language: String,
+
+    /// Never a setting: who alone may get what a call brings, as
+    /// [`crate::agreed::held`] found it.
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
@@ -438,6 +451,10 @@ pub struct RouterTtsConfig {
     /// Audio container to ask for: `mp3` (default), `wav`, `pcm16`, `opus`.
     #[serde(default = "default_router_format")]
     pub format: String,
+
+    /// As [`RouterSttConfig::only`].
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 fn default_router_format() -> String {
@@ -451,6 +468,7 @@ impl Default for RouterTtsConfig {
             voice: String::new(),
             voice_name: String::new(),
             format: default_router_format(),
+            only: None,
         }
     }
 }
@@ -613,6 +631,7 @@ impl Default for SttConfig {
             backend: default_stt_backend(),
             chosen: false,
             live_words: default_live_words(),
+            live_words_from: String::new(),
             model: default_model(),
             final_model: default_final_model(),
             num_threads: default_num_threads(),
@@ -679,6 +698,30 @@ impl Default for OpenaiTtsConfig {
 }
 
 impl WorkerConfig {
+    /// The sound, or the text, of this side goes to a service or to another
+    /// server.
+    pub fn goes_elsewhere(&self, side: Side) -> bool {
+        match side {
+            Side::Listening => self.stt.backend.is_elsewhere(),
+            Side::Reading => self.tts.backend.is_elsewhere(),
+        }
+    }
+
+    /// The provider that shows words as they are said: the one that listens,
+    /// when it was asked to.
+    pub fn live_service(&self) -> Option<&str> {
+        let from = self.stt.live_words_from.trim().strip_prefix("service:")?;
+        let (provider, _) = self.stt.router.model.trim().split_once("::")?;
+        let asked = self.stt.live_words && self.stt.backend == SttBackend::Router;
+        (asked && from == provider).then_some(from)
+    }
+
+    /// A yes to live words, which the service charges for, that is left of one
+    /// that no longer listens.
+    pub fn has_an_old_yes(&self) -> bool {
+        !self.stt.live_words_from.trim().is_empty() && self.live_service().is_none()
+    }
+
     /// The setup of an older version, which settled both sides at once. Once
     /// either was chosen on its own, each speaks for itself.
     pub fn set_up_as_one(&self) -> bool {

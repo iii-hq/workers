@@ -2,6 +2,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod address;
+pub mod agreed;
 pub mod audio;
 pub mod call;
 pub mod choices;
@@ -15,6 +16,7 @@ pub mod host_voices;
 pub mod hotkey;
 pub mod language_choice;
 pub mod line;
+pub mod live;
 pub mod manifest;
 pub mod memory;
 pub mod models;

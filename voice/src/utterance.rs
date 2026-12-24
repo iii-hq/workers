@@ -62,6 +62,8 @@ pub struct Detector {
     /// One bit per recent frame, newest lowest: loud or not.
     recent: u32,
     open: Option<Open>,
+    /// End of the last frame of speech, in this utterance or the one before.
+    voiced_to: usize,
     closed: u32,
     loudest: f32,
 }
@@ -85,6 +87,7 @@ impl Detector {
             bucket_frames: 0,
             recent: 0,
             open: None,
+            voiced_to: 0,
             closed: 0,
             loudest: 0.0,
         }
@@ -117,6 +120,11 @@ impl Detector {
     /// was heard.
     pub fn open_since(&self) -> Option<usize> {
         self.open.as_ref().map(|open| open.start)
+    }
+
+    /// Where the last speech ended, before the silence that closes it.
+    pub fn voiced_to(&self) -> usize {
+        self.voiced_to
     }
 
     /// Feed samples; answers the utterances that closed.
@@ -166,11 +174,13 @@ impl Detector {
                     voiced_to: self.fed,
                     voiced_frames: loud,
                 });
+                self.voiced_to = self.fed;
             }
             return None;
         };
         if goes_on {
             open.voiced_to = self.fed;
+            self.voiced_to = self.fed;
             open.voiced_frames += 1;
         }
         let quiet_for = self.fed - open.voiced_to;

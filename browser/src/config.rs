@@ -309,6 +309,17 @@ pub struct WorkerConfig {
     /// string auto-detects: a system install (Chrome, Chromium, Edge), or
     /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
+    /// A worker that supplies the Chromium for interactive sessions, as
+    /// `{ worker, timeout_ms }` (a plain worker name; `timeout_ms` for asking
+    /// it, the engine lookup included). Each launch of the shared browser asks
+    /// `<worker>::browser::launch` for a build (a download with its SHA-256,
+    /// kept in this worker's cache), switches to add or leave out, and
+    /// environment variables for that launch. Unset, or when the provider
+    /// fails, the browser launches its own Chromium as without it. Applies
+    /// the next time the browser process launches; Scrapling's browser tiers
+    /// never use it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
     /// tab), `downloads/`, and `tabs.json` (open tabs and their history, so
@@ -436,6 +447,7 @@ impl Default for WorkerConfig {
         Self {
             engine: BrowserEngine::Chromium,
             executable: String::new(),
+            chromium_provider: None,
             data_dir: "./data/browser".to_string(),
             headless: true,
             max_sessions: 4,
@@ -516,6 +528,9 @@ impl WorkerConfig {
         }
         if self.render_pdf_max_bytes == 0 {
             return Err("render_pdf_max_bytes must be at least 1".to_string());
+        }
+        if let Some(provider) = &self.chromium_provider {
+            provider.validate()?;
         }
         for (index, entry) in self.allowed_proxies.iter().enumerate() {
             normalize_proxy(entry).map_err(|e| format!("allowed_proxies[{index}]: {e}"))?;
@@ -1181,5 +1196,32 @@ mod tests {
             listed.allowed_proxies,
             vec!["socks5://127.0.0.1:1080".to_string()]
         );
+    }
+
+    #[test]
+    fn chromium_provider_is_optional_and_checked() {
+        let unset = WorkerConfig::from_json(&serde_json::json!({})).unwrap();
+        assert_eq!(unset.chromium_provider, None);
+        assert!(unset.to_json().get("chromium_provider").is_none());
+        let set = WorkerConfig::from_json(&serde_json::json!({
+            "chromium_provider": { "worker": "vendor" }
+        }))
+        .unwrap();
+        let provider = set.chromium_provider.unwrap();
+        assert_eq!(provider.worker, "vendor");
+        assert_eq!(
+            provider.timeout_ms,
+            crate::chromium::provider::DEFAULT_TIMEOUT_MS
+        );
+        for bad in [
+            serde_json::json!({ "chromium_provider": { "worker": "a::b" } }),
+            serde_json::json!({ "chromium_provider": { "worker": "vendor", "timeout_ms": 10 } }),
+            serde_json::json!({ "chromium_provider": { "worker": "vendor", "path": "/x" } }),
+            serde_json::json!({ "chromium_provider": {} }),
+        ] {
+            assert!(WorkerConfig::from_json(&bad).is_err(), "{bad}");
+        }
+        let schema = WorkerConfig::json_schema().to_string();
+        assert!(schema.contains("chromium_provider"), "{schema}");
     }
 }

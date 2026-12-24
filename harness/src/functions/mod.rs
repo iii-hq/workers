@@ -3,6 +3,7 @@
 //! `pub async fn handle(deps, req)` the registration closure wraps; tests call
 //! the same `handle` functions directly (SOP §7).
 
+pub mod agent_named;
 pub mod ask_settle;
 pub mod budget;
 pub mod chat_settings;
@@ -810,6 +811,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        agent_named::ID,
+        agent_named::DESC,
+        |d, r| async move { agent_named::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         crate::handoff::RENDER_ID,
         crate::handoff::RENDER_DESC,
         |d, r| async move { crate::handoff::render(&d, r).await },
@@ -1007,6 +1015,7 @@ mod tests {
             "harness::harnesses::on-models-changed",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
             "harness::handoff::render",

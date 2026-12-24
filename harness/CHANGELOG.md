@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A conversation in another harness gets the name its agent gives it.**
+  `harness::agent-named {session_id, title?, description?}`, internal, for
+  the worker that runs the agent: the title replaces a client's provisional
+  one or the agent's last, never one the person typed, and the description
+  an empty one or the agent's last. Neither moves the conversation in the
+  list.
 - **Codex conversations run on their account** (harness-hub W8). A harness
   that describes `account_family` of a family another worker holds (`codex`,
   acp-client's built-in Codex) gets an account at each turn, resolved as

@@ -21,7 +21,8 @@ import {
   isChanged,
   keepKey,
   keyOf,
-  liveSourceOf,
+  type LiveSource,
+  liveSourcesOf,
   megabytes,
   type Need,
   noteAdded,
@@ -158,8 +159,8 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
     }
   }
 
-  const offered = side === 'listening' ? liveSourceOf(data, option) : undefined
-  const live = draft.live ? offered : undefined
+  const offered = side === 'listening' ? liveSourcesOf(data, option) : []
+  const live = offered.find((source) => source.id === draft.live)
   const size = downloadSize(option, live)
   // What the button cannot settle by itself: a worker, a key, a program, an address.
   const blocking = option.needs.filter((need) => need.kind !== 'download' && !(need.kind === 'address' && draft.address?.trim()))
@@ -224,10 +225,20 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
             </span>
           </Fact>
         ) : null}
-        {offered ? (
-          <Fact label="Words while you speak" hint={<>{offered.says}{offered.charges ? ` ${offered.charges}` : ''}</>}>
-            <Switch aria-label="Words while you speak" checked={draft.live} disabled={busy !== null}
-              onChange={(event) => change({ live: event.target.checked })} />
+        {offered.length === 1 ? (
+          <Fact label="Words while you speak" hint={toldOf(offered[0])}>
+            <Switch aria-label="Words while you speak" checked={Boolean(live)} disabled={busy !== null}
+              onChange={(event) => change({ live: event.target.checked ? offered[0].id : '' })} />
+          </Fact>
+        ) : null}
+        {offered.length > 1 ? (
+          <Fact label="Words while you speak" hint={live ? toldOf(live) : 'Off: your words come when each sentence ends.'}>
+            <OptionSelect aria-label="Words while you speak" value={live?.id ?? ''} disabled={busy !== null}
+              onChange={(id) => change({ live: id })}
+              options={[
+                { value: '', label: 'Off', description: 'Your words come when each sentence ends.' },
+                ...offered.map((source) => ({ value: source.id, label: source.name, description: source.charges ?? source.says })),
+              ]} />
           </Fact>
         ) : null}
       </Facts>
@@ -236,7 +247,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
         {getting ? <Progress getting={getting} name={option.name} busy={busy !== null}
           onCancel={() => void run('cancel', () => choicesCancel(host.iii, side))} /> : null}
         {!getting && option.needs.map((need, index) => (
-          <NeedStep key={need.kind} host={host} need={need} first={index === 0} busy={busy}
+          <NeedStep key={need.kind} host={host} need={need} service={option.name} first={index === 0} busy={busy}
             onConfigureRouter={onConfigureRouter}
             onAdd={(worker) => void run('worker', () => addWorker(host.iii, worker, () => alive.current))}
             onKey={(reference, isNew, keyName, provider) => run('key', async () => {
@@ -280,6 +291,9 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   )
 }
 
+/** What a source of live words does, and what it costs: read before it is turned on. */
+const toldOf = (source: LiveSource) => [source.says, source.charges].filter(Boolean).join(' ')
+
 const typedReadyForCheck = (option: Choice, draft: Draft) => !option.types_model || Boolean(draft.address?.trim())
 
 export function setLabel(side: Side, data: SideChoices, option: Choice, size: number): string {
@@ -307,9 +321,11 @@ function Progress({ getting, name, busy, onCancel }: {
   )
 }
 
-function NeedStep({ host, need, first, busy, onAdd, onKey, onConfigureRouter }: {
+function NeedStep({ host, need, service, first, busy, onAdd, onKey, onConfigureRouter }: {
   host: Host
   need: Need
+  /** Whose need it is, by its name. */
+  service: string
   /** Only the first one can be done now; the others wait their turn. */
   first: boolean
   busy: string | null
@@ -317,7 +333,17 @@ function NeedStep({ host, need, first, busy, onAdd, onKey, onConfigureRouter }: 
   onKey: (reference: string | undefined, isNew: boolean, keyName: string, provider: string) => Promise<void>
   onConfigureRouter: () => void
 }) {
-  const says = <p className="voice-row-hint">{need.says}</p>
+  const says = (
+    <>
+      <p className="voice-row-hint">{need.says}</p>
+      {first && need.kind === 'key' && need.url ? (
+        <p className="voice-row-hint">
+          <a className="voice-link" href={need.url} target="_blank" rel="noreferrer">Make a key at {service}</a>
+          {need.allow?.length ? ` with these switched on: ${need.allow.join(', ')}.` : null}
+        </p>
+      ) : null}
+    </>
+  )
   if (!first || need.kind === 'download' || need.kind === 'address' || need.kind === 'program') return says
   if (need.kind === 'worker') {
     return (

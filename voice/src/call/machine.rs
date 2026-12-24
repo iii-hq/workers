@@ -483,6 +483,13 @@ impl Machine {
         self.noise();
     }
 
+    /// Something the person should know, that loses nothing.
+    pub fn notice(&mut self, error: String) {
+        if !self.ending() {
+            self.error(error);
+        }
+    }
+
     /// Nothing more comes of what was said so far.
     pub fn flushed(&mut self) {
         if self.hearing.is_some() && !self.audible {
@@ -1680,6 +1687,20 @@ mod tests {
         assert!(effects.is_empty());
         let (_, effects) = call.writes(5.0, "e_1", "t_1", "One. Two. Three. Four. ", true);
         assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn live_words_that_stop_are_said_and_the_sentence_goes_on() {
+        let mut call = Call::new();
+        call.step(1.0, |m| m.words("Why five".into()));
+        let service = crate::problem::Service::of("elevenlabs");
+        let problem = crate::problem::Problem::live_words_stopped(service);
+        let (events, effects) = call.step(1.5, |m| m.notice(problem.clone().into()));
+        assert_eq!(events[0].error.as_ref(), Some(&problem.message));
+        assert_eq!(events[0].problem, Some(problem));
+        assert!(effects.is_empty() && !events[0].resume);
+        let (_, effects) = call.step(3.0, |m| m.said("Why five tries?", None));
+        assert_eq!(effects, [send(1, "Why five tries?", None)]);
     }
 
     #[test]

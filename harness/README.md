@@ -2470,7 +2470,7 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `::on-changed` (another agent's background processes, H26),
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
-`harness::turn::report`, `harness::ask::open`, `harness::ask::relay`,
+`harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
@@ -2512,6 +2512,15 @@ These internal functions serve the owning worker:
   question id that is another card already is refused with
   `harness/rejected` code `ask.question_id_taken`, and the same card no longer
   open with `ask.question_closed`.
+- `harness::agent-named { session_id, title?, description? }`: the agent's
+  own name for its conversation, and its one-line summary of the work. The
+  title replaces only an empty one, a client's provisional one (`title_by:
+  "client"`) or the last one written here (`metadata.agent_title`), and is
+  marked `title_by: "agent"`; the description replaces only an empty one or
+  the last one written here (`metadata.agent_description`), with
+  `descriptions.agent_writes` on. A sub-agent's conversation and a side chat
+  keep theirs. The conversation keeps its place in the list. Answers
+  `{ title, description }`: what was written.
 - `harness::ask::relay { session_id, question_id, state, choice?, attach?,
   detail? }`: says how an answered card's answer reached the agent:
   `applying` (the worker took it, typically from its answer handler, while

@@ -1552,6 +1552,7 @@ mod tests {
                     skip_permissions: Some(false),
                     skip_seen: None,
                     mode_reset: false,
+                    own_settings: true,
                 });
             });
             record_calls(&w);
@@ -2262,6 +2263,39 @@ esac
         eventually("the turn ends", || !live.reports().is_empty()).await;
         assert_eq!(live.report("t1")["status"], "failed");
         assert_eq!(live.typed(), "");
+    }
+
+    // Prevents: a restart on its sign-in, which has only so long to start,
+    // spent on giving a conversation from before a settings file of its own
+    // (its daemon is asked, and asked again, to forget the session).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_on_its_sign_in_leaves_the_settings_file_for_the_next_start() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        let uuid = live
+            .w
+            .with("c1", |s| {
+                s.launch.as_mut().unwrap().own_settings = false;
+                s.claude_session_id.clone()
+            })
+            .flatten()
+            .unwrap();
+        let cwd = crate::cli::worker::slug_for(&live.root.join("work").to_string_lossy());
+        let projects = live.w.config.config_dir.join("projects").join(cwd);
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(projects.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+        })
+        .await;
+        let starts = read(&live.root.join("out/starts"));
+        assert_eq!(
+            starts.lines().nth(1),
+            Some(format!("--bg --resume {uuid}").as_str())
+        );
+        let own = |s: &mut crate::cli::sess::Sess| s.launch.as_ref().map(|l| l.own_settings);
+        assert_eq!(live.w.with("c1", own), Some(Some(false)));
     }
 
     // Prevents: a turn whose Claude Code did not even start on its sign-in

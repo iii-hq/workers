@@ -3585,6 +3585,134 @@ async fn render_pdf_page_draws_bytes_without_file_urls_or_network() {
     client.shutdown_async().await;
 }
 
+#[tokio::test]
+async fn render_html_answers_over_the_bus_while_the_tabs_go_on() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    // Neither `file` nor `data` is allowed in a tab: a render needs neither.
+    let Some(h) = pdf_harness().await else {
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let render = |more: serde_json::Value| {
+        let mut payload = json!({ "html": "<p id=it>Hi", "width": 390, "height": 844 });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        call("browser::render-html", payload)
+    };
+    let started = call("browser::sessions::start", json!({}))
+        .await
+        .expect("a tab");
+    let tab = started["session_id"].as_str().expect("session_id");
+
+    // One page that never ends, and meanwhile the tab answers. Another page is
+    // drawn too: beside it, or after it where the memory is for one.
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let (stuck, ()) = tokio::join!(
+        async {
+            let endless = json!({ "html": "<script>for (;;) {}</script>", "timeout_ms": 20_000 });
+            let stuck = render(endless).await;
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            stuck
+        },
+        async {
+            sleep(Duration::from_millis(1500)).await;
+            for n in 0..3 {
+                let sum = call(
+                    "browser::evaluate",
+                    json!({ "session_id": tab, "expression": format!("{n} + 1") }),
+                )
+                .await
+                .expect("the tab answers");
+                assert!(sum.to_string().contains(&(n + 1).to_string()), "{sum}");
+            }
+            assert!(
+                !ended.load(std::sync::atomic::Ordering::SeqCst),
+                "the tab waited for the page that never ends"
+            );
+            for _ in 0..3 {
+                let measure = "document.getElementById('it').textContent";
+                let drawn = render(json!({ "measure": measure, "scale": 2, "format": "webp" }))
+                    .await
+                    .expect("another page is drawn");
+                assert_eq!(drawn["mime"], "image/webp");
+                assert_eq!(
+                    (&drawn["width"], &drawn["height"]),
+                    (&json!(780), &json!(1688))
+                );
+                assert_eq!(drawn["page"], json!({ "width": 390, "height": 844 }));
+                assert_eq!(drawn["measured"], "Hi");
+                assert_eq!(drawn["errors"], json!([]));
+            }
+        }
+    );
+    let error = format!("{:?}", stuck.expect_err("a page that never ends"));
+    assert!(error.contains("timeout:"), "{error}");
+
+    // A picture near what a message can carry arrives whole.
+    let noise = "<style>body{margin:0}</style><canvas id=it width=3840 height=2600></canvas><script>\
+        const c = it.getContext('2d'); const d = c.createImageData(3840, 2600);\
+        const w = new Uint32Array(d.data.buffer); let s = 1;\
+        for (let i = 0; i < w.length; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; w[i] = s | 0xff000000 }\
+        c.putImageData(d, 0, 0)</script>";
+    let drawn = render(json!({ "html": noise, "width": 3840, "height": 2600 }))
+        .await
+        .expect("a heavy picture");
+    let png = STANDARD
+        .decode(drawn["data"].as_str().expect("data"))
+        .expect("base64");
+    assert!(png.len() > 25_000_000, "{} bytes", png.len());
+    let picture = image::load_from_memory(&png).expect("a whole PNG");
+    assert_eq!((picture.width(), picture.height()), (3840, 2600));
+
+    for (more, code) in [
+        (
+            json!({ "width": 3840, "height": 3840, "scale": 3 }),
+            "too_big:",
+        ),
+        (json!({ "width": 100 }), "bad_request:"),
+        (
+            json!({ "measure": "throw new Error('no')" }),
+            "measure_failed:",
+        ),
+    ] {
+        let error = format!("{:?}", render(more).await.expect_err(code));
+        assert!(error.contains(code), "{error}");
+    }
+
+    // No page of a render is a tab.
+    let listed = call("browser::sessions::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(
+        listed["sessions"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+    client.shutdown_async().await;
+}
+
 /// Exercise the context alone. No Fetch handler can mask a proxy bypass here.
 #[tokio::test]
 async fn render_pdf_context_rejects_requests_without_page_interception() {
@@ -3628,4 +3756,196 @@ async fn render_pdf_context_rejects_requests_without_page_interception() {
     browser.wait().await.unwrap();
     driver.await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+/// A loopback HTTP server that answers every request with `body`, and the
+/// requests it answered (their head, as text).
+fn serve_bytes(body: Vec<u8>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let served = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = served.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    (format!("http://{addr}/build.tar.gz"), served)
+}
+
+/// A provider build: `vendor-1/chrome`, a script that writes its arguments
+/// and whether `VENDOR_KEY` reached it to `record`, then runs `chromium`.
+fn provider_build(chromium: &std::path::Path, record: &std::path::Path) -> Vec<u8> {
+    // Each path in single quotes, any of its own closed and escaped.
+    let quote =
+        |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+    let script = format!(
+        "#!/bin/sh\n{{ printf '%s\\n' \"$@\"; echo \"key:${{VENDOR_KEY:+set}}\"; }} >> {}\nexec {} \"$@\"\n",
+        quote(record),
+        quote(chromium)
+    );
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(script.len() as u64);
+    header.set_mode(0o755);
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "vendor-1/chrome", script.as_bytes())
+        .unwrap();
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+#[tokio::test]
+async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
+    use sha2::Digest;
+
+    let Some(chromium) =
+        browser::chromium::resolve_executable(&browser::config::WorkerConfig::default())
+    else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let record = std::env::temp_dir().join(format!(
+        "browser-integration-provider-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let archive = provider_build(&chromium.path, &record);
+    let sha256: String = sha2::Sha256::digest(&archive)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let (url, downloads) = serve_bytes(archive);
+    // A name of this run's own: the worker shares the real cache (the
+    // private-HOME helper hands it over, for the stock Chromium), so only this
+    // run's provided builds go, whatever happens.
+    let worker = format!("vendor-chromium-{}", uuid::Uuid::new_v4().simple());
+    let seed = format!("browser:\n  chromium_provider:\n    worker: {worker}\n");
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _provided = RemoveOnDrop(browser::chromium::provided::dir_for(
+        &browser::chromium::provided::root(),
+        &worker,
+    ));
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+
+    // The provider, under the worker name the setting gives.
+    let provider = register_worker(
+        &h.engine_ws,
+        InitOptions {
+            metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                name: worker.clone(),
+                ..Default::default()
+            }),
+            ..InitOptions::default()
+        },
+    );
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    {
+        let asked = asked.clone();
+        let (url, sha256) = (url.clone(), sha256.clone());
+        provider.register_function(
+            format!("{worker}::browser::launch"),
+            RegisterFunction::new_async(move |request: serde_json::Value| {
+                asked.lock().unwrap().push(request);
+                let reply = json!({
+                    "build": {
+                        "id": "vendor-1", "url": url, "sha256": sha256,
+                        "format": "tar.gz", "executable": "chrome",
+                        "headers": { "X-Vendor": "proof" }
+                    },
+                    "args": { "add": ["--vendor-seed=24680"], "drop": ["enable-automation"] },
+                    "env": { "VENDOR_KEY": "vendor-key-never-logged" }
+                });
+                async move { Ok::<_, iii_sdk::errors::Error>(reply) }
+            }),
+        );
+    }
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(800)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(90),
+                client.call(CallRequest {
+                    function_id: function_id.to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(90_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+    let page = serve_html("<title>provided</title>hello");
+
+    // The provider's build runs, with its switch and environment, without
+    // --enable-automation, and the key reaches no argument.
+    let first = call("browser::sessions::start", json!({ "url": page })).await;
+    let status = call("browser::chromium::status", json!({})).await;
+    let launched = std::fs::read_to_string(&record).unwrap_or_default();
+    assert_eq!(status["provider"]["state"], "launched", "{status}");
+    assert_eq!(status["provider"]["build"], "vendor-1", "{status}");
+    assert!(
+        launched.lines().any(|l| l == "--vendor-seed=24680"),
+        "{launched}"
+    );
+    assert!(launched.lines().any(|l| l == "key:set"), "{launched}");
+    assert!(!launched.contains("--enable-automation"), "{launched}");
+    assert!(!launched.contains("vendor-key-never-logged"), "{launched}");
+    assert!(
+        !status.to_string().contains("vendor-key-never-logged"),
+        "{status}"
+    );
+    let request = asked.lock().unwrap()[0].clone();
+    assert_eq!(request["os"], std::env::consts::OS, "{request}");
+    assert_eq!(request["headless"], true, "{request}");
+    let requests = downloads.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].contains("x-vendor: proof"), "{requests:?}");
+
+    // Without the provider, the next launch is the browser's own Chromium.
+    provider.shutdown_async().await;
+    let session = first["session_id"].as_str().unwrap().to_string();
+    call("browser::sessions::stop", json!({ "session_id": session })).await;
+    sleep(Duration::from_millis(500)).await;
+    let launches_before = launched.matches("key:set").count();
+    let second = call("browser::sessions::start", json!({ "url": page })).await;
+    let status = call("browser::chromium::status", json!({})).await;
+    let after = std::fs::read_to_string(&record).unwrap_or_default();
+    let _ = std::fs::remove_file(&record);
+    assert!(second["session_id"].is_string(), "{second}");
+    assert_eq!(status["provider"]["state"], "failed", "{status}");
+    assert_eq!(
+        status["provider"]["code"], "provider_unavailable",
+        "{status}"
+    );
+    assert_eq!(after.matches("key:set").count(), launches_before, "{after}");
+
+    client.shutdown_async().await;
 }

@@ -79,7 +79,7 @@ impl Worker {
     async fn hears(&self, event: &str, connection: &str) {
         let change = json!({ "event": event, "worker_id": connection });
         let heard = self.bus.happened("engine::on-workers-changed", change);
-        assert!(heard.await >= 1, "nobody observes who comes and leaves");
+        assert_eq!(heard.await, 1, "who comes and leaves is heard once");
     }
 
     /// Turns reading off, from a connection that has said its name since, as a
@@ -146,4 +146,40 @@ async fn who_comes_and_who_leaves_is_told_to_the_steps() {
     let gone = worker.turn_reading_off("c-gone").await;
     let says = gone["error"].to_string();
     assert!(says.contains("didn't say who calls"), "{gone}");
+    // One for who left, which the names of a crowd don't fill.
+    assert_eq!(worker.bus.observers_of("engine::on-workers-changed"), 2);
+}
+
+/// Another screen turned live words off, and on again: nobody was asked there
+/// for what the service charges.
+#[tokio::test]
+async fn the_yes_to_live_words_goes_away_when_a_form_turns_them_off() {
+    let yes = "service:elevenlabs";
+    let worker = Worker::start(json!({ "stt": {
+        "backend": "router",
+        "router": { "model": "elevenlabs::scribe_v3" },
+        "live_words": true,
+        "live_words_from": yes,
+    } }))
+    .await;
+    let form = async |live_words: bool, sessions: u32| {
+        {
+            let mut settings = worker.bus.configuration.lock().unwrap();
+            settings["stt"]["live_words"] = json!(live_words);
+            settings["max_sessions"] = json!(sessions);
+        }
+        let event = json!({ "id": "voice", "event_type": "configuration:updated" });
+        let heard = worker.bus.happened("configuration::on-updated", event);
+        assert_eq!(heard.await, 1);
+    };
+    let kept = || worker.bus.configuration.lock().unwrap()["stt"]["live_words_from"].clone();
+
+    form(true, 5).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(kept(), yes, "another setting changed");
+    form(false, 5).await;
+    soon("the end of the yes", || kept() != yes).await;
+    form(true, 5).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_ne!(kept(), yes, "a form brought it back");
 }

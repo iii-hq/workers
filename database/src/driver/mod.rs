@@ -9,6 +9,7 @@ use serde::Serialize;
 pub mod mysql;
 pub(crate) mod pg_decode;
 pub mod postgres;
+pub(crate) mod read_sql;
 pub mod sqlite;
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -39,10 +40,6 @@ pub struct ReadOptions {
     /// Stop reading after this many rows (one more is read to learn whether
     /// the result was cut). `None` reads everything.
     pub max_rows: Option<u64>,
-    /// SQLite: also run the statement with `PRAGMA query_only` on, so even a
-    /// function with side effects cannot write. (Postgres and MySQL already
-    /// run every read in a read-only transaction.)
-    pub query_only: bool,
 }
 
 #[derive(Debug, Default)]
