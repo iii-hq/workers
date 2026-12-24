@@ -1114,7 +1114,7 @@ export function FunctionCallCard({
             >
               {submitting === 'deny' ? 'denying…' : 'deny'}
             </Button>
-            {onAlwaysAllow ? (
+            {onAlwaysAllow && !message.asksEveryTime ? (
               <AlwaysAllowButton
                 // Its question is about the hold it was opened on.
                 key={message.pendingAt}

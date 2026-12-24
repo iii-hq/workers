@@ -196,6 +196,11 @@ pub struct PendingApprovalRecord {
     /// shows the line offers the whole call beside it.
     #[serde(default)]
     pub words_cut: bool,
+    /// The person is asked about this function every time: the deployment's
+    /// `always_ask` lists it, or no grant lifts the hold. Who shows the call
+    /// offers no "approve always" beside it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_time: bool,
     /// Why the agent makes the call, in its own words: the `description` it
     /// wrote on it for the person. Theirs, never a fact of this gate. Absent
     /// when it wrote none, and from an older gate or harness.
@@ -836,6 +841,7 @@ mod tests {
             arguments_excerpt: json!({ "cmd": "ls" }),
             words: None,
             words_cut: false,
+            every_time: false,
             why: None,
             removes: None,
             pending_at: 100,
@@ -879,6 +885,7 @@ mod tests {
             arguments_excerpt: json!({ "path": "/a/b/x" }),
             words: None,
             words_cut: false,
+            every_time: false,
             why: None,
             removes: None,
             pending_at: 100,

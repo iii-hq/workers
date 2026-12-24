@@ -101,6 +101,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "every_time": {
+            "description": "The person is asked about this function every time: the deployment's `always_ask` lists it, or no grant lifts the hold. Who shows the call offers no \"approve always\" beside it.",
+            "type": "boolean"
+          },
           "function_call_id": {
             "type": "string"
           },

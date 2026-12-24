@@ -181,6 +181,7 @@ mod tests {
             arguments_excerpt: json!({ "cmd": "ls" }),
             words: None,
             words_cut: false,
+            every_time: false,
             why: None,
             removes: None,
             pending_at: 100,

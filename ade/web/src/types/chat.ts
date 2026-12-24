@@ -301,6 +301,8 @@ export interface FunctionCallMessage extends BaseMessage {
   namespace?: string
   /** Since when the held call waits — echoed on approval::resolve, so the decision is for this hold. */
   pendingAt?: number
+  /** The person is asked about this function every time, so the prompt offers no "approve always". */
+  asksEveryTime?: boolean
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -577,6 +579,7 @@ export interface MessagePatch {
   sessionId?: string
   namespace?: string
   pendingAt?: number
+  asksEveryTime?: boolean
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

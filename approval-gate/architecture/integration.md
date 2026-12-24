@@ -64,7 +64,7 @@ hook returns `hold` — never on the hook's hot path.
 
 Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 (`session_id`, `turn_id`, `function_call_id`, `function_id`), redacted
-`arguments_excerpt`, `words` and `words_cut` (what the call does, and to what, in one line, and whether
+`arguments_excerpt`, `every_time` (the person is asked about this function every time, by `always_ask` or because no grant lifts the hold: offer no "approve always"), `words` and `words_cut` (what the call does, and to what, in one line, and whether
 the call has more to it than the line), `why` (the agent's own words for the person, from the call's
 `description`), `removes` (`{ paths, target, recursive }`: what the call deletes on this machine, only when its
 arguments leave no doubt of it; absent says nothing), `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the

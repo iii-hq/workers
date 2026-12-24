@@ -29,6 +29,8 @@ export type StreamEvent =
       namespace?: string
       /** Since when a held call waits; echoed back when resolving it. */
       pendingAt?: number
+      /** The person is asked about this function every time: no "approve always". */
+      asksEveryTime?: boolean
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */

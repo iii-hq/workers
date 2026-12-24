@@ -42,6 +42,36 @@ function statusOf(html: string): string | undefined {
   )?.[1]
 }
 
+describe('a held call', () => {
+  const held = (over: Partial<FunctionCallMessage> = {}) =>
+    renderToStaticMarkup(
+      <FunctionCallCard
+        message={{
+          id: 'm2',
+          role: 'function-call',
+          functionId: 'shell::run',
+          createdAt: 0,
+          input: { command: 'ls' },
+          pendingApproval: true,
+          functionCallId: 'fc-1',
+          sessionId: 's',
+          ...over,
+        }}
+        onApprove={() => {}}
+        onDeny={() => {}}
+        onAlwaysAllow={() => {}}
+      />,
+    )
+
+  it('offers "approve always", but not for a function in "Always ask" (D-193)', () => {
+    expect(held()).toContain('data-message-action="always-allow"')
+    const asked = held({ asksEveryTime: true })
+    expect(asked).toContain('data-message-action="approve"')
+    expect(asked).toContain('data-message-action="deny"')
+    expect(asked).not.toContain('always')
+  })
+})
+
 describe('a question card that waits on the person', () => {
   it('shows the waiting dot and says so on its row', () => {
     const html = renderToStaticMarkup(
