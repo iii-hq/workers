@@ -700,6 +700,48 @@ async fn an_error_idle_fails_the_turn_with_the_agents_message() {
 }
 
 #[tokio::test]
+async fn a_used_up_limit_fails_the_turn_with_its_code_and_reset() {
+    let data = json!({"poolId": "plan", "meterId": "primary", "resetsAt": "2026-10-06T18:00:00Z"});
+    let limit = json!({"code": -32003, "message": "You've hit your usage limit.", "data": data});
+    let failure = json!({"code": "llm.usage_limit", "retryable": false,
+        "details": {"usage_limit": true, "resets_at_ms": 1_791_309_600_000_u64}});
+    // Version 2 says it on the idle, or answers a prompt it never took in.
+    let steps = json!([
+        {"updates": [msg("Working")], "idle_error": limit},
+        {"error": limit},
+        {"idle_error": {"code": -32003, "message": "You've hit your usage limit."}},
+        {"idle_error": {"code": -32603, "message": "You've hit your usage limit."}},
+    ]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    for turn in ["t1", "t2"] {
+        let completed = run_turn(&s, turn, json!({})).await;
+        assert_eq!(completed["status"], "failed", "{completed}");
+        assert_eq!(completed["reason"], "You've hit your usage limit.");
+        assert_eq!(completed["failure"], failure, "{completed}");
+    }
+    let completed = run_turn(&s, "t3", json!({})).await;
+    assert_eq!(
+        completed["failure"]["details"],
+        json!({"usage_limit": true})
+    );
+    // The words alone are not enough.
+    let completed = run_turn(&s, "t4", json!({})).await;
+    assert_eq!(completed["status"], "failed");
+    assert!(completed.get("failure").is_none(), "{completed}");
+
+    // Version 1 always answers the prompt with it.
+    let s = boot(
+        json!({"prompts": [{"error": limit}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    let completed = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(completed["failure"], failure, "{completed}");
+}
+
+#[tokio::test]
 async fn an_error_answer_to_the_prompt_fails_the_turn() {
     let rejected = json!({"code": -32602, "message": "Unsupported content block type"});
     let s = boot(

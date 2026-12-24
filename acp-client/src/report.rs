@@ -85,11 +85,23 @@ pub struct RanOn {
     pub why: Option<String>,
 }
 
-/// A failed turn's `failure { code, retryable }`, as the harness keeps it.
+/// A failed turn's `failure { code, retryable, details? }`, as the harness
+/// keeps it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Failure {
     pub code: String,
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<FailureDetails>,
+}
+
+/// What `llm.usage_limit` alone does not say.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FailureDetails {
+    pub usage_limit: bool,
+    /// When the limit resets, if the agent said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<u64>,
 }
 
 impl Report {

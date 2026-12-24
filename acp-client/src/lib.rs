@@ -21,6 +21,7 @@ pub mod permission;
 pub mod preview;
 pub mod probe;
 pub mod process;
+pub mod quota;
 pub mod reconcile;
 pub mod report;
 pub mod rpc;
