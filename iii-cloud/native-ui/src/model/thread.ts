@@ -7,7 +7,20 @@
 
 import type { Act, Bars, Deployment, Env } from './api'
 import { type Change, isUnseen, said as saidOf } from './config'
-import { type Bad, badStretches, beganAt, failingNow, isBad, isCounted, looseBy, type State, slice, sum } from './day'
+import {
+  type Bad,
+  badStretches,
+  beganAt,
+  isBad,
+  isCounted,
+  liveOf,
+  loopingIn,
+  looseBy,
+  ownOf,
+  type State,
+  slice,
+  sum,
+} from './day'
 import { type Known, troubleOf } from './needs'
 import {
   and,
@@ -229,15 +242,15 @@ const isMuch = (b: Bad): boolean => b.errors / Math.max(1, b.requests) >= 0.05
 function broken(env: Env, known: Known, state: State, changes: readonly Event[]): Event[] {
   const bars = known.bars ?? env.bars
   const out: Event[] = []
-  const now = failingNow(bars)
+  const now = ownOf(bars, liveOf(env)).bad
   if (state === 'failing') {
-    const at = beganAt(bars, known.vitals)
+    const at = beganAt(bars, known.vitals, liveOf(env))
     const times =
       at === null ? [] : (known.vitals?.events ?? []).filter((e) => e.type !== 'scale' && e.at >= at).map((e) => e.at)
     const said = [
       times.length ? many(times.length, 'restart') : null,
       // Where nothing else is known the title says it already.
-      now && (times.length || env.health?.looping.length || env.health?.status === 'down')
+      now && (times.length || loopingIn(env).length || env.health?.status === 'down')
         ? shareText(now.errors, now.requests)
         : null,
     ].filter((x): x is string => !!x)
@@ -414,9 +427,10 @@ export function headOf(
   const [over] = broke
   if (over && over.at !== null && now - over.at < DAY) {
     const after = begins(over)
+    const known = !envs.some((e) => e.id === over.env && state(e) === 'changed')
     return {
-      title: `It failed for ${lasting((over.until as number) - over.at)}, and works again`,
-      text: `${over.title}${where(over)}${after ? `, from ${after}` : ''}`,
+      title: `It failed for ${lasting((over.until as number) - over.at)}${known ? ', and works again' : ''}`,
+      text: `${over.title}${where(over)}${after ? `, from ${after}` : ''}${known ? '' : '. Whether it works now isn’t known yet'}`,
       trouble: null,
     }
   }

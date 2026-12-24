@@ -61,7 +61,20 @@ import {
   type Vitals,
 } from './model/api'
 import { type Repo, readRepos } from './model/begin'
-import { dayOf, isCounted, LOST, laterIn, type Serves, type State, servesOf, stateOf, sum } from './model/day'
+import {
+  dayOf,
+  type Fresh,
+  freshOf,
+  isClose,
+  isCounted,
+  LOST,
+  laterIn,
+  type Serves,
+  type State,
+  servesOf,
+  stateOf,
+  sum,
+} from './model/day'
 import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
 import { backOf, type Head, headline, isOver, type Known, type Need } from './model/needs'
@@ -682,6 +695,8 @@ export interface World {
   /** The one whose problem came back there: until it is taken up, a day of it was well, or this device put it away. */
   back: (e: Env) => Hand | null
   state: (e: Env) => State
+  /** What nobody can say yet of one that just changed; null: it didn't. */
+  fresh: (e: Env) => Fresh | null
   /** How what serves is, whatever waits or is on its way. */
   serves: (e: Env) => Serves
 }
@@ -769,12 +784,14 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     () =>
       new Set(
         envs()
-          .filter((e) => stateOf(e) === 'failing')
+          .filter((e) => ['failing', 'changed'].includes(stateOf(e)))
           .map((e) => e.id),
       ),
   )
   const detailed = createMemo(() => {
-    const wanted = new Set([...more(), ...troubled()])
+    // By the hour alone nobody can tell a version that just came from what failed before it.
+    const close = envs().filter(isClose)
+    const wanted = new Set([...more(), ...troubled(), ...close.map((e) => e.id)])
     const rest = envs()
       .filter((e) => !wanted.has(e.id) && e.status === 'active' && e.current && isCounted(e.bars))
       .map((e) => ({ id: e.id, production: Number(e.production), busy: sum(e.bars.requests) }))
@@ -785,7 +802,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
   const days = useReads<Bars>(() => detailed().map((e) => trafficAsk(e, troubled().has(e.id) ? MINUTE : 5 * MINUTE)))
   /** Whether its team is read: where it isn't, all of it is old, and is said to be. */
   const isRead = (e: Env): boolean => !summaries().get(`summary ${e.teamId}`)?.error
-  const known = (e: Env, own = days().get(`traffic ${e.id}`)) => dayOf(own, e.bars, now)
+  const known = (e: Env, own = days().get(`traffic ${e.id}`)) => dayOf(own, e.bars, now, isClose(e))
   const bars = (e: Env, own?: Kept<Bars>): Bars => known(e, own)[0]
   /** What nobody counts any more isn't well by what it was. */
   const asCounted = (e: Env): Env => (known(e)[1] || !isRead(e) ? e : { ...e, uncounted: true })
@@ -815,19 +832,27 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     new Map(),
     { equals: sameMap },
   )
+  const serving = createMemo<ReadonlyMap<string, Serves>>(
+    () => new Map(envs().map((e) => [e.id, servesOf(asCounted(e), bars(e))])),
+    new Map(),
+    { equals: sameMap },
+  )
+  const serves = (e: Env): Serves => serving().get(e.id) ?? servesOf(asCounted(e), bars(e))
   const states = createMemo<ReadonlyMap<string, State>>(
     () =>
       new Map(
         envs().map((e) => {
-          const state = stateOf(asCounted(e), bars(e))
+          const state = stateOf(e, e.bars, serves)
           // iii cloud may find it well: what an agent changed there didn't help.
-          return [e.id, ['well', 'unread'].includes(state) && backs().has(e.id) ? 'back' : state]
+          return [e.id, ['well', 'unread', 'changed'].includes(state) && backs().has(e.id) ? 'back' : state]
         }),
       ),
     new Map(),
     { equals: sameMap },
   )
-  const broken = createMemo(() => envs().filter((e) => ['failing', 'part'].includes(states().get(e.id) ?? '')))
+  const broken = createMemo(() =>
+    envs().filter((e) => ['failing', 'part', 'changed'].includes(states().get(e.id) ?? '')),
+  )
   const vitals = useReads<Vitals>(() => broken().map(vitalsAsk))
   const deployments = useReads<readonly Deployment[]>(() => broken().map(deploymentsAsk))
 
@@ -875,11 +900,13 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
       bars: days().get(`traffic ${id}`)?.value && [byId().get(id)].map((e) => e && bars(e))[0],
       vitals: answerOf(vitals().get(`vitals ${id}`)),
       deployments: answerOf(deployments().get(`deployments ${id}`)),
+      state: states().get(id),
     }),
     bars,
     back: (e) => backs().get(e.id) ?? null,
-    state: (e) => states().get(e.id) ?? stateOf(asCounted(e), bars(e)),
-    serves: (e) => servesOf(asCounted(e), bars(e)),
+    state: (e) => states().get(e.id) ?? stateOf(e, e.bars, serves),
+    fresh: (e) => (states().get(e.id) === 'changed' ? freshOf(asCounted(e), bars(e)) : null),
+    serves,
   }
 }
 

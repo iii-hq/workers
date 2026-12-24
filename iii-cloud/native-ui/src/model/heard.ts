@@ -53,7 +53,7 @@ export function servedHeard(served: readonly { number: number; ms: number | null
 }
 /** `Given at` a time, for who hears it: how long ago it was, and never its whole date. */
 export function whenHeard(words: string, ms: number): string {
-  const what = words.replace(/,? ?(at|on|from)$|,$/, '')
+  const what = words.replace(/,? ?(at|on|from|after)$|,$/, '')
   if (/until$/.test(what)) return ms < 0 ? `${what.replace(/until$/, 'for')} ${lasting(-ms)}` : what
   // One that is to come. A clock a little behind iii cloud's makes nothing of now a time to come.
   if (ms < -MINUTE) return `${what}, in ${lasting(-ms)}`

@@ -34,7 +34,7 @@ import { Again } from './agent'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
 import { Held } from './held'
-import { about, Dated, Deed, EnvTag, HoldButton, hourOf, Small, share } from './parts'
+import { about, Dated, Deed, EnvTag, HoldButton, hourOf, Small, share, Until } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
 import { openBack, openDeploy } from './version'
@@ -44,6 +44,7 @@ export const openEnv = (env: Env, at?: number | null): void =>
 
 const KIND: Record<Need['kind'], { word: string; icon: IconName; tone: Tone; card: Tone }> = {
   failing: { word: 'Failing', icon: 'square', tone: 'danger', card: 'danger' },
+  changed: { word: 'Just changed', icon: 'clock', tone: 'muted', card: 'default' },
   back: { word: 'Came back', icon: 'square', tone: 'danger', card: 'danger' },
   off: { word: 'Stopped', icon: 'square', tone: 'attention', card: 'attention' },
   part: { word: 'Partly up', icon: 'square', tone: 'attention', card: 'attention' },
@@ -206,7 +207,7 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
   return (
     <Choose>
       {/* What is off is turned on from its own page: another version doesn't start it. */}
-      <Match when={['off', 'part'].includes(n().kind) || env().status === 'stopped'}>{closer()}</Match>
+      <Match when={['changed', 'off', 'part'].includes(n().kind) || env().status === 'stopped'}>{closer()}</Match>
       <Match when={n().kind === 'failing'}>
         <BackButton
           env={env()}
@@ -293,6 +294,25 @@ export function NeedTitle(props: { need: Need; waiting: Crossing | null; small?:
   )
 }
 
+/** What is known beside it. */
+export const NeedDetail = (props: { need: Need; small?: boolean }) => (
+  <Show
+    when={props.need.fresh}
+    fallback={
+      <Text
+        role={props.small ? 'small' : undefined}
+        tone="secondary"
+        maxLines={props.small ? 3 : 4}
+        visible={!!props.need.detail}
+      >
+        {props.need.detail}
+      </Text>
+    }
+  >
+    {(fresh) => <Until of={fresh()} />}
+  </Show>
+)
+
 export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: Crossing | null }) {
   const n = () => props.need
   const env = () => n().env
@@ -317,7 +337,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
         </Text>
         <Column weight={2}>
           <Show
-            when={n().kind === 'failing' && n().since}
+            when={n().kind === 'changed' ? n().since : n().kind === 'failing' && n().since}
             fallback={<Timestamp at={n().since} style="relative" role="small" tone="muted" />}
           >
             <Dated words="since" at={n().since} style={hourOf(n().since)} />
@@ -325,7 +345,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
         </Column>
       </Row>
       <NeedTitle need={n()} waiting={props.waiting} />
-      <Show when={n().kind === 'failing' && bars().requests.length > 0}>
+      <Show when={['failing', 'changed'].includes(n().kind) && bars().requests.length > 0}>
         <Column gap={2}>
           <Marks
             versions={marksIn(props.world.known(env().id).deployments ?? [], span(), span().to)}
@@ -342,11 +362,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
           />
         </Column>
       </Show>
-      <Show when={n().detail}>
-        <Text tone="secondary" maxLines={4}>
-          {n().detail}
-        </Text>
-      </Show>
+      <NeedDetail need={n()} />
       <NeedActions need={n()} world={props.world} />
     </Card>
   )

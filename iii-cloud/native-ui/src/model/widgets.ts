@@ -40,6 +40,7 @@ export function doorOf(n: Need, back: Deployment | null): Door {
   const env = n.env.id
   const version = { env, id: n.deployment?.id ?? '' }
   switch (n.kind) {
+    case 'changed':
     case 'off':
     case 'part':
       return { text: 'Look closer', page: 'env', params: { id: env } }
@@ -63,11 +64,11 @@ export function doorOf(n: Need, back: Deployment | null): Door {
   }
 }
 
-/** `57 of 1,088 failed, #57 serves`. */
-export function dayText(e: Env, bars: Bars): string {
+/** `57 of 1,088 failed, #57 serves`. `fresh`: they may all have been before that one came. */
+export function dayText(e: Env, bars: Bars, fresh = false): string {
   if (!isCounted(bars)) return e.status === 'stopped' ? 'It is off' : 'Its visits aren’t counted'
   const said = failedText(bars) ?? many(sum(bars.requests), 'request')
-  return e.current ? `${said}, #${e.current.number} serves` : said
+  return e.current ? `${said}, #${e.current.number} ${fresh ? 'just came' : 'serves'}` : said
 }
 
 /** Twenty in a row, five rows: a small widget is wider than it is tall. */

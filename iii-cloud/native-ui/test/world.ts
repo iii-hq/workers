@@ -320,13 +320,13 @@ function week(day: Quarter[]): Json {
     }),
   }
 }
-const traffic = (day: Quarter[]): Json => ({
+const traffic = (day: Quarter[], w: World): Json => ({
   period: '24h',
   step_seconds: 900,
-  since: iso(DAY_FROM),
-  as_of: day.some((q) => q.requests) ? iso(NOW - 2 * MINUTE) : null,
+  since: iso(sinceOf(w)),
+  as_of: day.some((q) => q.requests) ? iso(w.day?.asOf ?? NOW - 2 * MINUTE) : null,
   buckets: day.map((q, i) => ({
-    start: iso(DAY_FROM + i * QUARTER),
+    start: iso(sinceOf(w) + i * QUARTER),
     requests: q.requests,
     errors: q.errors,
     timed: q.requests,
@@ -485,6 +485,8 @@ export interface World {
   calm: number | null
   /** When iii cloud last counted the requests of the team. */
   counted?: number
+  /** Where it stands once it counted on: up to when, and by how many quarters its day moved since. */
+  day?: { asOf: number; moved: number }
   /** How long the test has gone on, ms: iii cloud looks at each environment again meanwhile. */
   passed?: number
   /** Refuses a route whose path ends so: a status and the body of its error. */
@@ -494,6 +496,8 @@ export interface World {
   /** What was asked to change, oldest first. */
   writes: { method: string; path: string; key: unknown; body: unknown }[]
 }
+
+const sinceOf = (w: World): number => DAY_FROM + (w.day?.moved ?? 0) * QUARTER
 
 export function world(more: Partial<World> = {}): World {
   const deployments: Record<string, Json[]> = {}
@@ -582,8 +586,8 @@ function summary(w: World): Json {
   return {
     period: '24h',
     step_seconds: 3600,
-    since: iso(DAY_FROM),
-    as_of: iso(w.counted ?? NOW - 2 * MINUTE),
+    since: iso(sinceOf(w)),
+    as_of: iso(w.day?.asOf ?? w.counted ?? NOW - 2 * MINUTE),
     team: {},
     projects: w.projects.map((p) => ({
       id: p.id,
@@ -648,7 +652,7 @@ function body(w: World, path: string, query: Json): unknown {
   }
   switch (what) {
     case 'traffic':
-      return query.period === '7d' ? week(w.days[id] ?? []) : traffic(w.days[id] ?? [])
+      return query.period === '7d' ? week(w.days[id] ?? []) : traffic(w.days[id] ?? [], w)
     case 'health':
       return {
         status: spec.env.health ?? 'healthy',

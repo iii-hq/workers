@@ -33,12 +33,12 @@ import {
   Widget,
 } from '@iii-dev/native-ui'
 import { type Bars, type Deployment, type Env, str, type Usage, type Vitals } from './model/api'
-import { isCounted } from './model/day'
+import { isCounted, yetText } from './model/day'
 import { drawnText, nothingWrong } from './model/logs'
 import { saidAsk, type Told } from './model/logs-read'
 import { firstOf, fullIn, fullness, type Machines, usedOf, whoIn } from './model/machines'
 import { endOf } from './model/moment'
-import { type Head, isBroken, type Need, needsOfAll, saidOf } from './model/needs'
+import { type Head, isBroken, isUrgent, type Need, needsOfAll, saidOf } from './model/needs'
 import type { Rect } from './model/png'
 import { hourOf, quickOf, speedOf } from './model/speed'
 import { readLate, type Store } from './model/stores'
@@ -81,7 +81,7 @@ import { DayBars, Marks } from './ui/clock'
 import { briefly } from './ui/envrow'
 import { machinesAsk, storesAsk } from './ui/house'
 import { Boxes, type InkColor } from './ui/ink'
-import { Each, huesOf, StateMark, toneOf } from './ui/parts'
+import { Each, huesOf, StateMark, toneOf, Until } from './ui/parts'
 import { Release, Stages } from './ui/release'
 import { Told as TheWeek, useWeek } from './ui/week'
 
@@ -223,7 +223,9 @@ const ROW = 44
 
 function NeedsView() {
   const h = useHome()
-  const urgent = createMemo(() => h.needs().filter((n) => n.kind !== 'ready'))
+  const urgent = createMemo(() => h.needs().filter(isUrgent))
+  /** The ones it goes through: what just changed is told among them, and isn't counted. */
+  const told = createMemo(() => h.needs().filter((n) => n.kind !== 'ready'))
   /** One version may lead back: the way is told by the versions of the one that fails, read anyway. */
   const back = (n: Need) => wayBack(h.world.known(n.env.id).deployments ?? [])?.target ?? null
   const [turned, setTurned] = createSignal<string | null>(null)
@@ -233,12 +235,13 @@ function NeedsView() {
    */
   const first = createMemo((was: Need | null): Need | null => {
     const at = turned() ?? (iii.env.visible ? was?.key : null)
-    return h.needs().find((n) => n.key === at) ?? urgent()[0] ?? h.needs()[0] ?? null
+    return h.needs().find((n) => n.key === at) ?? h.needs()[0] ?? null
   }, null)
   createEffect(() => {
     if (!iii.env.visible) setTurned(null)
   })
-  const at = () => urgent().findIndex((n) => n.key === first()?.key)
+  const isIt = (n: Need) => n.key === first()?.key
+  const at = () => urgent().findIndex(isIt)
   const door = createMemo(() => {
     const n = first()
     return n && doorOf(n, back(n))
@@ -250,7 +253,7 @@ function NeedsView() {
   const room = () => detailLines(first() ? saidOf(first() as Need) : '', h.box())
   const tone = (): Tone | undefined => {
     const n = first()
-    return !one() || !n || n.kind === 'ready' ? undefined : isBroken(n) ? 'danger' : 'attention'
+    return !one() || !n || !isUrgent(n) ? undefined : isBroken(n) ? 'danger' : 'attention'
   }
   const Rows = () => (
     <Column gap={6}>
@@ -281,7 +284,7 @@ function NeedsView() {
       tag="needs"
       home={h}
       title={one() ? called(first()?.env as Env) : undefined}
-      badge={one() && urgent().length > 1 ? `${at() + 1} of ${urgent().length}` : undefined}
+      badge={one() && urgent().length > 1 && at() >= 0 ? `${at() + 1} of ${urgent().length}` : undefined}
       tone={tone()}
       open={(one() && door()?.page) || 'needs'}
       params={one() ? door()?.params : undefined}
@@ -294,9 +297,16 @@ function NeedsView() {
                 {saidOf(n())}
               </Text>
               <Show when={room()}>
-                <Line lines={room()} testTag="need-detail">
-                  {n().detail}
-                </Line>
+                <Show
+                  when={n().fresh}
+                  fallback={
+                    <Line lines={room()} testTag="need-detail">
+                      {n().detail}
+                    </Line>
+                  }
+                >
+                  {(fresh) => <Until of={fresh()} lines={room()} />}
+                </Show>
               </Show>
               <Fill />
               <Row gap={8}>
@@ -311,12 +321,12 @@ function NeedsView() {
                 >
                   {door()?.text}
                 </Button>
-                <Show when={urgent().length > 1}>
+                <Show when={told().length > 1}>
                   <Button
                     testTag="next"
                     kind="ghost"
                     small
-                    onPress={() => setTurned(urgent()[(at() + 1) % urgent().length].key)}
+                    onPress={() => setTurned(told()[(told().findIndex(isIt) + 1) % told().length].key)}
                   >
                     Next
                   </Button>
@@ -393,10 +403,10 @@ function ServingView() {
               fallback={<Line lines={2} testTag="on-its-way">{`#${going()?.number} is on its way`}</Line>}
             >
               {(d) => (
-                <Line testTag="serving-for">
+                <Line testTag="serving-for" lines={2}>
                   {e().status === 'stopped'
                     ? 'It is stopped'
-                    : `serving for ${lasting(now() - (d().finishedAt ?? now()))}`}
+                    : `serving for ${lasting(now() - (d().finishedAt ?? now()))}${h.world.fresh(e()) ? `, ${yetText(h.world.fresh(e()))}` : ''}`}
                 </Line>
               )}
             </Show>
@@ -441,6 +451,8 @@ function DayView() {
   // Asked for before the first reading is there: the frame draws nothing of it until then.
   const bars = createMemo(() => h.env() && h.world.bars(e(), read())) as () => Bars
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
+  const fresh = () => !!h.world.fresh(e())
+  const text = () => dayText(e(), bars(), fresh())
   /** What the words and the versions over it leave. */
   const tall = () => h.box().h - (isLow(h.box().h) ? 72 : 80)
   return (
@@ -453,8 +465,8 @@ function DayView() {
       open="env"
       params={{ id: h.env()?.id ?? '' }}
     >
-      <Line tone={dayText(e(), bars()).includes('failed') ? 'danger' : 'secondary'} testTag="day-text">
-        {dayText(e(), bars())}
+      <Line tone={!fresh() && text().includes('failed') ? 'danger' : 'secondary'} testTag="day-text">
+        {text()}
       </Line>
       <Show when={versions().value}>
         {(all) => (

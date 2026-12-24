@@ -20,7 +20,7 @@ import {
 import { isBusy, start, startKey } from '../actions'
 import type { Act, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
-import { failedText, isBroken, type Need, needsOfAll } from '../model/needs'
+import { failedText, isBroken, isUrgent, type Need, needsOfAll } from '../model/needs'
 import { reuse } from '../model/same'
 import { lineOf } from '../model/thread'
 import type { Crossing } from '../model/up'
@@ -32,7 +32,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
 import { useKept } from '../ui/kept'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { NeedActions, NeedTitle, openEnv } from '../ui/need'
+import { NeedActions, NeedDetail, NeedTitle, openEnv } from '../ui/need'
 import { about, Each, EnvName, EnvTag, Heading, HoldButton, isLong, Small, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { openDeploy } from '../ui/version'
@@ -188,7 +188,8 @@ function EnvLine(props: {
 }) {
   const day = createMemo(() => props.world.bars(props.env))
   const bars = createMemo(() => lastHours(day(), props.hours))
-  const loud = () => props.state === 'failing'
+  /** What is drawn of one that fails stays until there is a word of what came. */
+  const loud = () => props.state === 'failing' || props.state === 'changed'
   const going = () => (isGoing(props.env.latest) ? props.env.latest : null)
   const failed = () => failedText(bars())
   const current = () => props.env.current
@@ -201,7 +202,13 @@ function EnvLine(props: {
   })
   // Where a worker restarts, its memory says the most: read for these rows only.
   const vitals = () => props.world.known(props.env.id).vitals ?? null
-  const restarts = createMemo(() => props.state === 'failing' && !!vitals()?.workers.some((w) => w.looping))
+  const restarts = createMemo(
+    () =>
+      loud() &&
+      !!(props.state === 'failing'
+        ? vitals()?.workers.some((w) => w.looping)
+        : vitals()?.events.some((e) => e.type !== 'scale' && e.at >= span().from)),
+  )
   const usage = useRead<Usage>(() => (restarts() ? usageAsk(props.env) : null))
   const machines = useRead<readonly Machines[]>(() => (restarts() ? groupsAsk(props.env) : null))
   const full = createMemo(() => (restarts() ? groupToShow(machines().value, usage().value, vitals(), span()) : null))
@@ -266,7 +273,7 @@ function EnvLine(props: {
       </Column>
       <Column width={COUNT} gap={2}>
         <Show when={current()}>{(d) => <ReleaseTag number={d().number} state="live" />}</Show>
-        <Text role="small" tone={failed() ? 'danger' : 'muted'} maxLines={2}>
+        <Text role="small" tone={failed() && props.state !== 'changed' ? 'danger' : 'muted'} maxLines={2}>
           {failed() ?? (isCounted(bars()) ? `${grouped(sum(bars().requests))} requests` : '')}
         </Text>
       </Column>
@@ -300,15 +307,9 @@ function EnvLine(props: {
           }
         >
           {(n) => (
-            <Card
-              tone={isBroken(n()) ? 'danger' : n().kind === 'ready' ? 'default' : 'attention'}
-              gap={8}
-              testTag={n().key}
-            >
+            <Card tone={isBroken(n()) ? 'danger' : isUrgent(n()) ? 'attention' : 'default'} gap={8} testTag={n().key}>
               <NeedTitle need={n()} waiting={n().ready ? props.waiting : null} small />
-              <Text role="small" tone="secondary" maxLines={3} visible={!!n().detail}>
-                {n().detail}
-              </Text>
+              <NeedDetail need={n()} small />
               <NeedActions need={n()} world={props.world} small />
             </Card>
           )}

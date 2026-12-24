@@ -34,7 +34,7 @@ import {
 import { lookFor } from '../actions'
 import { resume, signedIn } from '../change'
 import type { Env, Level, Project } from '../model/api'
-import { beganAt, type State, WORD } from '../model/day'
+import { beganAt, type Fresh, liveOf, type State, WORD } from '../model/day'
 import { whenHeard } from '../model/heard'
 import { isFar } from '../model/logs'
 import { markOf, sameList } from '../model/same'
@@ -271,6 +271,7 @@ export function huesOf(projects: readonly Project[]): (projectId: string) => Hue
 const MARK: Record<State, { icon: IconName; tone: Tone }> = {
   well: { icon: 'circle-check', tone: 'success' },
   failing: { icon: 'square', tone: 'danger' },
+  changed: { icon: 'clock', tone: 'muted' },
   back: { icon: 'square', tone: 'danger' },
   part: { icon: 'circle-minus', tone: 'warning' },
   waits: { icon: 'circle-dashed', tone: 'attention' },
@@ -337,10 +338,14 @@ export function How(props: {
   children?: JSX.Element
 }) {
   const state = () => props.world.state(props.env)
+  const fails = () => state() === 'failing'
   const since = () =>
-    state() !== 'failing'
-      ? null
-      : (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals))
+    fails()
+      ? (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals, liveOf(props.env)))
+      : state() === 'changed'
+        ? liveOf(props.env)
+        : null
+  const long = () => short(Math.max(0, now() - (since() ?? 0)))
   const apart = () => !!props.named && isLong(props.env)
   const Name = () => (
     <>
@@ -369,17 +374,19 @@ export function How(props: {
             gap={8}
             align="center"
             wrap
-            a11yLabel={since() === null ? WORD[state()] : `Failing for ${short(now() - (since() as number))}`}
+            a11yLabel={
+              since() === null ? WORD[state()] : fails() ? `Failing for ${long()}` : `${WORD[state()]}, ${long()} ago`
+            }
           >
             <StateMark state={state()} />
             <Text role="smallStrong" tone={toneOf(state())}>
-              {since() === null ? WORD[state()] : 'Failing since'}
+              {since() === null ? WORD[state()] : fails() ? 'Failing since' : `${WORD[state()]} at`}
             </Text>
             <Show when={since()}>
               {(at) => (
                 <>
-                  <Timestamp at={at()} style="time" role="code" tone="danger" />
-                  <Small testTag="for">{`for ${short(now() - at())}`}</Small>
+                  <Timestamp at={at()} style="time" role="code" tone={toneOf(state())} />
+                  <Small testTag="for">{fails() ? `for ${long()}` : `${long()} ago`}</Small>
                 </>
               )}
             </Show>
@@ -451,6 +458,25 @@ export const Dated = (props: {
       tone={props.tone ?? 'muted'}
     />
   </Row>
+)
+
+/** What nobody can say yet of a version that just came, and when there will be a word. */
+export const Until = (props: { of: Fresh; lines?: number }) => (
+  <Column gap={2} testTag="fresh">
+    <Text role="small" tone="secondary" maxLines={props.lines ?? 4}>
+      {props.of.says}
+    </Text>
+    <Show when={props.of.due}>
+      {(at) => (
+        <Show
+          when={!props.of.late}
+          fallback={<Small testTag="first-count">Its first count comes in the next minutes</Small>}
+        >
+          <Dated testTag="first-count" words="Its first count comes after" at={at()} style={hourOf(at())} />
+        </Show>
+      )}
+    </Show>
+  </Column>
 )
 
 // ── Holding ─────────────────────────────────────────────────────────────────

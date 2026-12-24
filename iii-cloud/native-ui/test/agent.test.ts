@@ -1284,6 +1284,9 @@ describe('what came back once its agent was done', () => {
       options,
     )
   const card = `again:${ID}`
+  /** Half an hour earlier: what an agent brought there has a whole count of its own by now, and iii cloud finds it well. */
+  const [EARLIER, counted] = [2, () => mended(true, LIVE, EARLIER)]
+  const again = (more: Json = {}) => earlier(cameBack(more), EARLIER)
   it('says of one whose worker only wasn’t ready that it wasn’t well, and never that the problem was back', async () => {
     const note = 'tracker was not ready 4 minutes after the change.'
     for (const env of [PHONE, FOLD, DESK]) {
@@ -1338,7 +1341,7 @@ describe('what came back once its agent was done', () => {
       await open(
         'env',
         { id: 'cour-prod' },
-        withHands(worker(mended()), () => [cameBack()]),
+        withHands(worker(counted()), () => [again()]),
         { env },
       )
       expect(read(host, 'trouble')).toEqual(['A problem came back'])
@@ -1350,7 +1353,7 @@ describe('what came back once its agent was done', () => {
     await open(
       'env',
       { id: 'cour-prod' },
-      withHands(worker(mended()), () => []),
+      withHands(worker(counted()), () => []),
     )
     expect(read(host, 'trouble')).toEqual(['It is well'])
   })
@@ -1367,7 +1370,7 @@ describe('what came back once its agent was done', () => {
     ['a foldable', FOLD],
     ['a desk', DESK],
   ])('is put away by the person on %s, everywhere, and that is all this device keeps', async (_, env) => {
-    await root([cameBack()], { env })
+    await root([again()], { env }, counted())
     await host.press(`away:${card}`)
     await host.tick(100)
     expect([there(card), read(host, 'headline').join(' ')]).toEqual([false, expect.not.stringMatching(/came back/i)])
@@ -1402,7 +1405,7 @@ describe('what came back once its agent was done', () => {
     await open(
       'env',
       { id: 'cour-prod' },
-      withHands(worker(mended()), () => [cameBack()]),
+      withHands(worker(counted()), () => [again()]),
     )
     await host.press('put-away')
     await host.tick(100)

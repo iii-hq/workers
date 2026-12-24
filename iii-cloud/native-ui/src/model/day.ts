@@ -33,15 +33,23 @@ export const laterIn = (own: Bars, all: Bars): number => (all.requests.length ? 
  * Its day as it is best known, and whether that is still counted. Two answers tell it: its own, by the quarter of an
  * hour, and the projects', by the hour and asked for oftener. What was counted last is right. Its own has two minutes
  * to catch up with one count (there is one every five minutes), or a chart would change its steps at each of them; and
- * what fails for some minutes gives way to a count as old as its own too.
+ * what fails for some minutes gives way to a count as old as its own too. `close`: by the hour alone nobody can tell a
+ * version that just came from what failed before it. Its own is right until it had its turn to be read again; where it
+ * can't be read, what the projects see failing is failing.
  */
-export function dayOf(own: Own | undefined, all: Bars, now: () => number): readonly [bars: Bars, counted: boolean] {
+export function dayOf(
+  own: Own | undefined,
+  all: Bars,
+  now: () => number,
+  close = false,
+): readonly [bars: Bars, counted: boolean] {
   const mine = own?.value
   if (!own || !mine || mine.asOf === null) return [mine ?? all, true]
   const later = laterIn(mine, all)
   if (!own.error && later <= 0) return [mine, true]
   const age = now() - (own.at ?? 0)
   const lost = !!own.error && age > LOST
+  if (close && later > 0 && age <= 6 * MINUTE && (!own.error || !failingNow(all))) return [mine, true]
   if (later > 0 ? !!own.error || age > 2 * MINUTE || later > 6 * MINUTE : lost && later === 0) return [all, true]
   return [mine, !lost]
 }
@@ -127,24 +135,80 @@ export const failingNow = ofEach((b): Bad | null => {
   const last = all[all.length - 1]
   if (!last || !isFailing(last)) return null
   for (let i = b.requests.length - 1; i >= 0 && startOf(b, i) >= last.to; i--) {
-    // A few requests that worked in the newest stretch are not yet a recovery.
-    if (b.requests[i] >= (i === b.requests.length - 1 ? 20 : 1)) return null
+    // A few requests that worked in the newest stretch are not yet a recovery, nor are more where as many still fail.
+    const few = i === b.requests.length - 1 && (b.requests[i] < 20 || b.errors[i] * 20 >= b.requests[i])
+    if (b.requests[i] && !few) return null
   }
   const hour = -hourly(b)
   const most = isMost(sum(b.requests.slice(hour)), sum(b.errors.slice(hour)))
   return most || endOf(b) - last.to <= Math.max(2 * b.every, 30 * MINUTE) ? last : null
 })
 
+/** iii cloud counts by the quarter of an hour: the finest there is. */
+const QUARTER = 15 * MINUTE
+/** What the counts say of the version that serves, apart from what came before it. */
+export interface Now {
+  /** What fails now, by its own counts alone where it has some; null: nothing does, or nobody can say yet. */
+  bad: Bad | null
+  /** What failed until it came, while it has no whole count of its own. */
+  was: Bad | null
+  /** When the first one is over; null: it has one, or nothing failed when it came. */
+  due: number | null
+}
+/**
+ * What fails now, and whether the version that came at `live` has to do with it: only by the time, and never a word on
+ * whose fault it is. The stretch it came in has the one before it too, and says nothing of it alone. Where nothing
+ * failed before that stretch the two can't be told apart, and it is said as it is counted.
+ */
+export function ownOf(b: Bars, live: number | null): Now {
+  const now = failingNow(b)
+  if (live === null || live <= b.from) return { bad: now, was: null, due: null }
+  const told = (bad: Bad | null): Now => ({ bad, was: null, due: null })
+  const start = (at: number, step: number, round = Math.floor) => b.from + round((at - b.from) / step) * step
+  const [came, first, asOf] = [start(live, b.every), start(live, b.every, Math.ceil), b.asOf ?? 0]
+  if (now && now.from >= first) return told(now)
+  const failed = (from: number): Bad | null => {
+    if (!now) return null
+    const part = slice(b, from, Math.max(first, now.to))
+    return { ...now, requests: sum(part.requests), errors: sum(part.errors) }
+  }
+  // It needs no whole count to be seen to fail, only to be seen to work.
+  const own = failed(first)
+  if (own?.errors && isFailing(own)) return told(own)
+  const has = (upTo: number) => b.requests.some((n, i) => n > 0 && startOf(b, i) >= first && startOf(b, i + 1) <= upTo)
+  if (has(asOf)) return told(null)
+  // Where not one request got through in the stretch it came in, none of its own did, if there were enough to say so.
+  const all = has(Number.POSITIVE_INFINITY) ? null : failed(came)
+  if (all && all.errors >= all.requests && (all.requests * (Math.min(asOf, first) - live)) / b.every >= 20)
+    return told(all)
+  const was = now && (now.from < came || asOf <= live) ? now : failingNow(slice(b, b.from, came))
+  if (!was) return told(now)
+  const step = Math.min(b.every, QUARTER)
+  const quarter = start(live, step, Math.ceil)
+  // Of an hour that has both, nobody can say more than that once a quarter of it is its own.
+  if (b.every > step && asOf >= quarter + step) return told(now)
+  return { bad: null, was, due: Math.max(quarter, start(asOf, step)) + step }
+}
+
 /**
  * When it began: the first restart around the first failing stretch says it
  * to the second, else the stretch's own start. Without requests, the first of
  * the restarts that led here. null: nothing says when, or the restarts
  * aren't answered yet (`undefined`): a first guess would name another version.
+ * `live`: when the version that serves came. What was over by then isn't what
+ * goes on now, unless each count since says so too. `until`: what failed until then.
  */
-export function beganAt(b: Bars | null, vitals: Vitals | null | undefined): number | null {
+export function beganAt(
+  b: Bars | null,
+  vitals: Vitals | null | undefined,
+  live: number | null = null,
+  until = false,
+): number | null {
   if (vitals === undefined) return null
-  const bad = b && failingNow(b)
-  const restarts = (vitals?.events ?? []).filter((e) => e.type !== 'scale').map((e) => e.at)
+  const bad = b && ownOf(b, live)[until ? 'was' : 'bad']
+  const restarts = (vitals?.events ?? [])
+    .filter((e) => e.type !== 'scale' && (until || bad || e.at >= (live ?? 0)))
+    .map((e) => e.at)
   if (b && bad) {
     const near = restarts.filter((at) => at >= bad.from - 5 * MINUTE && at < bad.from + b.every)
     return near.length ? Math.min(...near) : bad.from
@@ -187,11 +251,23 @@ export function mayBefore(b: Bars, live: number, from: number): boolean {
 
 // ── How an environment is ───────────────────────────────────────────────────
 
-export type State = 'well' | 'failing' | 'back' | 'part' | 'waits' | 'going' | 'stopped' | 'empty' | 'unread'
+/** `changed`: it failed until the version that serves came, and nobody can say yet how that one does. */
+export type State =
+  | 'well'
+  | 'failing'
+  | 'changed'
+  | 'back'
+  | 'part'
+  | 'waits'
+  | 'going'
+  | 'stopped'
+  | 'empty'
+  | 'unread'
 
 export const WORD: Record<State, string> = {
   well: 'Well',
   failing: 'Failing',
+  changed: 'Just changed',
   back: 'Came back',
   part: 'Partly up',
   waits: 'Waits for you',
@@ -203,6 +279,7 @@ export const WORD: Record<State, string> = {
 /** The worst first. */
 export const WORST: readonly State[] = [
   'failing',
+  'changed',
   'back',
   'waits',
   'part',
@@ -215,14 +292,59 @@ export const WORST: readonly State[] = [
 
 const isGoing = (e: Env): boolean => e.latest?.status === 'queued' || e.latest?.status === 'in_progress'
 
+/** When what serves came. */
+export const liveOf = (e: Env): number | null => e.current?.finishedAt ?? null
+/** How long what serves had been there when iii cloud last looked; below 0: it looked at the one before. */
+const seenFor = (e: Env): number => (e.health?.at ?? Number.POSITIVE_INFINITY) - (liveOf(e) ?? 0)
 /** iii cloud says `down` until its first look at a version: that is no failure yet. */
-const isYoung = (e: Env): boolean => {
-  const [live, seen] = [e.current?.finishedAt ?? null, e.health?.at ?? null]
-  return live !== null && seen !== null && seen - live < 2 * MINUTE
+const isYoung = (e: Env): boolean => seenFor(e) < 2 * MINUTE
+/** The workers that keep restarting, by a look at the version that serves. */
+export const loopingIn = (e: Env): readonly string[] => (seenFor(e) < 0 ? [] : (e.health?.looping ?? []))
+
+/** A version came at about the time of a bad hour: only its day by the quarter of an hour can say which of them it was. */
+export function isClose(e: Env): boolean {
+  const live = liveOf(e)
+  return (
+    live !== null &&
+    endOf(e.bars) - live < 2 * HOUR &&
+    badStretches(e.bars).some((s) => s.from < live && s.to > live - HOUR)
+  )
+}
+
+/** What nobody can say yet of a version that just came. */
+export interface Fresh {
+  /** What there is instead, in a sentence. */
+  says: string
+  /** When the first whole count of its own is over; null: iii cloud only has to look at its workers again. */
+  due: number | null
+  /** It is over by iii cloud's own clock, and the count isn't here yet. */
+  late: boolean
+}
+/** `not counted yet`, beside its name. */
+export const yetText = (f: Fresh | null): string => `not ${f?.due ? 'counted' : 'looked at'} yet`
+/** It failed until what serves came, and there is no word of that one yet. */
+export function freshOf(e: Env, bars: Bars = e.bars, { due } = ownOf(bars, liveOf(e))): Fresh | null {
+  const live = liveOf(e)
+  if (live !== null && due !== null && !e.uncounted) {
+    const says =
+      (bars.asOf ?? 0) <= live
+        ? 'What is counted is from before it.'
+        : due - live >= 2 * QUARTER
+          ? 'No request was counted since.'
+          : 'No whole count is its own yet.'
+    return { says, due, late: (e.health?.at ?? 0) >= due }
+  }
+  return e.health?.looping.length && !e.health.old && !loopingIn(e).length
+    ? {
+        says: 'What was seen of its workers is from before it. iii cloud looks at them every minute.',
+        due: null,
+        late: false,
+      }
+    : null
 }
 
 /** How what serves is, whatever is on its way or waits. */
-export type Serves = 'well' | 'failing' | 'part' | 'starting' | 'unread'
+export type Serves = 'well' | 'failing' | 'changed' | 'part' | 'starting' | 'unread'
 /**
  * `well` is only what is proven: its health was read, lately, all of it is up, and its requests don't fail. What
  * nobody read is `unread`, also where requests came in. `bars` is its day by the quarter of an hour when it was read,
@@ -230,11 +352,14 @@ export type Serves = 'well' | 'failing' | 'part' | 'starting' | 'unread'
  */
 export function servesOf(e: Env, bars: Bars = e.bars): Serves {
   const h = e.health
-  if (h?.looping.length || failingNow(bars)) return 'failing'
-  if (h?.status !== 'healthy' && (e.starting || isYoung(e))) return 'starting'
-  if (!h || h.old) return 'unread'
+  const own = ownOf(bars, liveOf(e))
+  if (own.bad || loopingIn(e).length) return 'failing'
+  const fresh = freshOf(e, bars, own) && 'changed'
+  if (h?.status !== 'healthy' && (e.starting || isYoung(e))) return fresh ?? 'starting'
+  if (!h || h.old) return fresh ?? 'unread'
   if (h.status === 'degraded') return 'part'
   if (h.status !== 'healthy') return 'failing'
+  if (fresh) return fresh
   // Up, and whether its requests fail nobody counted.
   return e.uncounted ? 'unread' : 'well'
 }
@@ -242,12 +367,12 @@ export function servesOf(e: Env, bars: Bars = e.bars): Serves {
 export const isUp = (e: Env): boolean => e.health?.status === 'healthy' && !e.health.old
 
 /** How it is, in one word: what serves, unless something waits for a person or is on its way. */
-export function stateOf(e: Env, bars: Bars = e.bars): State {
+export function stateOf(e: Env, bars: Bars = e.bars, how: (e: Env, bars: Bars) => Serves = servesOf): State {
   if (e.status === 'deleting') return 'stopped'
   // iii cloud gave up: it is off, and nobody turned it off.
   if (e.startFailure && !e.startFailure.retrying) return 'failing'
   if (e.status === 'stopped') return e.starting ? 'going' : 'stopped'
-  const serves = e.current && servesOf(e, bars)
+  const serves = e.current && how(e, bars)
   if (serves === 'failing') return 'failing'
   if (e.latest?.status === 'needs_action') return 'waits'
   if (isGoing(e) || serves === 'starting') return 'going'
@@ -294,7 +419,7 @@ export function stories(
 ): Story[] {
   const out: Story[] = []
   for (const { env, bars, began, failing } of all) {
-    const now = failingNow(bars)
+    const now = ownOf(bars, liveOf(env)).bad
     for (const bad of badStretches(bars)) {
       // Up to the newest count of one that fails nothing is over, however few requests that is.
       const ongoing = bad.from === now?.from || (failing && bad.to >= endOf(bars) - bars.every)

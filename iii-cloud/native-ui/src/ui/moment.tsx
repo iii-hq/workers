@@ -24,7 +24,7 @@ import { isBusy, type Problem, start, startKey } from '../actions'
 import { openLog } from '../doors'
 import { isBack, proofOf, sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
-import { beganAt, isCounted, isUp, lastHours, looseBy, type State, startOf, sum } from '../model/day'
+import { beganAt, isCounted, isUp, lastHours, liveOf, looseBy, type State, startOf, sum } from '../model/day'
 import { memoryHeard, problemsHeard } from '../model/heard'
 import { usualText } from '../model/logs'
 import type { Tally } from '../model/logs-lines'
@@ -41,7 +41,7 @@ import {
   restartsIn,
   tellingFirst,
 } from '../model/moment'
-import { partOf, pastOf, troubleOf } from '../model/needs'
+import { cameText, partOf, pastOf, troubleOf, untilText } from '../model/needs'
 import { barsOver } from '../model/over'
 import { changeBefore, isGoing, marksIn, sameText, servedAt, wayBack, wentIn } from '../model/versions'
 import {
@@ -82,7 +82,7 @@ import { agentAt, HandButton, openAgent } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine, PutAway } from './need'
-import { Deed, Deeds, Figure, Heading, HoldButton, How, room, Small, StateMark, share, TONE } from './parts'
+import { Deed, Deeds, Figure, Heading, HoldButton, How, room, Small, StateMark, share, TONE, Until } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -135,14 +135,15 @@ export function usePlaceOf(
   const bars = createMemo(() => lastHours(day(), hours()))
   const span = createMemo(() => ({ from: bars().from, to: startOf(bars(), bars().requests.length) }))
   const state = createMemo(() => world.state(env()))
-  const since = createMemo(() => beganAt(day(), answerOf(vitals())))
+  const since = createMemo(() => beganAt(day(), answerOf(vitals()), liveOf(env())))
   const at = createMemo((): number | null => {
     const c = chosen()
     if (c === 'now') return null
     if (c !== null) return c
     // What a person asks first about something that fails is how it began: about when, until the restarts say it to the second.
-    const s = since() ?? beganAt(day(), null)
-    return state() === 'failing' && s !== null && s >= span().from ? s : null
+    if (state() === 'changed') return cameIn(env(), bars())
+    const s = since() ?? beganAt(day(), null, liveOf(env()))
+    return state() === 'failing' && s !== null && s >= span().from && s < span().to ? s : null
   })
   const moment = createMemo(() =>
     momentAt(at() ?? newest(bars()), bars(), deployments().value, usage().value, groups().value),
@@ -185,6 +186,9 @@ function newest(b: Bars): number {
   return startOf(b, Math.max(0, i)) + b.every / 2
 }
 
+/** Where one that just changed stands: when it came, or the last that was counted before it. Never now, which nobody knows. */
+const cameIn = (e: Env, b: Bars): number => Math.max(b.from, Math.min(liveOf(e) ?? 0, newest(b)))
+
 // ── How it is ───────────────────────────────────────────────────────────────
 
 /** `Failing since 14:10, for 1 h 2 min`, and what fails. */
@@ -201,6 +205,8 @@ export function StateLine(props: {
     switch (p().state()) {
       case 'failing':
         return troubleOf(env, known())
+      case 'changed':
+        return cameText(env, known())
       case 'waits':
         return `#${latest?.number} waits for your answer`
       case 'going':
@@ -244,6 +250,7 @@ export function StateLine(props: {
       <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="trouble">
         {title()}
       </Text>
+      <Show when={p().world.fresh(p().env())}>{(fresh) => <Until of={fresh()} />}</Show>
       <Show when={p().world.can(FN.handoffs) && (p().world.back(p().env()) ?? agentAt(p().world, p().env()))}>
         {(h) => (
           <Row gap={8} align="center">
@@ -751,14 +758,17 @@ export function WorkersNow(props: { place: Place }) {
 /** What the person looks at, for an agent. */
 export function problemOf(p: Place): Problem {
   const m = p.moment()
-  const failing = p.state() === 'failing'
-  const since = p.since()
+  const [failing, fresh] = [p.state() === 'failing', p.state() === 'changed']
+  // What just changed is handed over with what failed until then.
+  const since = fresh ? beganAt(p.day(), p.vitals().value, liveOf(p.env()), true) : p.since()
+  const known = { bars: p.bars(), vitals: p.vitals().value }
   // From where it began to now: all of the trouble, and not only its first minutes.
-  const whole = failing && since !== null && (p.at() === null || p.at() === since)
+  const whole =
+    (failing || fresh) && since !== null && [null, fresh ? cameIn(p.env(), p.bars()) : since].includes(p.at())
   return {
     from: whole ? (since as number) : m.from,
     to: whole ? Date.now() : Math.min(m.to, Date.now()),
-    says: failing ? troubleOf(p.env(), { bars: p.bars(), vitals: p.vitals().value }) : 'Something happened here',
+    says: failing ? troubleOf(p.env(), known) : (fresh && untilText(p.env(), known)) || 'Something happened here',
     deployment: (m.serving ?? p.env().current)?.id ?? null,
     worker: p.env().health?.looping[0] ?? null,
   }
@@ -781,13 +791,20 @@ export function getsOf(p: Place): string[] {
   ]
 }
 
+/**
+ * To go back once more is nothing to offer of one that just came, whatever waits or is on its way: its versions have the
+ * way, and what an agent saw come back is known.
+ */
+const offersBack = (p: Place): boolean => p.state() === 'back' || p.world.serves(p.env()) !== 'changed'
+
 /** Hands it to an agent, or takes the version back; what each does is a line under them. */
 export function Steps(props: { place: Place; small?: boolean }) {
   const p = () => props.place
   const env = () => p().env()
+  const back = () => env().status === 'active' && offersBack(p())
   const canStart = () => p().world.can(FN.write) && env().status === 'stopped' && !env().ownerOnly
   const line = () =>
-    p().world.can(FN.write) && wayBack(p().deployments().value ?? []) && env().status === 'active'
+    p().world.can(FN.write) && wayBack(p().deployments().value ?? []) && back()
       ? backLine(p().world, env(), p().deployments().value)
       : canStart() && env().production
         ? 'Press and hold.'
@@ -820,7 +837,7 @@ export function Steps(props: { place: Place; small?: boolean }) {
             fill
           />
         </Show>
-        <Show when={env().status === 'active'}>
+        <Show when={back()}>
           <BackButton env={env()} world={p().world} deployments={p().deployments().value} small={props.small} fill />
         </Show>
         <Show when={canStart()}>
@@ -876,7 +893,7 @@ export const hasSteps = (p: Place): boolean =>
   (p.world.canHand() && !!p.env().current) ||
   (p.world.can(FN.write) &&
     (p.env().status === 'active'
-      ? !!wayBack(p.deployments().value ?? [])
+      ? offersBack(p) && !!wayBack(p.deployments().value ?? [])
       : p.env().status === 'stopped' && !p.env().ownerOnly))
 
 /** The whole of the moment's day, in words, for a wide page's rows. */

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Bars, Deployment } from '../src/model/api'
 import { wayOf, wayText } from '../src/model/deploys'
 import { app, DESK, FOLD, hold, PHONE, read, type Worker, worker } from './fake'
-import { mended } from './hands'
+import { LIVE, mended } from './hands'
 import { giveInside, inside } from './inside'
 import { DAY_FROM, HOUR, type Json, MINUTE, NOW, world } from './world'
 
@@ -23,7 +23,8 @@ const line = () => read(host, 'steps').filter((t) => /served for|answer/.test(t)
 const QUARTER = 15 * MINUTE
 /** #58 served for 50 minutes, and failed as much as what serves by then does. */
 const failedToo = () => {
-  const w = worker(mended())
+  // #59 has a whole count of its own by now.
+  const w = worker(mended(true, LIVE, 2))
   const d = w.cloud.deployments['cour-prod'].find((x) => x.number === 58) as Json
   d.finished_at = new Date(Date.parse(String(d.finished_at)) - 36 * MINUTE).toISOString()
   return w

@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, DESK, FOLD, PHONE, paths, read, tagged, type Worker, worker } from './fake'
-import { mended, watching, withHands } from './hands'
+import { LIVE, mended, watching, withHands } from './hands'
 import { giveInside, inside } from './inside'
 import { deployment, MINUTE, NOW } from './world'
 
@@ -19,8 +19,8 @@ const ROOMS = [
 ] as const
 const DOWN = { status: 503, code: 'DOWN', message: 'x' }
 const PARTS = ['traffic', 'health', 'machines', 'machines/usage', 'logs', 'logs/histogram', 'deployments']
-/** courier, well since #59, with no agent on it. */
-const well = () => withHands(giveInside(worker(mended()), inside()), () => [])
+/** courier, well since #59 by a whole count of its own, with no agent on it. */
+const well = () => withHands(giveInside(worker(mended(true, LIVE, 2)), inside()), () => [])
 /** From now on each of its requests fails, the projects have counted that, and these readings are refused. */
 function breaks(w: Worker, refused: readonly string[] = PARTS): void {
   const day = w.cloud.days['cour-prod']
