@@ -5030,6 +5030,76 @@ esac
         }
     }
 
+    // Prevents: a turn the last run left behind, which failed on its sign-in,
+    // that runs again while nobody looks whether Claude Code still runs; and
+    // one the harness hands over while tmux is asked, set to run again too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_left_behind_runs_again_as_any_and_one_handed_over_is_left_alone() {
+        use crate::cli::worker::tests_support::{reply, turn_reports};
+        for handed_over in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let during = During::default();
+            let (w, _) = sign_in_worker_with(
+                root.path(),
+                Arc::new(std::sync::Mutex::new(Some((
+                    Some("work"),
+                    vec!["personal", "work"],
+                )))),
+                None,
+                during.clone(),
+            );
+            running(&w, ("work", "global"), None);
+            // Claude Code left with its error; the harness still runs t1.
+            w.with("c1", |s| {
+                s.turn = None;
+                s.bg = None;
+            });
+            record_calls(&w);
+            reply(
+                &w,
+                "harness::status",
+                |_| json!({ "status": "running", "turn_id": "t1" }),
+            );
+            w.resume_turns().await;
+            assert_eq!(w.with("c1", |s| s.turn.as_ref().unwrap().left), Some(true));
+            w.with("c1", |s| {
+                s.failure = Some(Failure::Api {
+                    message: NOT_LOGGED_IN.into(),
+                })
+            });
+            let me = Arc::downgrade(&w);
+            *during.lock().unwrap() = Some(Box::new(move || {
+                if handed_over {
+                    let w = me.upgrade().unwrap();
+                    tokio::spawn(async move {
+                        let turn = json!({ "session_id": "c1", "turn_id": "t1", "message": "again", "user_entry_id": "e1", "account": { "id": "work", "source": "global" } });
+                        w.on_turn(turn).await
+                    });
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }));
+            w.mark_resumed();
+            eventually("the end of the turn left behind looked at tmux", || {
+                during.lock().unwrap().is_none()
+            })
+            .await;
+            crate::cli::util::sleep_ms(300).await;
+            let turn = w.with("c1", |s| s.turn.clone()).flatten();
+            if handed_over {
+                let turn = turn.expect("the turn handed over goes on");
+                assert!(turn.want.is_some() && !turn.sign_in_retried && !turn.recovering);
+                assert_eq!(turn_reports(&w), []);
+            } else {
+                // Its restart may be over already: then it was reported.
+                match turn {
+                    Some(turn) => assert!(turn.sign_in_retried && !turn.left),
+                    None => assert_eq!(turn_reports(&w).len(), 1),
+                }
+            }
+            w.stop();
+        }
+    }
+
     /// A worker on `root` whose tmux lists `personal` (global) and `team`,
     /// each with its folder under `root/accounts`, and serves a token for
     /// any account: or, `down`, answers nothing.

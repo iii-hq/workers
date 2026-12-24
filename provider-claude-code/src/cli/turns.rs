@@ -1418,8 +1418,9 @@ impl Worker {
             }
             crate::cli::behind::next_turn(s);
             // One waiting to run again after a sign-in error never ended for
-            // the harness: it is reported, and the new one goes on.
-            let recovering = s.turn.take().filter(|t| t.recovering);
+            // the harness: it is reported, and the new one goes on. Not one
+            // left behind that the harness hands over now: they are the same.
+            let recovering = s.turn.take().filter(|t| t.recovering && t.id != turn_id);
             let mut turn = Turn::new(&turn_id, now_ms());
             // Only the turn the harness started for a marker's own send
             // follows it: a Chat message it recorded before that send is
@@ -1999,7 +2000,7 @@ impl Worker {
     }
 
     /// [`Self::end_turn_of`], only when `ends` still says so of the turn as
-    /// it is taken.
+    /// it is taken, and as it is claimed to run again after a sign-in error.
     async fn end_turn_if(
         self: &Arc<Self>,
         id: &str,
@@ -2026,7 +2027,7 @@ impl Worker {
         let claimed;
         let expected = if status != "cancelled" && !keep_cards {
             match self
-                .run_again_after_sign_in(id, expected, status, &extra)
+                .run_again_after_sign_in(id, expected, ends, status, &extra)
                 .await
             {
                 Recovery::NotMine => expected,
@@ -2317,7 +2318,8 @@ impl Worker {
     /// (`Stopped`): the turn ends cancelled (`Worker::run_turn`), and the
     /// next one starts Claude Code as any. For no turn ([`Owner::Wake`]), a
     /// turn that runs and is not the wake (a message's) starts Claude Code
-    /// with its own `want` instead.
+    /// with its own `want` instead; one left behind (`end_left_turn`) starts
+    /// nothing.
     fn launch_still_wanted(
         &self,
         id: &str,
@@ -2327,7 +2329,8 @@ impl Worker {
         if matches!(owner, Owner::Wake) {
             let message = self
                 .with(id, |s| {
-                    s.turn.as_ref().filter(|t| !t.wake).map(|t| t.id.clone())
+                    let turn = s.turn.as_ref().filter(|t| !t.wake && !t.left);
+                    turn.map(|t| t.id.clone())
                 })
                 .flatten();
             if let Some(turn_id) = message {
@@ -2450,6 +2453,7 @@ impl Worker {
         self: &Arc<Self>,
         id: &str,
         expected: Option<&str>,
+        ends: fn(&Turn) -> bool,
         status: &str,
         extra: &Value,
     ) -> Recovery {
@@ -2468,7 +2472,7 @@ impl Worker {
                 let turn = s
                     .turn
                     .as_mut()
-                    .filter(|t| failed && expected.is_none_or(|e| e == t.id))?;
+                    .filter(|t| failed && ends(t) && expected.is_none_or(|e| e == t.id))?;
                 // Being stopped: it ends cancelled, whatever Claude Code said.
                 if turn.stopping {
                     return Some(Err(turn.id.clone()));
@@ -2500,7 +2504,7 @@ impl Worker {
         // replaced it meanwhile (the new turn reported it) is left as it is.
         // A failure the proxy saw meanwhile (a limit, an account without a
         // token) won over Claude Code's error: the turn ends on it.
-        let ends = match &end {
+        let failure = match &end {
             SignInEnd::RunAgain { .. } => None,
             other => Some(other.clone().into_failure()),
         };
@@ -2512,9 +2516,12 @@ impl Worker {
                 if turn.stopping {
                     return Commit::Stopped;
                 }
+                if !ends(turn) {
+                    return Commit::Gone;
+                }
                 let won = proxy_failure(s.failure.as_ref());
-                if won || ends.is_some() {
-                    if !won && let Some(failure) = ends {
+                if won || failure.is_some() {
+                    if !won && let Some(failure) = failure {
                         s.failure = Some(failure);
                     }
                     turn.recovering = false;
@@ -2524,6 +2531,7 @@ impl Worker {
                 turn.prompt_seen = false;
                 turn.idle_since = None;
                 turn.held = false;
+                turn.left = false;
                 turn.started_at = now_ms();
                 turn.untyped = s.unsent.is_some();
                 if let SignInEnd::RunAgain { label, .. } = &end {
