@@ -206,7 +206,11 @@ class Server(BaseHTTPRequestHandler):
         elif self.path.endswith("/logs"):
             out = logs()
         elif query:
-            out = json.dumps({"data": Query(query, graphql.get("variables") or {}).data}).encode()
+            data = Query(query, graphql.get("variables") or {}).data
+            if "url" in data.get("viewer", {}):
+                # Whoever asks has their page on the host that is asked.
+                data["viewer"]["url"] = f"https://{host.removeprefix('api.')}/x"
+            out = json.dumps({"data": data}).encode()
         else:
             out = json.dumps(rest(host, self.command, self.path)).encode()
         self.send_response(200)

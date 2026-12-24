@@ -3,9 +3,13 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 66] = [
+const TITLES: [(&str, &str); 67] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
+    (
+        "github::linked-items::read",
+        "See how a chat's linked items stand",
+    ),
     ("github::info", "See which version runs here"),
     ("github::exec", "Run any gh command"),
     ("github::api", "Call any part of GitHub's API"),

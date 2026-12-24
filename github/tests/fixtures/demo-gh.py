@@ -776,7 +776,7 @@ def parse(text):
 
 
 CONNECTION = {'nodes', 'edges', 'totalCount', 'pageInfo', 'issueCount', 'checkRunCountsByState', 'statusContextCountsByState'}
-KINDS = {'Actor': {'User', 'Bot'}}
+KINDS = {'Actor': {'User', 'Bot'}, 'IssueOrPullRequest': {'Issue', 'PullRequest'}}
 
 
 def carry_out(graph, query, variables):

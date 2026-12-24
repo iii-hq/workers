@@ -332,7 +332,7 @@ merging or committing a change to a workflow file also needs `workflow`
 
 | Functions | Classic token | Fine-grained token |
 |---|---|---|
-| `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
+| `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files`, `github::linked-items::read` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
 | `github::run::failed-log` | `repo` | Actions: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
@@ -448,6 +448,39 @@ in a merge queue. Every function that answers `{ output }` gives those
 warnings as `note`, and `unchanged: true` when that is all that happened.
 `github::item` says what came of a merge: its `state`, `pull.in_queue`,
 `pull.auto_method`.
+
+## Linked items
+
+`github::linked-items::read` says how up to 50 pull requests and issues stand,
+in any repositories, with one GraphQL query for every twenty. It is what a list
+of links needs, such as the one a chat keeps, and its name and its shape are not
+GitHub's:
+another worker with items of its own can answer the same as
+`<worker>::linked-items::read`.
+
+```json
+{ "items": [{ "id": "a", "kind": "pull_request", "host": "github.com", "scope": "acme/shop", "key": "482" }] }
+```
+
+```json
+{ "items": [{ "id": "a", "title": "Wait for the stock", "state": { "category": "open" },
+              "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 } }] }
+```
+
+- `kind` is `pull_request` or `issue`. GitHub numbers both together: an issue
+  that is a pull request is answered as one, with the `id` it was asked with.
+- `category` is `open`, `draft`, `merged` or `closed`; `name` is there when it
+  says more, such as `Not planned`.
+- `checks` are those of the newest commit, each as its last run. Skipped and
+  neutral ones are in none of the numbers, cancelled ones are in `failed`. Past
+  a hundred they are GitHub's counts, which have every run of a check. An issue
+  has no `checks`; a pull request has none when there are none, and also when
+  they could not be read, since the login may lack the right to.
+- One that cannot be read is left out: it is gone, the login may not see it,
+  its number or its repository is none, or it is on another host than the one
+  gh is signed in to. When GitHub gives no answer to one of the queries, the
+  call fails.
+- It keeps no answers, so it has no `late` and no `fresh`.
 
 ## Native UI
 

@@ -1,16 +1,17 @@
 //! Whose answers these are: the token gh runs with, which `gh auth login` and
-//! `gh auth switch` change without a word to the worker.
+//! `gh auth switch` change without a word to the worker. And the host it is for.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-use super::gh::{args, classify, failure, push_host, run};
+use super::facts::host_of;
+use super::gh::{args, classify, failure, graphql, push_host, run};
 use super::kept::{Got, Kept};
 use crate::config::Config;
 use crate::token::{self, Token};
@@ -34,6 +35,7 @@ pub(crate) struct Account {
 type Known<T> = LazyLock<tokio::sync::Mutex<HashMap<String, (T, Instant)>>>;
 static ACCOUNTS: Known<Account> = LazyLock::new(tokio::sync::Mutex::default);
 static LOGINS: Known<String> = LazyLock::new(tokio::sync::Mutex::default);
+static HOSTS: Known<String> = LazyLock::new(tokio::sync::Mutex::default);
 
 fn remember<T>(known: &mut HashMap<String, (T, Instant)>, key: String, value: T) {
     if known.len() >= MANY {
@@ -116,6 +118,27 @@ pub(crate) async fn login(cfg: &Config, account: &Account) -> Result<String, Err
     }
     remember(&mut known, account.key.clone(), login.clone());
     Ok(login)
+}
+
+pub(crate) const HOST_QUERY: &str = "query { viewer { url } }";
+
+/// The host gh asks where a call names none.
+pub(crate) async fn own_host(cfg: &Config) -> Result<String, Error> {
+    let account = account(cfg, None).await?;
+    let mut known = HOSTS.lock().await;
+    if let Some((host, at)) = known.get(&account.key)
+        && at.elapsed() < NAMED_FOR
+    {
+        return Ok(host.clone());
+    }
+    let answer = graphql(cfg, None, HOST_QUERY, json!({})).await?;
+    let host = host_of(&answer.data["viewer"]);
+    // Another login's host must not be remembered for this one.
+    if find(cfg, None, true).await?.key != account.key {
+        return Err(changed());
+    }
+    remember(&mut known, account.key, host.clone());
+    Ok(host)
 }
 
 const CHANGED: &str = "account_changed";
