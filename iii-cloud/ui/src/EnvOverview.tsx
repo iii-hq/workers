@@ -79,6 +79,7 @@ import type {
   CloudCommit,
   CloudDeployment,
   CloudPlan,
+  CommitLine,
   Deploy,
   DeploymentList,
   Health,
@@ -136,6 +137,8 @@ export type Promote = {
   /** What production serves, or while nothing does (`number` null) the head of its branch. */
   target: { number: number | null; sha: string }
   commits: CloudCommit[]
+  /** The person's commits that only their folder has: not on the branch of `from`, so the pull request goes without them. */
+  leaves: CommitLine[]
   /** Restarts and errors of `from` since its serving deployment went live; null: not read. */
   restarts: number | null
   errors: number | null
@@ -483,8 +486,7 @@ export function nextAction(
       pro.restarts == null || pro.errors == null
         ? ''
         : `: ${pro.restarts ? plural(pro.restarts, 'restart') : 'no restarts'}, ${pro.errors ? plural(pro.errors, 'error') : 'no errors'}`
-    // It goes from one branch of GitHub to the other: what only the person's folder has stays there.
-    const stay = yours(p?.checkout.unsent ?? [])
+    const stay = yours(pro.leaves)
     return {
       state: 'promote',
       wait: true,
@@ -724,7 +726,7 @@ export function NextCard({
         )}
         <div className="iii-cloud-next-text">
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
-          <p className="iii-cloud-desc iii-cloud-clamp4" title={next.detail}>
+          <p className={`iii-cloud-desc${next.promote ? '' : ' iii-cloud-clamp4'}`} title={next.detail}>
             {monoShas(next.detail)}
           </p>
           {fixes && !buttons ? <PressNote host={host} status={status} kind="ready" envId={envId} /> : null}

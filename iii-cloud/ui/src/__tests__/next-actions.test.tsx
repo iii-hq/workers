@@ -355,6 +355,26 @@ describe('Env9: production takes what dev has run', () => {
     )
   })
 
+  it("leaves out the person's commits that dev's branch lacks, not all that main lacks (D-213)", async () => {
+    const b = boards['env-promote']
+    const [first, second, third] = commitsOf('env-promote').map((c) => ({ sha: c.sha, message: 'It goes' }))
+    const mine = { sha: 'e'.repeat(40), message: 'Explain the swaps' }
+    const at = async (unsent: (typeof mine)[]) => {
+      const checkout = { ...b.status.project!.checkout, unsent }
+      const status = { ...b.status, project: { ...b.status.project!, checkout } }
+      await mount(status, ctx(b.context), cloudAnswers({ ...b.cloud }))
+      await settle()
+    }
+    await at([mine, first, second, third])
+    expect(card()).toContain('Leaves out your commit Explain the swaps, not on GitHub yet.')
+    expect(card()).not.toContain('It goes')
+    // What stays behind is never cut: its names are at the end of the sentence.
+    expect(el.querySelector('.iii-cloud-next-text p')?.className).not.toContain('clamp')
+    await at([first, second, third])
+    expect(card()).toContain("dev has 7 commits production doesn't")
+    expect(card()).not.toContain('Leaves out')
+  })
+
   it('opens the pull request through the worker’s promote, and offers the link to it', async () => {
     const url = 'https://github.com/iii-hq/registry/pull/42'
     const h = await board(
@@ -412,17 +432,13 @@ describe('Env9: production takes what dev has run', () => {
       serving: { number: 21, sha: 'a'.repeat(40), since: new Date().toISOString() },
       target: { number: 22, sha: 'b'.repeat(40) },
       commits: commitsOf('env-promote').slice(0, 2),
+      leaves: [],
       restarts: null,
       errors: null,
     }
     const live = { id: 'dep-p22', sha: 'b'.repeat(40) }
     expect(nextAction(b.status, ENV.id, { live, promote }).state).toBe('promote')
     expect(nextAction(b.status, ENV.id, { live, promote }).detail).not.toContain('no restarts')
-    // A commit that only the person's folder has isn't on dev's branch: the pull request goes without it, and says so.
-    const checkout = { ...b.status.project!.checkout, unsent: [{ sha: 'e'.repeat(40), message: 'Explain the swaps' }] }
-    const mine = { ...b.status, project: { ...b.status.project!, checkout } }
-    const leaves = 'Leaves out your commit Explain the swaps, not on GitHub yet.'
-    expect(nextAction(mine, ENV.id, { live, promote }).detail).toContain(leaves)
     expect(nextAction(b.status, ENV.id, { live, promote }).detail).not.toContain('Leaves out')
     expect(nextAction(b.status, ENV.id, { live, promote: null }).state).not.toBe('promote')
     expect(nextAction(boards['env-failed'].status, DEV.id, { promote }).state).not.toBe('promote')
