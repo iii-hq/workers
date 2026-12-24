@@ -3861,6 +3861,75 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
     assert_eq!(reason(&take_back("h2").await), "not_found");
 }
 
+/// One conversation has the fixes of many orders: each says the one it began with, and one that began on
+/// the machine says none, also when iii cloud asks for it later (D-179).
+#[tokio::test(flavor = "multi_thread")]
+async fn each_fix_says_the_order_it_began_with() {
+    const LATER: &str = "77777777-7777-4777-8777-777777777777";
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.view_where("the machine can fix", |v| {
+        v["machine"]["fixes"] == true && v["projects"][0]["cloud"] == json!([SHOP])
+    })
+    .await;
+    w.put(session("s1", Some("p1"))).await;
+    let id = session_id("s1");
+    let order_of = |view: &Value, handoff: &str| {
+        let set = w.open_set(&a, view)?;
+        let fixes = set["fixes"][&id].as_array()?.clone();
+        let fix = fixes.into_iter().find(|f| f["handoff_id"] == handoff)?;
+        Some(fix["work_id"].clone())
+    };
+    let one = |handoff: &str, about: &str| {
+        json!({
+            "handoff_id": handoff, "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": about,
+            "incident_id": null, "about": about, "state": "working", "why": null, "files": 0,
+            "checked_at": null, "pull_url": null, "risk": null,
+        })
+    };
+    *linked.fixes.lock().unwrap() = json!([one("h1", FAILED)]);
+    w.moved().await;
+    w.view_where("the machine's own", |v| order_of(v, "h1").is_some())
+        .await;
+    for (work, handoff, about) in [("w1", "h1", FAILED), ("w2", "h2", LATER)] {
+        let answer = Ok(
+            json!({ "id": handoff, "marker": "[m]", "delivered": true, "session_id": "s1",
+            "reused": true, "sent": true, "asks": false, "waits": false }),
+        );
+        answers_with("iii-cloud.handoff", &answer);
+        linked.handoff.lock().unwrap().answer = answer;
+        let about = fix_of(json!({ "deployment_id": about }));
+        let order = json!({ "message": "Fix it in production.", "fix": about });
+        let answer = w.offer(work, &order).await;
+        assert_eq!(answer["status"], "completed", "{answer}");
+    }
+    // By the answers, and then by what the worker says of them.
+    for state in ["working", "asking"] {
+        let view = w
+            .view_where(state, |v| {
+                order_of(v, "h2").is_some_and(|order| order == "w2")
+                    && w.open_set(&a, v).is_some_and(|set| {
+                        let fixes = set["fixes"][&id].as_array().cloned().unwrap_or_default();
+                        fixes.iter().filter(|f| f["state"] == state).count() == 2
+                            || state == "working"
+                    })
+            })
+            .await;
+        assert_eq!(
+            order_of(&view, "h1"),
+            Some(Value::Null),
+            "it was at work already"
+        );
+        let mut fixes = json!([one("h1", FAILED), one("h2", LATER)]);
+        fixes[0]["state"] = json!("asking");
+        fixes[1]["state"] = json!("asking");
+        *linked.fixes.lock().unwrap() = fixes;
+        w.moved().await;
+    }
+}
+
 /// A message the person did not send yet holds the line, in a chat that does not exist. The fix asked for
 /// from iii cloud was taken: it says that, is told as one that waits, and can be taken back.
 #[tokio::test(flavor = "multi_thread")]
@@ -4074,7 +4143,7 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
         .await;
     assert_eq!(
         told(&starting).unwrap(),
-        json!([{ "handoff_id": "h1", "environment_id": PRODUCTION, "deployment_id": FAILED, "incident_id": null,
+        json!([{ "handoff_id": "h1", "work_id": "w3", "environment_id": PRODUCTION, "deployment_id": FAILED, "incident_id": null,
             "worker": "api", "state": "starting", "why": null, "files": 0, "checked_at": null, "pull_url": null, "risk": null }])
     );
     answers.push(starting);

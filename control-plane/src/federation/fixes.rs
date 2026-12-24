@@ -144,6 +144,7 @@ pub(super) async fn start(
     let Some(path) = cloud::folder_of(ctx, project, &ask.cloud_project_id) else {
         return refused("not_linked");
     };
+    let known = ctx.store.with_conn(open_rows).unwrap_or_default();
     let answer = ctx
         .iii
         .call(CallRequest {
@@ -201,6 +202,10 @@ pub(super) async fn start(
                 ..Last::default()
             },
         };
+        // One that was there already did not begin with this order.
+        if !known.iter().any(|r| r.last.handoff_id == handoff) {
+            last.work_id = Some(work_id.to_owned());
+        }
         last.worker = ask.worker.clone();
         last.project = answer["session_id"].is_null().then(|| project.to_owned());
         last.waits_for = serde_json::from_value(answer["waits_for"].clone())
@@ -421,6 +426,9 @@ fn project_of(seen: &BTreeMap<String, cloud::Status>, environment: &str) -> Opti
 #[serde(default)]
 struct Last {
     handoff_id: String,
+    /// The order of iii cloud that began it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_id: Option<String>,
     deployment_number: Option<u64>,
     state: String,
     why: Option<String>,
@@ -593,6 +601,7 @@ pub(super) fn keep(
         carries.retain(|id| !is_closed(conn, id).unwrap_or_default());
         let last = Last {
             handoff_id: fix.handoff_id.clone(),
+            work_id: before.and_then(|b| b.last.work_id.clone()),
             deployment_number: fix
                 .deployment_number
                 .or_else(|| before.and_then(|b| b.last.deployment_number)),
@@ -712,6 +721,9 @@ fn live<'a>(seen: &'a BTreeMap<String, cloud::Status>, row: &Row) -> Option<&'a 
 pub(super) struct Entry {
     /// What `waits_for` points to, and what takes it out of the queue.
     handoff_id: String,
+    /// The order of iii cloud that began it: absent when it began on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_id: Option<String>,
     environment_id: String,
     deployment_id: Option<String>,
     /// The number of that deployment, for a browser that no longer lists it.
@@ -814,6 +826,7 @@ pub(super) fn shown(
         }
         out[at].1.push(Entry {
             handoff_id: last.handoff_id,
+            work_id: last.work_id,
             environment_id: row.environment,
             about: (deployment_id.is_none() && incident_id.is_none()).then_some(about),
             deployment_id,
@@ -1835,6 +1848,7 @@ mod tests {
                 deployment_number: None,
                 incident_id: None,
                 handoff_id: "h1".into(),
+                work_id: None,
                 about: entry["about"].as_str().map(str::to_owned),
                 worker: None,
                 waits_for: None,
