@@ -79,13 +79,16 @@ pub(crate) async fn hold_session(
 /// Hold all that waited in `session_id` then, whoever sent it: a turn another harness
 /// runs was stopped at `asked_at`, and its end would start the next message. Left in the transcript
 /// unanswered, as in an iii chat, its agent would never read it. The person's next
-/// message takes it along.
+/// message takes it along. What its own worker sent goes on ([`ext_turn::is_own_workers`]).
 pub(crate) async fn hold_all(
     deps: &Deps,
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| came_before(deps, row, asked_at)).await
+    hold_those(deps, session_id, |row| {
+        !ext_turn::is_own_workers(row) && came_before(deps, row, asked_at)
+    })
+    .await
 }
 
 /// Nothing says when a notification came: it counts as before. So does a message with

@@ -621,10 +621,13 @@ pub async fn send(
     // Sent before a Stop that held the queue: it joins it, whether a turn
     // runs or not. One the Stop did not name joins it only behind a turn, as
     // in iii's own loop (`send::try_enqueue`).
+    let own_worker = from_own_worker(&target);
     let expected_held = |session_id: &str| {
         let id = keyed_entry.as_deref().filter(|_| options.hold_on_restart);
         id.is_some_and(|id| deps.expected_held.has(session_id, id))
-            || (was_running && deps.expected_held.came_before(session_id, written_at))
+            || (was_running
+                && !own_worker
+                && deps.expected_held.came_before(session_id, written_at))
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
     let behind = match &last {
@@ -661,7 +664,7 @@ pub async fn send(
                 session_id: session_id.clone(),
                 message,
                 entry_id,
-                origin: None,
+                origin: own_worker.then(|| json!({ OWN_WORKER: true })),
                 channel: Some(DeliveryChannel::Direct),
                 written_at,
                 turn_opts: Some(opts),
@@ -1650,7 +1653,7 @@ async fn start_queued(
             session_id,
             &row.message,
             &row.entry_id,
-            row.origin.as_ref(),
+            row.origin.as_ref().filter(|_| !is_own_workers(&row)),
         )
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
@@ -1928,6 +1931,15 @@ fn from_own_worker(target: &ForeignTarget) -> bool {
         .and_then(|ctx| ctx.caller)
         .and_then(|caller| caller.worker_name)
         .is_some_and(|name| name == target.worker)
+}
+
+/// In the `origin` of a queued row [`from_own_worker`]; not in the transcript.
+const OWN_WORKER: &str = "own_worker";
+
+/// Whether `row` tells of work its agent already runs. No stop holds it: the agent
+/// goes on with it all the same, and its worker waits for the turn.
+pub(crate) fn is_own_workers(row: &QueuedMessage) -> bool {
+    (row.origin.as_ref()).is_some_and(|origin| origin[OWN_WORKER] == true)
 }
 
 /// The person's message a failed turn never handed over, with its entry id,
