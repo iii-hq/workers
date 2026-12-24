@@ -119,6 +119,32 @@ describe('the versions', () => {
 })
 
 describe('a change', () => {
+  it('is made on a phone where the field was pressed, which may be far under the versions', async () => {
+    await open()
+    await host.press('field:notify near_km')
+    const row = () => host.find('row:notify near_km')
+    const inRow = () => JSON.stringify(row()).includes('"testTag":"turn"')
+    expect([host.findAll('turn').length, inRow()]).toEqual([1, true])
+    // It is the same one while it is changed, and nothing over it goes away.
+    const rows = () => host.findAll('fields').flatMap((f) => JSON.stringify(f).match(/"testTag":"field:[^"]*"/g) ?? [])
+    const [id, before] = [host.find('turn').id, rows()]
+    await host.edit('exact', [], 3)
+    await host.tick(3000)
+    expect([host.find('turn').id, inRow(), rows()]).toEqual([id, true, before])
+    await host.press('field:notify near_km')
+    // The one change there is stands over the list, as when the page opens, and stays there while it is typed in.
+    expect([host.findAll('turn').length, inRow()]).toEqual([1, false])
+    const top = host.find('turn').id
+    await host.edit('exact', [], 4)
+    await host.tick(3000)
+    expect([host.find('turn').id, inRow()]).toEqual([top, false])
+  })
+  it('is made beside the list where there is room', async () => {
+    await open(undefined, DESK)
+    await host.press('field:notify near_km')
+    expect(JSON.stringify(host.find('row:notify near_km'))).not.toContain('"testTag":"turn"')
+    expect(host.findAll('turn')).toHaveLength(1)
+  })
   it('goes into the draft, which nothing reads, and only the hold applies it', async () => {
     await open()
     await host.press('field:notify near_km')

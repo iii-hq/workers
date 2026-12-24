@@ -6,6 +6,7 @@ import { app, DESK, FOLD, PHONE, read, TURNED, tagged, throughEvery, worker } fr
 import { giveInside, inside } from './inside'
 import { type Json, status, world } from './world'
 
+type Node = { type: string; props?: Json; slots?: Record<string, Node[]> }
 let host: TestHost
 afterEach(() => host.dispose())
 const there = (tag: string) => host.findAll(tag).length > 0
@@ -128,6 +129,30 @@ describe('what a person can do', () => {
     expect(host.prop('back:cour-prod', 'weight')).toBeUndefined()
     await host.env(TURNED)
     expect(host.prop('back:cour-prod', 'weight')).toBe(1)
+  })
+  it('and on a small tablet, where they stand in the half beside the list, with the hours to choose from', async () => {
+    host = await app(giveInside(worker(world()), inside()), { env: { ...FOLD, width: 744, height: 1133 } })
+    await host.mount('root')
+    await host.tick(400)
+    /** Whether a Row it is in goes on in the next line. */
+    const goesOn = (tag: string) => {
+      const under = (n: Node): Node[] => [
+        n,
+        ...Object.values(n.slots ?? {})
+          .flat()
+          .flatMap(under),
+      ]
+      const rows = [host.tree()]
+        .flat()
+        .flatMap((n) => under(n as Node))
+        .filter((n) => n.type === 'Row' && n.props?.wrap)
+      return rows.some((n) => under(n).some((x) => x.props?.testTag === tag))
+    }
+    const wraps = () => [host.prop('back:cour-prod', 'weight') ?? null, goesOn('back:cour-prod'), goesOn('hours')]
+    expect(wraps()).toEqual([null, true, true])
+    // A larger one has room for both in a line.
+    await host.env({ ...FOLD, width: 944 })
+    expect(wraps()).toEqual([1, false, true])
   })
   it('chooses among rows where a phone has no room for long words side by side', async () => {
     await open('settings', { id: 'shop-prod' }, PHONE)

@@ -117,14 +117,17 @@ export function Footed(props: {
   )
 }
 
-/** A phone held upright: its line is short, and with larger text a half of it is too little for what a button says. */
-const upright = () => room() === 'phone' && !low()
-/** A button's part of its `Deed`: all of it, but on an upright phone as wide as its words. */
+/**
+ * A phone held upright, or a small tablet, where the page of an environment stands beside the list: its line is short,
+ * and with larger text a half of it is too little for what a button says.
+ */
+const upright = () => !low() && (room() === 'phone' || iii.env.width < 800)
+/** A button's part of its `Deed`: all of it, but in a short line as wide as its words. */
 export const share = () => (upright() ? undefined : 1)
 /**
- * What a person can do here, side by side. On an upright phone each is as
- * wide as its words and goes on in the next line when larger text leaves it
- * no room: a button that changes production always says to which version.
+ * What a person can do here, side by side. On an upright phone and a small
+ * tablet each is as wide as its words and goes on in the next line where it
+ * has no room: a button that changes production always says to which version.
  * One row in every room, so that a page that is turned builds none of them
  * again, and what was open over it stays open.
  */
@@ -148,7 +151,10 @@ export const Deeds = (props: {
 )
 /** One of them. `own`: as wide as its words in every room; `line`: a field, with a line of an upright phone to itself. */
 export const Deed = (props: { children: JSX.Element; own?: boolean; line?: boolean }) => (
-  <Row weight={props.own ? undefined : share()} width={props.line && upright() ? iii.env.width - 32 : undefined}>
+  <Row
+    weight={props.own ? undefined : share()}
+    width={props.line && upright() && room() === 'phone' ? iii.env.width - 32 : undefined}
+  >
     {props.children}
   </Row>
 )

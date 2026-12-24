@@ -72,7 +72,7 @@ function Typed(props: { of: Accessor<Code> }) {
             : 'So your iii can show your projects and work on them for you.'}
         </Text>
       </Column>
-      <Column gap={16} testTag="user-code" a11yLabel={`Your code is ${letters().join(' ')}`}>
+      <Column gap={16} align={start()} testTag="user-code" a11yLabel={`Your code is ${letters().join(' ')}`}>
         <For each={rowsOf(c().code, big().across)}>
           {(row) => (
             <Row gap={LETTER_GAP}>

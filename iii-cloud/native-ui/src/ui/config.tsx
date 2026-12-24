@@ -7,6 +7,7 @@
 import {
   type Accessor,
   Button,
+  batch,
   Column,
   createEffect,
   createMemo,
@@ -137,6 +138,7 @@ export function ConfigView(props: {
   /** The one typed in: what looks like a secret since is still theirs to type. */
   const [mine, setMine] = createSignal<string | null>(null)
   const [all, setAll] = createSignal(false)
+  const [pressed, setPressed] = createSignal<string | null>(null)
   createEffect(() => {
     env().id
     setPicked(null)
@@ -206,6 +208,8 @@ export function ConfigView(props: {
     const f = opened()
     return f && `${env().id} ${idOf(f)}`
   })
+  /** Pressed in the one list of a phone: it is turned where it was pressed, for over the list it may be out of sight. */
+  const inList = () => !props.halves && !!open() && pressed() === open()
   /** Why nothing here is held yet. */
   const shut = createMemo(() => waitsFor(configKey(env())) ?? unsaved(env()))
   const busy = () => isBusy(configKey(env())) && !shut()
@@ -506,12 +510,25 @@ export function ConfigView(props: {
                         (f().editable || idOf(f()) === mine()) && may()
                           ? () => {
                               setMine(null)
-                              setOpen((o) => (o === idOf(f()) ? null : idOf(f())))
-                              setPicked(open() ? next() : null)
+                              // Its first change would leave only what somebody set, and move it from under the finger.
+                              if (!some()) setAll(true)
+                              const is = open() === idOf(f()) ? null : idOf(f())
+                              batch(() => {
+                                setPressed(is)
+                                setOpen(is)
+                                setPicked(is === null ? null : next())
+                              })
                             }
                           : undefined
                       }
                     />
+                    <Show when={inList() && open() === idOf(f()) && turning()} keyed>
+                      {(_place: string) => (
+                        <Column padding={[0, 0, 14, 0]}>
+                          <Turn />
+                        </Column>
+                      )}
+                    </Show>
                     <Small padding={[0, 0, 10, 0]} visible={locked()}>
                       It may be a secret, so it isn’t shown. Change it where it is set.
                     </Small>
@@ -610,10 +627,10 @@ export function ConfigView(props: {
     <Column gap={14} padding={16}>
       <Versions />
       <Changed />
-      <Show when={!opened()?.changed || drafted().length > 1 ? opened() : null}>
+      <Show when={!inList() && (!opened()?.changed || drafted().length > 1) ? opened() : null}>
         {(f) => <Heading title={`${f().worker} ${f().key}`} />}
       </Show>
-      <Show when={turning()} keyed>
+      <Show when={!inList() && turning()} keyed>
         {(_place: string) => <Turn />}
       </Show>
       <Text role="small" tone="muted" visible={!may()} testTag="cant-change">

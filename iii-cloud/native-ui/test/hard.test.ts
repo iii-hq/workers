@@ -40,6 +40,10 @@ describe('nobody signed in', () => {
     expect(read(host, 'user-code').join('')).toBe('ABCD1234')
     // Read as one, and copied as it is typed.
     expect(host.prop('user-code', 'a11yLabel')).toBe('Your code is A B C D 1 2 3 4')
+    // Under its title, which stands in the middle where there is room.
+    expect(host.prop('user-code', 'align')).toBe('start')
+    await host.env(DESK)
+    expect(host.prop('user-code', 'align')).toBe('center')
     await host.press('open-browser')
     await host.tick(50)
     expect([host.clipboard, host.opened]).toEqual([['ABCD-1234'], ['https://cloud.example/device']])
