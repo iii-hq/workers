@@ -7,16 +7,22 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { Conversation, Message as MessageType } from '@/types/chat'
 
-const { drawn, ctx } = vi.hoisted(() => ({
-  /** `list` for the message list, else the id of the message drawn. */
+const { drawn, given, ctx } = vi.hoisted(() => ({
+  /** `list` or `composer`, else the id of the message drawn. */
   drawn: [] as string[],
+  /** What the composer was last drawn with. */
+  given: {} as ComponentProps<typeof import('./Composer')['Composer']>,
   ctx: {
     conversations: [],
     connectionState: 'connected',
     harnessStatus: { kind: 'ready' },
     getDraftText: () => undefined,
     getDraftAttachments: () => undefined,
-    setDraftText: () => {},
+    setDraftText: (_id: string, _text: string): unknown => undefined,
+    setDraftAttachments: (_id: string): unknown => undefined,
+    setSystemPrompt: () => {},
+    setAgentProfile: () => {},
+    setMemoryBank: () => {},
     setSessionMetadata: () => {},
     shellAvailable: false,
     worktreeAvailable: false,
@@ -28,12 +34,24 @@ vi.mock('@/lib/iii-client', () => ({
 }))
 vi.mock('@/lib/conversations-context', async (original) => ({
   ...(await original<object>()),
-  useConversationsCtxOptional: () => ctx,
+  // The store hands out a new object on every word.
+  useConversationsCtxOptional: () => ({ ...ctx }),
 }))
 vi.mock('./ChatAside', async (original) => ({
   ...(await original<object>()),
   ChatAside: () => null,
 }))
+vi.mock('./Composer', async (original) => {
+  const actual = await original<typeof import('./Composer')>()
+  return {
+    ...actual,
+    Composer: (props: ComponentProps<typeof actual.Composer>) => {
+      drawn.push('composer')
+      Object.assign(given, props)
+      return <actual.Composer {...props} />
+    },
+  }
+})
 vi.mock('./MessageList', async (original) => {
   const actual = await original<typeof import('./MessageList')>()
   return {
@@ -119,7 +137,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-const show = (conversation: Conversation) =>
+const show = (
+  conversation: Conversation,
+  commands?: ComponentProps<typeof ChatView>['commands'],
+  extra?: Partial<ComponentProps<typeof ChatView>>,
+) =>
   act(async () =>
     root.render(
       <TooltipProvider>
@@ -134,6 +156,8 @@ const show = (conversation: Conversation) =>
           onAppendMessage={mutate}
           onPatchMessage={mutate}
           onCompactConversation={mutate}
+          commands={commands}
+          {...extra}
         />
       </TooltipProvider>,
     ),
@@ -151,6 +175,60 @@ it('a reply being written draws only its own row', async () => {
   await show(chat('One two three four'))
   expect(drawn).toContain('live')
   expect(drawn.filter((id) => id !== 'list' && id !== 'live')).toEqual([])
+})
+
+it("a reply being written leaves the pane's palette rows alone", async () => {
+  const commands = { register: vi.fn(() => () => {}) }
+  await show(chat('One'), commands)
+  await tick()
+  commands.register.mockClear()
+  await show(chat('One two'), commands)
+  await show(chat('One two three'), commands)
+  expect(commands.register).not.toHaveBeenCalled()
+})
+
+it('a kept composer saves what is typed through the newest store', async () => {
+  await show(chat('One'))
+  await tick()
+  const saved: string[] = []
+  const before = ctx.setDraftText
+  ctx.setDraftText = (id, text) => saved.push(`${id}: ${text}`)
+  drawn.length = 0
+  await show(chat('One two'))
+  expect(drawn).not.toContain('composer')
+  const editor = getNearestEditorFromDOMNode(
+    host.querySelector('[aria-label="message composer"]'),
+  )
+  await act(async () =>
+    editor?.update(() => $getRoot().selectEnd().insertText('hi'), {
+      discrete: true,
+    }),
+  )
+  ctx.setDraftText = before
+  expect(saved).toEqual(['s_1: hi'])
+})
+
+it('a kept composer keeps files through the newest store, and stops its chat', async () => {
+  const did: string[] = []
+  const stoppable = {
+    ...backend,
+    abortRun: async (id: string) => void did.push(`stops ${id}`),
+  } as unknown as ChatBackend
+  const before = ctx.setDraftAttachments
+  const use = (name: string) => {
+    ctx.setDraftAttachments = (id) => did.push(`${name}: files of ${id}`)
+  }
+  use('old')
+  await show(chat('One'), undefined, { backend: stoppable })
+  await tick()
+  drawn.length = 0
+  use('new')
+  await show(chat('One two'), undefined, { backend: stoppable })
+  expect(drawn).not.toContain('composer')
+  await act(async () => given.onAttachmentsChange?.([], 'edit' as never))
+  await act(async () => given.onStop?.())
+  ctx.setDraftAttachments = before
+  expect(did).toEqual(['new: files of s_1', 'stops s_1'])
 })
 
 it('typing in the composer leaves the message list alone', async () => {

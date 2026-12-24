@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { knownEqual, later } from './kept-row'
+import { describe, expect, it, vi } from 'vitest'
+import { bound, knownEqual, later, made } from './kept-row'
 
 const View = (_: { value: unknown }) => null
+
+const moves = (id: string, order: string[]) => ({
+  first: order[0] === id,
+  move: () => id,
+})
 
 describe('knownEqual', () => {
   it.each([
@@ -9,6 +14,8 @@ describe('knownEqual', () => {
     ['maps and sets', () => new Map([['a', new Set([1, 2])]])],
     ['elements', () => <View key="k" value={{ a: 1 }} />],
     ['the same deferred call', () => later(Math.max, 1, 2)],
+    ['the same bound call', () => bound(Math.max, 1)],
+    ['handlers made of the same', () => made(moves, 'a', ['a', 'b'])],
   ])('takes %s built twice for equal', (_, make) => {
     expect(knownEqual(make(), make())).toBe(true)
   })
@@ -27,6 +34,11 @@ describe('knownEqual', () => {
     ['a function and a deferred call', () => 1, later(Math.max, 1)],
     ['another argument', later(Math.max, 1), later(Math.max, 2)],
     ['another function called', later(Math.max, 1), later(Math.min, 1)],
+    ['a call bound to another', bound(Math.max, 1), bound(Math.max, 2)],
+    ['a bound and a deferred call', bound(Math.max, 1), later(Math.max, 1)],
+    ['handlers of other data', made(moves, 'a', ['a']), made(moves, 'a', [])],
+    ['made handlers and plain ones', made(moves, 'a', []), moves('a', [])],
+    ['plain handlers and made ones', moves('a', []), made(moves, 'a', [])],
     ['two dates', new Date(1), new Date(2)],
     ['two equal dates', new Date(1), new Date(1)],
     ['another element type', <View key="k" value={1} />, <p key="k">1</p>],
@@ -75,4 +87,10 @@ describe('knownEqual', () => {
     }
     expect(knownEqual(loop(), loop())).toBe(false)
   })
+})
+
+it('a bound call passes on what it is called with', () => {
+  const run = vi.fn((..._: unknown[]) => 'done')
+  expect(bound(run, 'chat')('title', 2)).toBe('done')
+  expect(run).toHaveBeenCalledExactlyOnceWith('chat', 'title', 2)
 })

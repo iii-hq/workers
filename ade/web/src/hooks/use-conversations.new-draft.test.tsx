@@ -87,6 +87,17 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(draft.id)).toBe('half a thought')
   })
 
+  it('is handed back by a `createNew` from before the list changed', async () => {
+    await boot()
+    const { createNew } = api
+    const { id } = newChat()
+    await act(async () => api.updateMessage(id, 'none', {}))
+    await act(async () => api.setModel(id, 'openai::gpt'))
+    expect(api.createNew).toBe(createNew)
+    await act(async () => expect(createNew()).toBe(id))
+    expect(api.conversations.filter((c) => c.draft)).toHaveLength(1)
+  })
+
   it('forgets the text of a new chat that was removed', async () => {
     await boot()
     const { id } = newChat()
