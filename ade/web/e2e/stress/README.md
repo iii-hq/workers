@@ -58,7 +58,7 @@ III_ENGINE_BIN=$(which iii) COLD_START_ADE_BIN=../target/debug/ade pnpm test:col
 
 It starts both on free ports with a throwaway home, registers 123 made-up page
 files (`cold-start-fixture.ts`: with the ADE's and the engine's own, the 129
-files and 16.4 MB of a console with 89 workers), and opens the page twice per
+files of a console with 89 workers, 16.4 MB before compression), and opens the page twice per
 round in a new browser profile: a first visit, and the same browser again with
 nothing changed. A proxy in front of the ADE counts what really went over the
 wire, and adds 20 ms to every file, as a console on another machine would. So
