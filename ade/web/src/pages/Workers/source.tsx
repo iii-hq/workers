@@ -23,7 +23,7 @@ import { SegmentedControl } from '@/components/ui/ModeToggle'
 import { Selector } from '@/components/ui/Selector'
 import { SettingsSection } from '@/components/ui/Settings'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { LiveText } from '@/hooks/use-live-text'
+import { LiveText, useLive } from '@/hooks/use-live-text'
 import { Notice, SearchBox, TextInput } from './components/kit'
 import type {
   Checkout,
@@ -170,6 +170,7 @@ function PackageSource({
     current === 'latest' || current === 'next' ? current : 'pin',
   )
   const [pick, setPick] = useState<string | undefined>(undefined)
+  const minute = useLive(() => Math.floor(Date.now() / 60_000) * 60_000)
 
   useEffect(() => {
     let cancelled = false
@@ -271,7 +272,9 @@ function PackageSource({
                     description: [
                       ...v.tags,
                       v.version === current ? 'declared now' : null,
-                      v.created_at ? formatRelative(v.created_at) : null,
+                      v.created_at
+                        ? formatRelative(v.created_at, minute)
+                        : null,
                     ]
                       .filter(Boolean)
                       .join(' · '),
