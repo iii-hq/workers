@@ -710,6 +710,19 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
         assert!(error.contains("already answered"), "{sent}: {error}");
         assert!(all(&deps).await.unwrap().is_empty());
     }
+    // One the harness delivered, whose entry is lost with the state store.
+    let delivered = user_row(
+        &crate::ids::idem_user_entry_id("ask:s/q"),
+        "Builds: my own words",
+        2,
+        None,
+    );
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), vec![asked_before_entries("q"), delivered]);
+    let error = answer(&deps, req()).await.unwrap_err().to_string();
+    assert!(error.contains("already answered"), "{error}");
     // Something else the person said is no answer.
     with("What is the weather?");
     assert_eq!(
@@ -739,6 +752,109 @@ async fn a_question_without_an_entry_is_not_reserved_while_its_harness_is_gone()
     };
     assert!(answer(&deps, req).await.is_err());
     assert!(all(&deps).await.unwrap().is_empty());
+    server.abort();
+}
+
+// Prevents: an answer reserved for a chat whose turn record is gone. It names no
+// model to go on with, so the card would be sending for good.
+#[tokio::test]
+async fn a_question_without_an_entry_is_not_reserved_without_a_turn_to_go_on_from() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.transcripts
+            .insert("s".into(), vec![asked_before_entries("q")]);
+        db.state
+            .remove(&(crate::state::TURN_SCOPE.to_owned(), "s".to_owned()))
+            .expect("the fixture stores a turn");
+    }
+    let req = || AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    let error = answer(&deps, req()).await.unwrap_err().to_string();
+    assert!(error.contains("no longer stored"), "{error}");
+    assert!(all(&deps).await.unwrap().is_empty());
+    // One that was answered says so, and asks for nothing.
+    db.lock()
+        .unwrap()
+        .transcripts
+        .get_mut("s")
+        .unwrap()
+        .push(user_row("e_later", "Builds: Isolate", 2, None));
+    let error = answer(&deps, req()).await.unwrap_err().to_string();
+    assert!(error.contains("already answered"), "{error}");
+    server.abort();
+}
+
+// Prevents: one old card's dismissal, which names no question, refusing the
+// first answer of another open card in the same chat.
+#[tokio::test]
+async fn an_earlier_dismissal_settles_only_the_card_that_must_have_sent_it() {
+    let (deps, db, server) = fixture().await;
+    let other = |asked_at: i64| {
+        let mut row = asked_before_entries("other");
+        row["message"]["timestamp"] = json!(asked_at);
+        row["message"]["details"]["questions"][0]["header"] = json!("Region");
+        row
+    };
+    let recorded =
+        |outcome: &str| Some(json!([{"question_id":"other","outcome":outcome,"settled_at":3}]));
+    let copied = || {
+        let mut row = other(1);
+        row["message"]["details"]["session_id"] = json!("elsewhere");
+        row
+    };
+    let answered = || user_row("e_answer", "Region: Isolate", 3, None);
+    let dismissed = |at: i64| user_row(&format!("e_{at}"), EARLIER_DISMISS_TEXT, at, None);
+    for (rows, settlements, refused, why) in [
+        (vec![other(9)], None, true, "asked after the dismissal"),
+        (vec![other(1)], recorded("answered"), true, "answered"),
+        (
+            vec![other(1), answered()],
+            None,
+            true,
+            "answered in the chat",
+        ),
+        (vec![copied()], None, true, "of the chat this one copied"),
+        (
+            vec![other(1), dismissed(4)],
+            None,
+            true,
+            "dismissed on its own",
+        ),
+        (vec![other(1)], None, false, "still open"),
+        (
+            vec![dismissed(0), other(1)],
+            None,
+            false,
+            "asked after another dismissal",
+        ),
+        (vec![other(1)], recorded("dismissed"), false, "dismissed"),
+    ] {
+        {
+            let mut db = db.lock().unwrap();
+            db.rows.clear();
+            if let Some(settlements) = settlements {
+                db.rows.insert("s".into(), settlements);
+            }
+            let mut path = vec![asked_before_entries("q")];
+            path.extend(rows);
+            path.push(dismissed(5));
+            db.transcripts.insert("s".into(), path);
+        }
+        let req = AnswerRequest {
+            turn_id: Some("t".into()),
+            ..response("s", "q")
+        };
+        match answer(&deps, req).await {
+            Ok(_) => assert!(!refused, "the other card: {why}"),
+            Err(error) => {
+                assert!(refused, "the other card: {why}: {error}");
+                assert!(error.to_string().contains("already answered"), "{error}");
+            }
+        }
+    }
     server.abort();
 }
 
