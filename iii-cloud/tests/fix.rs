@@ -5085,6 +5085,63 @@ async fn a_fix_that_is_live_asks_nothing_more_of_anybody() {
     }
 }
 
+/// D-219: the person deployed it, and the next check of theirs found "main has commits this branch does not
+/// have", for an agent to bring together. There is nothing to bring together.
+#[tokio::test]
+async fn the_check_after_a_deploy_has_what_was_deployed() {
+    let by_person = || CheckRequest {
+        from_page: true,
+        ..Default::default()
+    };
+    let behind = |c: &Check| c.problems.iter().any(|p| p.code == "BASE_NOT_IN_HISTORY");
+    for method in ["squash", "merge"] {
+        let (w, id, _) = ready_before_the_turn_ends(method).await;
+        w.puts_up(&id).await.unwrap();
+        w.rests().await;
+        w.no_more_than(2).await;
+        w.shows();
+        let check = async || {
+            iii_cloud::check::check(&w.h.ctx, by_person())
+                .await
+                .unwrap()
+        };
+        let after = check().await;
+        assert!(!behind(&after), "{method}: {:?}", after.problems);
+        assert_eq!(after.commit, after.base, "{method}");
+        assert!(after.commits.is_empty(), "{method}: {:?}", after.commits);
+        // It is no work of the fix that is live: nobody is asked for anything.
+        w.rests().await;
+        w.no_more_than(2).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Ready, "{method}");
+
+        // A teammate merges the same file since: that is for an agent, and the copy stays as it was.
+        let here = || {
+            let of = |args: &[&str]| git(&w.worktree(), args);
+            (of(&["rev-parse", "HEAD"]), of(&["status", "--porcelain"]))
+        };
+        w.write("theirs", "mine");
+        w.commits("Mine");
+        let theirs = w.main_moves();
+        let before = here();
+        assert!(behind(&check().await), "{method}");
+        assert_eq!(here(), before, "{method}");
+
+        // Nor is it touched with a file that is not committed.
+        std::fs::remove_file(w.worktree().join("theirs")).unwrap();
+        w.write("mine", "mine");
+        let before = here();
+        assert!(behind(&check().await), "{method}");
+        assert_eq!(here(), before, "{method}");
+
+        // What git can join comes along with what the person has there.
+        w.commits("Mine, of another name");
+        let joined = check().await;
+        assert!(!behind(&joined), "{method}: {:?}", joined.problems);
+        assert!(w.has(&theirs) && w.has(&before.0), "{method}");
+        assert!(w.worktree().join("mine").exists() && w.worktree().join("theirs").exists());
+    }
+}
+
 /// The same when it was merged on GitHub, where the worker sees no deploy.
 #[tokio::test]
 async fn a_fix_merged_on_github_asks_nothing_more_of_its_agent() {

@@ -1521,6 +1521,13 @@ pub(crate) async fn check_and(
     {
         return Box::pin(check_and(ctx, request, worth)).await;
     }
+    // The person who has just deployed it, or whose copy nobody works in, has nothing to bring together by hand.
+    if request.from_page
+        && (&request.handoff_id, &request.commit, ancestor) == (&None, &None, Some(false))
+        && Box::pin(crate::project::take_base(ctx, &sel)).await
+    {
+        return Box::pin(check_and(ctx, request, worth)).await;
+    }
     let iii_version = iii_probe.as_ref().ok().cloned();
     let env_body = env_body?;
     // The cloud's answer when there is one (a null manifest is none); the
