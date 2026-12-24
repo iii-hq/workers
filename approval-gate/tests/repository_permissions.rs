@@ -289,6 +289,13 @@ fn putting_a_ready_fix_live_asks_nothing_here_and_any_other_answer_does() {
             PermissionMode::Manual,
         )
     };
+    // And who reads what was said in a conversation.
+    let read = permissions.check(
+        "control-plane::activities::transcript",
+        &json!({ "activity_id": "a" }),
+        PermissionMode::Manual,
+    );
+    assert!(matches!(read, Decision::Allow { .. }));
     let fix = "control-plane:fix:1a2b";
     assert!(matches!(respond(fix, "deploy"), Decision::Allow { .. }));
     for (item, action) in [

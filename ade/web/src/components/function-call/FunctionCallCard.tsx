@@ -728,6 +728,7 @@ export function FunctionCallCard({
   const submitting =
     submitted?.pendingAt === message.pendingAt ? submitted?.kind : undefined
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [wholeCall, setWholeCall] = useState(false)
 
   const customPreview = unloaded
     ? null
@@ -762,11 +763,21 @@ export function FunctionCallCard({
   const displayAction = terminalRender?.renderer.metadata?.displayAction
   const expandableCustomDisplay =
     displayCustomTerminal && displayAction === 'expand'
+  // What a held call does, in the gate's words, says it better than its JSON,
+  // which stays one press away. Of a function the gate has no words for, they
+  // are the call itself: the pane shows it better.
+  const asks =
+    pending &&
+    !customPreview &&
+    !message.filesystemAccess &&
+    !message.asks?.words.startsWith(`Call ${message.functionId}`)
+      ? message.asks
+      : undefined
   // The top request pane renders only while the call is in flight and no
   // richer view covers it; the settled (done) branch below renders its own
   // request/response panes, so showing it there would duplicate the pane.
   const showRequestPaneAbove = pending
-    ? !customPreview
+    ? !customPreview && (!asks || asks.cut || wholeCall)
     : running
       ? !hasCustomTerminal && streamingTail === undefined
       : false
@@ -1008,6 +1019,25 @@ export function FunctionCallCard({
         </div>
       ) : open && !displayCustomTerminal ? (
         <div className="chat-tool-row__body">
+          {asks ? (
+            <div
+              className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2.5 font-inter text-body text-ink"
+              data-approval-asks=""
+            >
+              <p className="min-w-0 break-words">{asks.words}</p>
+              {asks.cut ? null : (
+                <Button
+                  variant="link"
+                  size="sm"
+                  data-message-action="whole-call"
+                  aria-expanded={wholeCall}
+                  onClick={() => setWholeCall((v) => !v)}
+                >
+                  {wholeCall ? 'Hide the call' : 'See the whole call'}
+                </Button>
+              )}
+            </div>
+          ) : null}
           {pending && customPreview ? (
             <div className="border-b border-edge">{customPreview}</div>
           ) : showRequestPaneAbove ? (

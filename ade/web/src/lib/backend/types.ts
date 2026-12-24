@@ -31,6 +31,8 @@ export type StreamEvent =
       pendingAt?: number
       /** The person is asked about this function every time: no "approve always". */
       asksEveryTime?: boolean
+      /** What a held call does, in the approval gate's words; `cut`: they do not say all of it. */
+      asks?: { words: string; cut: boolean }
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */

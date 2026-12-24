@@ -1084,6 +1084,13 @@ async fn what_waits_for_the_person_is_read_and_put_live_in_their_own_chat_withou
         let reads = [
             "control-plane::attention::list",
             "control-plane::attention::get",
+            "control-plane::summary::get",
+            "control-plane::activities::list",
+            "control-plane::activities::get",
+            "control-plane::activities::graph",
+            "control-plane::activities::explain",
+            "control-plane::activities::result",
+            "control-plane::activities::transcript",
         ];
         for function_id in reads {
             assert!(
@@ -1095,6 +1102,9 @@ async fn what_waits_for_the_person_is_read_and_put_live_in_their_own_chat_withou
                 "{function_id}"
             );
         }
+        // What knows nothing of whose conversation it is asks there too.
+        let read = json!({ "session_id": "another", "limit": 30 });
+        assert!(!passes(&stack, "s_theirs", "session::messages-tail", read).await);
         // Asked once for the calls of one step.
         let before = asks_whose.load(Ordering::Relaxed);
         let list = json!({ "function": reads[0] });

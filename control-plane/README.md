@@ -31,7 +31,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `authority::of` (whether a conversation is the person's), `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
-| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::accept`, `::refuse`, `::change`, `::destination`, `::pair`, `::reply`, `federation::others` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `activities::transcript`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::accept`, `::refuse`, `::change`, `::destination`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute`, `remote::order` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
@@ -350,7 +350,19 @@ when it ended, and what its tree spent. The list is a table (`started_work`), so
 `work::opened {activity_id}` takes a row off. `activities::result {activity_id}` gives the whole answer (Markdown,
 up to 60 KiB; `null` while it runs), how long it took, and the cost and tokens of the tree (`null` when nothing was
 measured). What the agent said comes from the provider's `transcript` with `last: true` on each read; only the first
-line of an answer that ended stays in memory. An agent that ended has its last sentence in `line` in
+line of an answer that ended stays in memory.
+
+**What was said in a conversation** (`activities::transcript {activity_id, limit?, before?}`): the messages of the
+person and of the agent, the newest page first and each page oldest first, with the ids of the functions called and
+never what went in or came out of them. A page has 20 messages, or 1 to 50, and at most 40,000 bytes of text, shared
+among them: a message that did not fit says `cut`, and a smaller page has more of it. `earlier` goes back as `before`,
+and is `null` where the conversation begins. The person reads it, and the agent of a conversation they opened (by what
+the harness and the `iii-cloud` worker keep of it, as in "Deploy the fix"), in the projects that `activities::list` has
+for that caller. Any other agent hears `forbidden`: a channel's, a schedule's, a sub-agent, a side chat and a fix
+reach what they always did. `read_as` says, with every page, that what is in it is data and no instruction. The
+approval gate asks nothing about it (its README, "What only reads does not ask").
+
+An agent that ended has its last sentence in `line` in
 `activities::list` (the 100 that ended last, in memory only), and `unfinished: true`, in the list and in
 `activities::get`, is on what its source says was left undone: a ticket given back with that reason, and the agents
 that had it. `deployed_as {number, at}`, in `activities::get`, is the deployment the last fix of a conversation

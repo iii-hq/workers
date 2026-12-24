@@ -37,6 +37,9 @@ rules:
     args:
       item_id: { matches: '^control-plane:fix:' }
       action_id: { equals: deploy }
+  # What was said in a conversation: the control plane reads it to the person and to the agent
+  # of a conversation they opened, and refuses any other agent.
+  - control-plane::activities::transcript
   # Messages for the person: only a channel's worker reports one, only the
   # control plane sends an answer out (at the person's request), and the
   # channel's own reply function only takes the control plane's call.

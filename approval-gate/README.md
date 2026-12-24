@@ -135,11 +135,13 @@ In any conversation:
   out a value.
 
 In a conversation the person opened (the Console's chat, the app, a terminal
-or iii cloud), what waits for them on this machine
-(`control-plane::attention::list` and `get`): the agent there reads what they
-read. The gate asks `control-plane::authority::of` whether they opened it, and
+or iii cloud), their work on this machine: `control-plane::summary::get`,
+`control-plane::attention::list` and `get`, and of `control-plane::activities`,
+`list`, `get`, `graph`, `explain`, `result` and `transcript`, what was said in
+another conversation. The agent there reads what they read. The gate asks `control-plane::authority::of` whether they opened it, and
 only a clear `opened_by_person: true` lets the read go on: a sub-agent, a side
-chat, a fix, a channel, a ticket and a schedule ask, as they always did.
+chat, a fix, a channel, a ticket and a schedule ask, as they always did. So does
+`session::messages` in any of them; its card says `Read the conversation “X”`.
 
 In a conversation of a project, the files of its folder, since the person
 sent the agent to work there: `coder::read-file`, `shell::fs::read`, the

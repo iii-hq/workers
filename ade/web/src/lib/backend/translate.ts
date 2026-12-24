@@ -64,6 +64,9 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           ...(record.namespace ? { namespace: record.namespace } : {}),
           pendingAt: record.pending_at,
           ...(record.every_time ? { asksEveryTime: true } : {}),
+          ...(record.words
+            ? { asks: { words: record.words, cut: record.words_cut === true } }
+            : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {

@@ -8,9 +8,10 @@
 //!   `iii-cloud::check::read` may return a file that a check left (`left`),
 //!   and `iii-cloud::version::file` returns one of the repository (`path`):
 //!   one with a closed name asks.
-//! - What waits for the person on this machine ([`THEIRS`]), only in a
-//!   conversation the person opened: the agent there reads what they read. The
-//!   control plane says which conversation that is, and what its agent reads.
+//! - The person's work on this machine and what was said in it ([`THEIRS`]),
+//!   only in a conversation the person opened: the agent there reads what they
+//!   read. The control plane says which conversation that is, and what its agent
+//!   reads. `session::*`, which knows nothing of that, asks.
 //! - `fp`'s transforms ([`TRANSFORMS`]): each computes its answer from its
 //!   arguments, calls nothing and keeps nothing.
 //! - The files of the conversation's own project ([`project_read`]). A search
@@ -51,9 +52,16 @@ const OPEN: [&str; 14] = [
     "iii-cloud::version::changes",
 ];
 /// The person's own work, for the agent of a conversation they opened.
-const THEIRS: [&str; 2] = [
+const THEIRS: [&str; 9] = [
+    "control-plane::summary::get",
     "control-plane::attention::list",
     "control-plane::attention::get",
+    "control-plane::activities::list",
+    "control-plane::activities::get",
+    "control-plane::activities::graph",
+    "control-plane::activities::explain",
+    "control-plane::activities::result",
+    "control-plane::activities::transcript",
 ];
 const WHOSE: &str = "control-plane::authority::of";
 /// How long the gate waits to hear whose conversation it is.

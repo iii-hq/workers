@@ -207,6 +207,19 @@ pub async fn person_or_their_agent(ctx: &Ctx, why: &str) -> Result<(), Error> {
     Err(remote("forbidden", why))
 }
 
+/// Who reads here what was said in a conversation: the person, or the agent of
+/// one they opened, which reads what they read. Any other agent asks the
+/// person for it where it always did (`session::messages`).
+pub async fn reads_conversations(ctx: &Ctx) -> Result<(), Error> {
+    const WHY: &str = "Only the agent of a conversation the person opened reads another one. The person \
+        reads it in the Console.";
+    match current().actor.session_id {
+        None => person_here(ctx, WHY).await,
+        Some(session) if is_the_persons(ctx, &session).await? => Ok(()),
+        Some(_) => Err(remote("forbidden", WHY)),
+    }
+}
+
 const HARNESS: &str = "harness";
 const TURN_STAMP: &str = "__harness_turn";
 /// What it says when the person typed the last words that turn heard: the
