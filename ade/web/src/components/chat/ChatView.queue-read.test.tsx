@@ -245,35 +245,63 @@ it('Stop takes back what it knows at once, and what it finds then', async () => 
   expect(abortRun).toHaveBeenCalledOnce()
 })
 
-it('an Enter waits in the box until the Stop is out', async () => {
-  await open('No, the pears')
-  await read('fail')
-  const enter = () =>
-    act(async () => {
-      host.querySelector('[contenteditable="true"]')?.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          code: 'Enter',
-          keyCode: 13,
-          bubbles: true,
-          cancelable: true,
-        }),
-      )
-    })
-  await act(async () => {
-    for (const command of commands) if (command.id === 'stop') command.run?.()
+const pressStop = () =>
+  act(async () => {
+    for (const { id, run } of commands) if (id === 'stop') run?.()
   })
-  await enter()
+const enter = async () => {
+  await act(async () => {
+    host.querySelector('[contenteditable="true"]')?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
   await pass()
-  expect(queueMessage).not.toHaveBeenCalled()
-  expect(mocks.draft).toBe('No, the pears')
-  await read([])
-  expect(abortRun).toHaveBeenCalledOnce()
-  expect(queueMessage).toHaveBeenCalledOnce()
-  expect(abortRun.mock.invocationCallOrder[0]).toBeLessThan(
-    queueMessage.mock.invocationCallOrder[0],
-  )
-})
+}
+
+// With the chat open twice, Stop is pressed in the last box, Enter in the first.
+it.each([
+  ['in the box Stop was pressed in', ['a'], ['a']],
+  ['in the chat opened again meanwhile', ['a'], ['b']],
+  ['in the other box of a chat open twice', ['a', 'b'], ['a', 'b']],
+])(
+  'an Enter waits until the Stop is out: %s',
+  async (_where, before, after) => {
+    let back: () => void = () => {}
+    connected = () =>
+      new Promise<void>((resolve) => {
+        back = resolve
+      })
+    await open('No, the pears', before)
+    for (const _ of before) await read('fail')
+    await pressStop()
+    await pass()
+    // Escape again: one Stop is enough.
+    await pressStop()
+    await pass()
+    if (after[0] !== before[0]) await open(mocks.draft, after)
+    await enter()
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('No, the pears')
+
+    reads = []
+    await act(async () => back())
+    await pass()
+    // The Stop's own reading and a view's: the queue is empty.
+    while (reads.length > 0) await read([])
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(queueMessage).toHaveBeenCalledOnce()
+    expect(abortRun.mock.invocationCallOrder[0]).toBeLessThan(
+      queueMessage.mock.invocationCallOrder[0],
+    )
+  },
+)
 
 it('a Stop pressed while the connection is down waits for the queue until it is back', async () => {
   await open()

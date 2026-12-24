@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
@@ -309,6 +310,12 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import {
+  beginStop,
+  endStop,
+  isStopGoingOut,
+  onStopGoingOut,
+} from './stop-going-out'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
@@ -1163,9 +1170,13 @@ export function ChatView({
   // a while). The override lifts once the server reports idle, or when the
   // stop RPC itself fails and the turn is genuinely still running.
   const [stopRequested, setStopRequested] = useState(false)
-  // A Stop is taking messages out of the queue and has not gone out itself:
-  // an Enter waits in the composer until it has.
-  const [stopTakesBack, setStopTakesBack] = useState(false)
+  // A Stop of this chat, from any view, is still going out: an Enter waits in
+  // the composer until it has.
+  const stopGoingOut = useSyncExternalStore(
+    onStopGoingOut,
+    () => isStopGoingOut(conversation.id),
+    () => false,
+  )
   useEffect(() => {
     if (!serverWorking && !isStreaming) setStopRequested(false)
   }, [serverWorking, isStreaming])
@@ -1346,7 +1357,10 @@ export function ChatView({
         sendQueuedEditRef.current(payload, reason),
       [],
     ),
-    canSend: useCallback(() => !submitBlockedRef.current, []),
+    canSend: useCallback(
+      () => !submitBlockedRef.current && !isStopGoingOut(conversation.id),
+      [conversation.id],
+    ),
     keepAsDraft: keepQueuedAsDraft,
     warn: useCallback(
       (conversationId: string, text: string) =>
@@ -1971,7 +1985,7 @@ export function ChatView({
     executionBlocked ||
     modelSwitch.pending ||
     harnessSwitch.pending ||
-    stopTakesBack
+    stopGoingOut
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -2709,7 +2723,7 @@ export function ChatView({
   const sideLockedModel = side?.locked?.model ?? null
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      if (submitBlockedRef.current) {
+      if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
         onAppendMessage(
@@ -3759,6 +3773,8 @@ export function ChatView({
 
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
+    // One is enough: a second would stop what waits for the first.
+    if (isStopGoingOut(conversation.id)) return
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
@@ -3793,14 +3809,18 @@ export function ChatView({
       return
     }
     const conversationId = conversation.id
+    // Asked while the connection is down, the queue would only time out.
+    const online = Promise.resolve(backend.connected?.())
     const takeBack = (rows: typeof queued) =>
-      pullBackQueued(rows, (id) => removeQueued(conversationId, id))
+      online.then(() =>
+        pullBackQueued(rows, (id) => removeQueued(conversationId, id)),
+      )
     // What the console does not know of, after an outage: read now, but Stop
     // does not wait long for it once it can go out itself. A message being
     // edited is the composer's.
     const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
     const takeBackUnknown = async () => {
-      await backend.connected?.()
+      await online
       const rows = await Promise.race([
         listQueued?.(conversationId).catch(() => []),
         new Promise<undefined>((resolve) =>
@@ -3819,7 +3839,7 @@ export function ChatView({
     const pulling = new Set(queued.map((row) => row.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
     // A message sent before the stop is out would be stopped with the rest.
-    setStopTakesBack(true)
+    beginStop(conversationId)
     void Promise.all([
       takeBack(queued),
       ...(listQueued ? [takeBackUnknown()] : []),
@@ -3872,7 +3892,7 @@ export function ChatView({
       })
       .finally(() => {
         stopServer()
-        setStopTakesBack(false)
+        endStop(conversationId)
       })
   }, [
     backend,
@@ -5458,7 +5478,7 @@ export function ChatView({
                 projectControls={composerControls?.project}
                 onSubmit={handleSubmit}
                 onStop={handleStop}
-                stopping={stopping}
+                stopping={stopping || stopGoingOut}
                 queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
                 onEditQueued={
                   backend.removeQueued ? queuedEdits.edit : undefined
@@ -5481,11 +5501,11 @@ export function ChatView({
                   submitBlocked ||
                   modelSwitch.pending ||
                   harnessSwitch.pending ||
-                  stopTakesBack
+                  stopGoingOut
                 }
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating || stopTakesBack}
+                holdSubmit={sessionHydrating || stopGoingOut}
                 claimDraftSend={claimComposerSend}
                 autoFocus={
                   (caret === 'box' ||
