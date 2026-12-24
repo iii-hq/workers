@@ -518,7 +518,8 @@ pub struct Sess {
     pub peer_prompt: bool,
     /// What the harness has to take and has not yet.
     pub due: Vec<Due>,
-    /// Transcript lines about such messages, from while the worker was away.
+    /// Transcript lines about such messages, from while the worker was away
+    /// and not handled yet.
     pub away: Vec<Value>,
     /// The last prompt Claude Code read, by the id it gives each turn of its
     /// own (`turnPromptId`, a hook's `prompt_id`), and when.
@@ -811,6 +812,9 @@ pub struct SavedSession {
     pub prompt: Option<(String, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_owed: Option<crate::cli::message::Owed>,
+    /// [`Sess::away`]: `offset` is past them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<Value>,
     /// [`Sess::due`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub due: Vec<Due>,

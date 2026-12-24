@@ -209,6 +209,7 @@ impl Worker {
             s.prompt = saved.prompt;
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
+            s.away = saved.away;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -416,6 +417,7 @@ impl Worker {
                 prompt: s.prompt.clone(),
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
+                away: s.away.clone(),
             });
         }
         SavedState {

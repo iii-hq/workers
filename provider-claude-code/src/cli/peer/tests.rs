@@ -847,6 +847,65 @@ async fn only_an_entry_the_chat_refuses_is_given_up() {
     assert!(sent["entry_id"].as_str().unwrap().ends_with("2"));
 }
 
+// Prevents: messages Claude read while the worker was away lost by a worker
+// that stops again before it told them all.
+#[tokio::test]
+async fn what_came_meanwhile_is_kept_until_it_is_told() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("slot/projects/-home-dev-app");
+    std::fs::create_dir_all(&project).unwrap();
+    let peers = (1..=3).map(|n| {
+        let mut line = line("attachment");
+        line["uuid"] = json!(uuid::Uuid::from_u128(n).to_string());
+        line["timestamp"] = json!(format!("2026-12-23T21:34:{n:02}.000Z"));
+        format!("{line}\n")
+    });
+    std::fs::write(project.join("u1.jsonl"), peers.collect::<String>()).unwrap();
+    let w = worker(root.path());
+    w.with("c1", |s| {
+        s.offset = 0;
+        s.last_ts = None;
+    });
+    w.save_now().await.unwrap();
+    let restarted = async || {
+        let w = worker(root.path());
+        w.world().sessions.clear();
+        w.load_state().await;
+        w
+    };
+    let kept = |w: &Worker| w.with("c1", |s| (s.due.len(), s.away.len())).unwrap();
+    // Read, and none told yet.
+    let w = restarted().await;
+    assert_eq!(kept(&w), (0, 3));
+    w.save_now().await.unwrap();
+    // One is told as it stops.
+    let w = restarted().await;
+    assert_eq!(kept(&w), (0, 3));
+    reply(&w, "session::append", |_| json!({ "__wait_ms": 60_000 }));
+    let resumed = tokio::spawn({
+        let w = w.clone();
+        async move { w.peers_resumed("c1").await }
+    });
+    let end = now_ms() + 10_000;
+    while calls_to(&w, "session::append").is_empty() && now_ms() < end {
+        crate::cli::util::sleep_ms(10).await;
+    }
+    assert_eq!(kept(&w), (1, 2));
+    w.save_now().await.unwrap();
+    resumed.abort();
+    let w = restarted().await;
+    assert_eq!(kept(&w), (1, 2));
+    w.peers_resumed("c1").await;
+    while kept(&w) != (0, 0) && now_ms() < end {
+        w.terminal_tick().await;
+        crate::cli::util::sleep_ms(50).await;
+    }
+    let told = calls_to(&w, "session::append");
+    let told = told.iter().map(|p| p["entry_id"].as_str().unwrap());
+    let told = told.map(|id| id.chars().last().unwrap());
+    assert_eq!(told.collect::<String>(), "123");
+}
+
 // Prevents: a message Claude read as the worker started told by neither the
 // recovery nor the next read; or one of long ago left out because much was
 // written since.

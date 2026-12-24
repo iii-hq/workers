@@ -697,7 +697,10 @@ impl Worker {
             }),
         );
         // Its line is not read again: kept until the entry is written.
-        self.with(id, |s| s.keep_due(due.clone()));
+        self.with(id, |s| {
+            s.away.retain(|line| line["uuid"] != entry["uuid"]);
+            s.keep_due(due.clone());
+        });
         self.send_due(id, &due).await;
         if live {
             self.follow_peer(id, marker, &sender).await;
@@ -866,19 +869,19 @@ impl Worker {
                 away.push(entry);
             }
         }
-        self.with(id, |s| s.away = away);
+        self.with(id, |s| s.away.extend(away));
     }
 
     /// Handles what [`Self::peers_while_away`] found, once the harness
-    /// answers. No turn starts for it: Claude's own output opens one.
+    /// answers, each kept until it was: the worker may stop in the middle.
+    /// No turn starts for it: Claude's own output opens one.
     pub(crate) async fn peers_resumed(self: &Arc<Self>, id: &str) {
-        for entry in self
-            .with(id, |s| std::mem::take(&mut s.away))
-            .unwrap_or_default()
-        {
+        while let Some(entry) = self.with(id, |s| s.away.first().cloned()).flatten() {
             if !self.on_told(id, &entry) {
                 self.on_peer(id, &entry, false).await;
             }
+            self.with(id, |s| s.away.retain(|line| *line != entry));
+            self.save_state();
         }
     }
 
