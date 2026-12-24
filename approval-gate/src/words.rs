@@ -535,6 +535,38 @@ fn github(function: &str, args: &Value, t: Told) -> Option<String> {
             let tag = t.name(filled(&args["tag"])?);
             format!("{does} the release {tag} of {}", repo()?)
         }
+        "branch::create" => {
+            let branch = t.name(filled(&args["branch"])?);
+            let mut line = format!("Create the branch {branch} in {}", repo()?);
+            if let Some(from) = filled(&args["from"]) {
+                line += &format!(", from {}", t.name(from));
+            }
+            line
+        }
+        "commit::create" => {
+            let first = filled(&args["message"])?.trim().lines().next()?;
+            let branch = t.name(filled(&args["branch"])?);
+            let written = in_repo(&args["files"], t)?;
+            let deleted = in_repo(&args["delete"], t)?;
+            let does = match (written.is_empty(), deleted.is_empty()) {
+                (true, true) => return None,
+                (false, true) => format!("write {}", t.several(written)),
+                (true, false) => format!("delete {}", t.several(deleted)),
+                (false, false) => format!(
+                    "write {}, and delete {}",
+                    t.several(written),
+                    t.several(deleted)
+                ),
+            };
+            if filled(&args["message"])?.trim() != first {
+                t.cut.set(true);
+            }
+            let message = t.quoted(first);
+            format!(
+                "Commit {message} to the branch {branch} of {}: {does}",
+                repo()?
+            )
+        }
         _ => return None,
     })
 }
@@ -555,6 +587,15 @@ fn fixes(function: &str, args: &Value, t: Told) -> Option<String> {
         false => "",
     };
     Some(format!("Send “{first}” to GitHub{then}"))
+}
+
+/// The paths of a repository on GitHub, which are not of the session's folder. `None` when one of
+/// them cannot be read.
+fn in_repo(list: &Value, t: Told) -> Option<Vec<String>> {
+    let items = list.as_array().into_iter().flatten();
+    items
+        .map(|item| Some(t.name(filled(item).or_else(|| filled(&item["path"]))?)))
+        .collect()
 }
 
 /// What is only the person's in iii cloud, and new enough that a machine's rules may not name it: the
@@ -766,6 +807,11 @@ fn says(function: &str) -> &'static [&'static str] {
         "github::run::rerun" | "github::run::cancel" => &["repo", "run_id"],
         "github::workflow::run" => &["repo", "workflow", "ref", "inputs"],
         "github::release::create" => &["repo", "tag", "draft"],
+        "github::branch::create" => &["repo", "branch", "from"],
+        // With another commit than `head_sha` there, nothing is written: it does nothing more.
+        "github::commit::create" => &[
+            "repo", "branch", "message", "files", "path", "delete", "head_sha",
+        ],
         // The worker takes no hand-off but the calling chat's own, and `cause_found` and `changes`
         // change only what the page says of the fix.
         "iii-cloud::handoff::push" => &[

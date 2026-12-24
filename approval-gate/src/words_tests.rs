@@ -206,6 +206,30 @@ fn a_call_with_a_rule_says_what_it_does_and_to_what() {
             "Request changes on pull request #12 of ana/loja: “No.”",
         ),
         (
+            "github::branch::create",
+            json!({ "repo": "ana/loja", "branch": "fix/freight" }),
+            "Create the branch fix/freight in ana/loja",
+        ),
+        (
+            "github::branch::create",
+            json!({ "repo": "ana/loja", "branch": "fix/freight", "from": "release/2" }),
+            "Create the branch fix/freight in ana/loja, from release/2",
+        ),
+        // Paths of the repository, not of the session's folder.
+        (
+            "github::commit::create",
+            json!({ "repo": "ana/loja", "branch": "fix/freight", "head_sha": "2c1f0ab",
+                "message": "Fix the freight\n\nIt was twice.",
+                "files": [{ "path": "src/freight.ts", "content": "x" }], "delete": ["src/old.ts"] }),
+            "Commit “Fix the freight” to the branch fix/freight of ana/loja: write src/freight.ts, and delete src/old.ts",
+        ),
+        (
+            "github::commit::create",
+            json!({ "repo": "ana/loja", "branch": "tidy", "head_sha": "2c1f0ab", "message": "Tidy",
+                "delete": ["a.ts", "b.ts"] }),
+            "Commit “Tidy” to the branch tidy of ana/loja: delete a.ts and b.ts",
+        ),
+        (
             "worktree::remove",
             json!({ "worktree_id": "w_1", "force": true }),
             "Remove the git worktree w_1, even with work that isn't saved",
@@ -478,6 +502,10 @@ fn a_line_that_leaves_something_out_says_so_in_a_field() {
         ),
         ("vault::put", json!({ "name": "KEY", "password": "x" })),
         (
+            "github::commit::create",
+            json!({ "repo": "a/b", "branch": "tidy", "head_sha": "2c1f0ab", "message": "Tidy", "delete": ["a"] }),
+        ),
+        (
             "fp::batch",
             json!({ "calls": [{ "function": "shell::fs::rm", "payload": { "path": "a" } }] }),
         ),
@@ -515,6 +543,16 @@ fn a_line_that_leaves_something_out_says_so_in_a_field() {
         (
             "github::pr::create",
             json!({ "repo": "a/b", "title": "Fix", "head": "fix", "body": "Why" }),
+        ),
+        (
+            "github::commit::create",
+            json!({ "repo": "a/b", "branch": "fix", "head_sha": "2c1f0ab", "message": "Fix",
+                "files": [{ "path": "a", "content": "x" }] }),
+        ),
+        (
+            "github::commit::create",
+            json!({ "repo": "a/b", "branch": "fix", "head_sha": "2c1f0ab", "message": "Fix\n\nWhy",
+                "delete": ["a"] }),
         ),
         (
             "web::fetch",
