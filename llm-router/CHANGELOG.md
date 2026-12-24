@@ -4,6 +4,9 @@
 
 ### Added
 
+- **A model's own effort is marked.** One of its `reasoning_efforts` may carry
+  `default: true`: the level the model runs at when a request names none. The
+  model file has it for the Claude models, from Anthropic's documentation.
 - **Reasoning efforts for models whose provider does not list them.** The
   router ships a model file (`model-manifest.json`) and fills
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
