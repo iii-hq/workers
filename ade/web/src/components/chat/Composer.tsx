@@ -894,6 +894,24 @@ export function Composer({
     [setAttachments, onAttachmentsChange],
   )
 
+  // The narrowest panes keep the model picker in the settings sheet only: a
+  // request to open it opens that.
+  const pickerRequestRef = useRef(modelPickerOpenRequest)
+  useEffect(() => {
+    if (pickerRequestRef.current === modelPickerOpenRequest) return
+    pickerRequestRef.current = modelPickerOpenRequest
+    const pickers = [
+      ...(shell.current?.querySelectorAll('.composer-mobile-model') ?? []),
+    ]
+    const hidden = pickers.some(
+      (picker) => getComputedStyle(picker).display === 'none',
+    )
+    const toolbar = shell.current?.querySelector('.composer-mobile-toolbar')
+    if (hidden && toolbar && getComputedStyle(toolbar).display !== 'none') {
+      setMobileSettingsOpen(true)
+    }
+  }, [modelPickerOpenRequest])
+
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const submitDisabled = inputDisabled || submitBlocked
   // Turn options are frozen on the running turn; changing them mid-stream
