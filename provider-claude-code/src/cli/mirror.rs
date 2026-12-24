@@ -18,6 +18,8 @@ use crate::cli::worker::Worker;
 
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
+/// How much of a transcript's end is looked at, at first.
+const STRETCH: u64 = 256 * 1024;
 
 /// Claude Code's answer to a `/` with no name after it, all of the entry and
 /// with no tag: a person who sends these very words looks the same.
@@ -41,26 +43,43 @@ impl Worker {
         }
     }
 
+    /// Where the last whole line of a transcript ends: one Claude Code still
+    /// writes is read once it is whole.
+    pub fn transcript_end(&self, id: &str) -> Option<u64> {
+        let file = self.jsonl_path(id)?;
+        let size = std::fs::metadata(&file).ok()?.len();
+        let mut span = STRETCH;
+        loop {
+            let from = size.saturating_sub(span);
+            let bytes = read_at(&file, from, size - from).ok()?;
+            match bytes.iter().rposition(|b| *b == b'\n') {
+                Some(at) => return Some(from + at as u64 + 1),
+                None if from == 0 => return Some(0),
+                None => span *= 8,
+            }
+        }
+    }
+
     /// Starts following a transcript at its end, knowing the last entry it holds.
-    pub async fn skip_to_end(&self, id: &str) {
+    pub fn skip_to_end(&self, id: &str) {
+        if let Some(end) = self.transcript_end(id) {
+            self.skip_to(id, end);
+        }
+    }
+
+    /// Starts following a transcript at `end`, a line's, knowing the last
+    /// entry before it.
+    pub fn skip_to(&self, id: &str, end: u64) {
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        let Ok(meta) = std::fs::metadata(&file) else {
-            return;
-        };
-        let size = meta.len();
-        let tail = if size > 0 {
-            read_at(&file, size.saturating_sub(TAIL_CHECK), size.min(TAIL_CHECK)).ok()
-        } else {
-            None
-        };
+        let last = |most: u64| read_at(&file, end.saturating_sub(most), end.min(most));
+        let tail = (end > 0).then(|| last(TAIL_CHECK).ok()).flatten();
         // The newest timestamp in the last stretch of the file: a later reread skips what is older.
-        let stretch = read_at(&file, size.saturating_sub(256 * 1024), size.min(256 * 1024))
-            .unwrap_or_default();
+        let stretch = last(STRETCH).unwrap_or_default();
         let newest = newest_timestamp(&String::from_utf8_lossy(&stretch));
         self.with(id, |s| {
-            s.offset = size;
+            s.offset = end;
             s.partial.clear();
             s.tail_bytes = tail;
             if let Some(ts) = newest
@@ -220,6 +239,7 @@ impl Worker {
         if entry["isSidechain"] == true {
             return;
         }
+        self.with(id, |s| crate::cli::message::prompt_read(s, entry));
         // Sub-agents Claude Code says stopped without finishing.
         self.on_main_entry_for_children(id, entry).await;
         match entry["type"].as_str() {
@@ -227,6 +247,9 @@ impl Worker {
             Some("user") => self.on_user(id, entry).await,
             Some("system") => self.on_system(id, entry).await,
             // A message sent into the turn, taken by the model at its next step.
+            Some("attachment") if crate::cli::peer::origin(entry).is_some() => {
+                self.on_peer(id, entry, true).await
+            }
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
             // Claude Code's name for the session, written again now and then.
             Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
@@ -424,6 +447,9 @@ impl Worker {
     }
 
     pub(crate) async fn on_user(self: &Arc<Self>, id: &str, entry: &Value) {
+        if crate::cli::peer::origin(entry).is_some() {
+            return self.on_peer(id, entry, true).await;
+        }
         if entry["isMeta"] == true
             || entry["isCompactSummary"] == true
             || entry["isVisibleInTranscriptOnly"] == true
@@ -444,6 +470,7 @@ impl Worker {
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {
+                s.stop_owed = None;
                 crate::cli::steer::turn_ended(s);
                 s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
             });
@@ -656,6 +683,18 @@ impl Worker {
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
+            // What a Stop was owed for ended (`Worker::gate`).
+            let stopped = self.with(id, |s| {
+                let stopped =
+                    s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
+                if stopped {
+                    crate::cli::steer::turn_ended(s);
+                }
+                stopped
+            });
+            if stopped == Some(true) {
+                return self.end_turn(id, "cancelled", json!({}), false).await;
+            }
             // No Chat turn: the one for this (a typed prompt, a wake) has not
             // started yet, and ends as soon as it does.
             match self
@@ -678,6 +717,10 @@ impl Worker {
                     self.end_turn(id, "completed", json!({}), false).await;
                 }
             }
+            return;
+        }
+        // What became of a message from another session.
+        if self.on_told(id, entry) {
             return;
         }
         let text = entry["content"]

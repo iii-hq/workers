@@ -974,8 +974,11 @@ iii call voice::call::stop call_id=c_… call_token=…
   before may be on its way: a request through the router can't be called back,
   so the service may still get that one, and its text is dropped. One that goes
   while it is said is given up halfway, and the connection to a server of your
-  own is closed. A second `start` in the same side chat drops the sentence of the
-  first call too, when its `agreed` doesn't name who was listening there.
+  own is closed. If the connection to ElevenLabs is still opening, none of such a
+  sentence is sent, also when it has just ended; `provider-elevenlabs` up to
+  0.2.6 sends it once the connection is open. A second `start` in the same side
+  chat drops the sentence of the first call too, when its `agreed` doesn't name
+  who was listening there.
   Voice checks the first call's actual listener, including the language
   override, and pins the approved router provider for the last sentence.
 - `stop` returns the call's `turns`, who said or did what, when and for how

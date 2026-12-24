@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "harness"
-version = "1.27.2"
+version = "1.27.3"
 edition = "2024"
 publish = false
 
