@@ -1079,18 +1079,24 @@ impl Store {
             ));
         };
         // The backend is told what to fix. Paths and secret names go only to
-        // this worker's log.
+        // this worker's log. An index still in memory may be the only good
+        // copy, so then the message says what would lose it.
+        let in_memory = state.vault.is_some();
         let disk = Vault::load(&state.paths.vault_path())
             .map_err(|error| {
                 tracing::warn!(error = %error, "could not list the backend's references");
-                SecretsError::vault(
-                    "vault.json could not be loaded: repair or restore it. The secrets worker's log has the cause",
-                )
+                SecretsError::vault(if in_memory {
+                    "vault.json could not be loaded, but the index is still in memory: copy the file now, then find out which is current. A restart drops the index in memory, and the next change or resolve replaces the file. The secrets worker's log has the cause"
+                } else {
+                    "vault.json could not be loaded: repair or restore it. The secrets worker's log has the cause"
+                })
             })?
             .ok_or_else(|| {
-                SecretsError::vault(
-                    "vault.json is missing: restore it or mount its volume before the secrets worker loads the vault again, for example at a restart, or it creates an empty one",
-                )
+                SecretsError::vault(if in_memory {
+                    "vault.json is missing, but the index is still in memory: if its volume is not mounted, mount it and copy any vault.json on it. Do not restart the secrets worker until a change or resolve has then written the file from memory, since a restart drops the index in memory"
+                } else {
+                    "vault.json is missing: restore it or mount its volume before the secrets worker loads the vault again, for example at a restart, or it creates an empty one"
+                })
             })?;
         let is_complete = |record: &SecretRecord| match &record.backend {
             Some(remote) => !remote.reference.trim().is_empty() && !remote.worker.trim().is_empty(),
@@ -3164,7 +3170,10 @@ mod tests {
         const NAME: &str = "PRIVATE_NAME";
         const LOCAL: &str = "PRIVATE_LOCAL";
         const MISSING: &str = "vault.json is missing: ";
+        const MISSING_IN_MEMORY: &str = "vault.json is missing, but the index is still in memory: ";
         const UNLOADED: &str = "vault.json could not be loaded: ";
+        const UNLOADED_IN_MEMORY: &str =
+            "vault.json could not be loaded, but the index is still in memory: ";
         const DIFFERS: &str = "vault.json differs from the index in memory: ";
         const INCOMPLETE: &str = "vault.json has an incomplete record: ";
         let fx = fixture();
@@ -3236,8 +3245,24 @@ mod tests {
         Vault::new().save(&path).unwrap();
         refused(&store, DIFFERS).await;
 
+        // With the index in memory, a resolve writes the file again.
+        std::fs::remove_file(&path).unwrap();
+        refused(&store, MISSING_IN_MEMORY).await;
+        store.resolve(NAME, Some(CONSUMER)).await.unwrap();
+        store
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
         std::fs::write(&path, b"{").unwrap();
-        refused(&store, UNLOADED).await;
+        refused(&store, UNLOADED_IN_MEMORY).await;
+        let (restarted, _) = stand_in_store(&fx).await;
+        refused(&restarted, UNLOADED).await;
+        // It replaces a file that cannot be loaded, too.
+        store.resolve(NAME, Some(CONSUMER)).await.unwrap();
+        store
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
         // The log has the cause the backend is not told.
         let logged = || std::fs::read_to_string(&log).unwrap();
         assert!(logged().contains("is not valid"), "{}", logged());
