@@ -1539,6 +1539,13 @@
               "null"
             ]
           },
+          "note": {
+            "description": "What the agent is told with the message and the transcript does not show: that this is a side chat, on its first message, and how to answer a `summarize` with `items` (chat-harnesses H34). Set only by the harness.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "parent_session_id": {
             "description": "The iii session an agent started this conversation from (`harness::spawn { harness }`, chat-harnesses H32): the turn's end reports to it, and the worker runs the turn as a delegated one, never with more permission than the person's own conversations. Set only by the harness; a send never carries it.",
             "type": [

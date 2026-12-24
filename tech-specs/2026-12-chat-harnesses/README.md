@@ -778,13 +778,20 @@ nothing of it. The worker that runs the agent copies its session.
 Measured with Claude Code 2.1.358 on a small conversation (Haiku, 30 thousand
 tokens of context): the copy itself takes about a second and no tokens. The
 side chat's first question read 30,376 tokens from the prompt cache and wrote
-1,039; one opened in the middle of a turn read 35,517 and wrote 1,033. So a
-first question costs the conversation's length at the cached price while the
+1,039; one opened in the middle of a turn read 35,517 and wrote 1,033. Those
+two ran in print mode. Through the worker, in the background, on a conversation
+of 42 thousand tokens that was working: 42,367 read, 4,807 written; 48,978 and
+886 for one opened at a reply with two parallel calls, after the worker
+restarted. So a first question costs the conversation's length at the cached price while the
 cache lives, and at the full price after it expired, as the conversation's own
 next message would.
 
 Open:
 
+- While the first step of a turn still runs, the newest finished reply is the
+  one before the person's last message, so the copy has neither. The Chat
+  marks the reply the side chat starts from, and the note tells the agent that
+  the conversation may have moved on.
 - Talking in a side chat of Claude Code (H37) needs the read-aloud notice and
   the give-way of a message in provider-claude-code.
 - A "quick talk" (a side chat on a faster model) is a side chat whose lock

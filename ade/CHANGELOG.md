@@ -13,6 +13,8 @@
 
 ### Added
 
+- **Side chats of a chat in Claude Code**, with a harness whose row in the catalogue says
+  `side_chats`. A chat whose agent cannot open them offers none and says so in the Context pane.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

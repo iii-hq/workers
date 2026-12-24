@@ -61,6 +61,16 @@
             "description": "`harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.",
             "type": "boolean"
           },
+          "side_chat_voice": {
+            "default": false,
+            "description": "A side chat of it can be talked in (`options.voice`): its agent is told how to answer words said aloud, and a message gives way to what waits for the person's tap.",
+            "type": "boolean"
+          },
+          "side_chats": {
+            "default": false,
+            "description": "`harness::side-chat::open` takes its conversations (chat-harnesses H34): its worker copies the agent's own session up to a reply, in `<namespace>::harness::fork-point` and `<namespace>::harness::fork`. Without it the harness refuses with `side_chat_unsupported`, and the clients offer none.",
+            "type": "boolean"
+          },
           "steer": {
             "default": false,
             "description": "A message sent while a turn runs reaches that turn at its agent's next model step, as iii's own steering does: the harness hands it to `<namespace>::harness::steer` and, when the worker takes it, appends it to the transcript and answers the send `merged: true`. Without it, or when the worker does not take it, the message waits in the queue for the turn to end.",

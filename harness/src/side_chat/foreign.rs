@@ -48,9 +48,9 @@ const ENTRY_PAUSE: Duration = Duration::from_millis(300);
 /// What the agent is told with the side chat's first message. Its session
 /// says it is the conversation, maybe in the middle of its work.
 pub const FIRST_NOTE: &str = "(This is a side chat: a copy of the conversation up to here, for \
-     asking about it on the side. The conversation itself goes on elsewhere, and what it was \
-     running stays there and may still run. Answer here, and do not carry on its work unless you \
-     are asked to.)";
+     asking about it on the side. The conversation itself goes on elsewhere: it may have messages \
+     and work by now that this copy does not have, and what it was running stays there and may \
+     still run. Answer here, and do not carry on its work unless you are asked to.)";
 
 /// What a `summarize` turn's idempotency key starts with, and what follows
 /// for one that asked for `items`.
@@ -233,7 +233,16 @@ pub(super) async fn open(
             let why = made.get("message").and_then(Value::as_str);
             return Err(copy_failed(&target.name, why.unwrap_or("it did not say why")));
         }
-        let lock = lock_of(&record, &side_chat_id, &entry_id, metadata);
+        let mut lock = lock_of(&record, &side_chat_id, &entry_id, metadata);
+        if lock.model.is_empty() {
+            // Its last send named none, and the agent stayed on its model:
+            // the one its last reply is of.
+            let copy = session.messages_strict(&side_chat_id).await?;
+            if let Some((model, provider)) = model_of(&copy) {
+                lock.model = model;
+                lock.provider = provider;
+            }
+        }
         ext_turn::seed(deps, seeded(&record, &side_chat_id)).await?;
         super::save_lock(deps, &lock).await?;
         let from = super::last_copied_entry(session, &side_chat_id).await?;
@@ -330,6 +339,17 @@ fn lock_of(
         created_at_ms: AgentMessage::now_ms(),
         source: SOURCE_OPEN.into(),
     }
+}
+
+/// The model of the last reply in `entries`, and its provider.
+fn model_of(entries: &[LoadedEntry]) -> Option<(String, Option<String>)> {
+    entries.iter().rev().find_map(|entry| match &entry.message {
+        Some(AgentMessage::Assistant(reply)) if !reply.model.is_empty() => Some((
+            reply.model.clone(),
+            Some(reply.provider.clone()).filter(|p| !p.is_empty()),
+        )),
+        _ => None,
+    })
 }
 
 /// The record a side chat starts from: the conversation's last turn, ended,

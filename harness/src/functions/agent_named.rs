@@ -28,8 +28,8 @@ summary its agent gave a conversation. A name the person typed, or the harness w
 /// Metadata keys: the last title and description written here. While one
 /// equals the conversation's own, nobody changed it since, and the agent's
 /// next one may replace it.
-const AGENT_TITLE: &str = "agent_title";
-const AGENT_DESCRIPTION: &str = "agent_description";
+pub(crate) const AGENT_TITLE: &str = "agent_title";
+pub(crate) const AGENT_DESCRIPTION: &str = "agent_description";
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]

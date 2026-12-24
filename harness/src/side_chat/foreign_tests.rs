@@ -406,3 +406,29 @@ async fn a_side_chat_nothing_was_said_in_concluded_nothing() {
     assert_eq!(json!(answer), json!({ "items": [] }));
     assert!(fake.calls_to(TURN).is_empty());
 }
+
+// Prevents: a lock that names no model after a send that named none (the
+// agent stays on the one it had).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_whose_last_send_named_no_model_locks_the_one_it_spoke_with() {
+    let fake = conversation(true).await;
+    let before = running();
+    let unnamed = ExtTurnRecord {
+        model: None,
+        provider: None,
+        ..before.clone()
+    };
+    assert!(
+        ext_turn::swap_record(&fake.deps, Some(&before), Some(&unnamed))
+            .await
+            .unwrap()
+    );
+    let spoke = assistant("x");
+    let opened = ask(&fake, None).await.unwrap();
+    let lock = load_lock(&fake.deps, &opened.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!lock.model.is_empty());
+    assert_eq!(json!(lock.model), spoke["model"]);
+}
