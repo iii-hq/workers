@@ -89,11 +89,15 @@ pub struct Issue {
     pub message: String,
 }
 
-/// What the worker allows with no card. Ordered: a stricter level is smaller.
+/// What the worker allows with no card. Ordered: a stricter level is smaller,
+/// and `Chat`, which is one of the others per chat, is above `Off` only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AutoAllow {
     /// Every permission request shows a card.
     Off,
+    /// As the chat's permission mode says: every request in a chat on `full`,
+    /// else none. `Manager::level_now` reads it.
+    Chat,
     /// Reads, and file changes inside the chat's folder; the rest shows a card.
     Edits,
     /// Every permission request.
@@ -101,11 +105,12 @@ pub enum AutoAllow {
 }
 
 impl AutoAllow {
-    /// `true`, `"edits"` or `false`: the settings' own spelling.
+    /// `true`, `"edits"`, `"chat"` or `false`: the settings' own spelling.
     pub fn to_json(self) -> Value {
         match self {
             AutoAllow::All => json!(true),
             AutoAllow::Edits => json!("edits"),
+            AutoAllow::Chat => json!("chat"),
             AutoAllow::Off => json!(false),
         }
     }
@@ -180,15 +185,17 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
-    // A mistyped value must not allow anything, so only absence reads as on.
+    // A mistyped value must not allow anything, in a chat on `full` either.
     let auto_allow = match present(&raw.0, "auto_allow") {
-        None | Some(Value::Bool(true)) => AutoAllow::All,
+        None => AutoAllow::Chat,
+        Some(Value::Bool(true)) => AutoAllow::All,
         Some(Value::Bool(false)) => AutoAllow::Off,
         Some(Value::String(level)) if level == "edits" => AutoAllow::Edits,
+        Some(Value::String(level)) if level == "chat" => AutoAllow::Chat,
         Some(_) => {
             issues.push(issue(
                 "auto_allow",
-                "Permission requests must be true, false or \"edits\".",
+                "Permission requests must be true, false, \"edits\" or \"chat\".",
             ));
             AutoAllow::Off
         }
@@ -755,11 +762,15 @@ mod tests {
     }
 
     #[test]
-    fn auto_allow_is_on_by_default() {
-        let s = settings(json!({}));
-        assert_eq!((s.auto_allow, s.issues), (AutoAllow::All, vec![]));
-        let s = settings(json!({"auto_allow": null}));
-        assert_eq!(s.auto_allow, AutoAllow::All);
+    fn auto_allow_follows_the_chat_by_default() {
+        for unset in [
+            json!({}),
+            json!({"auto_allow": null}),
+            json!({"auto_allow": "chat"}),
+        ] {
+            let s = settings(unset);
+            assert_eq!((s.auto_allow, s.issues), (AutoAllow::Chat, vec![]));
+        }
     }
 
     #[test]
@@ -778,10 +789,11 @@ mod tests {
 
     #[test]
     fn a_stricter_level_is_smaller() {
-        assert!(AutoAllow::Off < AutoAllow::Edits && AutoAllow::Edits < AutoAllow::All);
+        use AutoAllow::{All, Chat, Edits, Off};
+        assert!(Off < Chat && Chat < Edits && Edits < All);
         assert_eq!(
-            [AutoAllow::All, AutoAllow::Edits, AutoAllow::Off].map(AutoAllow::to_json),
-            [json!(true), json!("edits"), json!(false)]
+            [All, Edits, Chat, Off].map(AutoAllow::to_json),
+            [json!(true), json!("edits"), json!("chat"), json!(false)]
         );
     }
 
@@ -802,7 +814,7 @@ mod tests {
                 s.issues,
                 vec![issue(
                     "auto_allow",
-                    "Permission requests must be true, false or \"edits\"."
+                    "Permission requests must be true, false, \"edits\" or \"chat\"."
                 )],
                 "{bad}"
             );

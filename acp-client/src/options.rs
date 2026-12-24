@@ -11,11 +11,18 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
-use crate::host::{NOT_DURABLE, private_get, private_restore, private_restore_once, private_set};
+use crate::host::{
+    Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
+};
 use crate::manager::Manager;
 use crate::runtime::lock;
 
 pub const SCOPE: &str = "acp_client_options";
+
+/// approval-gate's read of a chat's permission mode.
+const CHAT_MODE_FN: &str = "approval::get-settings";
+/// A request waits this long for the mode; then it is asked about.
+const CHAT_MODE_TIMEOUT_MS: u64 = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -110,6 +117,8 @@ pub(crate) const MOVED: &str = "This chat runs in another harness now.";
 pub(crate) struct Records {
     /// Every chat read since boot, by session id; an empty record for one with none.
     chats: Mutex<HashMap<String, ChatRecord>>,
+    /// The agent each chat's view was last read for, by session id.
+    shown: Mutex<HashMap<String, String>>,
     /// One per chat, held by each of its writes: a slow one does not hold
     /// another chat's. A read from state needs no lock: it never replaces a
     /// record in memory.
@@ -136,12 +145,14 @@ fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
 }
 
 /// What the options functions answer and `on-changed` carries: the
-/// options with the chat's values, else the defaults.
+/// options with the chat's values, else the defaults. `setting` is the
+/// settings' level and `now` the one the chat's mode makes of it.
 fn view(
     entry: &AgentEntry,
     cache: Option<&AgentCache>,
     record: &ChatRecord,
-    auto_allow: AutoAllow,
+    setting: AutoAllow,
+    now: AutoAllow,
 ) -> Value {
     let options = cache.map(AgentCache::chat_options).unwrap_or_default();
     let mode = cache.and_then(AgentCache::mode_id);
@@ -164,9 +175,43 @@ fn view(
         "asks": !record.picks.is_empty(),
         // A boolean, which an older ADE reads: true for a level that allows
         // any request alone, so it never shows that level as asking for each.
-        "auto_allow": auto_allow != AutoAllow::Off,
-        "auto_allow_level": auto_allow.to_json(),
+        "auto_allow": now != AutoAllow::Off,
+        "auto_allow_level": setting.to_json(),
     })
+}
+
+/// `All` in a chat approval-gate says is on `full`. Anything else asks:
+/// `manual`, `auto` (its allowlist names iii functions, not what an agent
+/// does itself), no gate, no session, no answer in time.
+async fn chat_mode_level(host: &dyn Host, session_id: &str) -> AutoAllow {
+    if session_id.is_empty() {
+        return AutoAllow::Off;
+    }
+    let payload = json!({"session_id": session_id});
+    let call = host.call(CHAT_MODE_FN, payload, CHAT_MODE_TIMEOUT_MS);
+    let limit = std::time::Duration::from_millis(CHAT_MODE_TIMEOUT_MS);
+    match tokio::time::timeout(limit, call).await {
+        Ok(Ok(answer)) if answer.pointer("/settings/mode") == Some(&json!("full")) => {
+            AutoAllow::All
+        }
+        Ok(Ok(_)) => AutoAllow::Off,
+        Ok(Err(error)) => {
+            tracing::debug!(%session_id, %error, "could not read the chat's permission mode, so it asks");
+            AutoAllow::Off
+        }
+        Err(_) => {
+            tracing::warn!(%session_id, "the chat's permission mode did not come in time, so it asks");
+            AutoAllow::Off
+        }
+    }
+}
+
+/// Tells `view` to `on-changed`, for the windows that observe it.
+async fn tell(host: &dyn Host, entry: &AgentEntry, session_id: &str, view: &Value) {
+    let mut payload = view.clone();
+    payload["session_id"] = json!(session_id);
+    let id = format!("{}::harness::options::on-changed", entry.harness_id());
+    host.emit(&id, payload).await;
 }
 
 /// Refuses a value `option` does not offer.
@@ -197,7 +242,11 @@ impl Manager {
             }
             None => ChatRecord::default(),
         };
-        Ok(view(&entry, cache.as_ref(), &record, self.auto_allow()))
+        if !record.session_id.is_empty() {
+            let mut shown = lock(&self.records.shown);
+            shown.insert(record.session_id.clone(), key.to_string());
+        }
+        Ok(self.view_now(&entry, cache.as_ref(), &record).await)
     }
 
     /// Answers once the pick is stored. Needs neither the agent nor the session.
@@ -219,7 +268,7 @@ impl Manager {
                 }
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        Ok(self.changed(&entry, cache.as_ref(), &record).await)
     }
 
     /// Back to the settings' defaults: `auto_allow` decides again. The row
@@ -233,7 +282,21 @@ impl Manager {
                 record.picks.clear();
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        Ok(self.changed(&entry, cache.as_ref(), &record).await)
+    }
+
+    /// The level a request of this chat is judged by, never `Chat`. The mode
+    /// is read per request, so a change reaches the next one.
+    pub(crate) async fn level_now(&self, session_id: &str, key: &str) -> AutoAllow {
+        let level = match self.allows_alone(session_id, key) {
+            AutoAllow::Chat => chat_mode_level(self.host().as_ref(), session_id).await,
+            set => return set,
+        };
+        // A pick or a setting that came during the read wins over it.
+        match self.allows_alone(session_id, key) {
+            AutoAllow::Chat => level,
+            changed => changed,
+        }
     }
 
     /// The level this chat follows: the settings', or `Off` once a mode was
@@ -266,7 +329,7 @@ impl Manager {
 
     /// What the agent changed by itself between the two lists goes to the record.
     pub(crate) async fn options_reported(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         key: &str,
         before: &[AgentOption],
@@ -309,7 +372,7 @@ impl Manager {
         });
         match written.await {
             Ok(record) => {
-                self.changed(&entry, cache.as_ref(), &record);
+                self.tell_later(entry, cache, record);
             }
             Err(error) => {
                 tracing::warn!(%session_id, %error, "could not store an option the agent changed");
@@ -364,7 +427,7 @@ impl Manager {
     /// since the release began: a record no longer at `rev`, or one of a
     /// chat that runs in another harness than that of `key` by now.
     pub(crate) async fn release_options(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         key: &str,
         rev: u64,
@@ -398,7 +461,7 @@ impl Manager {
         };
         // An agent no longer configured has no window to tell.
         if let Ok((entry, cache)) = self.snapshot(&record.agent) {
-            self.changed(&entry, cache.as_ref(), &record);
+            self.tell_later(entry, cache, record);
         }
         Ok(())
     }
@@ -531,18 +594,62 @@ impl Manager {
     }
 
     /// The view of `record`, also told to `on-changed` for the windows that observe it.
-    fn changed(
+    async fn changed(
         &self,
         entry: &AgentEntry,
         cache: Option<&AgentCache>,
         record: &ChatRecord,
     ) -> Value {
-        let view = view(entry, cache, record, self.auto_allow());
-        let mut payload = view.clone();
-        payload["session_id"] = json!(record.session_id);
-        let id = format!("{}::harness::options::on-changed", entry.harness_id());
+        let view = self.view_now(entry, cache, record).await;
         let host = self.host().clone();
-        tokio::spawn(async move { host.emit(&id, payload).await });
+        let (entry, session_id, told) = (entry.clone(), record.session_id.clone(), view.clone());
+        tokio::spawn(async move { tell(host.as_ref(), &entry, &session_id, &told).await });
         view
+    }
+
+    /// As `changed`, for a caller that must not wait for the chat's mode.
+    fn tell_later(
+        self: &Arc<Self>,
+        entry: AgentEntry,
+        cache: Option<AgentCache>,
+        record: ChatRecord,
+    ) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let view = manager.view_now(&entry, cache.as_ref(), &record).await;
+            tell(manager.host().as_ref(), &entry, &record.session_id, &view).await;
+        });
+    }
+
+    /// The view of `record` with the settings' level and what that is now in
+    /// its chat. Read again when the setting changed meanwhile, so an older
+    /// view never follows the one that tells the change.
+    async fn view_now(
+        &self,
+        entry: &AgentEntry,
+        cache: Option<&AgentCache>,
+        record: &ChatRecord,
+    ) -> Value {
+        loop {
+            let setting = self.auto_allow();
+            let now = match setting {
+                AutoAllow::Chat => chat_mode_level(self.host().as_ref(), &record.session_id).await,
+                level => level,
+            };
+            if self.auto_allow() == setting {
+                return view(entry, cache, record, setting, now);
+            }
+        }
+    }
+
+    /// The settings' `auto_allow` changed: tells it to the windows of every
+    /// chat whose view was read, which else show the old one.
+    pub(crate) fn tell_level(self: &Arc<Self>) {
+        let shown = lock(&self.records.shown).clone();
+        for (session_id, key) in shown {
+            if let Ok((entry, cache)) = self.snapshot(&key) {
+                self.tell_later(entry, cache, self.chat_record(&session_id, &key));
+            }
+        }
     }
 }

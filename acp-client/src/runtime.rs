@@ -695,7 +695,11 @@ impl Manager {
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
     /// `key` is the agent asked.
-    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    pub async fn release(
+        self: &Arc<Self>,
+        key: &str,
+        req: ReleaseRequest,
+    ) -> Result<ReleaseResponse, String> {
         // One that arrives after the chat moved on would stop the next
         // agent's process and empty what the chat picked there. Asked before
         // anything is stopped: one that cannot tell leaves the agent session.
