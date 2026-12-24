@@ -55,9 +55,11 @@ const isKey = (w: string, i: number, all: readonly string[]): boolean =>
 /** `cookies` as `cookie`. */
 const has = (list: ReadonlySet<string>, w: string): boolean => list.has(w) || list.has(w.replace(/s$/, ''))
 const may = (w = ''): boolean => has(PERHAPS, w)
-/** A number under it is how many there are: `max_tokens`, `api_keys`. */
+/** A number under it is how many there are, or what became of so many: `max_tokens`, `api_keys`, `secrets_loaded`. */
 const isCount = (all: readonly string[]): boolean =>
-  all.includes('tokens') || /^(max|min)$/.test(all[0] ?? '') || /(keys|^secrets|^creds|^credentials)$/.test(lastOf(all))
+  all.includes('tokens') ||
+  /^(max|min)$/.test(all[0] ?? '') ||
+  /(keys|^(secrets|creds|credentials|in|on|loaded|sent|total))$/.test(lastOf(all))
 /** What is around the last part of a path: `apiKeys` of `apiKeys.acme`. */
 const around = (name: string): string[][] => name.split('.').slice(0, -1).map(wordsOf)
 const lastOf = (words: readonly string[]): string => words[words.length - 1] ?? ''
