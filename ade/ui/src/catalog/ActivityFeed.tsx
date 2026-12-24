@@ -28,17 +28,12 @@ import {
   TableRow,
   TableViewport,
 } from '@iii-dev/console-ui'
-import { formatDateTime, formatRelative } from '@iii-dev/console-ui/format'
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ChevronRight, RotateCcw } from '@iii-workers/icons'
 import { Fragment, useCallback, useState } from 'react'
+import { ClockTime, useAgo } from './clock'
 import { type CallRecord, listCalls, useLiveSignals, useResource } from './engine'
 import { pretty } from './schema'
 import { ErrorNote, Note } from './widgets'
-
-function clockTime(ms: number): string {
-  return formatDateTime(ms, { date: false, time: { hour12: false } })
-}
 
 /**
  * Bus calls are routinely tens of microseconds, so a fixed `ms` scale prints
@@ -67,12 +62,6 @@ function withoutInjected(input: unknown): unknown {
     copy[key] = value
   }
   return copy
-}
-
-/** "3s ago" for the live meta lines; the shared clock decides the unit. */
-export function agoLabel(atMs: number, nowMs: number): string {
-  const relative = formatRelative(atMs, nowMs)
-  return relative === 'just now' ? relative : `${relative} ago`
 }
 
 export function ActivityFeed({
@@ -124,7 +113,6 @@ export function ActivityFeed({
     )
   }
 
-  const now = Date.now()
   const failures = calls.data.filter((c) => !c.ok).length
   const slowest = calls.data.reduce((max, c) => Math.max(max, c.durationMs), 0)
   const median = medianDuration(calls.data)
@@ -178,7 +166,6 @@ export function ActivityFeed({
                   <CallRow
                     key={rowId}
                     call={call}
-                    now={now}
                     open={open === rowId}
                     onToggle={() => setOpen((prev) => (prev === rowId ? null : rowId))}
                     onReplay={onReplay}
@@ -195,18 +182,16 @@ export function ActivityFeed({
 
 function CallRow({
   call,
-  now,
   open,
   onToggle,
   onReplay,
 }: {
   call: CallRecord
-  now: number
   open: boolean
   onToggle: () => void
   onReplay: (input: unknown) => void
 }) {
-  useDateTimeFormat()
+  const ago = useAgo(call.startedAtMs)
   return (
     <Fragment>
       <TableRow
@@ -227,8 +212,8 @@ function CallRow({
           <StatusDot tone={call.ok ? 'ok' : 'alert'} />
           <span className="console-catalog-sr">{call.ok ? 'succeeded' : 'failed'}</span>
         </TableCell>
-        <TableCell className="mono" title={agoLabel(call.startedAtMs, now)}>
-          {clockTime(call.startedAtMs)}
+        <TableCell className="mono" title={ago}>
+          <ClockTime ms={call.startedAtMs} />
         </TableCell>
         <TableCell className="mono num">{formatDuration(call.durationMs)}</TableCell>
         <TableCell className="mono faint input-column">
