@@ -23,7 +23,7 @@ import { agents, built, next, release, repositories, stopped, waiting } from './
 defineApp({
   catalog: 6,
   pages: {
-    root: screen(ReposPage),
+    root: screen(ReposPage, true),
     next: screen(NextPage),
     repo: screen(RepoPage),
     item: screen(ItemPage),
