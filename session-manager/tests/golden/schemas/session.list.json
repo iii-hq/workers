@@ -72,6 +72,13 @@
           "null"
         ]
       },
+      "include_changes_cursor": {
+        "description": "Add `changes_cursor`, for a client that keeps this list: after it was disconnected it asks `session::changes` with it instead of listing again.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "include_size": {
         "description": "Give each listed session `size`: its tree's disk space. Only the page's trees are read, unless `order` is `size_desc` or `include_totals` is set (those read every tree the filters keep).",
         "type": [
@@ -391,6 +398,13 @@
       }
     },
     "properties": {
+      "changes_cursor": {
+        "description": "With `include_changes_cursor`: `since` for `session::changes`. Taken before the sessions were read, so nothing falls in between. Absent when the session store keeps no log of changes (an older main instance).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "next_cursor": {
         "description": "Present when more pages remain.",
         "type": [

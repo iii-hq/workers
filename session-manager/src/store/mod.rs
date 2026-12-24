@@ -15,6 +15,7 @@
 //! A future SQL/blob backend can implement the same interface.
 
 mod bridge;
+mod changes;
 #[cfg(test)]
 pub(crate) mod counting;
 mod fs;
@@ -25,6 +26,7 @@ pub use fs::{DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_sessi
 use async_trait::async_trait;
 
 use crate::error::SessionError;
+use crate::functions::changes::ChangesResponse;
 use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
 
 /// What the transcript readers need of an entry without its body: the
@@ -130,6 +132,16 @@ pub trait SessionStore: Send + Sync {
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError>;
     /// All session metas (metas carry `session_id` inline).
     async fn list_metas(&self) -> Result<Vec<SessionMeta>, StoreError>;
+    /// The sessions written after `since`, at most `limit` (see
+    /// `session::changes`). A store that keeps no log of them always answers
+    /// `reset`.
+    async fn changes(
+        &self,
+        _since: Option<&str>,
+        _limit: usize,
+    ) -> Result<ChangesResponse, StoreError> {
+        Ok(ChangesResponse::cannot_tell())
+    }
 
     async fn get_entry(
         &self,
