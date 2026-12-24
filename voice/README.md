@@ -121,7 +121,13 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   again, choose another). Voice only tries another service when a
   [speech preset](#speech-settings-and-presets) specifies a fallback chain.
 - **`voice::choices::remove`** tells what goes and what stays when you take a
-  service out, and with `apply: true` lets go of it.
+  service out. With `apply: true` it turns off the default choices that use it.
+  **Language overrides and presets stay.** When a final transcription model
+  or a non-device preset entry names the service or omits the provider,
+  `stays` includes `speech_settings` in both the preview and the reply.
+  These routes can still send audio or text to the service while it is
+  available, for example when Chat keeps its worker and key.
+  Check `voice::settings::get` and change those routes before removal.
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
 options changed because a provider came, went, or got its key, or because a model
@@ -158,10 +164,10 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   again: somebody chosen meanwhile gets it with a yes, and without one the call
   goes on as it was. The one list is for who listens and for who reads. A stretch
   ends when the app closes a sentence, with `done` or, muted, an empty chunk.
-- **Turned off, or taken out with `voice::choices::remove`**, who listens hears
-  no more of a call: `push` is refused with `listening_off`, and the sentence that
-  was being said goes to nobody. It stays so until the call ends: once another is
-  chosen, start a new one. A dictation goes on to its end.
+- **Turning listening off** (including by removing the default listener)
+  stops the call from sending audio. `push` is refused with `listening_off`.
+  The unfinished sentence goes to nobody. Once another listener is
+  chosen, start a new call. A dictation goes on to its end.
 - **A yes taken back in the middle** ends the call or the dictation:
   `voice::call::stop` or `voice::dictation::stop`, with `discard: true`. Without
   it the last sentence still goes to who listens, to be written.
@@ -972,6 +978,8 @@ iii call voice::call::stop call_id=c_… call_token=…
   while it is said is given up halfway, and the connection to a server of your
   own is closed. A second `start` in the same side chat drops the sentence of the
   first call too, when its `agreed` doesn't name who was listening there.
+  Voice checks the first call's actual listener, including the language
+  override, and pins the approved router provider for the last sentence.
 - `stop` returns the call's `turns`, who said or did what, when and for how
   long, and answers the same for ten minutes after the end.
   `harness::side-chat::summarize { session_id, items: true }` then says what

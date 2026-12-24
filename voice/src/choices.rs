@@ -1555,7 +1555,7 @@ fn put(stored: &mut Value, section: &str, path: &[&str], value: Value) {
 pub struct Removal {
     pub option: String,
     pub name: String,
-    /// Voice let go of it.
+    /// Voice cleared the default choices listed in `goes`.
     pub applied: bool,
     /// What goes, in the order to do it: Voice does `choice`, the app the
     /// others.
@@ -1598,7 +1598,28 @@ pub enum Kept {
     Worker,
     Key,
     Account,
+    SpeechSettings,
     Recordings,
+}
+
+/// Unqualified models can change providers with the router catalogue.
+fn speech_may_use(cfg: &WorkerConfig, provider: &str) -> bool {
+    let may_use = |model: &str| {
+        model
+            .trim()
+            .split_once("::")
+            .is_none_or(|(id, _)| id == provider)
+    };
+    cfg.speech.languages.values().any(|language| {
+        language
+            .transcribe
+            .as_ref()
+            .is_some_and(|model| may_use(&model.final_model))
+    }) || cfg.speech.presets.values().any(|preset| {
+        preset.chain.iter().any(|entry| {
+            entry.place != Some(crate::speech_settings::Place::Device) && may_use(&entry.model)
+        })
+    })
 }
 
 /// What Voice's screens put on this engine goes with the service; what was
@@ -1652,9 +1673,7 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
                 None => there.then_some("the engine did not say whether the Chat uses them"),
             };
             if let Some(why) = chat {
-                keeps(format!(
-                    "{worker} and its key stay: {why}. Only Voice stops using it."
-                ));
+                keeps(format!("{worker} and its key stay: {why}."));
             } else {
                 if there && !ours {
                     keeps(match our_key {
@@ -1681,6 +1700,12 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
                         worker,
                     });
                 }
+            }
+            if speech_may_use(cfg, id) {
+                stays.push(Staying {
+                    kind: Kept::SpeechSettings,
+                    says: "Language overrides and presets stay. They may still send audio or text to this service. Check voice::settings::get.".into(),
+                });
             }
             if !on_engine.is_some_and(|p| p.local) {
                 stays.push(Staying {

@@ -214,6 +214,16 @@ struct Left {
 /// What hears the person. Its reader closes once nothing writes any more.
 struct Ear {
     session: Arc<Mutex<Session>>,
+    replacing: bool,
+}
+
+impl Ear {
+    fn new(session: Arc<Mutex<Session>>) -> Self {
+        Self {
+            session,
+            replacing: false,
+        }
+    }
 }
 
 /// What a call was, once it is over.
@@ -304,7 +314,7 @@ impl Call {
         }
         let turn = self.line.turn(seq).await.map_err(Refused::Other)?;
         let mut hears = self.ear.lock().await;
-        let Some(ear) = hears.as_mut() else {
+        let Some(ear) = hears.as_mut().filter(|ear| !ear.replacing) else {
             drop((hears, turn));
             // Its last words are being written: then it is saying why it ended.
             let _ = self.over.clone().wait_for(Option::is_some).await;
@@ -384,15 +394,20 @@ impl Call {
         self.off.load(Ordering::SeqCst)
     }
 
-    /// Whether `agreed` has no yes to who hears the person now.
-    async fn heard_without(&self, iii: &IIIClient, agreed: &Agreed) -> bool {
-        let had = match &*self.ear.lock().await {
-            Some(ear) => ear.session.lock().await.had.clone(),
-            None => return false,
-        };
-        agreed::held(iii, had, Side::Listening, agreed)
-            .await
-            .is_err()
+    /// Serialize with pushes so a late chunk cannot switch the listener
+    /// between the consent check and the end of the old call.
+    async fn check_replacement(&self, agreed: &Agreed) {
+        if agreed.is_told()
+            && let Some(ear) = self.ear.lock().await.as_mut()
+        {
+            if Session::hold_last_listener(&ear.session, agreed)
+                .await
+                .is_err()
+            {
+                self.take_back();
+            }
+            ear.replacing = true;
+        }
     }
 
     /// End the call and wait until nothing of it runs.
@@ -498,9 +513,7 @@ impl Calls {
             if call.session_id == start.session_id {
                 // The last word of the person on who hears them: what they were
                 // saying in the other one goes by it too.
-                if call.heard_without(&state.iii, &start.agreed).await {
-                    call.take_back();
-                }
+                call.check_replacement(&start.agreed).await;
                 // To the last: its end must not stop a turn of the new one.
                 call.finish(EndReason::Replaced).await;
             }
@@ -514,9 +527,7 @@ impl Calls {
             id: id.clone(),
             token: uuid::Uuid::new_v4().simple().to_string(),
             session_id: start.session_id.clone(),
-            ear: Mutex::new(Some(Ear {
-                session: session.clone(),
-            })),
+            ear: Mutex::new(Some(Ear::new(session.clone()))),
             taken_back: session.lock().await.taken_back.clone(),
             off: AtomicBool::new(false),
             line: Line::default(),
@@ -2377,7 +2388,7 @@ mod tests {
             id: id.into(),
             token: format!("token of {id}"),
             session_id: format!("side chat of {id}"),
-            ear: Mutex::new(ear.map(|session| Ear { session })),
+            ear: Mutex::new(ear.map(Ear::new)),
             taken_back,
             off: AtomicBool::new(false),
             line: Line::default(),
@@ -2502,7 +2513,7 @@ mod tests {
             let (words, heard) = mpsc::unbounded_channel();
             let output = Output::Reader(words);
             let session = sessions.open(output, Some("pt-BR".into())).await.unwrap();
-            (Ear { session }, heard)
+            (Ear::new(session), heard)
         };
         let ended = |ear: Ear, mut heard: mpsc::UnboundedReceiver<TranscriptEvent>| {
             let (kept, sessions) = (kept("c_1", None), &sessions);

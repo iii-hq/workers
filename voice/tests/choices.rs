@@ -330,6 +330,51 @@ fn option<'a>(side: &'a Value, id: &str) -> &'a Value {
 }
 
 #[tokio::test]
+async fn removing_a_service_reports_routes_that_can_still_use_it() {
+    let world = World::new(json!({
+        "stt": {"backend": "router", "router": {"model": "openai::whisper"}}
+    }))
+    .await;
+    world.eleven(true);
+    for (speech, warn) in [
+        (
+            json!({"languages":{"de":{"transcribe":{"final":"elevenlabs::scribe"}}}}),
+            true,
+        ),
+        (
+            json!({"presets":{"en":{"chain":[{"model":"openai::tts"},{"model":"elevenlabs::voice"}]}}}),
+            true,
+        ),
+        (json!({"presets":{"en":{"chain":[{"model":"bare"}]}}}), true),
+        (
+            json!({"presets":{"en":{"chain":[{"model":"openai::tts"},{"model":"elevenlabs::voice","where":"device"}]}}}),
+            false,
+        ),
+    ] {
+        let settings = serde_json::from_value(speech).unwrap();
+        Arc::make_mut(&mut *world.state.cfg.write().await).speech = settings;
+        let before = world.state.cfg.read().await.speech.clone();
+        for apply in [false, true] {
+            let req = choices::RemoveRequest {
+                option: ELEVEN.into(),
+                apply,
+            };
+            let removal = choices::remove(&world.state, req).await.unwrap();
+            assert_eq!(removal.applied, apply);
+            let stays = serde_json::to_value(removal.stays).unwrap();
+            let rows = stays.as_array().unwrap();
+            assert_eq!(
+                rows.iter().any(|row| row["kind"] == "speech_settings"),
+                warn
+            );
+            assert!(!stays.to_string().contains("Only Voice stops"));
+            assert_eq!(world.state.cfg.read().await.speech, before);
+            assert_eq!(world.kept()["stt"]["router"]["model"], "openai::whisper");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_service_goes_from_a_missing_key_to_a_voice_that_reads() {
     let world = World::new(json!({ "max_sessions": 3 })).await;
     // Nothing on the engine but this worker.
