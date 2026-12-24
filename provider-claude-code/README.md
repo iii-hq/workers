@@ -727,7 +727,9 @@ in every conversation, Decline.
   came at once). An answer that could not be given is `failed`, and Try again
   gives it (`claude-code::permissions::retry-relay`), never pressing Enter
   twice. How it went is kept until the harness has it, over a restart too:
-  Try again then sends that, and presses nothing. A dialog answered in the
+  Try again then sends that, and presses nothing. It says "Always deliver"
+  only where that stands, and "Deliver" of a message that was only delivered.
+  A dialog answered in the
   terminal, or out of time (`expired`), withdraws the card.
 - **Claude goes on** while the card waits, and so does its turn. A Stop
   meanwhile leaves the message: Escape would decline it. Claude is stopped at
@@ -752,7 +754,8 @@ in every conversation, Decline.
   (internal) read and write in the user settings of every Claude Code folder
   the worker knows. When the accounts cannot be listed, or a file cannot be
   read, both fail. On is written in every file or in none; off takes out every
-  `accept` it can, only those, and fails when a file may still have one.
+  `accept` it can, only those, and fails when a file may still have one, or
+  when the worker cannot save that no earlier answer turns it on again.
   `always` is false and `value` is `accept` where some accept and some do not.
   No other byte of a file changes; a link is written at its target. Open
   sessions take the setting within about a second, and turning it on releases

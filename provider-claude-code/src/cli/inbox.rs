@@ -387,10 +387,20 @@ impl Worker {
         } else {
             unlocked()?;
             // Before the files: no answer given earlier turns it on again.
-            self.turned_off().await;
+            let kept = self.turned_off().await;
             let files = self.inbox_files().await?;
             let off = files.into_iter().map(|file| (file, Value::Null)).collect();
             self.inbox_back(off).await?;
+            if kept.is_err()
+                && let Err(why) = self.save_now().await
+            {
+                return Err(error(
+                    "invocation_failed",
+                    format!(
+                        "It is off, but the worker could not save that yet ({why}). If the worker restarts before it can, an answer given earlier may turn it on again."
+                    ),
+                ));
+            }
         }
         tracing::info!(
             always,

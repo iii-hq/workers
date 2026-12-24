@@ -1469,6 +1469,43 @@ async fn what_is_taken_back_after_the_delivery_is_told_as_it_was() {
     w.stop();
 }
 
+// Prevents: "every conversation" said off for good while an answer given
+// before, still on disk, turns it on again after a restart.
+#[tokio::test]
+async fn off_says_when_an_earlier_answer_may_turn_it_on_again() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    std::fs::write(root.join("strict"), "").unwrap();
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    let settings = root.join("slot/settings.json");
+    std::fs::write(&settings, "not json").unwrap();
+    choose(&w, &question, EVERYWHERE);
+    ticks(&w, "failed", |w| phase(w) == Some(Phase::Failed)).await;
+    w.save_now().await.unwrap();
+    let on_disk = || {
+        let saved = std::fs::read(root.join("state/sessions.json")).unwrap();
+        let saved: Value = serde_json::from_slice(&saved).unwrap();
+        saved["sessions"][0]["held"]["grant"].clone()
+    };
+    assert_eq!(on_disk(), "due");
+    // Nothing can be saved now.
+    let blocked = root.join("state/sessions.json.tmp");
+    std::fs::create_dir_all(&blocked).unwrap();
+    // The second time too, with nothing new to save.
+    for _ in 0..2 {
+        std::fs::write(&settings, r#"{"crossSessionInbound":"accept"}"#).unwrap();
+        let why = w.inbox_set(false).await.unwrap_err().to_string();
+        assert!(why.contains("may turn it on again"), "{why}");
+        assert_eq!((accepts(root), on_disk()), (false, json!("due")));
+    }
+    std::fs::remove_dir(&blocked).unwrap();
+    w.inbox_set(false).await.unwrap();
+    assert_eq!(on_disk(), "done");
+    w.stop();
+}
+
 // Prevents: a worker that starts again in the middle of that answer writing
 // the setting anew where the person turned it off meanwhile, or leaving it
 // on for some conversations; or one that never wrote it forgetting it.

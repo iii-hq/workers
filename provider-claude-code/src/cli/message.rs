@@ -955,17 +955,16 @@ impl Worker {
 
     /// The person turned "in every conversation" off: no answer given before
     /// writes it again.
-    pub(crate) async fn turned_off(self: &Arc<Self>) {
-        let mut changed = false;
+    ///
+    /// An error where that is not on disk, from this time or one before.
+    pub(crate) async fn turned_off(self: &Arc<Self>) -> Result<(), String> {
         for s in self.world().sessions.values_mut() {
             let held = s.held.as_mut();
             if let Some(h) = held.filter(|h| h.choice == Some(Choice::AlwaysEverywhere)) {
-                changed |= std::mem::replace(&mut h.grant, Grant::Done) != Grant::Done;
+                h.grant = Grant::Done;
             }
         }
-        if changed && let Err(error) = self.save_now().await {
-            tracing::warn!(%error, "what was turned off is not on disk yet");
-        }
+        self.save_now().await
     }
 
     /// `claude-code::permissions::retry-relay` for a held message's card:
