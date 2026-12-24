@@ -1,0 +1,194 @@
+{
+  "description": "Moves, sizes, titles and groups several screens at once, or puts them all in rows with `tidy`. Screens go into rows by themselves until somebody chooses a place.",
+  "function_id": "canvas::board::place",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "PlaceOne": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "h": {
+            "default": null,
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "section": {
+            "default": null,
+            "description": "The title of its section, made when there is none. \"\" takes it out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "w": {
+            "default": null,
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x": {
+            "default": null,
+            "description": "Its left and its top, in points: leave 120 between two screens, and 300 over a row, where names stand.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "y": {
+            "default": null,
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "board"
+        ],
+        "type": "object"
+      },
+      "SectionTitle": {
+        "additionalProperties": false,
+        "properties": {
+          "section": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "section",
+          "title"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "boards": {
+        "items": {
+          "$ref": "#/definitions/PlaceOne"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "sections": {
+        "description": "Sections to call something else.",
+        "items": {
+          "$ref": "#/definitions/SectionTitle"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tidy": {
+        "default": false,
+        "description": "Puts every screen in rows, section by section. New ones go there by themselves until somebody chooses a place.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "PlaceRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Placed": {
+        "description": "Where a screen stands.",
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "drawn": {
+            "type": "boolean"
+          },
+          "h": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "section": {
+            "description": "The title of its section, as the person reads it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "w": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "x": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "board",
+          "drawn",
+          "h",
+          "title",
+          "w",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "boards": {
+        "items": {
+          "$ref": "#/definitions/Placed"
+        },
+        "type": "array"
+      },
+      "overlaps": {
+        "description": "Screens that stand on another one.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "boards"
+    ],
+    "title": "PlaceResponse",
+    "type": "object"
+  }
+}
