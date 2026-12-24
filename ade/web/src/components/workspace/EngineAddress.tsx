@@ -25,21 +25,40 @@ export function engineDisplay(url: string): {
   }
 }
 
+/** This machine as the host of an address that can't be read, such as one with
+ *  a broken port. An `@` may put another host behind it. */
+const LOCAL_BROKEN =
+  /^\w+:\/\/(?:127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0\.0)(?=[:/?#]|$)[^@]*$/i
+
+/** A compose file's address before its variables are filled in: each stands
+ *  for its default, or for a number, which a port and a host can both be. */
+const withDefaults = (url: string) =>
+  url.replace(
+    /\$\{[^{}]*?(?::?-([^{}]*))?\}/g,
+    (_, preset?: string) => preset || '1',
+  )
+
 /**
  * Every way the address of an engine on another machine is written on the
  * page: with its scheme or without, with its port or without, an IPv6 one
  * without its brackets. None for this machine, or for words in an address's
- * place ("Through this ADE").
+ * place ("Through this ADE"). One with a scheme that can't be read is covered
+ * as it stands.
  */
 export function addressWords(address: string | null | undefined): string[] {
   if (!address) return []
-  const url = address.includes('://') ? address : `ws://${address}`
-  if (!URL.canParse(url) || engineDisplay(url).local) return []
+  const schemed = address.includes('://')
+  const url = withDefaults(schemed ? address : `ws://${address}`)
+  const bareAddress = address.replace(/^\w+:\/\//, '')
+  if (!URL.canParse(url))
+    return schemed && !LOCAL_BROKEN.test(url) ? [address, bareAddress] : []
+  if (engineDisplay(url).local) return []
   const { host, hostname, href } = new URL(url)
   const bare = hostname.replace(/^\[|\]$/g, '')
   return [
     ...new Set([
       address,
+      bareAddress,
       href,
       href.replace(/\/$/, ''),
       href.replace(/^\w+:\/\/|\/$/g, ''),

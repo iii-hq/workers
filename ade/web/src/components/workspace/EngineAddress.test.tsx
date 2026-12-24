@@ -48,6 +48,31 @@ describe('an engine’s address', () => {
     }
   })
 
+  // The Workers page has it from the compose file, variables and all.
+  it('is covered before its variables are filled in, and when it is broken', () => {
+    for (const address of [
+      'ws://100.64.0.7:${III_ENGINE_PORT:-49134}',
+      'ws://100.64.0.7:${III_ENGINE_PORT}',
+      'ws://${III_ENGINE_HOST:-100.64.0.7}:49134',
+      'ws://100.64.0.7:port',
+      'ws://100.64.0.7:${A:-${B}}',
+      'ws://localhost:$P@100.64.0.7',
+    ]) {
+      const html = renderToStaticMarkup(
+        <EngineText text={address} address={address} />,
+      )
+      expect(html, address).not.toContain('100.64.0.7')
+      expect(html, address).toContain('data-private="hidden"')
+    }
+    for (const address of [
+      'ws://127.0.0.1:${III_ENGINE_PORT:-49134}',
+      'ws://localhost:${III_ENGINE_PORT}',
+      'ws://127.0.0.1:port',
+      'ws://localhost:$PORT',
+    ])
+      expect(isRemoteAddress(address), address).toBe(false)
+  })
+
   it('is a word of its own, not a part of one', () => {
     const html = renderToStaticMarkup(
       <EngineText text="A machine called mac." address="ws://mac:49134" />,

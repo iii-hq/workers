@@ -7,8 +7,9 @@
 - **Personal details are covered until you point at them.** The email, username, organization and
   account ID of a sign-in, IP addresses, and the address of an engine on another machine show made-up
   text under a blur; the real text is not in the page. Point at one to read it; a click or a tap
-  keeps it shown. Tooltips no longer name them, and the button that opens a Claude Code sign-in is no
-  link any more, since a browser shows a link's address with the email in it.
+  keeps it shown. Tooltips and the raw output of the engine's worker lists no longer name them, and
+  the button that opens a Claude Code sign-in is no link any more, since a browser shows a link's
+  address with the email in it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
