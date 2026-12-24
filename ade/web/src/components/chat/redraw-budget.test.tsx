@@ -91,7 +91,7 @@ const history = Array.from({ length: 4 }, (_, i): Message[] => [
  * What a word of a reply may cost, in components drawn again. A count, so a
  * slow machine changes nothing. Lower it when a change makes the list cheaper.
  */
-const BUDGET = 130
+const BUDGET = 20
 
 it('a word of a reply stays within its redraw budget', () => {
   const draw = (words: number) =>

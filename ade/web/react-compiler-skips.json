@@ -23,7 +23,7 @@
   "components/chat/ImportConversationsDialog.tsx": 3,
   "components/chat/LexicalShell.tsx": 1,
   "components/chat/LimitCard.tsx": 1,
-  "components/chat/MessageList.tsx": 7,
+  "components/chat/MessageList.tsx": 4,
   "components/chat/ModelWaitingIndicator.tsx": 1,
   "components/chat/ObserverDetailDialog.tsx": 1,
   "components/chat/OpenFolderPicker.tsx": 2,
