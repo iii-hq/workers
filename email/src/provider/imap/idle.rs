@@ -353,7 +353,7 @@ impl HighWater {
 /// Whether the connection still answers; an error when it is gone. A `NOOP`
 /// the server refuses is an answer too. (`Session::noop` takes a stream that
 /// just ended, as when the server closes it cleanly, for success.)
-pub(super) async fn still_there<T>(session: &mut async_imap::Session<T>) -> Result<()>
+pub(crate) async fn still_there<T>(session: &mut async_imap::Session<T>) -> Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {

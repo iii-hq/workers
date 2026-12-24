@@ -1,5 +1,5 @@
-//! An IMAP stand-in with made-up mail, on any stream: what the listeners
-//! ask a server, answered from a mailbox a test changes while it
+//! An IMAP stand-in with made-up mail, on any stream: what the listeners and
+//! the watches ask a server, answered from a mailbox a test changes while it
 //! runs. It writes down every command it gets.
 
 #![allow(dead_code)]
@@ -56,6 +56,14 @@ pub struct Folder {
     /// The server never answers the next command, nor anything after it on that
     /// connection, which is gone without a word.
     pub goes_silent: bool,
+    /// A UID whose fetch the server never answers.
+    pub hangs_on_fetch: Option<u32>,
+    /// The server closes the connection at any fetch.
+    pub no_fetch: bool,
+    /// How long it takes to answer a fetch.
+    pub fetch_takes: Duration,
+    /// A command it answers with `NO`, and the text it says.
+    pub refuses: Option<(&'static str, &'static str)>,
     pub commands: Vec<String>,
 }
 
@@ -74,6 +82,10 @@ impl Server {
             then_ends_at: None,
             close_on_fetch: None,
             goes_silent: false,
+            hangs_on_fetch: None,
+            no_fetch: false,
+            fetch_takes: Duration::ZERO,
+            refuses: None,
             commands: Vec::new(),
         })))
     }
@@ -118,7 +130,11 @@ impl Server {
         }
         while let Ok(Some(line)) = lines.next_line().await {
             let (tag, command) = line.split_once(' ').unwrap_or((&line, ""));
-            let silent = {
+            let fetches = command.starts_with("UID FETCH");
+            let fetches_uid = |uid: Option<u32>| {
+                uid.is_some_and(|uid| command.starts_with(&format!("UID FETCH {uid} ")))
+            };
+            let (hangs, takes) = {
                 let mut folder = self.folder();
                 let verb = command.split(' ').next().unwrap_or_default();
                 // Not what somebody logged in with.
@@ -131,17 +147,19 @@ impl Server {
                     return;
                 }
                 folder.ends_at = folder.ends_at.map(|left| left - 1);
-                let fetched = command.strip_prefix("UID FETCH ");
-                let ends = folder.close_on_fetch.is_some_and(|uid| {
-                    fetched.is_some_and(|rest| rest.starts_with(&format!("{uid} ")))
-                });
-                if folder.down || ends {
+                let fatal = fetches_uid(folder.close_on_fetch) || (fetches && folder.no_fetch);
+                if folder.down || fatal {
                     return;
                 }
-                std::mem::take(&mut folder.goes_silent)
+                let silent = std::mem::take(&mut folder.goes_silent);
+                let hangs = silent || fetches_uid(folder.hangs_on_fetch);
+                (hangs, folder.fetch_takes)
             };
-            if silent {
+            if hangs {
                 std::future::pending::<()>().await;
+            }
+            if fetches && !takes.is_zero() {
+                tokio::time::sleep(takes).await;
             }
             if command == "IDLE" {
                 let seen = self.folder().mails.len();
@@ -190,6 +208,11 @@ impl Server {
 
     fn answer(&self, tag: &str, command: &str) -> String {
         let folder = self.folder();
+        if let Some((refused, text)) = folder.refuses
+            && command.starts_with(refused)
+        {
+            return format!("{tag} NO {text}\r\n");
+        }
         if command == "CAPABILITY" {
             let idle = if folder.has_idle { " IDLE" } else { "" };
             return format!("* CAPABILITY IMAP4rev1{idle}\r\n{tag} OK done\r\n");
@@ -223,6 +246,19 @@ impl Server {
                 };
                 if items.contains("RFC822.HEADER") {
                     literal("RFC822.HEADER", &format!("{}\r\n", mail.headers));
+                }
+                if let Some((_, rest)) = items.split_once("HEADER.FIELDS (") {
+                    let names = rest.split(')').next().unwrap().to_lowercase();
+                    let named = |line: &&str| {
+                        let name = line.split(':').next().unwrap().to_lowercase();
+                        names.split(' ').any(|asked| asked == name)
+                    };
+                    let lines: String =
+                        mail.headers.split_inclusive("\r\n").filter(named).collect();
+                    literal(
+                        "BODY[HEADER.FIELDS (FROM SUBJECT)]",
+                        &format!("{lines}\r\n"),
+                    );
                 }
                 if items.contains("BODY.PEEK[TEXT]") {
                     literal("BODY[TEXT]<0>", &mail.body);

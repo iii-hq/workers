@@ -14,6 +14,7 @@
 //!     interval, only while something observes.
 //!   * [`events`] — `email::on-new-mail`, the observable function called for
 //!     each new message, and its dispatcher.
+//!   * [`watch`] — `email::message::*`: one chat watches one thing in a folder.
 //!   * [`manifest`] — `--manifest` payload exposed to the iii registry.
 
 pub mod config;
@@ -22,6 +23,7 @@ pub mod events;
 pub mod handlers;
 pub mod manifest;
 pub mod provider;
+pub mod watch;
 
 pub fn worker_name() -> &'static str {
     "email"

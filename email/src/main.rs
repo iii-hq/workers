@@ -4,6 +4,9 @@ use iii_sdk::{InitOptions, register_worker, runtime::WorkerMetadata};
 use std::sync::Arc;
 
 use email::configuration::{self, AppState};
+use email::watch::folder::ImapFolders;
+use email::watch::store::Store;
+use email::watch::watches::{Arrivals, Watches};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -96,22 +99,31 @@ async fn main() -> Result<()> {
     let marks: Arc<dyn email::provider::imap::resume::MarkStore> = Arc::new(
         email::provider::imap::state_marks::StateMarks::new(iii.clone()),
     );
-    let state = AppState::new(cfg, dispatcher, marks);
+    let mut state = AppState::new(cfg, dispatcher, marks);
+    let watches = Arc::new(Watches::new(
+        iii.clone(),
+        Arc::new(ImapFolders::new(state.pool.clone(), state.cell.clone())),
+        Store::new(iii.clone()),
+    ));
+    state.dispatcher = Arc::new(Arrivals {
+        next: state.dispatcher.clone(),
+        watches: watches.clone(),
+    });
 
     email::handlers::register_all(&iii, &state);
     email::events::new_mail::register(&iii);
+    let on_event = email::watch::event::register(&iii);
+    email::watch::functions::register(&iii, &watches, &state.cell);
+    // The engine tells only the process it gave the function to who observes it;
+    // `local_dispatch_active` is its word before anybody does.
+    tokio::spawn(watches.run(move || on_event.local_dispatch_active() || on_event.is_observed()));
 
     let supervised = state.start_idle().await;
 
     configuration::observe_config_changes(&iii, state.clone());
     configuration::register_config_status(&iii, state.clone());
 
-    tracing::info!(
-        "email registered {} functions and {}; {} IMAP connections supervised",
-        email::handlers::REGISTERED_FN_COUNT,
-        email::events::new_mail::ON_NEW_MAIL_FN,
-        supervised,
-    );
+    tracing::info!("email registered its functions; {supervised} IMAP connections supervised");
 
     wait_for_shutdown_signal().await?;
     tracing::info!("email shutting down");

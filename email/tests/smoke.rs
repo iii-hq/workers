@@ -6,12 +6,13 @@
 use email::config::WorkerConfig;
 use email::events::new_mail::{NewMailEvent, ON_NEW_MAIL_FN};
 use email::manifest::build_manifest;
+use email::watch::event::ON_EVENT_FN;
 
 #[test]
-fn manifest_lists_nine_functions_with_private_on_new_mail() {
+fn manifest_lists_every_function_with_private_events() {
     let m = build_manifest();
     let fns = m["functions"].as_array().expect("functions array");
-    assert_eq!(fns.len(), 9, "expected 9 functions in manifest");
+    assert_eq!(fns.len(), 13, "expected 13 functions in manifest");
     let ids: Vec<_> = fns.iter().map(|f| f["id"].as_str().unwrap_or("")).collect();
     for expected in [
         "email::send",
@@ -23,14 +24,17 @@ fn manifest_lists_nine_functions_with_private_on_new_mail() {
         "email::move",
         "email::attachment::get",
         "email::on-new-mail",
+        "email::message::watch",
+        "email::message::unwatch",
+        "email::message::watch-status",
+        "email::message::on-event",
     ] {
         assert!(ids.contains(&expected), "missing {expected}");
     }
-    let on_new_mail = fns
-        .iter()
-        .find(|f| f["id"] == ON_NEW_MAIL_FN)
-        .expect("email::on-new-mail entry");
-    assert_eq!(on_new_mail["private"], true);
+    for event in [ON_NEW_MAIL_FN, ON_EVENT_FN] {
+        let entry = fns.iter().find(|f| f["id"] == event).expect("an entry");
+        assert_eq!(entry["private"], true, "{event}");
+    }
 }
 
 #[test]
@@ -42,6 +46,8 @@ fn config_defaults_apply() {
     assert_eq!(cfg.limits.imap_connect_timeout_ms, 15_000);
     assert_eq!(cfg.limits.max_catch_up_messages, 0);
     assert_eq!(cfg.limits.poll_interval_ms, 60_000);
+    assert_eq!(cfg.limits.max_watch_days, 30);
+    assert_eq!(cfg.limits.watch_grace_minutes, 60);
 }
 
 #[test]

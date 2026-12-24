@@ -67,7 +67,7 @@ impl From<Event> for NewMailEvent {
 /// `<account>/<folder>/<uid_validity>/<uid>`, with a `/` in the first two
 /// escaped, so no two messages share one; `-` for a server that reports no
 /// `UIDVALIDITY`.
-fn event_id(account: &str, folder: &str, uid_validity: Option<u32>, uid: u32) -> String {
+pub(crate) fn event_id(account: &str, folder: &str, uid_validity: Option<u32>, uid: u32) -> String {
     let escaped = |part: &str| part.replace('%', "%25").replace('/', "%2F");
     let uid_validity = uid_validity.map_or_else(|| "-".to_string(), |v| v.to_string());
     format!(

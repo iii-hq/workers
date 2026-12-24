@@ -38,31 +38,61 @@ pub async fn uids_above<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
-    let query = format!("UID SEARCH UID {}:*", high_water.saturating_add(1));
+    Ok(search_above(session, high_water).await?.ok())
+}
+
+/// [`uids_above`], with what the server said when it refused the search.
+pub async fn search_above<T>(
+    session: &mut async_imap::Session<T>,
+    high_water: u32,
+) -> Result<Result<Vec<u32>, String>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let query = format!("UID {}:*", high_water.saturating_add(1));
+    let mut found = search(session, &query).await?;
+    if let Ok(uids) = &mut found {
+        // `n:*` always matches the highest UID (RFC 3501 §6.4.8).
+        uids.retain(|uid| *uid > high_water);
+    }
+    Ok(found)
+}
+
+/// The UIDs that match `query`, oldest first, or what the server said when it
+/// refused the search. The errors leave the query out: it may name a mail.
+pub async fn search<T>(
+    session: &mut async_imap::Session<T>,
+    query: &str,
+) -> Result<Result<Vec<u32>, String>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
     let id = session
-        .run_command(&query)
+        .run_command(format!("UID SEARCH {query}"))
         .await
-        .map_err(|e| anyhow!("{query} failed: {e}"))?;
+        .map_err(|e| anyhow!("UID SEARCH failed: {e}"))?;
     let mut uids = Vec::new();
     while let Some(response) = session.read_response().await {
-        let response = response.map_err(|e| anyhow!("{query} failed: {e}"))?;
+        let response = response.map_err(|e| anyhow!("UID SEARCH failed: {e}"))?;
         match response.parsed() {
-            Response::MailboxData(MailboxDatum::Search(found)) => {
-                // `n:*` always matches the highest UID (RFC 3501 §6.4.8).
-                uids.extend(found.iter().copied().filter(|uid| *uid > high_water));
-            }
-            Response::Done { tag, status, .. } if *tag == id => {
+            Response::MailboxData(MailboxDatum::Search(found)) => uids.extend(found),
+            Response::Done {
+                tag,
+                status,
+                code,
+                information,
+            } if *tag == id => {
                 if *status != Status::Ok {
-                    return Ok(None);
+                    return Ok(Err(format!("code: {code:?}, info: {information:?}")));
                 }
                 uids.sort_unstable();
                 uids.dedup();
-                return Ok(Some(uids));
+                return Ok(Ok(uids));
             }
             _ => {}
         }
     }
-    Err(anyhow!("connection lost during {query}"))
+    Err(anyhow!("connection lost during UID SEARCH"))
 }
 
 /// What the server sent about `uid`; a fetch it answered with nothing (a
