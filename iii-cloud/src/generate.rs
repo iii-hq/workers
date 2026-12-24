@@ -59,9 +59,9 @@ const RELAYS: [&str; 11] = [
     "http",
 ];
 
-/// The policy keeps an agent from this function, and where approvals are off nobody reads the policy. The harness marks
-/// each call it makes for an agent.
-fn only_the_person() -> Res<()> {
+/// The policy keeps an agent from what only the person does (`does`), and where approvals are off, or a queue makes the
+/// call, nobody reads the policy. The harness marks each call it makes for an agent.
+pub(crate) fn only_the_person(does: &str) -> Res<()> {
     let Some(call) = iii_sdk::current_invocation() else {
         return Ok(());
     };
@@ -75,7 +75,7 @@ fn only_the_person() -> Res<()> {
     if marked.is_some_and(|m| !m.is_null()) || relayed || observed {
         return Err(CloudError::new(
             "PERSON_ONLY",
-            "Only the person has a secret made: ask them to do it on the screen.",
+            format!("Only the person {does}: ask them to do it on the screen."),
         ));
     }
     Ok(())
@@ -118,7 +118,7 @@ async fn kept(ctx: &Ctx, place: &Place, name: &str) -> Res<Option<Kept>> {
 
 /// Set `name` to random bytes in the environment.
 pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGenerated> {
-    only_the_person()?;
+    only_the_person("has a secret made")?;
     let name = request.name.as_str();
     if let Some(why) = crate::secret::name_refusal(name) {
         return Err(CloudError::new("NAME_NOT_ALLOWED", why));

@@ -179,6 +179,7 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
 /// `iii-cloud::clone`: `git clone https://github.com/<repository> <path>`, the command the page
 /// shows under "Not cloned yet?", into a new folder under the home folder.
 pub async fn clone(_ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
+    crate::generate::only_the_person("clones a project")?;
     let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
     clone_under(Path::new(&home), request).await
 }
@@ -1170,10 +1171,10 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
                 missing: false,
             });
         }
+        s.note_compose_file(&env.id, env.manifest.as_deref());
         s.project = Some(project.clone());
         s.candidate = None;
         s.project_deleted = false;
-        s.note_compose_file(&env.id, env.manifest.as_deref());
         s.environment_deleted = false;
         // The checks stay across folders: the environment's latest is its check again.
         s.check = s

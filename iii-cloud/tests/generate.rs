@@ -255,6 +255,31 @@ async fn an_agent_has_no_value_replaced_whoever_calls_for_it() {
     assert_eq!(w.values().len(), 4);
 }
 
+/// Nor has it a repository written under the person's home folder.
+#[tokio::test]
+async fn an_agent_clones_nothing_whoever_calls_for_it() {
+    let w = world().await;
+    // Refused for its name when it isn't for who asks: nothing is ever cloned here.
+    let ask = |call: Option<iii_sdk::InvocationCtx>| {
+        let request = json!({"repository": "none", "path": "~/courier"});
+        let request = serde_json::from_value(request).unwrap();
+        iii_sdk::scope(call, iii_cloud::project::clone(&w.h.ctx, request))
+    };
+    for call in [
+        called_by("harness", true),
+        called_by("queue", false),
+        called_by("cron", false),
+        called_by("code-runner", false),
+    ] {
+        let e = ask(Some(call)).await.unwrap_err();
+        assert_eq!(e.code, "PERSON_ONLY");
+        assert!(e.message.starts_with("Only the person clones"), "{e}");
+    }
+    for call in [Some(called_by("browser:0a1b2c3d", false)), None] {
+        assert_eq!(ask(call).await.unwrap_err().code, "INVALID_REQUEST");
+    }
+}
+
 #[tokio::test]
 async fn a_name_that_is_set_stays_unless_the_person_says_replace() {
     let w = world().await;
