@@ -4183,12 +4183,14 @@ impl World {
     /// The person writes in the chat where the message goes to the harness and not by this worker: the
     /// whole chat, iii cloud's, a channel. What the worker answers before the first step of its turn.
     async fn writes(&self, text: &str) -> Value {
-        {
-            let mut a = self.agent.lock().unwrap();
-            (a.said, a.turn) = (Some(text.into()), Some("theirs".into()));
-            (a.status, a.ended_at, a.result) = ("running".into(), None, Value::Null);
-        }
+        self.types(text);
         self.step("theirs", 0).await
+    }
+
+    fn types(&self, text: &str) {
+        let mut a = self.agent.lock().unwrap();
+        (a.said, a.turn) = (Some(text.into()), Some("theirs".into()));
+        (a.status, a.ended_at, a.result) = ("running".into(), None, Value::Null);
     }
 
     /// The harness asks before this step of the chat's turn. What the agent is told, or null.
@@ -4247,6 +4249,18 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
     let message = first["message"].as_str().unwrap();
     assert!(message.contains("This first turn only reads"), "{message}");
     assert_eq!(typed(&first), words);
+    assert_eq!(note(&first), Value::Null);
+}
+
+/// The turn that brings the words may be seen before they are read: the ready fix is back at once, and not
+/// only when that turn ends (D-168).
+#[tokio::test]
+async fn a_ready_fix_is_ready_again_when_the_words_of_a_turn_seen_first_are_for_another() {
+    let (w, _) = one_ready_on_the_page().await;
+    w.types("Conserte também o deploy #42.");
+    w.until("at work", |f| f.state == FixState::Working).await;
+    assert!(w.step("theirs", 0).await.is_string());
+    w.until("ready again", |f| f.state == FixState::Ready).await;
 }
 
 /// The same words begin the same fix wherever they are written. The fix that is ready stays so, whatever

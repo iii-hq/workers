@@ -2174,6 +2174,8 @@ struct Local {
     /// Reads of the agent's chat that failed in a row.
     failed_reads: u32,
     seen_working: bool,
+    /// What the hand-off was before the turn that runs.
+    rested: Option<AgentState>,
     /// Since when it has been at work with nothing owed by the person; unset until it is seen so.
     at_work_since_ms: Option<i64>,
     /// The fast check of this idle stretch has run (reset when the session works again).
@@ -2556,6 +2558,16 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         return unread(ctx, id, local);
     };
     if aside && obs.status == "working" {
+        // This poll may have seen the turn before the words in it were read.
+        if let Some(rested) = local.rested.take() {
+            ctx.store.update(|s| {
+                let h = s.handoffs.iter_mut().find(|h| h.id == id);
+                if let Some(h) = h.filter(|h| h.agent.state == AgentPhase::Working) {
+                    h.agent = rested.clone();
+                }
+            });
+            emit(ctx, &rested);
+        }
         return Poll::Continue;
     }
     obs.last_activity_ms = meta.pointer("/meta/updated_at").and_then(Value::as_i64);
@@ -3142,6 +3154,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     agent.waiting_for = waiting_for;
     // Store, and tell whoever listens when something that matters changed.
     let before = handoff.agent.clone();
+    match (before.state, agent.state) {
+        (AgentPhase::Working, AgentPhase::Working) => {}
+        (_, AgentPhase::Working) => local.rested = Some(before.clone()),
+        _ => local.rested = None,
+    }
     ctx.store.update(|s| {
         let open = s.check.clone();
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
