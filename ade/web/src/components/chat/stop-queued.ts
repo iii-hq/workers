@@ -140,6 +140,9 @@ export function unsureNotice(count: number): string {
     : `could not tell whether your ${count} queued messages were taken back — they are in the composer. Look in the chat before you send them again.`
 }
 
+/** The notice for a Stop that went out although the queue could not be held. */
+export const QUEUE_NOT_HELD =
+  'could not pause your queued messages — one that still waited stands in the chat without an answer.'
 /** The notice for a Stop that could not read the queue before it went out. */
 export const QUEUE_NOT_CHECKED =
   'could not check for queued messages — one that still waited stands in the chat without an answer.'

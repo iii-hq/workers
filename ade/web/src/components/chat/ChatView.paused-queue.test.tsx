@@ -96,7 +96,7 @@ beforeEach(() => {
   resumeQueued.mockReset().mockResolvedValue(1)
   editQueued.mockReset().mockResolvedValue(true)
   abortRun.mockReset().mockResolvedValue(undefined)
-  stopAndHold.mockReset().mockResolvedValue(undefined)
+  stopAndHold.mockReset().mockResolvedValue(true)
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -608,7 +608,10 @@ describe('Stop with a harness that holds the queue', () => {
     ]
     await act(async () => ring())
     await pass()
-    stopAndHold.mockImplementation(async () => holdAll())
+    stopAndHold.mockImplementation(async () => {
+      holdAll()
+      return true
+    })
     mocks.draft = ''
     await pressStop()
     expect(stopAndHold).toHaveBeenCalledExactlyOnceWith('s-1', [])
@@ -634,7 +637,10 @@ describe('Stop with a harness that holds the queue', () => {
         answer = resolve
       }),
     )
-    stopAndHold.mockImplementation(async () => holdAll())
+    stopAndHold.mockImplementation(async () => {
+      holdAll()
+      return true
+    })
     await pressStop()
     // Not stopped before it is out: the turn's end would send it.
     expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', id)
@@ -648,6 +654,15 @@ describe('Stop with a harness that holds the queue', () => {
     expect(rows()).toEqual(['And the plums'])
     expect(resume()).toBeDefined()
     expect(words('user')).toEqual([])
+  })
+
+  it('says so when the turn is stopped but the queue is not paused', async () => {
+    await queueDraft('And the plums')
+    stopAndHold.mockResolvedValue(false)
+    await pressStop()
+    expect(words('system')).toEqual([
+      expect.stringContaining('could not pause your queued messages'),
+    ])
   })
 
   it('shows nothing as sent while the call is out', async () => {

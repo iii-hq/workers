@@ -29,6 +29,9 @@ pub struct StopAndHoldResponse {
     /// False when no turn was running any more: the queue is held all the
     /// same.
     pub stopping: bool,
+    /// False when the queue could not be held. The turn is stopped all the
+    /// same, so what waited then stands in the transcript, unanswered: say so.
+    pub held: bool,
 }
 
 /// Safe to repeat. Holds only what was sent with `options.hold_on_restart`,
@@ -45,7 +48,8 @@ pub async fn handle(
     // ends. The person wants it to stop, whatever becomes of the queue.
     // Noted first, for a send that is about to release what is held.
     deps.cancels.note_stop(&req.session_id, asked_at);
-    if let Err(error) = crate::held_queue::hold_session(deps, &req.session_id).await {
+    let held = crate::held_queue::hold_session(deps, &req.session_id).await;
+    if let Err(error) = &held {
         tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
     }
     let request = StopRequest {
@@ -56,6 +60,7 @@ pub async fn handle(
     let stopped = Box::pin(stop(deps, request, asked_at)).await?;
     Ok(StopAndHoldResponse {
         stopping: stopped.stopping,
+        held: held.is_ok(),
     })
 }
 

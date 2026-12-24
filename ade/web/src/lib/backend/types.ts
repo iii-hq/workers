@@ -551,8 +551,9 @@ export interface ChatBackend {
    * Stop that leaves the queue where it is, `held` (`harness::stop_and_hold`).
    * `onTheirWay`: entry ids of messages whose send has not answered yet; they
    * are held when they arrive. Only with `stopAndHold` (`useChatCapabilities`).
+   * Resolves to false when the turn is stopped but the queue is not held.
    */
-  stopAndHold?(sessionId: string, onTheirWay: string[]): Promise<void>
+  stopAndHold?(sessionId: string, onTheirWay: string[]): Promise<boolean>
   /** Read-only, server-budgeted preview; never calls a summarizer or writes history. */
   previewModelSwitch?(
     sessionId: string,

@@ -384,6 +384,24 @@ async fn a_message_on_its_way_at_the_stop_is_held_too() {
     }
 }
 
+// Prevents: a Stop that could not hold the queue answering as if it had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_says_when_it_could_not_hold_the_queue() {
+    use crate::functions::stop_and_hold::{StopAndHoldRequest, handle};
+    let stack = waiting().await;
+    let stop = || StopAndHoldRequest {
+        session_id: "s".into(),
+        on_their_way: Vec::new(),
+    };
+    stack.data.lock().unwrap().down = Some("state::list");
+    let failed = handle(&stack.deps, stop()).await.unwrap();
+    stack.data.lock().unwrap().down = None;
+
+    assert_eq!((failed.stopping, failed.held), (true, false));
+    assert!(turn(&stack).await.abort, "stopped all the same");
+    assert!(handle(&stack.deps, stop()).await.unwrap().held);
+}
+
 // Prevents: a message stuck for a client that has no Resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_holds_nothing_of_a_client_that_cannot_resume() {

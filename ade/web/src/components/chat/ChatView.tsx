@@ -325,6 +325,7 @@ import {
   pullBackQueued,
   pulledBackNotice,
   QUEUE_NOT_CHECKED,
+  QUEUE_NOT_HELD,
   type QueuedRow,
   unsureNotice,
 } from './stop-queued'
@@ -3931,9 +3932,16 @@ export function ChatView({
     const stopServer = async () => {
       if (stopAndHold) {
         beginStop(conversation.id)
-        await stopAndHold(sessionId, openSends(conversation.id)).catch(
-          notStopped,
-        )
+        const held = await stopAndHold(
+          sessionId,
+          openSends(conversation.id),
+        ).catch(notStopped)
+        if (held === false) {
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
+          )
+        }
       } else void backend.abortRun?.(sessionId).catch(notStopped)
       endStop(conversation.id)
     }

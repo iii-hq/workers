@@ -460,8 +460,9 @@ instead of writing them to the transcript, also when the turn had already ended;
 `on_their_way` names the entry ids of sends that have not answered yet, which
 are held when they arrive (for ten minutes). A message that had already reached
 the harness needs no naming when it was sent to a running turn: a Stop from
-another tab or device holds it too. A plain `harness::stop` is
-unchanged. Send the option only from a client that shows held
+another tab or device holds it too. It answers `{ stopping, held }`; `held` is
+false when the queue could not be held, and what waited then stands in the
+transcript without an answer. A plain `harness::stop` is unchanged. Send the option only from a client that shows held
 messages and can release them; without it a message goes on after a restart by
 itself, as before.
 

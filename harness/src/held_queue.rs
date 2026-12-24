@@ -64,12 +64,20 @@ pub(crate) async fn hold_session(deps: &Deps, session_id: &str) -> Result<(), Ha
         let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
         rows.retain(|row| row.hold_on_restart && !row.held);
         if rows.is_empty() {
-            break;
+            return Ok(());
         }
         let held = hold(deps, rows).await?;
         announce(deps, &held).await;
     }
-    Ok(())
+    let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
+    rows.retain(|row| row.hold_on_restart && !row.held);
+    if rows.is_empty() {
+        return Ok(());
+    }
+    Err(HarnessError::State(format!(
+        "{} queued messages of session {session_id} kept changing and are not held",
+        rows.len()
+    )))
 }
 
 /// Tell clients to read the queue of each session again.

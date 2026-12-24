@@ -1106,13 +1106,14 @@ async function realAbortRun(sessionId: string): Promise<void> {
 async function realStopAndHold(
   sessionId: string,
   onTheirWay: string[],
-): Promise<void> {
+): Promise<boolean> {
   const client = await getIiiClient()
-  await client.call(
+  const res = await client.call<{ held?: boolean } | null>(
     'harness::stop_and_hold',
     { session_id: sessionId, on_their_way: onTheirWay },
     { timeoutMs: 30_000 },
   )
+  return res?.held !== false
 }
 
 /** Ask the actual assembly pipeline without permitting inference or mutation.
