@@ -39,6 +39,7 @@ import {
   DOING,
   deployOrigin,
   envPageUrl,
+  failsThereToo,
   lapse,
   needsAction,
   plainMessage,
@@ -274,7 +275,8 @@ function EnvKpis({
           stand === 'live'
             ? 'Nothing new to deploy'
             : stand === 'plan'
-              ? `the local run ${c?.run ? "didn't finish" : "hasn't started"}`
+              ? (failsThereToo(c?.run?.error?.code)?.what ??
+                `the local run ${c?.run ? "didn't finish" : "hasn't started"}`)
               : c
                 ? `here at ${clock(c.checked_at)}, the way iii cloud runs it`
                 : serving

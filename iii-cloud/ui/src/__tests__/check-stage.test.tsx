@@ -3469,6 +3469,45 @@ describe('the review fixes', () => {
     await openStage('Local run')
     expect(text()).toContain('image pull limit reached.')
   })
+  it('a build or a worker that fails here should fail in iii cloud too: the fix comes first, and Deploy stays open', async () => {
+    const headButtons = () => [...(el.querySelector('.cl-pagehead-actions')?.querySelectorAll('button') ?? [])]
+    const primaries = () => headButtons().filter((b) => b.dataset.variant === 'primary')
+    const broken = runFailed({ code: 'BUILD_FAILED', stage: 'build', message: '`tsc` exited 2.', owner: 'agent' })
+    const h = await stage(broken)
+    expect(title()).toBe("iii cloud's plan accepts 9c04e7f · the build failed here")
+    expect(text()).toContain(
+      'The build failed here. iii cloud runs the same build, so it should fail there too. You can still deploy.',
+    )
+    expect(text()).not.toContain('Nothing locks Deploy.')
+    expect(primaries().map((b) => b.textContent)).toEqual(['Fix with your agent'])
+    // What the press lets the agent do is said beside it.
+    expect(el.querySelector('.cl-pagehead .iii-cloud-pressnote')).toBeTruthy()
+    // No lock: Deploy is there to press, and its dialog says the same.
+    expect(deployButton()?.hasAttribute('disabled')).toBe(false)
+    const dialog = await confirmation()
+    expect(dialog?.textContent).toContain(
+      'The build failed here: iii cloud runs the same build, so it should fail there too; what is live keeps serving if it does.',
+    )
+    await click(btn('Cancel'))
+    await click(primaries()[0])
+    expect(handoffs(h)[0].payload).toMatchObject({ pressed: true, problem_ids: ['local_run'] })
+
+    // The agent is on it: nothing to press first, and running it again is not what the page asks for.
+    await stage({ ...broken, agent: { ...rcFixing.agent!, environment_id: broken.check!.environment_id } })
+    expect(text()).toContain('should fail there too')
+    expect(primaries()).toEqual([])
+    expect(el.querySelector('.cl-pagehead .iii-cloud-pressnote')).toBeNull()
+
+    await stage(runFailed({ code: 'WORKERS_NOT_READY', stage: 'workers', message: 'x', owner: 'agent' }))
+    expect(text()).toContain("A worker didn't start here. iii cloud starts the same code, so it should fail there too.")
+    expect(primaries().map((b) => b.textContent)).toEqual(['Fix with your agent'])
+
+    // What may be this machine's says nothing of iii cloud, and Deploy is what the page asks for.
+    await stage(runFailed({ code: 'RUN_TIMEOUT', stage: 'build', message: 'x', owner: 'agent' }))
+    expect(text()).not.toContain('should fail there too')
+    expect(primaries().map((b) => b.textContent)).toEqual([expect.stringMatching(/^Deploy to/)])
+  })
+
   it('a running local run has a Stop that calls check::cancel; the cancelled run says so plainly', async () => {
     const running = B('deploy-checking')
     const h = await stage(running, { 'iii-cloud::check::cancel': { status: 'failed' } })

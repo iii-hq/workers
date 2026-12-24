@@ -132,6 +132,17 @@ const RUN_LABELS: Record<Stage['name'], string> = {
 }
 export const stageLabel = (name: Stage['name']) => RUN_LABELS[name] ?? name
 
+/**
+ * What of the code failed in the local run that iii cloud does the same way, so it should fail there too. Only the
+ * build and the workers' start: anything else that stops a run may be this machine's.
+ */
+export const failsThereToo = (code: string | undefined): { what: string; why: string } | null =>
+  code === 'BUILD_FAILED'
+    ? { what: 'the build failed here', why: 'iii cloud runs the same build, so it should fail there too' }
+    : code === 'WORKERS_NOT_READY'
+      ? { what: "a worker didn't start here", why: 'iii cloud starts the same code, so it should fail there too' }
+      : null
+
 /** The right-hand cell of a run stage: counts for workers and routes, the status for the healthcheck, else the time. */
 export function stageTime(r: Run, s: Stage): string {
   if (s.status === 'pending' || s.status === 'skipped') return s.status === 'skipped' ? 'skipped' : ''

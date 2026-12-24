@@ -71,6 +71,7 @@ import {
   appFile,
   askedFor,
   CHECK_AGAIN,
+  cap,
   cloudPending,
   cloudPendingNote,
   configDir,
@@ -80,6 +81,7 @@ import {
   duration,
   envHead,
   envPageUrl,
+  failsThereToo,
   fixWords,
   heldCall,
   inAgentScope,
@@ -1201,12 +1203,15 @@ function DeployFacts({
   s,
   c,
   unchecked,
+  there,
 }: {
   host: Host
   s: Status
   c: Check
   /** Why the local checks did not pass (the deploy goes on without them); null: they did. */
   unchecked: string | null
+  /** What the code failed here and iii cloud does the same way. */
+  there: ReturnType<typeof failsThereToo>
 }) {
   const p = s.project
   const env = p?.environment
@@ -1247,8 +1252,10 @@ function DeployFacts({
           <li className="iii-cloud-cs-does-warn">
             <Dot tone="warn" />
             <span>
-              <b>Not checked here:</b> {unchecked}. iii cloud runs its own checks;{' '}
-              {serving ? `${env.name} keeps serving #${serving.number}` : 'what is live keeps serving'} if they fail.
+              <b>{there ? cap(there.what) : 'Not checked here'}:</b>{' '}
+              {there ? there.why : `${unchecked}. iii cloud runs its own checks`};{' '}
+              {serving ? `${env.name} keeps serving #${serving.number}` : 'what is live keeps serving'} if{' '}
+              {there ? 'it does' : 'they fail'}.
             </span>
           </li>
         ) : null}
@@ -2066,8 +2073,11 @@ export function CheckStage(props: CheckStageProps) {
   const unchecked = deployable && !ready && !running && !replaced && !up
   // Deploy is really open: no lock of any kind (the agent's pull request step is the next one in production).
   const canDeployNow = deployable && !running && !(lock ?? takenLock ?? deployLock)
-  const cause =
-    err && err.code in DOCKER_HEAD
+  // The code failed a step that iii cloud does the same way: the fix is what the page asks for, and Deploy stays open.
+  const there = unchecked && agentRun ? failsThereToo(err?.code) : null
+  const cause = there
+    ? { title: there.what, line: there.what, dialog: there.what }
+    : err && err.code in DOCKER_HEAD
       ? {
           title: "the local run didn't finish",
           line: `${DOCKER_HEAD[err.code]}, so the local run didn't finish`,
@@ -2215,10 +2225,17 @@ export function CheckStage(props: CheckStageProps) {
       {unchecked ? (
         <p className="iii-cloud-cs-sub iii-cloud-cs-warnline">
           <Dot tone="warn" />
-          Not everything was checked here: {cause.line}.
+          {there ? `${cap(there.what)}. ${there.why}.` : `Not everything was checked here: ${cause.line}.`}
           {canDeployNow
             ? ' You can still deploy.'
-            : production && !pr && !atTip && !itsFix && !sent && deployable && !(lock ?? takenLock ?? lockBesidesPr)
+            : !there &&
+                production &&
+                !pr &&
+                !atTip &&
+                !itsFix &&
+                !sent &&
+                deployable &&
+                !(lock ?? takenLock ?? lockBesidesPr)
               ? ' Your agent opens the pull request next.'
               : ''}
         </p>
@@ -2241,6 +2258,11 @@ export function CheckStage(props: CheckStageProps) {
         Check again
       </Button>
     )
+  // Its button in the header is the failed run's own (none while the agent works on it).
+  const fixFirst =
+    there && !itsFix
+      ? stops.find((x) => x.key === 'run')?.acts.find((x) => x.onClick && x.onClick !== checkAgain && !x.disabled)
+      : null
   const askPr = production && deployable && !pr && !atTip && !itsFix && !sent
   const prAgent = activeSameKind(s, 'pull_request')
   let primary: ReactNode
@@ -2258,7 +2280,11 @@ export function CheckStage(props: CheckStageProps) {
       prAgent || agentOn(s) ? (
         <PageAction onClick={() => void openAgentChat(host, s)}>Open chat</PageAction>
       ) : (
-        <PageAction disabled={launching || !host.chat?.compose} onClick={() => void handOff(host, s, 'pull_request')}>
+        <PageAction
+          quiet={!!there}
+          disabled={launching || !host.chat?.compose}
+          onClick={() => void handOff(host, s, 'pull_request')}
+        >
           {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
         </PageAction>
       )
@@ -2266,7 +2292,7 @@ export function CheckStage(props: CheckStageProps) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
     const off = lock ?? takenLock ?? prLock ?? deployLock
     primary = (
-      <PageAction quiet={!!up} disabled={!!off || running} onClick={startDeploy}>
+      <PageAction quiet={!!up || !!there} disabled={!!off || running} onClick={startDeploy}>
         <Rocket aria-hidden />
         {assisted || merged || atTip || sent ? `Deploy to ${env}` : `Merge and deploy to ${env}…`}
       </PageAction>
@@ -2363,6 +2389,7 @@ export function CheckStage(props: CheckStageProps) {
       {checkBtn}
       {doItForMe}
       {primary}
+      {fixFirst ? <PageAction onClick={fixFirst.onClick as () => void}>{fixFirst.label}</PageAction> : null}
     </span>
   )
 
@@ -3048,6 +3075,11 @@ export function CheckStage(props: CheckStageProps) {
           <>
             {sub}
             {note ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
+            {fixFirst && !agentAsks(s) ? (
+              <p className="iii-cloud-cs-sub">
+                <PressNote host={host} status={s} kind="ready" envId={envId} />
+              </p>
+            ) : null}
           </>
         }
         actions={action}
@@ -3090,6 +3122,7 @@ export function CheckStage(props: CheckStageProps) {
         {!replaced ? (
           <CheckFound
             rows={found}
+            clear={!there}
             shown={listed}
             filter={kind}
             onFilter={setKind}
@@ -3231,7 +3264,7 @@ export function CheckStage(props: CheckStageProps) {
             ) : null
           }
           typed={production || unchecked}
-          facts={<DeployFacts host={host} s={s} c={c} unchecked={unchecked ? cause.dialog : null} />}
+          facts={<DeployFacts host={host} s={s} c={c} unchecked={unchecked ? cause.dialog : null} there={there} />}
           locked={
             deployable && confirmFor !== c.id
               ? 'The check changed while this was open. Close it and deploy the new one.'
