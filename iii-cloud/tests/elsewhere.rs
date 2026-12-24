@@ -636,7 +636,7 @@ async fn a_folder_of_two_projects_runs_the_one_used_last() {
 async fn a_folder_put_to_another_environment_meanwhile_keeps_its_values() {
     let w = world().await;
     w.used(TEST, WorkspaceMode::Checkout);
-    w.cloud.lock().unwrap().takes = Duration::from_millis(300);
+    w.cloud.lock().unwrap().takes = Duration::from_secs(3);
     let (told, ()) = tokio::join!(w.give(TEST, "STRIPE_KEY", VALUE), async {
         while w.writes().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -909,8 +909,14 @@ async fn a_request_made_while_a_random_value_is_told_is_not_answered_by_it() {
     Mock::given(method("GET"))
         .and(path(format!("/api/v1{}", env_route(WEB))))
         .respond_with(move |_: &Request| {
-            *seen.lock().unwrap() += 1;
-            ResponseTemplate::new(503).set_delay(Duration::from_millis(300))
+            let mut seen = seen.lock().unwrap();
+            *seen += 1;
+            // Long enough for another request to come before the second answer.
+            ResponseTemplate::new(503).set_delay(Duration::from_secs(if *seen == 2 {
+                3
+            } else {
+                0
+            }))
         })
         .mount(&w.server)
         .await;

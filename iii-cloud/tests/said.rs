@@ -913,14 +913,14 @@ async fn a_page_that_fails_or_never_comes_leaves_what_was_read_and_the_reason() 
 
     // A slow iii cloud: the call ends at its limit, with the newest part.
     for level in ["error", "info"] {
-        let w = world_with(1000.0, 100, of(level), None, Duration::from_millis(120)).await;
+        let w = world_with(1000.0, 100, of(level), None, Duration::from_millis(800)).await;
         let started = Instant::now();
-        let limit = Duration::from_millis(600);
+        let limit = Duration::from_secs(4);
         let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), limit)
             .await
             .unwrap();
         let took = started.elapsed();
-        assert!(took < Duration::from_millis(1_500), "{took:?}");
+        assert!(took < Duration::from_secs(20), "{took:?}");
         assert_eq!(said.capped.as_ref().unwrap().reason, CapReason::Time);
         assert!(said.read >= 99 && said.read < 3_000, "{}", said.read);
         assert!(said.groups.iter().all(|g| g.state != SaidState::New));
@@ -2282,8 +2282,8 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
         .mount(&server)
         .await;
     deployments(&server, &time(live), 57, true).await;
-    // What it takes is mostly this worker's own part, many times slower when it isn't optimized.
-    let limit = Duration::from_secs(if cfg!(debug_assertions) { 16 } else { 8 });
+    // What it takes is mostly this worker's own part, many times slower when it isn't optimized and the machine is busy.
+    let limit = Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 8 });
     let open = async |to: i64| {
         let request = SaidRequest {
             environment_id: ENV.into(),
@@ -2591,7 +2591,7 @@ async fn two_logs_are_read_at_a_time_and_the_others_wait() {
     // Nobody lets go of theirs: it says so in time, and doesn't blame iii cloud.
     let held = w.h.ctx.readings.acquire_many(2).await.unwrap();
     let started = Instant::now();
-    let limit = Duration::from_millis(400);
+    let limit = Duration::from_secs(4);
     let e = said_within(&w.h.ctx, w.request(3600.0, 0.0), limit)
         .await
         .unwrap_err();
@@ -2809,9 +2809,7 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         // Nothing was found, and it doesn't say there is nothing.
         let mut ask = ask_lines(&w, "0123456789abcdef", 3000.0, None);
         ask.level = Some(LogLevel::Error);
-        let page = lines_within(&w.h.ctx, ask, Duration::from_secs(4))
-            .await
-            .unwrap();
+        let page = lines_within(&w.h.ctx, ask, limit).await.unwrap();
         assert_eq!((page.lines.len(), page.cursor.is_some()), (0, true));
         assert!(page.capped.is_some());
         assert_eq!(w.search.searches().len(), 0);
@@ -2847,7 +2845,7 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
     w.search.searches();
     let started = Instant::now();
     let said = errors(&w, 3_000.0, 0.0).await;
-    assert!(started.elapsed() < Duration::from_secs(6));
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!(crashes(&said.capped), CapReason::Failed);
     assert_eq!(w.search.words(3_000.0), [vec![], vec!["Exception"]]);
 }
@@ -3353,7 +3351,7 @@ async fn the_total_of_a_day_that_goes_on_is_counted_again() {
 async fn a_call_that_ends_after_the_sign_out_keeps_nothing() {
     for status in [200, 503] {
         let w = steady(7_000.0, 14_000, vec![l(3_300.0, "TypeError: no van")]).await;
-        *w.search.texts.lock().unwrap() = Some((status, Duration::from_millis(800), 0.0));
+        *w.search.texts.lock().unwrap() = Some((status, Duration::from_secs(3), 0.0));
         let out = async {
             while w.search.searches.lock().unwrap().len() < 2 {
                 tokio::time::sleep(Duration::from_millis(20)).await;

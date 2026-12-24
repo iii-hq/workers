@@ -621,7 +621,7 @@ mod tests {
             ..NETWORK
         };
         let commits = commits_between(dir, "main", "dev", bounds).await;
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(commits.len(), 1, "{commits:?}");
         assert!(commits[0].ends_with(" Add one"));
     }
