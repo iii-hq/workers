@@ -112,6 +112,7 @@ describe.each(Object.entries(ROOMS))('on %s', (_, [room, wider]) => {
     }
     // It is really there, beside what stood near it.
     if (page === 'request') expect(host.findAll('near')).toHaveLength(room.platform === 'ipados' ? 1 : 0)
+    expect(host.errors).toEqual([])
     expect(lost()).toEqual([])
     const was = widths()
     await host.env({ width: wider })

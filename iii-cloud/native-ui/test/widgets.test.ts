@@ -65,6 +65,14 @@ type Node = ReturnType<TestHost['find']>
 
 describe('every widget', () => {
   for (const [id, sizes] of ALL) {
+    it(`${id} begins with nothing read, and with no error`, async () => {
+      host = await app(whole())
+      await host.mountWidget(id, {}, CELLS[sizes[0]])
+      expect(host.errors).toEqual([])
+      await host.tick(600)
+      expect(host.errors).toEqual([])
+    })
+
     it(`${id} takes its sizes in place, and asks nothing again`, async () => {
       const inst = await home(id, sizes[0])
       const before = paths(host).length

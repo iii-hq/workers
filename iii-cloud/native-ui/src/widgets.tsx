@@ -438,7 +438,8 @@ function DayView() {
   const hue = createMemo(() => huesOf(h.world.projects()))
   const read = useRead<Bars>(() => (h.env() ? trafficAsk(e()) : null))
   const versions = useRead<readonly Deployment[]>(() => (h.env() ? deploymentsAsk(e()) : null))
-  const bars = createMemo(() => h.world.bars(e(), read()))
+  // Asked for before the first reading is there: the frame draws nothing of it until then.
+  const bars = createMemo(() => h.env() && h.world.bars(e(), read())) as () => Bars
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
   /** What the words and the versions over it leave. */
   const tall = () => h.box().h - (isLow(h.box().h) ? 72 : 80)
