@@ -7,7 +7,7 @@ import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
 import * as cl from './cloud'
-import { leavesOut, sameCommit } from './commits'
+import { leavesOut, sameCommit, yours } from './commits'
 import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
 import { needsYou, valuesLine } from './findings'
@@ -482,13 +482,15 @@ export function nextAction(
       pro.restarts == null || pro.errors == null
         ? ''
         : `: ${pro.restarts ? plural(pro.restarts, 'restart') : 'no restarts'}, ${pro.errors ? plural(pro.errors, 'error') : 'no errors'}`
+    // It goes from one branch of GitHub to the other: what only the person's folder has stays there.
+    const stay = yours(p?.checkout.unsent ?? [])
     return {
       state: 'promote',
       wait: true,
       primary: true,
       promote: pro,
       title: `${pro.from.name} has ${plural(pro.commits.length, 'commit')} ${name} doesn't`,
-      detail: `${pro.from.name} serves #${pro.serving.number} (${sha7(pro.serving.sha)}) and has run it for ${ran >= 3_600_000 ? `${Math.round(ran / 3_600_000)} h` : minutesLabel(ran)}${clean}. ${pro.target.number ? `${name} serves #${pro.target.number} (${sha7(pro.target.sha)}, ${pro.to.branch}).` : `Nothing is live on ${name}; ${pro.to.branch} is at ${sha7(pro.target.sha)}.`}`,
+      detail: `${pro.from.name} serves #${pro.serving.number} (${sha7(pro.serving.sha)}) and has run it for ${ran >= 3_600_000 ? `${Math.round(ran / 3_600_000)} h` : minutesLabel(ran)}${clean}. ${pro.target.number ? `${name} serves #${pro.target.number} (${sha7(pro.target.sha)}, ${pro.to.branch}).` : `Nothing is live on ${name}; ${pro.to.branch} is at ${sha7(pro.target.sha)}.`}${stay ? ` Leaves out ${stay}.` : ''}`,
     }
   }
 

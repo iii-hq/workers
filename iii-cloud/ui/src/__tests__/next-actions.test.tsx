@@ -418,6 +418,12 @@ describe('Env9: production takes what dev has run', () => {
     const live = { id: 'dep-p22', sha: 'b'.repeat(40) }
     expect(nextAction(b.status, ENV.id, { live, promote }).state).toBe('promote')
     expect(nextAction(b.status, ENV.id, { live, promote }).detail).not.toContain('no restarts')
+    // A commit that only the person's folder has isn't on dev's branch: the pull request goes without it, and says so.
+    const checkout = { ...b.status.project!.checkout, unsent: [{ sha: 'e'.repeat(40), message: 'Explain the swaps' }] }
+    const mine = { ...b.status, project: { ...b.status.project!, checkout } }
+    const leaves = 'Leaves out your commit Explain the swaps, not on GitHub yet.'
+    expect(nextAction(mine, ENV.id, { live, promote }).detail).toContain(leaves)
+    expect(nextAction(b.status, ENV.id, { live, promote }).detail).not.toContain('Leaves out')
     expect(nextAction(b.status, ENV.id, { live, promote: null }).state).not.toBe('promote')
     expect(nextAction(boards['env-failed'].status, DEV.id, { promote }).state).not.toBe('promote')
   })

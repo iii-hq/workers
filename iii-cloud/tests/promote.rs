@@ -321,6 +321,26 @@ async fn a_commit_that_is_not_in_the_branch_is_refused_and_nothing_is_made() {
     assert_eq!((made.as_str(), argv(&s).as_str()), ("", ""));
 }
 
+/// What the person committed and never sent isn't in the pull request, and the page goes on naming it.
+#[tokio::test]
+async fn a_commit_that_was_never_sent_is_still_the_persons_after_a_promotion() {
+    let s = setup().await;
+    opens(&s);
+    let c = &s.repo.checkout;
+    git(c, &["commit", "-q", "--allow-empty", "-m", "Only here"]);
+    let page = || async {
+        let project = s.h.ctx.store.read(|s| s.project.clone()).unwrap();
+        let (_, unsent) = iii_cloud::status::folder_commits(&s.h.ctx, &project).await;
+        let unsent = unsent.expect("the folder can be read");
+        unsent.into_iter().map(|c| c.message).collect::<Vec<_>>()
+    };
+    assert_eq!(page().await, ["Only here"]);
+    promote(&s.h.ctx, up_to(&sha(&s, "Add two"))).await.unwrap();
+    git(c, &["fetch", "-q", "origin"]);
+    assert_eq!(page().await, ["Only here"]);
+    assert!(!argv(&s).contains("Only here"), "{}", argv(&s));
+}
+
 /// A branch named as a commit's first digits is not what those digits name.
 #[tokio::test]
 async fn a_branch_with_the_name_of_a_commit_is_not_read_for_it() {
