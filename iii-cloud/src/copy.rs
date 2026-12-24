@@ -110,7 +110,7 @@ fn values(ctx: &Ctx, copy: &Copy) -> Hidden {
         run: Some(copy.folder.clone()),
         manifest: env.and_then(|e| e.manifest.clone()),
     };
-    hidden(ctx, &here)
+    hidden(ctx, &here, crate::pipe::Look::to_hide())
 }
 
 fn pair(ctx: &Ctx, copy: &Copy) -> Pair {

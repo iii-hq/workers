@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
+use crate::pipe::Look;
 use crate::place::{chosen, plain};
 use crate::types::*;
 
@@ -36,6 +37,20 @@ pub struct Site {
     pub home: Home,
     /// It is the environment the page has selected.
     pub selected: bool,
+}
+
+impl Site {
+    /// Where it is on this machine.
+    pub fn here(&self, ctx: &Ctx) -> crate::place::Here {
+        let known = crate::place::here_known(ctx, &self.env.id);
+        let folder = self.home.checkout.as_deref().map(PathBuf::from);
+        let manifest = self.env.manifest.clone();
+        crate::place::Here {
+            folder: folder.or(known.folder),
+            manifest: manifest.or(known.manifest),
+            ..known
+        }
+    }
 }
 
 /// The environment asked for, else the selected one, with its project.
@@ -320,15 +335,31 @@ pub fn dirs_of(roots: &[Option<&str>], manifest: Option<&str>) -> Vec<PathBuf> {
 }
 
 /// The values those folders' `.env` files hold, with `env_values`: what is taken out of a text an agent gets about
-/// this place. All of them, also the ordinary ones `place::secrets` leaves readable.
+/// this place. All of them, also the ordinary ones `place::secrets` leaves readable. Somebody asked for that text.
 pub fn secrets(ctx: &Ctx, dirs: &[PathBuf]) -> Vec<String> {
-    let mut out = crate::handoff::env_values(ctx);
-    for dir in dirs {
-        // A long one too, and one that isn't all text: the agent can write there.
-        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
-            let text = String::from_utf8_lossy(&text);
-            out.extend(crate::local::parse_env(&text).into_iter().map(|(_, v)| v));
-        }
+    let look = Look::to_hide();
+    let files: Vec<PathBuf> = dirs.iter().map(|dir| dir.join(".env")).collect();
+    crate::pipe::read_all(&files, look);
+    let own = dirs.iter().flat_map(|dir| env_of(dir, look));
+    let mut out: Vec<String> = own.map(|(_, value)| value).collect();
+    out.extend(crate::handoff::env_values(ctx));
+    out
+}
+
+/// Each line of the `.env` in `dir`, and of what it held before when it is a pipe: for what is hidden.
+pub(crate) fn env_of(dir: &Path, look: Look) -> Vec<(String, String)> {
+    use crate::bounded::{LONG, Own, held, plain};
+    // A long one too, and one that isn't all text: the agent can write there.
+    let read = |path: &Path, max: u64| match plain(path, max) {
+        Ok(text) => Own::Bytes(text, false),
+        Err(_) => Own::Unread,
+    };
+    let (now, before) = held(&dir.join(".env"), LONG, look, read);
+    let mut out = Vec::new();
+    let mut add = |text: &[u8]| out.extend(crate::local::parse_env(&String::from_utf8_lossy(text)));
+    if let Own::Bytes(text, _) = now {
+        add(&text);
     }
+    before.iter().for_each(|text| add(text));
     out
 }

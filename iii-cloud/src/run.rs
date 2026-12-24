@@ -740,7 +740,7 @@ pub async fn start_with(
     tokio::spawn(async move {
         // The workspace is free again however the run ends, a panic included.
         let _guard = guard;
-        let panicked = tokio::spawn(async move { exec.drive().await })
+        let panicked = tokio::spawn(crate::pipe::call(async move { exec.drive().await }))
             .await
             .is_err();
         if panicked {

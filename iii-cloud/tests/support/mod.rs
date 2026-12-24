@@ -4,6 +4,8 @@
 
 pub mod keys;
 pub mod live;
+#[cfg(unix)]
+pub mod pipe;
 pub mod real_engine;
 pub mod repo;
 pub mod screens;

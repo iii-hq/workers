@@ -125,9 +125,16 @@ pub async fn api(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
         return Err(CloudError::new("PERSONS_DATA", why));
     }
     let settings = is_settings(&request.path);
+    let route = route(&request.path);
+    let log = crate::agent_log::is_log(&route);
     let mut answer = write(ctx, request).await?;
-    if settings && !crate::settings::are_open(ctx).await {
-        answer.hidden = Some(crate::settings::hide(&mut answer.body));
+    if (settings || log) && !crate::settings::are_open(ctx).await {
+        answer.hidden = match settings {
+            true => Some(crate::settings::hide(&mut answer.body)),
+            // iii cloud's own words on what it refuses are no log.
+            false if !(200..300).contains(&answer.status) => None,
+            false => Box::pin(crate::agent_log::page(ctx, &route, &mut answer.body)).await,
+        };
     }
     // Whatever route it came from: a signed link is enough by itself.
     without_signatures(&mut answer.body);

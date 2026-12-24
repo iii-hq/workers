@@ -833,7 +833,8 @@ pub fn to(id: &str, reach: Reach) -> HandoffReachRequest {
 }
 
 pub async fn as_caller<T>(name: &str, call: impl Future<Output = T>) -> T {
-    iii_sdk::scope(Some(called_by(Some(name))), call).await
+    // On the heap, here and below: a test that makes some calls would need more than its stack.
+    iii_sdk::scope(Some(called_by(Some(name))), Box::pin(call)).await
 }
 
 /// `call`, made by the person on a screen.
@@ -843,7 +844,7 @@ pub async fn as_person<T>(call: impl Future<Output = T>) -> T {
 
 /// `call`, made by the agent of this chat.
 pub async fn as_agent<T>(session: &str, call: impl Future<Output = T>) -> T {
-    iii_sdk::scope(Some(stamp(json!(session))), call).await
+    iii_sdk::scope(Some(stamp(json!(session))), Box::pin(call)).await
 }
 
 /// A live fix whose agent may act on production.
@@ -931,6 +932,16 @@ impl Setup {
         let functions: Vec<String> = functions.iter().map(|f| f.to_string()).collect();
         self.h.fake.on("engine::workers::info", move |r| {
             Ok(connection("w", r["name"].as_str().unwrap(), &functions))
+        });
+    }
+
+    /// One more error of courier's orders, inside of `moment`.
+    pub fn says(&self, message: &str) {
+        self.cloud.lock().unwrap().lines.push(Line {
+            at: at(14),
+            worker: "orders",
+            level: "error",
+            message: message.into(),
         });
     }
 

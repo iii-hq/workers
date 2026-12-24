@@ -303,8 +303,28 @@ impl Ctx {
             .unwrap_or_else(|| Connection::signed_out(&cfg.cloud_url))
     }
 
+    /// Forgets what each `.env` that is a pipe gave, also what of it was kept to be hidden.
+    pub fn forget_pipes(&self) {
+        let gave: HashSet<String> = crate::pipe::forget()
+            .iter()
+            .flat_map(|text| crate::local::parse_env(&String::from_utf8_lossy(text)))
+            .map(|(_, value)| value)
+            .collect();
+        if !gave.is_empty() {
+            let mut known = self.known_secrets.lock().unwrap();
+            known.retain(|value| !gave.contains(value));
+        }
+    }
+
     /// Store the connection and emit `connection`; terminal unless waiting.
     pub fn set_connection(&self, connection: Connection) {
+        // Nobody's, or about to be somebody's else.
+        if matches!(
+            connection.status,
+            ConnStatus::SignedOut | ConnStatus::Waiting
+        ) {
+            self.forget_pipes();
+        }
         let terminal = connection.status != ConnStatus::Waiting;
         let summary = match connection.status {
             ConnStatus::Connected => "signed in to iii cloud".to_string(),

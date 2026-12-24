@@ -123,7 +123,7 @@ async fn deploying(ctx: &Arc<Ctx>, permit: Permit, what: &str) -> Res<Deploy> {
         Err(e) => Err(e),
     };
     permit.ended(out.as_ref().map(Some));
-    out
+    Ok(crate::agent_log::deploy(ctx, out?).await)
 }
 
 /// The number of the deployment whose code this one runs: a rollback runs an older one's.
@@ -379,7 +379,7 @@ pub async fn set(ctx: &Arc<Ctx>, request: AutoSetRequest) -> Res<AutoActed> {
             ),
         )
     };
-    let known = crate::handoff::env_values(ctx);
+    let known = crate::home::secrets(ctx, &crate::home::env_dirs(&handoff));
     let tells = |v: &str| {
         crate::console::credential_like(&json!(v)) || crate::redact::redact(v, &known) != v
     };

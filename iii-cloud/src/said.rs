@@ -28,6 +28,7 @@ use crate::fold::group::{self, BUCKETS, Group, Window};
 use crate::fold::keys::{self, About};
 use crate::fold::level;
 use crate::fold::sentence::{self, Kind, Sentence};
+use crate::pipe;
 use crate::place::{self, Place, owner};
 use crate::redact::Hider;
 use crate::veil::{self, Span};
@@ -171,7 +172,8 @@ pub struct Said {
     /// Set when there are more sentences than an answer holds: the ones left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest: Option<Rest>,
-    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words. An agent gets
+    /// no words of the log then, only the counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unhidden: Option<String>,
     /// When the newest line of the window was written, whatever its level: a reading of problems looks at the others too.
@@ -403,7 +405,8 @@ pub struct SaidLines {
     /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from
     /// there. Without one, what is older can't be looked through. Also when a moment has more lines than can be read.
     pub capped: Option<Capped>,
-    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words. An agent gets
+    /// no words of the log then, only the counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unhidden: Option<String>,
 }
@@ -777,6 +780,16 @@ fn clean(message: &str, secrets: &Hider) -> String {
         return line.to_string();
     }
     clean
+}
+
+/// Lines of a log, each with the worker that wrote it: without what is hidden in them here.
+pub(crate) fn hide_all(mut all: Vec<(Option<String>, String)>, known: &Hider) -> Vec<String> {
+    all.iter_mut()
+        .for_each(|(_, text)| *text = clean(text, known));
+    let keys = veil::logged_keys(&all, |(worker, text)| (worker.as_deref(), text));
+    let keys: HashSet<&str> = keys.into_iter().collect();
+    let told = |text: &str| veil::masked(text, (0, text.len()), &secrets(text, &keys));
+    all.iter().map(|(_, text)| told(text)).collect()
 }
 
 fn hide_in(value: &mut Value, secrets: &Hider) {
@@ -2360,25 +2373,28 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
         apart: false,
         crashes: Crashed::Kept,
     };
-    read_said(ctx, request, limit, how).await
+    let told = read_said(ctx, request, limit, how, pipe::Look::to_hide()).await?;
+    Ok(crate::agent_log::said(ctx, told).await)
 }
 
 /// `said` for a hand-off, which looks for the same sentence again later: warnings and errors are always folded by
 /// themselves, so that one has the same id in a log that is read whole and in one that isn't. Without `compare`,
 /// nothing before the version is read, and every `state` is `unknown`. On the heap: it is large, and called from deep.
+/// Its words are for this worker, also when some couldn't be hidden.
 pub(crate) fn said_apart<'a>(
     ctx: &'a Ctx,
     request: SaidRequest,
     limit: Duration,
     compare: bool,
     crashes: Crashed,
+    look: pipe::Look,
 ) -> Pin<Box<dyn Future<Output = Res<Said>> + Send + 'a>> {
     let how = How {
         compare,
         apart: true,
         crashes,
     };
-    Box::pin(read_said(ctx, request, limit, how))
+    Box::pin(read_said(ctx, request, limit, how, look))
 }
 
 /// How the log is read and folded.
@@ -2421,7 +2437,14 @@ pub(crate) fn sentence_of(text: &str) -> String {
         .unwrap_or_default()
 }
 
-async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, how: How) -> Res<Said> {
+/// `look`: whether a `.env` that is a pipe is opened for what is hidden.
+async fn read_said(
+    ctx: &Ctx,
+    request: SaidRequest,
+    limit: Duration,
+    how: How,
+    look: pipe::Look,
+) -> Res<Said> {
     let limits = Limits::new(limit);
     let (window, query) = asked(
         &request.from,
@@ -2433,7 +2456,7 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, how: How) -
         place::id("deployment_id", id)?;
     }
     let _turn = turn(ctx, limits.read).await?;
-    let known = known(ctx, &request.environment_id, limits.read).await?;
+    let known = known(ctx, &request.environment_id, limits.read, look).await?;
     let mut reader = Reader::new(ctx, &known, query, limits);
     reader.how = how;
     let (level, now) = (request.level, reader.now);
@@ -2505,11 +2528,11 @@ struct Known {
     unhidden: Option<String>,
 }
 
-async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<Known> {
+async fn known(ctx: &Ctx, environment: &str, until: Instant, look: pipe::Look) -> Res<Known> {
     let signed = ctx.crashes.lock().unwrap().signed;
     let known = async {
         let place = place::find(ctx, environment).await?;
-        let hidden = place::hidden(ctx, &place::here(ctx, &place).await?);
+        let hidden = place::hidden(ctx, &place::here(ctx, &place).await?, look);
         Ok(Known {
             signed,
             place,
@@ -3529,7 +3552,8 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         Some(_) => return Err(CloudError::invalid("cursor is not one this worker gave")),
     };
     let _turn = turn(ctx, limits.read).await?;
-    let known = known(ctx, &request.environment_id, limits.read).await?;
+    let look = pipe::Look::to_hide();
+    let known = known(ctx, &request.environment_id, limits.read, look).await?;
     let reader = Reader::new(ctx, &known, query, limits);
     let loose = request.search.is_some();
     let mut level = request.level.filter(|_| way != Some(Way::All));
@@ -3637,12 +3661,13 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         _ if found.is_empty() => ".m",
         _ => ".l",
     };
-    Ok(SaidLines {
+    let told = SaidLines {
         lines: found,
         cursor: next.map(|(at, n)| format!("{at}.{n}{way}")),
         capped,
         unhidden: known.unhidden,
-    })
+    };
+    Ok(crate::agent_log::lines(ctx, told).await)
 }
 
 const ONE_MOMENT: &str =

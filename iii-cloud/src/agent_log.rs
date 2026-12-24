@@ -1,0 +1,277 @@
+//! What an agent reads of an environment's log: the words without what is hidden in them, and none of them when a
+//! `.env` of the project couldn't be read, for a value of it may be in any. The person's screens show them all the same,
+//! and say so.
+
+use std::collections::HashMap;
+use std::pin::Pin;
+
+use serde_json::Value;
+
+use crate::ctx::Ctx;
+use crate::moment::{Evidence, UNHIDDEN};
+use crate::pipe::Look;
+use crate::place::{self, Hidden, Place, SHOWN};
+use crate::redact::{HIDDEN, Hider};
+use crate::said::{Said, SaidLines};
+use crate::types::{Deploy, Diagnosis, HandoffBrief, Status};
+
+const LEFT_OUT: &str = "so a value kept there can't be hidden: the words of the log are left out here, and the counts stay. The person reads the words on the iii cloud screen.";
+
+/// `Hidden::unread`, as an agent reads it.
+pub(crate) fn why(unread: &str) -> String {
+    unread.replace(SHOWN, LEFT_OUT)
+}
+
+/// `settings::are_open`, on the heap: it is large, and asked from deep.
+fn are_open(ctx: &Ctx) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+    Box::pin(crate::settings::are_open(ctx))
+}
+
+/// Why this caller reads no words of the log. None: they read them.
+async fn withheld(ctx: &Ctx, unhidden: &Option<String>) -> Option<String> {
+    let unread = unhidden.as_ref()?;
+    (!are_open(ctx).await).then(|| why(unread))
+}
+
+pub(crate) async fn said(ctx: &Ctx, mut of: Said) -> Said {
+    if let Some(why) = withheld(ctx, &of.unhidden).await {
+        for g in &mut of.groups {
+            g.say.clear();
+            g.holes.clear();
+            g.sample.text.clear();
+            (g.sample.body, g.sample.trace_id) = (None, None);
+        }
+        of.unhidden = Some(why);
+    }
+    of
+}
+
+pub(crate) async fn lines(ctx: &Ctx, mut of: SaidLines) -> SaidLines {
+    if let Some(why) = withheld(ctx, &of.unhidden).await {
+        for l in &mut of.lines {
+            l.text.clear();
+            (l.body, l.trace_id) = (None, None);
+        }
+        of.unhidden = Some(why);
+    }
+    of
+}
+
+/// The evidence of a hand-off in its agent's brief. What couldn't be hidden stays in this worker's own record: what the
+/// problem said is looked for again by its words.
+fn evidence(mut of: Evidence) -> Evidence {
+    let Some(unread) = of.unread.iter_mut().find(|u| u.what == UNHIDDEN) else {
+        return of;
+    };
+    unread.why = why(&unread.why);
+    let by = &mut of.written_by_others;
+    by.trace.clear();
+    for l in by.line.iter_mut().chain(&mut by.events) {
+        l.text.clear();
+    }
+    for s in &mut by.said {
+        s.say.clear();
+        s.sample.clear();
+    }
+    of
+}
+
+/// The lines of a deployment, and what quotes them.
+struct Lines<'a> {
+    log: Vec<&'a mut Vec<String>>,
+    diagnosis: Option<&'a mut Diagnosis>,
+    unhidden: &'a mut Option<String>,
+}
+
+impl Lines<'_> {
+    fn none(&self) -> bool {
+        self.log.iter().all(|l| l.is_empty()) && self.diagnosis.is_none()
+    }
+
+    fn hide(self, hidden: &Hidden) {
+        *self.unhidden = hidden.unread.as_deref().map(why);
+        let secrets = Hider::new(&hidden.values);
+        let known = hidden.unread.is_none();
+        let hide = |text: &mut String| match known {
+            true => *text = secrets.hide(text),
+            false => *text = HIDDEN.into(),
+        };
+        for lines in self.log {
+            match known {
+                true => lines.iter_mut().for_each(hide),
+                false => lines.clear(),
+            }
+        }
+        if let Some(d) = self.diagnosis {
+            hide(&mut d.cause);
+            hide(&mut d.next_step);
+            // The others are of a file.
+            let of_log = d.evidence.iter_mut().filter(|e| e.starts_with("log: "));
+            of_log.for_each(hide);
+        }
+    }
+}
+
+fn of_deploy(d: &mut Deploy) -> Lines<'_> {
+    let mut log = vec![&mut d.log_tail];
+    let mut diagnosis = None;
+    if let Some(f) = &mut d.failure {
+        log.push(&mut f.log_tail);
+        diagnosis = f.diagnosis.as_mut();
+    }
+    Lines {
+        log,
+        diagnosis,
+        unhidden: &mut d.unhidden,
+    }
+}
+
+/// A deployment as whoever listens to the events may read it: an agent may be among them.
+pub(crate) fn told(d: &mut Deploy) {
+    if let Some(unread) = d.unhidden.clone() {
+        of_deploy(d).hide(&Hidden {
+            values: vec![],
+            unread: Some(unread),
+        });
+    }
+}
+
+/// The deployments of a status, when it isn't the person who asks. It is asked for all the time: it opens no pipe that
+/// nobody asked to open. `iii-cloud::watch` does.
+pub(crate) async fn status(ctx: &Ctx, of: &mut Status) {
+    let running = of.running_deploys.iter_mut().map(|r| &mut r.deploy);
+    let mut all = of.deploys.iter_mut().chain(running);
+    let any = all.any(|d| !of_deploy(d).none()) || of.handoff_brief.is_some();
+    if !any || are_open(ctx).await {
+        return;
+    }
+    let look = Look::by_itself();
+    let mut known: HashMap<String, Hidden> = HashMap::new();
+    let running = of.running_deploys.iter_mut().map(|r| &mut r.deploy);
+    for d in of.deploys.iter_mut().chain(running) {
+        if !of_deploy(d).none() {
+            let environment = d.environment_id.clone();
+            let hidden = known.entry(environment).or_insert_with_key(|id| {
+                let here = place::here_known(ctx, id);
+                place::hidden(ctx, &here, look)
+            });
+            of_deploy(d).hide(hidden);
+        }
+    }
+    if let Some(b) = &mut of.handoff_brief {
+        brief(ctx, b, look);
+    }
+}
+
+/// A deployment this caller asked for, on the heap as `are_open`. An agent's opens a pipe for what is hidden in it.
+pub(crate) fn deploy(
+    ctx: &Ctx,
+    mut d: Deploy,
+) -> Pin<Box<dyn Future<Output = Deploy> + Send + '_>> {
+    Box::pin(async move {
+        if !of_deploy(&mut d).none() && !are_open(ctx).await {
+            let here = place::here_known(ctx, &d.environment_id);
+            of_deploy(&mut d).hide(&place::hidden(ctx, &here, Look::to_hide()));
+        }
+        d
+    })
+}
+
+/// A brief as its agent reads it.
+pub(crate) fn brief(ctx: &Ctx, of: &mut HandoffBrief, look: Look) {
+    of.evidence = of.evidence.take().map(evidence);
+    let Some(d) = &mut of.deploy else { return };
+    let lines = Lines {
+        log: vec![&mut d.log_tail],
+        diagnosis: d.diagnosis.as_mut(),
+        unhidden: &mut d.unhidden,
+    };
+    if !lines.none() {
+        let here = place::here_known(ctx, &of.environment_id);
+        lines.hide(&place::hidden(ctx, &here, look));
+    }
+}
+
+/// The routes of iii cloud that give lines of a log: the log's own, a deployment's events, and what a diagnosis rests on.
+pub(crate) fn is_log(route: &[String]) -> bool {
+    let of = ["logs", "events", "diagnoses"];
+    route.iter().any(|part| of.contains(&part.as_str()))
+}
+
+/// Where the words are in the answers of those routes.
+const WORDS: [&str; 4] = ["message", "excerpt", "text", "next_step"];
+
+/// Each text of an answer, and the worker that wrote it.
+fn words<'a>(of: &'a mut Value, out: &mut Vec<(Option<String>, &'a mut String)>) {
+    match of {
+        Value::Array(all) => all.iter_mut().for_each(|v| words(v, out)),
+        Value::Object(all) => {
+            let worker = all.get("worker").and_then(Value::as_str);
+            let worker = worker.map(str::to_owned);
+            for (key, value) in all.iter_mut() {
+                match (WORDS.contains(&key.as_str()), value) {
+                    (true, Value::String(text)) => out.push((worker.clone(), text)),
+                    (_, value) => words(value, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Hides in an answer of such a route what `logs::lines` hides, and says in how many of its texts. All of each when a
+/// `.env` couldn't be read. None: it has no words.
+pub(crate) async fn page(ctx: &Ctx, route: &[String], body: &mut Value) -> Option<u32> {
+    let mut found = Vec::new();
+    match body {
+        // A stream, as it came.
+        Value::String(text) => found.push((None, text)),
+        body => words(body, &mut found),
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let after = |name: &str| {
+        let at = route.iter().position(|part| part == name)?;
+        route.get(at + 1).cloned()
+    };
+    let place = after("teams").zip(after("environments"));
+    let place = place.map(|(team, environment)| Place { team, environment });
+    let hidden = match &place {
+        Some(place) => {
+            let here = place::here(ctx, place).await;
+            let here = here.unwrap_or_else(|_| place::here_known(ctx, &place.environment));
+            place::hidden(ctx, &here, Look::to_hide())
+        }
+        // Nobody knows whose it is.
+        None => Hidden {
+            values: vec![],
+            unread: Some(String::new()),
+        },
+    };
+    let texts: Vec<(Option<String>, String)> = found
+        .iter()
+        .map(|(worker, text)| (worker.clone(), text.to_string()))
+        .collect();
+    // It may be a page of long lines: the engine's other calls go on meanwhile.
+    let hide = move || match hidden.unread {
+        Some(_) => {
+            let all = texts.iter().map(|(_, text)| match text.is_empty() {
+                true => String::new(),
+                false => HIDDEN.to_string(),
+            });
+            all.collect()
+        }
+        None => crate::said::hide_all(texts, &Hider::new(&hidden.values)),
+    };
+    let told = tokio::task::spawn_blocking(hide).await;
+    let told = told.unwrap_or_else(|_| vec![HIDDEN.to_string(); found.len()]);
+    let mut count = 0;
+    for ((_, text), told) in found.into_iter().zip(told) {
+        if *text != told {
+            count += 1;
+            *text = told;
+        }
+    }
+    Some(count)
+}

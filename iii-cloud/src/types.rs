@@ -300,8 +300,9 @@ pub enum HttpMethod {
 pub struct ApiResponse {
     pub status: u16,
     pub body: Value,
-    /// Of an environment's variables or configuration, read by an agent: how many of the values are hidden, whole or in
-    /// part. Each says `[redacted]` where the secret was, and is not to be saved like that.
+    /// Of an environment's variables, configuration or log, read by an agent: how many of the values or the lines are
+    /// hidden, whole or in part. Each says `[redacted]` where the secret was, and is not to be saved like that. Every line
+    /// is, whole, when a `.env` of the project couldn't be read: `iii-cloud::logs::said` says which (`unhidden`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<u32>,
 }
@@ -1278,6 +1279,9 @@ pub struct BriefDeploy {
     pub release_command: Option<String>,
     #[serde(default)]
     pub silent: bool,
+    /// Why `log_tail` is left out: a `.env` of the project couldn't be read, so a value of it may be in a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
     /// iii cloud's diagnosis, read when the hand-off was made (`None`: it had no likely cause).
     #[serde(default)]
     pub diagnosis: Option<Diagnosis>,
@@ -2227,6 +2231,10 @@ pub struct Deploy {
     pub outcome: Outcome,
     pub error: Option<DeployError>,
     pub log_tail: Vec<String>,
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line of the log: which, in plain words. An
+    /// agent gets no lines then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
     /// For a failed deploy: what failed, in plain words, with the failing stage's log.
     #[serde(default)]
     pub failure: Option<DeployFailure>,
@@ -2561,6 +2569,10 @@ pub struct ValuesRequest {
     /// The environment to read, whichever is in use; what is in use stays. Default: the one in use.
     #[serde(default)]
     pub environment_id: Option<String>,
+    /// Nobody asked for this, a page reads it as it opens: an env file that is a pipe (1Password's, which may ask the
+    /// person first) is not opened for it, and `unopened` names it.
+    #[serde(default)]
+    pub unasked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2718,6 +2730,10 @@ pub struct Values {
     /// Read by an agent: how many of the values are hidden, whole or in part, each with `[redacted]` in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<u32>,
+    /// The env files that are a pipe and were not opened (`unasked`): no name is said to be missing here meanwhile, for
+    /// it may be in one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unopened: Vec<String>,
 }
 
 /// One value `iii-cloud::values::save` writes. No `Debug`: it can hold a value.

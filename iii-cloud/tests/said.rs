@@ -1805,7 +1805,7 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
             folder: Some(dir.path().to_path_buf()),
             ..Default::default()
         };
-        let found = iii_cloud::place::hidden(&w.h.ctx, &here);
+        let found = iii_cloud::place::hidden(&w.h.ctx, &here, iii_cloud::pipe::Look::to_hide());
         let took = worked() - started;
         // A build without optimization takes some seconds.
         let most = if cfg!(debug_assertions) { 10.0 } else { 2.0 };
@@ -1938,7 +1938,7 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
     assert!(!told.contains("*/.env"), "{told}");
     // One folder more, or one file after as many: what is there isn't known.
     let folders = |dir: &std::path::Path| {
-        for n in 0..100 {
+        for n in 0..1_000 {
             std::fs::create_dir(dir.join(format!("w{n}"))).unwrap();
         }
     };
@@ -1957,6 +1957,51 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
     };
     let (found, _) = case("its own", &own);
     assert!(found.contains(&"only-here".to_string()), "{found:?}");
+}
+
+/// A value of a file that can't be read may be in any line: an agent gets the counts, the person the words.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_reads_no_words_of_a_log_where_a_value_may_stand() {
+    use support::live::{as_agent, as_caller, as_person};
+    let line = l(1.0, "the bank refused copper-lantern for ana");
+    let w = world(3600.0, 50, vec![line]).await;
+    let dir = tempfile::tempdir().unwrap();
+    support::pipe::make(&dir.path().join(".env"));
+    used(&w, dir.path(), ENV);
+    let ctx = &w.h.ctx;
+    let read = async || {
+        let said = said_within(ctx, w.request(3600.0, 0.0), LONG)
+            .await
+            .unwrap();
+        let asked = ask_lines(&w, &said.groups[0].id, 3600.0, None);
+        (said, lines_within(ctx, asked, LONG).await.unwrap())
+    };
+    let (whole, lines) = as_person(read()).await;
+    let g = &whole.groups[0];
+    assert!(g.sample.text.contains("copper-lantern"), "{g:?}");
+    assert!(lines.lines[0].text.contains("copper-lantern"));
+    let shown = "couldn't be read whole, so a value kept there may be shown here.";
+    assert!(whole.unhidden.unwrap().ends_with(shown));
+    let agents = [
+        as_agent("a-chat", read()).await,
+        as_caller("code-runner", read()).await,
+        as_caller("queue", read()).await,
+    ];
+    for (said, lines) in agents {
+        let all = json!([said, lines]).to_string();
+        for word in ["copper", "bank", "ana\""] {
+            assert!(!all.contains(word), "{word}: {all}");
+        }
+        let (a, b) = (&said.groups[0], &whole.groups[0]);
+        assert_eq!((&a.id, a.count, a.level), (&b.id, b.count, b.level));
+        assert_eq!((&a.last, &a.buckets), (&b.last, &b.buckets));
+        assert_eq!(lines.lines.len(), 1);
+        let why = said.unhidden.unwrap();
+        assert!(why.starts_with("`.env` couldn't be read whole"), "{why}");
+        assert!(why.contains("the counts stay"), "{why}");
+        assert_eq!(lines.unhidden, Some(why));
+    }
 }
 
 /// A log of the longest and slowest lines anybody can write, without an end.

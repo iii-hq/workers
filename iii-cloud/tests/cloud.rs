@@ -910,6 +910,98 @@ async fn an_agent_reads_the_variables_and_the_configuration_without_their_secret
     assert_eq!(agents.unwrap().hidden, None);
 }
 
+/// iii cloud's own log says what the project's `.env` holds, as `logs::lines` would: hidden for an agent, whole for the
+/// person. And none of it when that file can't be read.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_reads_no_value_of_the_env_file_in_iii_clouds_own_log() {
+    const VALUE: &str = "copper-lantern-river";
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    let project = json!({
+        "path": dir.path(), "repository": "acme/courier", "cloud_project_id": "p", "cloud_project_name": "courier",
+        "team_id": TEAM, "environment_id": ENV, "mode": "worktree", "used_at": "2026-12-23T00:00:00Z"
+    });
+    let recent: RecentProject = serde_json::from_value(project).unwrap();
+    h.ctx.store.update(|s| s.recent_projects.push(recent));
+    let env = format!("/teams/{TEAM}/environments/{ENV}");
+    let line = |message: &str| {
+        json!({"time": "2026-12-24T10:00:00Z", "source": "worker", "group": "web", "worker": "orders", "level": "error",
+            "message": message, "trace_id": null})
+    };
+    let log = json!({"next_cursor": "c-2", "lines": [
+        line(&format!("the bank refused {VALUE}")),
+        line("no connection in the pool"),
+        line("password=tide-lamp-9431"),
+    ]});
+    let events = json!({"events": [{"type": "log", "log": line(&format!("built with {VALUE}"))}, {"type": "stage", "stage": "build"}]});
+    let diagnosis = json!({"diagnosis": {"evidence": [
+        {"id": "e1", "locator": {"kind": "log"}, "excerpt": format!("refused {VALUE}")}
+    ], "diagnosis": {"result": {"kind": "likely_cause", "cause": {"text": format!("{VALUE} is wrong"), "evidence_ids": ["e1"]}, "next_step": "Change it."}}}});
+    let routes = [
+        ("logs", &log, 2, 3),
+        ("deployments/d1/events", &events, 1, 1),
+        ("deployments/d1/diagnoses", &diagnosis, 2, 3),
+    ];
+    for (route, told, _, _) in routes {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{env}/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(told))
+            .mount(&server)
+            .await;
+    }
+    let logs = format!("{env}/logs");
+    let file = dir.path().join(".env");
+    let pipe = support::pipe::Pipe::giving(&file, &format!("PAY_KEY={VALUE}\n"));
+    for (route, told, some, _) in routes {
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        let text = agents.body.to_string();
+        assert!(!text.contains(VALUE) && !text.contains("9431"), "{text}");
+        assert_eq!(agents.hidden, Some(some), "{route}: {text}");
+        // Nothing else of it is different.
+        assert_eq!(shape(&agents.body), shape(told));
+        let whole = as_person(read(&h, &route, false)).await.unwrap();
+        assert_eq!((&whole.body, whole.hidden), (told, None), "{route}");
+    }
+    let agents = as_agent("a-chat", read(&h, &logs, false)).await;
+    let lines = agents.unwrap().body["lines"].clone();
+    assert_eq!(lines[0]["message"], "the bank refused [redacted]");
+    assert_eq!(lines[1]["message"], "no connection in the pool");
+    // One that is no plain file, and no pipe either.
+    drop(pipe);
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+    for (route, told, _, all) in routes {
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        assert_eq!(agents.hidden, Some(all), "{route}: {}", agents.body);
+        assert_eq!(shape(&agents.body), shape(told));
+        let whole = as_person(read(&h, &route, false)).await.unwrap();
+        assert_eq!((&whole.body, whole.hidden), (told, None), "{route}");
+    }
+    let agents = as_agent("a-chat", read(&h, &logs, false)).await;
+    let lines = agents.unwrap().body["lines"].clone();
+    assert_eq!(lines[1]["message"], "[redacted]");
+    assert_eq!(lines[1]["worker"], "orders");
+}
+
+/// An answer without the words in it: its fields, and how many of each.
+fn shape(of: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match of {
+        Value::String(_) => json!("a text"),
+        Value::Array(all) => all.iter().map(shape).collect(),
+        Value::Object(all) => {
+            let all = all.iter().map(|(k, v)| (k.clone(), shape(v)));
+            Value::Object(all.collect())
+        }
+        other => other.clone(),
+    }
+}
+
 /// A variable the page sets or deletes through `api::write` changes iii cloud's plan: the environment's checks before
 /// it are refused at deploy (`values_saved_at`). A refused write, a read or another route marks nothing.
 #[tokio::test]

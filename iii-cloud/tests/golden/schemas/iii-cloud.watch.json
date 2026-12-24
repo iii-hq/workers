@@ -1,5 +1,5 @@
 {
-  "description": "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.",
+  "description": "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence; `unhidden` says why its log lines are left out). An environment with no deployment answers NO_DEPLOYMENT.",
   "function_id": "iii-cloud::watch",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -381,6 +381,13 @@
       },
       "type": {
         "type": "string"
+      },
+      "unhidden": {
+        "description": "A `.env` of the project couldn't be read, so a value of it may be in a line of the log: which, in plain words. An agent gets no lines then.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

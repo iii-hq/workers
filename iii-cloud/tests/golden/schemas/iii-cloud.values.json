@@ -62,6 +62,14 @@
           "string",
           "null"
         ]
+      },
+      "unasked": {
+        "default": null,
+        "description": "Nobody asked for this, a page reads it as it opens: an env file that is a pipe (1Password's, which may ask the person first) is not opened for it, and `unopened` names it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "title": "ValuesRequest",
@@ -495,6 +503,13 @@
       },
       "save": {
         "$ref": "#/definitions/SaveAllowed"
+      },
+      "unopened": {
+        "description": "The env files that are a pipe and were not opened (`unasked`): no name is said to be missing here meanwhile, for it may be in one of them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [

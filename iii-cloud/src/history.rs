@@ -165,8 +165,10 @@ pub fn title(
         .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
         .map(|t| clean(t, secrets, 120));
     if let Some(m) = &live.moment {
-        // A click has no words, and what was clicked says more than "Fix this".
-        if let Some(line) = &m.line {
+        // A click has no words, and what was clicked says more than "Fix this". Not a line a value may be in: an agent reads
+        // the titles too.
+        let unhidden = live.evidence.as_ref().is_some_and(|e| e.is_unhidden());
+        if let Some(line) = m.line.as_ref().filter(|_| !unhidden) {
             return clean(&line.text, secrets, 120);
         }
         if let Some(r) = &m.request {

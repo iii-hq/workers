@@ -749,6 +749,7 @@ async fn a_pipe_in_place_of_the_env_file_holds_nothing_up() {
     let why = told.error.unwrap().message;
     assert!(why.contains("not a plain file"), "{why}");
     assert!(!w.folder.join(".env.tmp").exists());
+    assert!(support::pipe::is_pipe(&w.folder.join(".env")));
 }
 
 /// An agent asked for it when nothing here ran the environment; by now the person works in it.

@@ -2555,6 +2555,66 @@ async fn failed_release(s: &Setup, lines: &[&str], settings_release: Option<&str
         .await;
 }
 
+/// The lines of a deployment that failed are of the same log: without what `.env` holds, and an agent gets none when that
+/// can't be read. The person's page has them, and says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_lines_of_a_deployment_hide_what_the_env_file_holds() {
+    use support::live::{as_agent, as_caller, as_person};
+    use support::pipe::*;
+    let ask = || WatchRequest {
+        handoff_id: None,
+        deployment_id: Some(DEP_ID.into()),
+    };
+    let lines = ["using copper-lantern-river", "ELIFECYCLE Command exited 1"];
+    for gives in [true, false] {
+        let s = setup(plan(false)).await;
+        let ctx = &s.h.ctx;
+        let file = s.ws.join(".env.local");
+        let pipe = gives.then(|| Pipe::giving(&file, "PAY_KEY=copper-lantern-river\n"));
+        if !gives {
+            make(&file);
+        }
+        failed_release(&s, &lines, Some("pnpm migrate")).await;
+        // This worker reads the deployment by itself: it doesn't open it.
+        let page = as_person(watch(ctx, ask())).await.unwrap();
+        assert_eq!(pipe.as_ref().map_or(0, Pipe::asked), 0);
+        let shown = page.failure.unwrap();
+        assert!(json!(shown).to_string().contains("copper-lantern-river"));
+        assert!(page.unhidden.unwrap().ends_with("may be shown here."));
+        // Whoever listens to the events may be an agent.
+        let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+        assert!(events.contains(DEP_ID) && !events.contains("copper-lantern-river"));
+        let agents = as_agent("a-chat", watch(ctx, ask())).await.unwrap();
+        let all = json!(agents).to_string();
+        assert!(!all.contains("copper-lantern-river"), "{all}");
+        let failure = agents.failure.unwrap();
+        assert_eq!(failure.title, "The release command failed: `pnpm migrate`");
+        let status = iii_cloud::status::status(ctx, StatusRequest::default());
+        let status = json!(as_agent("a-chat", status).await.unwrap()).to_string();
+        assert!(status.contains(DEP_ID) && !status.contains("copper-lantern-river"));
+        for relay in ["code-runner", "queue"] {
+            let told = as_caller(relay, watch(ctx, ask())).await.unwrap();
+            assert!(!json!(told).to_string().contains("copper-lantern-river"));
+        }
+        match gives {
+            true => {
+                assert_eq!(failure.log_tail, ["using [redacted]", lines[1]]);
+                assert_eq!(agents.unhidden, None);
+                assert_eq!(pipe.as_ref().map(Pipe::asked), Some(1));
+            }
+            false => {
+                assert!(failure.log_tail.is_empty());
+                let why = agents.unhidden.unwrap();
+                assert!(
+                    why.contains("the words of the log are left out here"),
+                    "{why}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_failed_release_says_what_failed_with_the_release_logs_redacted() {
     let s = setup(plan(false)).await;

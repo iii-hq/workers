@@ -147,6 +147,7 @@ pub fn to_deploy(
         },
         error,
         log_tail: prev.map(|p| p.log_tail.clone()).unwrap_or_default(),
+        unhidden: prev.and_then(|p| p.unhidden.clone()),
         pr: prev.and_then(|p| p.pr),
         approved_by_worker: prev.is_some_and(|p| p.approved_by_worker),
         checked_ready: prev.is_some_and(|p| p.checked_ready),
@@ -415,13 +416,23 @@ fn record_with(
     // (the stored record is compared with the cloud's, so it keeps its own value).
     let mut event = deploy.clone();
     event.from_console = ctx.store.read(|s| s.from_console(deploy));
+    crate::agent_log::told(&mut event);
     ctx.emit(EventKind::Deploy, &deploy.id, terminal, summary, &event);
     crate::power::deployment_moved(ctx, deploy);
     crate::verify::landed(ctx, deploy);
 }
 
+/// What is hidden in the lines of an environment's log that are kept with a deployment, and what couldn't be. Nobody asks
+/// for them: it opens no pipe that nobody asked to open.
+fn hidden(ctx: &Ctx, env: &str) -> (Vec<String>, Option<String>) {
+    let here = crate::place::here_known(ctx, env);
+    let hidden = crate::place::hidden(ctx, &here, crate::pipe::Look::by_itself());
+    let own = crate::handoff::env_values(ctx);
+    ([own, hidden.values].concat(), hidden.unread)
+}
+
 /// The last 20 log lines of a deployment, oldest first.
-async fn log_tail(ctx: &Ctx, team: &str, env: &str, id: &str) -> Vec<String> {
+async fn log_tail(ctx: &Ctx, team: &str, env: &str, id: &str, secrets: &[String]) -> Vec<String> {
     let req = Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
     let body = ctx.call(&req).await.unwrap_or(Value::Null);
     let mut lines: Vec<String> = body
@@ -431,6 +442,7 @@ async fn log_tail(ctx: &Ctx, team: &str, env: &str, id: &str) -> Vec<String> {
         .flatten()
         .take(20)
         .filter_map(|l| s(l, "message"))
+        .map(|l| crate::run::redact(&crate::run::redact_urls(&l), secrets))
         .collect();
     lines.reverse();
     lines
@@ -497,7 +509,8 @@ pub fn health_lines(health: &Value) -> Vec<String> {
 
 /// Make the terminal evidence: the log tail, and the no-route verdict.
 pub async fn finish(ctx: &Ctx, team: &str, env: &str, mut deploy: Deploy) -> Deploy {
-    deploy.log_tail = log_tail(ctx, team, env, &deploy.id).await;
+    let (secrets, unread) = hidden(ctx, env);
+    deploy.log_tail = log_tail(ctx, team, env, &deploy.id, &secrets).await;
     if deploy.status == "ready"
         && let Some(line) = no_route_line(ctx, team, env, &deploy.id).await
     {
@@ -519,6 +532,9 @@ pub async fn finish(ctx: &Ctx, team: &str, env: &str, mut deploy: Deploy) -> Dep
     if matches!(deploy.outcome, Outcome::Failed | Outcome::NoRoute) && deploy.error.is_some() {
         deploy.failure = failure_of(ctx, team, env, &deploy).await;
     }
+    let failed = deploy.failure.as_ref();
+    let none = deploy.log_tail.is_empty() && failed.is_none_or(|f| f.log_tail.is_empty());
+    deploy.unhidden = unread.filter(|_| !none);
     deploy
 }
 
@@ -610,8 +626,8 @@ async fn stage_log(
     env: &str,
     id: &str,
     source: Option<&str>,
+    secrets: &[String],
 ) -> Vec<String> {
-    let secrets = crate::handoff::env_values(ctx);
     let mut lines = vec![];
     let mut cursor = None;
     // Four API pages cover 4,000 newest-first lines while bounding a failure read.
@@ -644,7 +660,7 @@ async fn stage_log(
                     });
                     let shown =
                         label.map_or_else(|| message.clone(), |name| format!("[{name}] {message}"));
-                    let redacted = crate::run::redact(&crate::run::redact_urls(&shown), &secrets);
+                    let redacted = crate::run::redact(&crate::run::redact_urls(&shown), secrets);
                     Some((origin, crate::error::cut(&redacted, 300)))
                 }),
         );
@@ -672,12 +688,14 @@ pub async fn failure_of(
     } else {
         None
     };
+    let secrets = hidden(ctx, env).0;
     let log_tail = stage_log(
         ctx,
         team,
         env,
         &deploy.id,
         failure_source(&e.code, &e.stage),
+        &secrets,
     )
     .await;
     let silent = silent_exit(&log_tail);
@@ -1068,7 +1086,7 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
     if !is_terminal(&deploy.status) {
         follow(ctx, deploy.id.clone());
     }
-    Ok(deploy)
+    Ok(crate::agent_log::deploy(ctx, deploy).await)
 }
 
 /// Resume what a restart or a new selection must not drop: every known deploy still moving is followed (of any
