@@ -129,7 +129,7 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         }
         let mut functions = BTreeSet::new();
         let mut identity = !console_ui_enabled;
-        let (mut config, mut reload, mut script, mut style, mut missing_key) = (
+        let (mut config, mut reload, mut form, mut style, mut missing_key) = (
             false,
             false,
             !console_ui_enabled,
@@ -141,7 +141,7 @@ async fn check_boot(shutdown_signal: Option<&str>) {
             && functions == expected_functions
             && reload
             && secret_reload
-            && script
+            && form
             && style
             && identity
             && missing_key)
@@ -213,12 +213,12 @@ async fn check_boot(shutdown_signal: Option<&str>) {
                 }
                 "observe"
                     if value["source"]["function_id"] == "ade::ui::asset"
-                        && value["source"]["args"]["kind"] == "script" =>
+                        && value["source"]["args"]["kind"] == "form" =>
                 {
                     assert!(console_ui_enabled);
                     assert_eq!(value["target"]["function_id"], "judge-typesafe::ui-content");
                     assert_eq!(value["source"]["args"]["path"], "judge-typesafe/page.js");
-                    script = true;
+                    form = true;
                 }
                 "observe"
                     if value["source"]["function_id"] == "ade::ui::asset"
