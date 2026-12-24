@@ -543,6 +543,17 @@ fn is_closed(conn: &Connection, handoff: &str) -> rusqlite::Result<bool> {
     .exists([handoff])
 }
 
+/// The worker still has it in hand, and it is live or put aside here. Ready with another commit it is work again: the
+/// person asked for more in its conversation.
+fn is_over(conn: &Connection, fix: &Told) -> rusqlite::Result<bool> {
+    let ready = fix.commit.as_deref().filter(|_| fix.state == "ready");
+    conn.prepare_cached(
+        "SELECT 1 FROM fixes WHERE closed_at IS NOT NULL AND json_extract(last, '$.handoff_id') = ?1
+           AND COALESCE(json_extract(last, '$.commit') = ?2, 1)",
+    )?
+    .exists(params![fix.handoff_id, ready])
+}
+
 /// Writes a fix that is in hand: one that was closed and is asked for again is open again.
 fn put(
     conn: &Connection,
@@ -680,8 +691,7 @@ pub(super) fn keep(
             }
             Some(b) if b.activity == activity => set_last(conn, b, &last, None)?,
             _ => {
-                // The worker still has one in hand that is live or put aside here.
-                if is_closed(conn, &fix.handoff_id)? {
+                if is_over(conn, fix)? {
                     continue;
                 }
                 if let Some(b) = before {
@@ -1095,6 +1105,8 @@ pub(crate) async fn deploy(
             at: Some(now_ms()),
             ..Deploy::default()
         }),
+        // What goes is what the worker has ready now, and what goes is over.
+        commit: fix.commit.clone().or(row.last.commit.clone()),
         ..row.last.clone()
     };
     let mine = ctx
@@ -1357,6 +1369,34 @@ mod tests {
                 )?);
                 assert!(!keep(c, &[], &none, now)?, "what is live is not replaced");
                 assert_eq!(all(c)["s2"][0]["state"], "ready");
+
+                // The person asks for more in its conversation: the same work, and what is new waits for them
+                // (D-211). Until it is ready, and with nothing said of its commit, it is what is live.
+                let waits = |c: &Connection| {
+                    Ok::<_, rusqlite::Error>(
+                        open_rows(c)?.iter().filter(|r| r.activity == "s2").count(),
+                    )
+                };
+                for state in ["working", "ready"] {
+                    assert!(!keep(
+                        c,
+                        &[told("h1", "s2", state)],
+                        &live_with("abc"),
+                        now
+                    )?);
+                }
+                assert_eq!(waits(c)?, 0);
+                let mut more = ready.clone();
+                more.commit = Some("def".into());
+                assert!(keep(c, &[more], &live_with("abc"), now)?);
+                let said = all(c)["s2"].clone();
+                assert_eq!((waits(c)?, said.as_array().unwrap().len()), (1, 1));
+                assert_eq!(
+                    (&said[0]["state"], said[0].get("deploy")),
+                    (&json!("ready"), None)
+                );
+                assert!(keep(c, &[], &live_with("def"), now)?);
+                assert_eq!(waits(c)?, 0);
 
                 // Another one took the place of one that was still at it.
                 assert!(keep(c, &[told("h4", "s1", "working")], &none, now)?);
