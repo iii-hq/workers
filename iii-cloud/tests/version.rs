@@ -331,11 +331,8 @@ async fn a_file_that_git_reads_in_part_is_refused() {
         use sha2::Digest;
         hex::encode(sha2::Sha256::digest(n.to_be_bytes())) + "\n"
     };
-    write(
-        root,
-        "docs/ids.txt",
-        (0..2000).map(line).collect::<String>(),
-    );
+    let text: String = (0..2000).map(line).collect();
+    write(root, "docs/ids.txt", &text[..64 << 10]);
     let b = commit(root, "Say which orders");
     w.versions(&a, &b).await;
     assert!(w.file("docs/ids.txt").await.unwrap().to.text.is_some());
@@ -343,11 +340,14 @@ async fn a_file_that_git_reads_in_part_is_refused() {
     let sha = git(root, &["rev-parse", "HEAD:docs/ids.txt"]);
     let kept = root.join(".git/objects").join(&sha[..2]).join(&sha[2..]);
     let whole = std::fs::read(&kept).unwrap();
-    std::fs::remove_file(&kept).unwrap();
-    std::fs::write(&kept, &whole[..whole.len() / 2]).unwrap();
-    let e = w.file("docs/ids.txt").await.unwrap_err();
-    assert_eq!(e.code, "GIT_FAILED", "{e}");
-    assert!(e.message.contains("docs/ids.txt"), "{e}");
+    // Without the last byte git gives all of this text, 4 of its 16 KB, and only then says that it isn't right.
+    for left in [whole.len() / 2, whole.len() - 1] {
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::write(&kept, &whole[..left]).unwrap();
+        let e = w.file("docs/ids.txt").await.unwrap_err();
+        assert_eq!(e.code, "GIT_FAILED", "{left}: {e}");
+        assert!(e.message.contains("docs/ids.txt"), "{e}");
+    }
 }
 
 #[tokio::test]

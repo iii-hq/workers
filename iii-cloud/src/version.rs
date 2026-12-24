@@ -1409,8 +1409,10 @@ async fn folder_blob(folder: &Path, commit: &str, path: &str, max: usize) -> Res
         ));
     };
     let text = &done.stdout[end + 1..];
-    // Its first line says how long it is before the file is read: git may have stopped there.
-    let Some(text) = text.get(..size.min(max)) else {
+    // Its first line says how long it is before the file is read: git may have stopped there, or found at the end that
+    // the file isn't what it was.
+    let whole = text.get(..size.min(max)).filter(|_| done.ok() || done.cut);
+    let Some(text) = whole else {
         return Err(CloudError::new(
             "GIT_FAILED",
             format!(
