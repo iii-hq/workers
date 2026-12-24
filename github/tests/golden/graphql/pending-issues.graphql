@@ -1,0 +1,22 @@
+query($search: String!) {
+  search(query: $search, type: ISSUE, first: 10) { issueCount nodes { ...IssueCard ... on Issue { repository { ...Counts } } } }
+}
+fragment IssueCard on Issue {
+  __typename number title url issueState: state stateReason createdAt updatedAt body
+  repository { nameWithOwner }
+  author { ...Who }
+  assignees(first: 10) { nodes { login name } }
+  labels(first: 20) { ...Labels }
+  milestone { number title }
+  comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
+  closers: closedByPullRequestsReferences(first: 3, includeClosedPrs: false) { nodes {
+    number title state isDraft repository { nameWithOwner }
+  } }
+}
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Labels on LabelConnection { nodes { name color } }
+fragment Counts on Repository {
+  nameWithOwner
+  pullRequests(states: OPEN) { totalCount }
+  issues(states: OPEN) { totalCount }
+}

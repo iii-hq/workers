@@ -395,7 +395,7 @@ fails with `too_big` only when one of those is as large.
 
 | Function | Asks | Answers |
 |---|---|---|
-| `github::pending` | `{ repos?, limit? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned; `order` is the one that frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. `refresh_ms` says when to ask again: slower as the hour's points go |
+| `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. `refresh_ms` says when to ask again: slower as the hour's points go |
 | `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks, how it can be merged, what it is tied to, and what the login may do (`can`) |
 | `github::repo::overview` | `{ repo, closed?, search? }` | The issues, pull requests and milestones of a repository |
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
@@ -456,9 +456,11 @@ bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
 binary. It needs catalogue 6 of the app's components; an older iii app says it
 needs a newer one.
 
-- **What waits**: each repository with what waits in it and why, the failed
+- **What waits**: each repository with what waits in it and why, the last
+  updated first and the older ones a page at a time (Load more), the failed
   check that stops a pull request on top, with a button to run it again. On a
-  wide window, the list, the one picked and the answers it takes side by side.
+  wide window, one list of them all, the one picked and the answers it takes
+  side by side.
 - **One at a time**: the same in the order that frees the most, each with
   what it takes to answer it there.
 - **A pull request**: what it changes, what it looks like, its checks, files
@@ -483,8 +485,8 @@ once, however few points are left.
 One of somebody else's through this worker (the event says `wrote`) is read
 after ten seconds, and in a list after a minute. As the login's 5,000 points an
 hour go, all of it slows down: at 40 % of them a list waits 4 minutes, at 20 %
-10, at 5 % 15, and what others write waits as long. Reading what waits costs 25
-points, a repository 15, the rest 1.
+10, at 5 % 15, and what others write waits as long. Reading a page of what
+waits costs 12 points, a repository 15, the rest 1.
 
 What is approved or merged is what the person had in front of them. The card,
 the page or the sheet keeps its pull request, its commit and the branch it goes
