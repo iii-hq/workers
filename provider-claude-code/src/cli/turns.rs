@@ -341,7 +341,14 @@ impl Worker {
                 Owner::Turn(turn_id) => Some(turn_id.to_string()),
                 Owner::Wake | Owner::Current => None,
             })
-            .or_else(|| self.with(id, |s| s.turn_id()).flatten());
+            // One left behind asks for nothing, and ends meanwhile.
+            .or_else(|| {
+                self.with(id, |s| {
+                    let turn = s.turn.as_ref().filter(|t| !t.left);
+                    turn.map(|t| t.id.clone())
+                })
+                .flatten()
+            });
         if !matches!(owner, Owner::Current) || restart.is_some() {
             self.launch_still_wanted(id, owner, asking.as_deref())?;
         }
@@ -1420,7 +1427,7 @@ impl Worker {
             // Its end is on its way to the harness, which would close it under
             // Claude Code's work. Refused, the message is known undelivered.
             if s.left_ended.as_deref() == Some(turn_id.as_str()) {
-                tracing::info!(turn = %turn_id, "turn refused: handed over after it was reported ended as one left behind");
+                tracing::info!(turn = %turn_id, "turn refused: handed over after it ended as one left behind");
                 return None;
             }
             if let Some(old) = &s.turn {

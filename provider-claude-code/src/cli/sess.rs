@@ -436,8 +436,8 @@ pub struct Sess {
     pub last_activity: u64,
     pub last_child_scan: u64,
     pub last_end: Option<LastEnd>,
-    /// The turn left behind whose end was reported ([`Turn::left`]): not
-    /// accepted any more, should the harness hand it over only now.
+    /// The turn left behind that ended ([`Turn::left`]): not accepted any
+    /// more, should the harness hand it over only now.
     pub left_ended: Option<String>,
     pub quiet_until: u64,
     pub compacted_at: u64,
