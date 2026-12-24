@@ -46,7 +46,8 @@
             "type": "null"
           }
         ],
-        "description": "Why the turn failed, as a code a client can act on, stored as `status_failure`. Kept only on `error`; one without a code of 1 to 128 characters is left out rather than refused, so the status is always written."
+        "default": null,
+        "description": "Why the turn failed, as a code a client can act on, stored as `status_failure`. Kept only on `error`. One without a code of 1 to 128 characters is left out, and so is a reset that is no whole number of milliseconds: neither is refused, so the status is always written."
       },
       "reason": {
         "description": "Short cause/phase stored as `status_reason` — kept on `error` (failure cause), `working` (live phase detail), and `done` (for terminal detail such as `stopped`); cleared on `idle`.",

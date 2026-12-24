@@ -183,10 +183,10 @@ Feature: session::set-status — the coarse lifecycle status
       | { "session_id": "s_001", "status": "error", "reason": "boom" }                              |
 
   # Prevents: a session left working because its failure had no usable code.
-  Scenario: a failure without a code is left out, not refused
+  Scenario Outline: a failure without a code is left out, not refused
     When I call "session::set-status" with:
       """
-      { "session_id": "s_001", "status": "error", "reason": "boom", "failure": { "code": " " } }
+      { "session_id": "s_001", "status": "error", "reason": "boom", "failure": <failure> }
       """
     Then the call succeeds
     When I call "session::get" with:
@@ -195,6 +195,35 @@ Feature: session::set-status — the coarse lifecycle status
       """
     Then the response field "meta.status" is "error"
     And the response has no field "meta.status_failure"
+
+    Examples:
+      | failure               |
+      | { "code": " " }       |
+      | { "code": 7 }         |
+      | { "resets_at_ms": 7 } |
+      | "llm.usage_limit"     |
+      | null                  |
+
+  # Prevents: a session left working, or its limit read as any other failure,
+  # because only the reset was unusable.
+  Scenario Outline: an unusable reset is left out, the code stays
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "failure": { "code": "llm.usage_limit", "resets_at_ms": <reset> } }
+      """
+    Then the call succeeds
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.status_failure" is { "code": "llm.usage_limit" }
+
+    Examples:
+      | reset  |
+      | -5     |
+      | 7.5    |
+      | "soon" |
+      | null   |
 
   # Prevents: the full driver lifecycle (idle -> working -> done)
   # emitting anything other than exactly one event per real transition.

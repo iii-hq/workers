@@ -203,7 +203,8 @@ resets_at_ms? }` for a client that acts on it. The session keeps them as
 it) from any other failure without reading the transcript. The harness
 writes the code `harness::status` answers. `failure` is kept on `error` only:
 the next status clears it. One without a code of 1 to 128 characters is left
-out, and the status is written all the same.
+out, a reset that is no whole number is dropped from it, and the status is
+written all the same.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
