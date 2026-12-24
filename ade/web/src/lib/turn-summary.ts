@@ -42,6 +42,10 @@ export interface TurnTimes {
  * first turn on the page while older messages are not loaded (`partial`):
  * the message above it may be one sent while it ran.
  *
+ * A sub-agent the `claude-code` worker runs has entries named `cc-<uuid>`.
+ * Each of its turns opens with its prompt (claude-code/src/session-writer.ts),
+ * so that message stands for the turn.
+ *
  * Every turn but the last is over. The last is when the chat is `idle`, or
  * was since (`ended`): a message just sent does not reopen it.
  */
@@ -69,18 +73,23 @@ export function turnTimes(
   let turn: Turn | undefined
   // When the message no turn has answered yet was sent.
   let asked: number | null = null
+  let prompt: string | null = null
   let lastRowAt = 0
   for (const m of messages) {
     if (m.role === 'user') {
       // A `/compact` sent while the turn ran starts nothing.
-      if (!m.command) asked = m.createdAt
+      if (!m.command) {
+        asked = m.createdAt
+        prompt = m.id
+      }
       continue
     }
     if (m.role === 'system') {
       if (m.kind === 'turn-failure') asked = null
       continue
     }
-    const id = harnessTurnOf(m.id)
+    const named = harnessTurnOf(m.id)
+    const id = named ?? (m.id.startsWith('cc-') ? prompt : null)
     if (id === null && turn?.id) {
       // A row this tab made (a sub-agent's approval) among a turn's own: it
       // starts none, and a call still leaves the open turn unclosed.
@@ -88,7 +97,7 @@ export function turnTimes(
       continue
     }
     if (!turn || turn.id !== id) {
-      const known = !(partial && turns.length === 0)
+      const known = named === null || !(partial && turns.length === 0)
       turn = {
         id,
         start:

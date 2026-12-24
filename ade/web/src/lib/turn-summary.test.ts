@@ -280,6 +280,38 @@ describe('turnTimes', () => {
     ).toEqual({ [first('t_1')]: 19_000 })
   })
 
+  // A sub-agent the `claude-code` worker runs: its entries are `cc-<uuid>`.
+  it('times a Claude Code sub-agent’s turns from their messages', () => {
+    const cc = (m: Message, uuid: string): Message => ({
+      ...m,
+      id: `cc-${uuid}`,
+    })
+    const run = [
+      cc(user(1_000), 'u1'),
+      cc(calls('', 0, 2_000), 'a1:1'),
+      cc(reply('', 1, 31_000), 'a2:0'),
+    ]
+    expect(worked(run)).toEqual({ 'cc-a1:1': 30_000 })
+    expect(worked(run, false)).toEqual({ 'cc-a1:1': null })
+    expect(worked(run.slice(0, 2))).toEqual({ 'cc-a1:1': null })
+    const again = [
+      ...run,
+      cc(user(60_000), 'u2'),
+      cc(calls('', 0, 61_000), 'a3:1'),
+    ]
+    expect(worked(again, false)).toEqual({ 'cc-a1:1': 30_000, 'cc-a3:1': null })
+    expect(worked([...again, cc(reply('', 1, 65_000), 'a4:0')])).toEqual({
+      'cc-a1:1': 30_000,
+      'cc-a3:1': 5_000,
+    })
+    // Older messages not loaded: the prompt still opens its turn, and a page
+    // that starts after the prompt has no start.
+    expect(worked(run, true, undefined, none, true)).toEqual({
+      'cc-a1:1': 30_000,
+    })
+    expect(worked(run.slice(1), true, undefined, none, true)).toEqual({})
+  })
+
   it('has no time for copies that name no turn', () => {
     const fork = turn.map((m, n) => ({ ...m, id: `e_${n}f3a:0` }))
     expect(worked(fork)).toEqual({})
