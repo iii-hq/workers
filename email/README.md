@@ -302,6 +302,22 @@ to `IDLE`, oldest first.
   receive it. After a restart of the whole engine, observers that come back
   after the listener has caught up miss it.
 
+#### Upgrading an observer from a version without the catch-up
+
+Earlier versions announced a message at most once and never announced mail
+that arrived while the listener was away. The first start after the upgrade
+announces no old mail: a folder without a mark starts from its newest
+message. From the next reconnect or restart on, the catch-up runs, so before
+that:
+
+- make a target that must not act twice (one that sends a reply, say) dedupe
+  on the key above; or
+- set `limits.max_catch_up_messages: 0`, which keeps the earlier behaviour: a
+  message is announced at most once, and mail that arrived while the listener
+  was away is not. Set it after the upgrade, since earlier versions refuse a
+  field they do not know; it applies from the next connect, without a restart
+  of the worker.
+
 #### Where the marks are kept
 
 The marks are kept apart from the public state. At start the worker claims
@@ -382,6 +398,17 @@ cargo run -- --manifest | jq .
 ```bash
 cargo test                       # unit tests, plus XOAUTH2 and password logins against loopback fakes
 cargo test --test bdd            # cucumber: --manifest subprocess contract
+```
+
+`tests/on_new_mail.rs` runs against a real engine (`III_ENGINE_BIN`) and this
+repository's `state` worker (`III_STATE_BIN`, whose build needs Node and
+pnpm for its pages), and skips what it has no binary for; under `CI=true` a
+missing one fails:
+
+```bash
+cargo build --manifest-path ../state/Cargo.toml --bin state
+III_ENGINE_BIN=$(command -v iii) III_STATE_BIN=../state/target/debug/state \
+  cargo test --test on_new_mail
 ```
 
 `tests/bdd.rs` self-skips `@engine` scenarios when no engine is reachable

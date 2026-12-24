@@ -709,6 +709,19 @@ async fn live_mail_is_never_capped() {
 }
 
 #[tokio::test]
+async fn with_catch_up_off_a_restart_announces_nothing_again() {
+    // 42 was announced, but the worker stopped before its mark was saved; 43
+    // came while it was away.
+    let folder = Folder::new(vec![40, 41, 42, 43]);
+    let mut run = Run::start(folder, mark(VALIDITY, 41), 0).await;
+    assert_eq!(run.announced(), Vec::<u32>::new());
+    assert_eq!(run.saved(), vec![43], "passed over");
+
+    run.arrive(44).await;
+    assert_eq!(run.announced(), vec![44], "live mail still is");
+}
+
+#[tokio::test]
 async fn a_connection_gone_mid_catch_up_ends_the_listener_to_reconnect() {
     let folder = Folder {
         close_on_fetch: Some(42),

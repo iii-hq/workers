@@ -3,15 +3,18 @@
 //! function is private with the `NewMailEvent` formats, the dispatcher calls
 //! it only while it is observed and without waiting for targets, and iii
 //! delivers each event to the observers whose filters on `input.account` and
-//! `input.folder` match it. The listeners' marks are kept in the email
-//! worker's private namespace of `state` (`state::claim-namespace`, then
-//! `email::state::get` and `email::state::compare-and-set`), never in a public
-//! scope; a missing `state` worker, one without private namespaces, or one
-//! that refuses the claim, leaves them in memory instead of failing.
+//! `input.folder` match it.
+//!
+//! The listeners' marks are kept by this repository's own `state` worker
+//! (`III_STATE_BIN`; the test skips when it is not set) in the email worker's
+//! private namespace (`state::claim-namespace`, then `email::state::get` and
+//! `email::state::compare-and-set`), never in a public scope, and outlive a
+//! restart of `state`. A missing `state` worker, or one that refuses the claim,
+//! leaves them in memory instead of failing; so does one without private
+//! namespaces, the one case that needs a stand-in.
 
-use std::collections::HashMap;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,23 +32,26 @@ use serde_json::{Value, json};
 
 const TARGET: &str = "support-bot::on-mail";
 
+/// The program `variable` names. `None` (the test skips) without it, except
+/// under `CI=true`, where CI provides it and a missing one must fail.
+fn supplied(variable: &str) -> Option<PathBuf> {
+    let binary = std::env::var_os(variable).map(PathBuf::from);
+    assert!(
+        binary.is_some() || std::env::var("CI").as_deref() != Ok("true"),
+        "{variable} is unset under CI=true: CI provides it for these tests"
+    );
+    binary
+}
+
 struct RealEngine {
     child: Child,
     url: String,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl RealEngine {
-    /// `None` (the test skips) without `III_ENGINE_BIN`, except under
-    /// `CI=true`, where CI installs the engine and a missing one must fail.
     async fn start() -> Option<Self> {
-        let Some(binary) = std::env::var_os("III_ENGINE_BIN").map(PathBuf::from) else {
-            assert!(
-                std::env::var("CI").as_deref() != Ok("true"),
-                "III_ENGINE_BIN is unset under CI=true: CI installs the engine for these tests"
-            );
-            return None;
-        };
+        let binary = supplied("III_ENGINE_BIN")?;
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -73,7 +79,7 @@ impl RealEngine {
         let engine = Self {
             child,
             url: format!("ws://127.0.0.1:{port}"),
-            _root: root,
+            root,
         };
         let probe = engine.client("engine-probe").await;
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -113,6 +119,56 @@ impl RealEngine {
 }
 
 impl Drop for RealEngine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// This repository's `state` worker, on the engine, with its default store:
+/// files, here in the engine's directory.
+struct RealState {
+    child: Child,
+}
+
+impl RealState {
+    async fn start(binary: &Path, engine: &RealEngine) -> Self {
+        let root = engine.root.path();
+        let config = root.join("state.yaml");
+        let store = json!({ "adapter": { "name": "kv", "config": {
+            "store_method": "file_based", "file_path": root.join("state"),
+        } } });
+        std::fs::write(&config, store.to_string()).unwrap();
+        let child = Command::new(std::path::absolute(binary).unwrap())
+            .arg("--config")
+            .arg(&config)
+            .args(["--url", &engine.url])
+            .current_dir(root)
+            .env("HOME", root)
+            .env_remove("III_COMPOSE_DIR")
+            .env("III_TELEMETRY_ENABLED", "false")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let state = Self { child };
+        // `state::get` comes after the claim and the namespaces it restores.
+        let probe = engine.client("state-probe").await;
+        until_answers(&probe, "state::get").await;
+        probe.shutdown_async().await;
+        state
+    }
+
+    /// Stops it as `compose` does, with SIGTERM: it saves what it holds.
+    async fn stop(mut self) {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-TERM", &pid]).status();
+        assert!(sent.unwrap().success(), "SIGTERM reaches state");
+        until("state stops", || self.child.try_wait().unwrap().is_some()).await;
+    }
+}
+
+impl Drop for RealState {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -295,197 +351,31 @@ async fn on_new_mail_is_private_and_reaches_the_matching_observers() {
     iii.shutdown_async().await;
 }
 
-/// What a stand-in `state` worker holds and was asked.
-#[derive(Default)]
-struct StateRecord {
-    /// Public scopes, by `(scope, key)`.
-    public: Mutex<HashMap<(String, String), Value>>,
-    public_writes: Mutex<Vec<Value>>,
-    /// Each claim: the caller's worker name and the request.
-    claims: Mutex<Vec<(Option<String>, Value)>>,
-    /// The claimed scopes and their keys.
-    private: Mutex<HashMap<(String, String), Value>>,
-    compare_and_sets: Mutex<Vec<Value>>,
-}
-
-fn scope_key(input: &Value) -> (String, String) {
-    (
-        input["scope"].as_str().unwrap().to_string(),
-        input["key"].as_str().unwrap().to_string(),
-    )
-}
-
-/// Whether a claim reserved `scope`.
-fn claimed(record: &StateRecord, scope: &str) -> bool {
-    let claims = record.claims.lock().unwrap();
-    claims.iter().any(|(_, claim)| {
-        claim["scopes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s == scope)
-    })
-}
-
-fn refused(code: &str) -> iii_sdk::Error {
-    iii_sdk::Error::Handler(format!("{code}: refused by the stand-in state worker"))
-}
-
-/// A stand-in `state` worker on the stock contract (`state/src/functions.rs`):
-/// public `state::get` / `state::set` (`{ scope, key[, value] }`, the raw value
-/// or null back) and, with `claims`, `state::claim-namespace`. A claim names
-/// the caller's own worker (`functions_prefix`) and its scopes; the first one
-/// registers `<prefix>::state::{get, list, compare-and-set}`, later ones are a
-/// no-op. Claimed scopes leave the public functions. `compare-and-set` takes
-/// `{ scope, key, value[, expected][, durable] }`, writes when `expected`
-/// (absent: nothing) is what is stored, and answers
-/// `{ swapped, current?, durable }`.
-fn stand_in_state(state: &Arc<IIIClient>, claims: bool) -> Arc<StateRecord> {
-    let record = Arc::new(StateRecord::default());
-    let kept = record.clone();
+/// A stand-in for a `state` older than private namespaces, which this
+/// repository no longer builds: the public functions, no
+/// `state::claim-namespace`. Returns what was written to it.
+fn old_state(state: &IIIClient) -> Arc<Mutex<Vec<Value>>> {
+    let written: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = written.clone();
     state.register_function(
         "state::set",
         RegisterFunction::new_async(move |input: Value| {
-            let kept = kept.clone();
+            let log = log.clone();
             async move {
-                let key = scope_key(&input);
-                if claimed(&kept, &key.0) {
-                    return Err(refused("RESERVED_SCOPE"));
-                }
-                kept.public_writes.lock().unwrap().push(input.clone());
-                kept.public
-                    .lock()
-                    .unwrap()
-                    .insert(key, input["value"].clone());
+                log.lock().unwrap().push(input);
                 Ok::<_, iii_sdk::Error>(Value::Null)
             }
         }),
     );
-    let kept = record.clone();
     state.register_function(
         "state::get",
-        RegisterFunction::new_async(move |input: Value| {
-            let kept = kept.clone();
-            async move {
-                let key = scope_key(&input);
-                if claimed(&kept, &key.0) {
-                    return Err(refused("RESERVED_SCOPE"));
-                }
-                let public = kept.public.lock().unwrap();
-                Ok::<_, iii_sdk::Error>(public.get(&key).cloned().unwrap_or(Value::Null))
-            }
-        }),
+        RegisterFunction::new_async(|_: Value| async { Ok::<_, iii_sdk::Error>(Value::Null) }),
     );
-    if !claims {
-        return record;
-    }
-    let kept = record.clone();
-    let client = state.clone();
-    state.register_function(
-        "state::claim-namespace",
-        RegisterFunction::new_async(move |input: Value| {
-            let kept = kept.clone();
-            let client = client.clone();
-            async move {
-                let caller = iii_sdk::current_invocation()
-                    .and_then(|ctx| ctx.caller)
-                    .and_then(|caller| caller.worker_name);
-                let prefix = input["functions_prefix"].as_str().unwrap().to_string();
-                if caller.as_deref() != Some(prefix.as_str()) {
-                    return Err(refused("FORBIDDEN"));
-                }
-                let first = kept.claims.lock().unwrap().is_empty();
-                // The engine stamps the caller's id into the payload too.
-                let mut request = input.clone();
-                request.as_object_mut().unwrap().remove("_caller_worker_id");
-                kept.claims.lock().unwrap().push((caller, request));
-                if first {
-                    register_private_accessors(&client, &kept, &prefix);
-                }
-                Ok::<_, iii_sdk::Error>(json!({
-                    "claimed": first,
-                    "scopes": input["scopes"],
-                    "functions": [
-                        format!("{prefix}::state::get"),
-                        format!("{prefix}::state::list"),
-                        format!("{prefix}::state::compare-and-set"),
-                    ],
-                }))
-            }
-        }),
-    );
-    record
-}
-
-fn register_private_accessors(state: &IIIClient, record: &Arc<StateRecord>, prefix: &str) {
-    let kept = record.clone();
-    state.register_function(
-        format!("{prefix}::state::get"),
-        RegisterFunction::new_async(move |input: Value| {
-            let kept = kept.clone();
-            async move {
-                let key = scope_key(&input);
-                if !claimed(&kept, &key.0) {
-                    return Err(refused("INVALID_SCOPE"));
-                }
-                let private = kept.private.lock().unwrap();
-                Ok::<_, iii_sdk::Error>(private.get(&key).cloned().unwrap_or(Value::Null))
-            }
-        }),
-    );
-    let kept = record.clone();
-    state.register_function(
-        format!("{prefix}::state::list"),
-        RegisterFunction::new_async(move |input: Value| {
-            let kept = kept.clone();
-            async move {
-                let scope = input["scope"].as_str().unwrap().to_string();
-                if !claimed(&kept, &scope) {
-                    return Err(refused("INVALID_SCOPE"));
-                }
-                let private = kept.private.lock().unwrap();
-                let values: Vec<Value> = private
-                    .iter()
-                    .filter(|((s, _), _)| *s == scope)
-                    .map(|(_, value)| value.clone())
-                    .collect();
-                Ok::<_, iii_sdk::Error>(json!(values))
-            }
-        }),
-    );
-    let kept = record.clone();
-    state.register_function(
-        format!("{prefix}::state::compare-and-set"),
-        RegisterFunction::new_async(move |input: Value| {
-            let kept = kept.clone();
-            async move {
-                let key = scope_key(&input);
-                if !claimed(&kept, &key.0) {
-                    return Err(refused("INVALID_SCOPE"));
-                }
-                kept.compare_and_sets.lock().unwrap().push(input.clone());
-                let durable = input["durable"] == Value::Bool(true);
-                let mut private = kept.private.lock().unwrap();
-                let current = private.get(&key).cloned().unwrap_or(Value::Null);
-                let expected = input.get("expected").cloned().unwrap_or(Value::Null);
-                if expected != current {
-                    return Ok::<_, iii_sdk::Error>(json!({
-                        "swapped": false, "current": current, "durable": durable,
-                    }));
-                }
-                match &input["value"] {
-                    // A swap to `null` deletes.
-                    Value::Null => private.remove(&key),
-                    value => private.insert(key, value.clone()),
-                };
-                Ok(json!({ "swapped": true, "durable": durable }))
-            }
-        }),
-    );
+    written
 }
 
 async fn until_answers(iii: &IIIClient, function_id: &str) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while call(
             iii,
             function_id,
@@ -498,13 +388,30 @@ async fn until_answers(iii: &IIIClient, function_id: &str) {
         }
     })
     .await
-    .expect("the stand-in state worker answers");
+    .expect("the state worker answers");
+}
+
+/// What `state` holds for `place`, read as this worker reads it.
+async fn stored(iii: &IIIClient, place: &Place) -> Value {
+    let request = json!({ "scope": STATE_SCOPE, "key": place.state_key() });
+    call(iii, "email::state::get", request).await.unwrap()
+}
+
+/// Another writer of the namespace puts `value` where `expected` is.
+async fn write(iii: &IIIClient, place: &Place, expected: Option<Value>, value: Value) {
+    let mut request = json!({ "scope": STATE_SCOPE, "key": place.state_key(), "value": value });
+    if let Some(expected) = expected {
+        request["expected"] = expected;
+    }
+    let answer = call(iii, "email::state::compare-and-set", request).await;
+    assert_eq!(answer.unwrap()["swapped"], true);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn marks_are_kept_in_the_private_namespace_and_missing_state_is_not_fatal() {
-    let Some(engine) = RealEngine::start().await else {
-        eprintln!("skipping: set III_ENGINE_BIN to run against a real engine");
+    let (Some(engine), Some(state_bin)) = (RealEngine::start().await, supplied("III_STATE_BIN"))
+    else {
+        eprintln!("skipping: set III_ENGINE_BIN and III_STATE_BIN to run against a real state");
         return;
     };
     let iii = engine.client("email").await;
@@ -521,15 +428,7 @@ async fn marks_are_kept_in_the_private_namespace_and_missing_state_is_not_fatal(
     assert_eq!(marks.load(&place("INBOX"), 7).await, Stored::Mark(mark));
     assert_eq!(marks.load(&place("Archive"), 7).await, Stored::Unreadable);
 
-    let state = engine.client("state").await;
-    let record = stand_in_state(&state, true);
-    until_answers(&iii, "state::get").await;
-    let private = |place: &Place| {
-        let private = record.private.lock().unwrap();
-        private
-            .get(&(STATE_SCOPE.to_string(), place.state_key()))
-            .cloned()
-    };
+    let state = RealState::start(&state_bin, &engine).await;
 
     // A store with nothing in memory claims the namespace, then reads it.
     let restarted = StateMarks::new(iii.clone());
@@ -538,27 +437,10 @@ async fn marks_are_kept_in_the_private_namespace_and_missing_state_is_not_fatal(
         Stored::Nothing,
         "nothing stored yet"
     );
-    {
-        let claims = record.claims.lock().unwrap();
-        assert_eq!(claims.len(), 1, "claimed once");
-        assert_eq!(
-            claims[0],
-            (
-                Some("email".to_string()),
-                json!({ "functions_prefix": "email", "scopes": [STATE_SCOPE] })
-            )
-        );
-    }
-    restarted.load(&place("Archive"), 7).await;
-    assert_eq!(
-        record.claims.lock().unwrap().len(),
-        1,
-        "once per process start"
-    );
 
     let newer = Mark { uid: 43, ..mark };
     marks.save(&place("INBOX"), newer).await;
-    assert_eq!(private(&place("INBOX")), Some(json!(newer)));
+    assert_eq!(stored(&iii, &place("INBOX")).await, json!(newer));
     assert_eq!(
         restarted.load(&place("INBOX"), 7).await,
         Stored::Mark(newer)
@@ -576,25 +458,25 @@ async fn marks_are_kept_in_the_private_namespace_and_missing_state_is_not_fatal(
         "an account pointed at another mailbox does not read the old one's mark"
     );
     // The public functions do not reach the marks.
-    let read = call(
-        &iii,
-        "state::get",
-        json!({ "scope": STATE_SCOPE, "key": place("INBOX").state_key() }),
-    )
-    .await;
-    assert!(read.is_err(), "{read:?}");
+    for (function_id, request) in [
+        (
+            "state::get",
+            json!({ "scope": STATE_SCOPE, "key": place("INBOX").state_key() }),
+        ),
+        ("state::list", json!({ "scope": STATE_SCOPE })),
+    ] {
+        let refused = call(&iii, function_id, request).await.unwrap_err();
+        assert!(refused.to_string().contains("RESERVED_SCOPE"), "{refused}");
+    }
 
     // A compare lost to another writer that got further keeps the higher
     // mark, in `state` and in memory.
     let ahead = Mark { uid: 45, ..mark };
-    record.private.lock().unwrap().insert(
-        (STATE_SCOPE.to_string(), place("INBOX").state_key()),
-        json!(ahead),
-    );
+    write(&iii, &place("INBOX"), Some(json!(newer)), json!(ahead)).await;
     restarted
         .save(&place("INBOX"), Mark { uid: 44, ..mark })
         .await;
-    assert_eq!(private(&place("INBOX")), Some(json!(ahead)));
+    assert_eq!(stored(&iii, &place("INBOX")).await, json!(ahead));
     assert_eq!(
         restarted.load(&place("INBOX"), 7).await,
         Stored::Mark(ahead)
@@ -605,7 +487,7 @@ async fn marks_are_kept_in_the_private_namespace_and_missing_state_is_not_fatal(
     let overlapping = StateMarks::new(iii.clone());
     overlapping.save(&place("Sent"), ahead).await;
     overlapping.save(&place("Sent"), mark).await;
-    assert_eq!(private(&place("Sent")), Some(json!(ahead)));
+    assert_eq!(stored(&iii, &place("Sent")).await, json!(ahead));
     assert_eq!(
         overlapping.load(&place("Sent"), 7).await,
         Stored::Mark(ahead)
@@ -613,26 +495,24 @@ async fn marks_are_kept_in_the_private_namespace_and_missing_state_is_not_fatal(
 
     // A value that is not a mark counts as nothing stored, and the next save
     // replaces it.
-    record.private.lock().unwrap().insert(
-        (STATE_SCOPE.to_string(), place("Drafts").state_key()),
-        json!("garbage"),
-    );
+    write(&iii, &place("Drafts"), None, json!("garbage")).await;
     let fresh = StateMarks::new(iii.clone());
     assert_eq!(fresh.load(&place("Drafts"), 7).await, Stored::Nothing);
     fresh.save(&place("Drafts"), mark).await;
-    assert_eq!(private(&place("Drafts")), Some(json!(mark)));
+    assert_eq!(stored(&iii, &place("Drafts")).await, json!(mark));
 
-    // Every write went through the private compare-and-set; none to a
-    // public scope.
-    assert!(record.public_writes.lock().unwrap().is_empty());
-    let writes = record.compare_and_sets.lock().unwrap().clone();
-    assert!(!writes.is_empty());
-    assert!(
-        writes.iter().all(|w| w["scope"] == STATE_SCOPE),
-        "{writes:?}"
-    );
+    // `state` restarts, and a new email client has nothing in memory: the
+    // mark is there, and still moves.
+    iii.shutdown_async().await;
+    state.stop().await;
+    let _state = RealState::start(&state_bin, &engine).await;
+    let iii = engine.client("email").await;
+    let after = StateMarks::new(iii.clone());
+    assert_eq!(after.load(&place("INBOX"), 7).await, Stored::Mark(ahead));
+    let next = Mark { uid: 46, ..mark };
+    after.save(&place("INBOX"), next).await;
+    assert_eq!(stored(&iii, &place("INBOX")).await, json!(next));
 
-    state.shutdown_async().await;
     iii.shutdown_async().await;
 }
 
@@ -643,9 +523,8 @@ async fn a_state_without_private_namespaces_leaves_marks_in_memory() {
         return;
     };
     let iii = engine.client("email").await;
-    // An older `state`: the public functions, no `state::claim-namespace`.
     let state = engine.client("state").await;
-    let record = stand_in_state(&state, false);
+    let written = old_state(&state);
     until_answers(&iii, "state::get").await;
 
     let marks = StateMarks::new(iii.clone());
@@ -661,10 +540,9 @@ async fn a_state_without_private_namespaces_leaves_marks_in_memory() {
         "kept in memory"
     );
     assert!(
-        record.public_writes.lock().unwrap().is_empty(),
+        written.lock().unwrap().is_empty(),
         "never written to a public scope"
     );
-    assert!(record.public.lock().unwrap().is_empty());
 
     state.shutdown_async().await;
     iii.shutdown_async().await;
@@ -672,16 +550,15 @@ async fn a_state_without_private_namespaces_leaves_marks_in_memory() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_state_that_refuses_the_claim_leaves_marks_in_memory() {
-    let Some(engine) = RealEngine::start().await else {
-        eprintln!("skipping: set III_ENGINE_BIN to run against a real engine");
+    let (Some(engine), Some(state_bin)) = (RealEngine::start().await, supplied("III_STATE_BIN"))
+    else {
+        eprintln!("skipping: set III_ENGINE_BIN and III_STATE_BIN to run against a real state");
         return;
     };
+    let _state = RealState::start(&state_bin, &engine).await;
     // A worker that is not named `email` asks for the `email` namespace:
     // `state` refuses it (`FORBIDDEN`), as it would for good.
     let iii = engine.client("mailer").await;
-    let state = engine.client("state").await;
-    let record = stand_in_state(&state, true);
-    until_answers(&iii, "state::get").await;
 
     let marks = StateMarks::new(iii.clone());
     let mark = Mark {
@@ -699,15 +576,14 @@ async fn a_state_that_refuses_the_claim_leaves_marks_in_memory() {
         Stored::Mark(mark),
         "kept in memory"
     );
-    assert!(record.claims.lock().unwrap().is_empty(), "nothing claimed");
-    assert!(record.compare_and_sets.lock().unwrap().is_empty());
-    assert!(record.private.lock().unwrap().is_empty());
-    assert!(
-        record.public_writes.lock().unwrap().is_empty(),
+    // The scope is still public, and nothing was written to it.
+    let request = json!({ "scope": STATE_SCOPE, "key": place("INBOX").state_key() });
+    assert_eq!(
+        call(&iii, "state::get", request).await.unwrap(),
+        Value::Null,
         "never written to a public scope"
     );
 
-    state.shutdown_async().await;
     iii.shutdown_async().await;
 }
 

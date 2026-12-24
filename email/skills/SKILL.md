@@ -168,7 +168,9 @@ targets.
 - Mail that lands while the listener reconnects or the worker is down is
   announced once it is back, oldest first.
 - One catch-up announces at most `limits.max_catch_up_messages`, the
-  newest; live mail is never capped.
+  newest; live mail is never capped. `0` turns the catch-up off: a message
+  then comes at most once, and mail that lands while the listener is away
+  is not announced.
 - Also passed over: mail that arrived while the listener was away when
   the folder's `UIDVALIDITY` changed or the server reports none, a
   message whose call fails, a message whose fetch ended three sessions

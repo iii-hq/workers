@@ -238,6 +238,8 @@ jobs:
       - name: Detect bundled frontends
         id: frontends
         shell: bash
+        env:
+          WORKER: ${{ matrix.worker }}
         run: |
           set -euo pipefail
           roots=(.)
@@ -248,6 +250,8 @@ jobs:
               | sed 's|.*"\.\./||; s|"||' \
               | sort -u
           )
+          # email's mark-store tests run the State worker, built further down.
+          if [[ "$WORKER" == email ]]; then roots+=(../state); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -410,6 +414,17 @@ jobs:
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
+
+      # email keeps its new-mail marks in State: its engine tests run the State
+      # worker of this repository. Under CI=true they fail without it.
+      - name: Build State (email)
+        if: matrix.worker == 'email'
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path ../state/Cargo.toml --bin state
+          state_bin="$GITHUB_WORKSPACE/state/target/debug/state"
+          [[ -x "$state_bin" ]] || { echo "::error::state worker is unavailable"; exit 3; }
+          echo "III_STATE_BIN=$state_bin" >> "$GITHUB_ENV"
 
       # canvas: what canvas::check measures in a page is measured in a real
       # browser (tests/measure.rs), and skipped where there is none. The one
