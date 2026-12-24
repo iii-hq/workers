@@ -4,6 +4,10 @@
     "message": "iii-cloud::api only reads (GET). Changes to iii cloud (deploys, variables, settings) are the person's: ask them to make it on the iii cloud page."
   },
   {
+    "code": "SEARCH_HIDDEN",
+    "message": "The words of this log are left out here. So nothing can be looked for in them: ask without a search."
+  },
+  {
     "code": "SECRET_VIA_API",
     "message": "Secret values go through the page, not through the agent."
   },

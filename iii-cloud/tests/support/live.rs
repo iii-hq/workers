@@ -67,6 +67,8 @@ pub struct Cloud {
     pub page: usize,
     /// Routes (their last word) that do not answer.
     pub down: HashSet<&'static str>,
+    /// Whoever follows the log, or a deployment, gets the lines. Without it they get none.
+    pub live: bool,
     /// The log search finds no text.
     pub blind: bool,
     /// Every reading of the log: since when, and the text it was searched for.
@@ -152,9 +154,8 @@ impl Cloud {
                         .set_body_json(json!({"code": "NOT_FOUND", "message": "no"})),
                 }
             }
-            ["deployments", _, "events"] => {
-                ResponseTemplate::new(200).set_body_raw("", "text/event-stream")
-            }
+            ["deployments", _, "events"] => self.told("log"),
+            ["logs", "tail"] => self.told("line"),
             ["health"] => ok(self.now(&self.health, "checked_at")),
             ["machines"] => ok(self.machines.clone()),
             ["machines", "usage"] => ok(self.usage.clone()),
@@ -257,6 +258,19 @@ impl Cloud {
             _ => ResponseTemplate::new(404)
                 .set_body_json(json!({"code": "NOT_FOUND", "message": "no"})),
         }
+    }
+
+    /// The lines as iii cloud streams them, in events of this name.
+    fn told(&self, event: &str) -> ResponseTemplate {
+        let key = event;
+        let lines = self.lines.iter().filter(|_| self.live).map(|l| {
+            let line = json!({"time": text_of(l.at), "source": "worker", "worker": l.worker, "level": l.level, "message": l.message});
+            format!("event: {event}\ndata: {}\n\n", json!({"type": event, key: line}))
+        });
+        // The stream ends with them and is asked for again at once: not hundreds of times a second.
+        ResponseTemplate::new(200)
+            .set_body_raw(lines.collect::<String>(), "text/event-stream")
+            .set_delay(std::time::Duration::from_millis(200))
     }
 
     /// It read this just now, unless `of` says when.
@@ -577,6 +591,7 @@ pub async fn setup() -> Setup {
         writes: vec![],
         next: 0,
         refuse: None,
+        live: false,
         page: 1000,
     }));
     Mock::given(path_regex(format!(

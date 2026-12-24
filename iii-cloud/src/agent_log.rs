@@ -4,13 +4,16 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::ctx::Ctx;
+use crate::error::{CloudError, Res};
 use crate::moment::{Evidence, UNHIDDEN};
 use crate::pipe::Look;
-use crate::place::{self, Hidden, Place, SHOWN};
+use crate::place::{self, Here, Hidden, Place, SHOWN};
 use crate::redact::{HIDDEN, Hider};
 use crate::said::{Said, SaidLines};
 use crate::types::{Deploy, Diagnosis, HandoffBrief, Status};
@@ -219,17 +222,130 @@ fn words<'a>(of: &'a mut Value, out: &mut Vec<(Option<String>, &'a mut String)>)
     }
 }
 
+/// What is hidden in the words of a log.
+struct Veil {
+    secrets: Hider,
+    /// Not all of it is known: every word is.
+    unread: bool,
+}
+
+impl Veil {
+    fn new(of: &Hidden) -> Self {
+        Self {
+            secrets: Hider::new(&of.values),
+            unread: of.unread.is_some(),
+        }
+    }
+
+    fn hide(&self, texts: Vec<(Option<String>, String)>) -> Vec<String> {
+        if !self.unread {
+            return crate::said::hide_all(texts, &self.secrets);
+        }
+        let all = texts.iter().map(|(_, text)| match text.is_empty() {
+            true => String::new(),
+            false => HIDDEN.to_string(),
+        });
+        all.collect()
+    }
+}
+
+/// How long what is hidden in a follow is good for.
+const KNOWN: Duration = Duration::from_secs(5);
+
+/// The events of a follow, without what is hidden in the words of the log.
+pub(crate) struct Covered {
+    /// None: iii cloud didn't say whose the environment is.
+    here: Option<Here>,
+    veil: Mutex<Option<(Instant, Veil)>>,
+}
+
+impl Covered {
+    pub(crate) async fn of(ctx: &Ctx, place: &Place) -> Self {
+        Self {
+            here: place::here(ctx, place).await.ok(),
+            veil: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn hide(&self, ctx: &Ctx, event: &mut Value) {
+        let mut kept = self.veil.lock().unwrap();
+        let old = |(at, _): &(Instant, Veil)| at.elapsed() >= KNOWN;
+        if kept.as_ref().is_none_or(old) {
+            // The person asked for the follow, once.
+            let look = match *kept {
+                None => Look::to_hide(),
+                Some(_) => Look::by_itself(),
+            };
+            let hidden = match &self.here {
+                Some(here) => place::hidden(ctx, here, look),
+                None => nobody_knows(),
+            };
+            *kept = Some((Instant::now(), Veil::new(&hidden)));
+        }
+        let mut found = Vec::new();
+        words(event, &mut found);
+        if let Some((_, veil)) = &*kept {
+            let texts = found.iter().map(|(w, t)| (w.clone(), t.to_string()));
+            let told = veil.hide(texts.collect());
+            for ((_, text), told) in found.into_iter().zip(told) {
+                *text = told;
+            }
+        }
+    }
+}
+
+fn nobody_knows() -> Hidden {
+    Hidden {
+        values: vec![],
+        unread: Some(String::new()),
+    }
+}
+
+/// An agent looks for words in a log whose words are all left out for it: `Hidden::unread` says why.
+pub(crate) fn nothing_to_look_in(unread: &str) -> CloudError {
+    let why = match unread.is_empty() {
+        true => "The words of this log are left out here.".to_string(),
+        false => why(unread),
+    };
+    let message = format!("{why} So nothing can be looked for in them: ask without a search.");
+    CloudError::new("SEARCH_HIDDEN", message)
+}
+
+/// The words an agent asks a log for (`q`), taken out of what goes to iii cloud. It would find them in what is hidden
+/// too: then how many lines have them, or whether there are more, tells that text one letter at a time.
+pub(crate) fn search(route: &[String], query: &mut Option<Value>) -> Res<Option<String>> {
+    let Some(Value::Object(query)) = query else {
+        return Ok(None);
+    };
+    let Some(words) = query.remove("q") else {
+        return Ok(None);
+    };
+    if route.last().is_none_or(|part| part != "logs") {
+        return Err(CloudError::new(
+            "PERSON_ONLY",
+            "Only the person's screens have iii cloud count or follow the lines with these words: it looks in what is hidden from you too. Ask without `q`, or look for them with iii-cloud::logs::said and its `search`.",
+        ));
+    }
+    let words = crate::api::plain(words);
+    Ok(Some(words).filter(|words| !words.is_empty()))
+}
+
 /// Hides in an answer of such a route what `logs::lines` hides, and says in how many of its texts. All of each when a
-/// `.env` couldn't be read. None: it has no words.
-pub(crate) async fn page(ctx: &Ctx, route: &[String], body: &mut Value) -> Option<u32> {
+/// `.env` couldn't be read. None: it has no words. `search`: only the lines that have these words then are left.
+pub(crate) async fn page(
+    ctx: &Ctx,
+    route: &[String],
+    body: &mut Value,
+    search: Option<&str>,
+) -> Res<Option<u32>> {
     let mut found = Vec::new();
-    match body {
+    match &mut *body {
         // A stream, as it came.
         Value::String(text) => found.push((None, text)),
         body => words(body, &mut found),
     }
     if found.is_empty() {
-        return None;
+        return Ok(None);
     }
     let after = |name: &str| {
         let at = route.iter().position(|part| part == name)?;
@@ -243,35 +359,31 @@ pub(crate) async fn page(ctx: &Ctx, route: &[String], body: &mut Value) -> Optio
             let here = here.unwrap_or_else(|_| place::here_known(ctx, &place.environment));
             place::hidden(ctx, &here, Look::to_hide())
         }
-        // Nobody knows whose it is.
-        None => Hidden {
-            values: vec![],
-            unread: Some(String::new()),
-        },
+        None => nobody_knows(),
     };
+    if let (Some(_), Some(unread)) = (search, &hidden.unread) {
+        return Err(nothing_to_look_in(unread));
+    }
     let texts: Vec<(Option<String>, String)> = found
         .iter()
         .map(|(worker, text)| (worker.clone(), text.to_string()))
         .collect();
     // It may be a page of long lines: the engine's other calls go on meanwhile.
-    let hide = move || match hidden.unread {
-        Some(_) => {
-            let all = texts.iter().map(|(_, text)| match text.is_empty() {
-                true => String::new(),
-                false => HIDDEN.to_string(),
-            });
-            all.collect()
-        }
-        None => crate::said::hide_all(texts, &Hider::new(&hidden.values)),
-    };
+    let hide = move || Veil::new(&hidden).hide(texts);
     let told = tokio::task::spawn_blocking(hide).await;
     let told = told.unwrap_or_else(|_| vec![HIDDEN.to_string(); found.len()]);
+    let has = |text: &str| search.is_none_or(|words| text.contains(words));
     let mut count = 0;
     for ((_, text), told) in found.into_iter().zip(told) {
         if *text != told {
-            count += 1;
+            count += u32::from(has(&told));
             *text = told;
         }
     }
-    Some(count)
+    if search.is_some()
+        && let Some(lines) = body.get_mut("lines").and_then(Value::as_array_mut)
+    {
+        lines.retain(|line| line.get("message").and_then(Value::as_str).is_some_and(has));
+    }
+    Ok(Some(count))
 }

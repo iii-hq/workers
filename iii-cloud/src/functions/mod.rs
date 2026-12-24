@@ -96,7 +96,7 @@ pub const USE_DESC: &str = "Select the environment and prepare a worktree for yo
 pub const FORGET_DESC: &str = "The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.";
 pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.";
 pub const CREATE_ENVIRONMENT_DESC: &str = "The page's own: make a new environment in a cloud project (branch, compose file and copy_from default sensibly), on the person's explicit choice, then select it (an environment of status.candidate's project is not selected). Agents never call it.";
-pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. What a resource holds (its rows, values, messages, files) and the link to its export are PERSONS_DATA: the person opens them. In /variables and /config what is or looks like a secret reads [redacted], and `hidden` counts those values: never save one back. So do the log routes (/logs, a deployment's /events and /diagnoses), with every line hidden when a `.env` of the project can't be read. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body, hidden?}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.";
+pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. What a resource holds (its rows, values, messages, files) and the link to its export are PERSONS_DATA: the person opens them. In /variables and /config what is or looks like a secret reads [redacted], and `hidden` counts those values: never save one back. So do the log routes (/logs, a deployment's /events and /diagnoses), with every line hidden when a `.env` of the project can't be read. `q` works in /logs alone: a page then has only its lines with those words as you read them, so go on with `next_cursor` also when it has none; /logs/histogram and /logs/facets refuse it (PERSON_ONLY). Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body, hidden?}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.";
 pub const API_WRITE_DESC: &str = "The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.";
 pub const CHECK_DESC: &str = "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.";
 pub const CHECK_READ_DESC: &str = "Read, for a kept check, a slice of its run's whole redacted log (`log: {from_line, lines}`, at most 400 lines a call, with the line count) and/or a file the run left that the worker kept (`left: <path>`, only a path in the run's `restored` or `moved`, text up to 256 KiB). No path is read from disk by you.";
@@ -353,19 +353,20 @@ fn register<Req, Resp, F, Fut>(
     })
     .description(desc)
     .request_format(serde_json::to_value(schema_of::<Req>()).expect("schema serializes"))
-    .response_format(serde_json::to_value(schema_of::<Resp>()).expect("schema serializes"));
+    .response_format(serde_json::to_value(schema_of::<Resp>()).expect("schema serializes"))
+    // An observer, and the engine's own log, would get a copy of the input and output: a line of a log as the person
+    // reads it, a code, a value, what a screen sends back to give an agent production.
+    .observable(false);
     if hidden {
-        // An observer, and the engine's own log, would get a copy of the input and output (a code, a value, what a
-        // screen sends back to give an agent production); spans of these calls stay out of the default trace view.
-        registration = registration
-            .observable(false)
-            .metadata(json!({ "trace_hidden": true }));
+        // Spans of these calls stay out of the default trace view.
+        registration = registration.metadata(json!({ "trace_hidden": true }));
     }
     iii.register_function(id, registration);
 }
 
 /// Register every `iii-cloud::*` function. Keep in lockstep with [`catalog`].
 pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    crate::observed::guard(iii, ctx);
     iii.register_function(
         ON_CHANGE_FN,
         RegisterFunction::new(|event: ChangeEvent| Ok::<_, Error>(event))

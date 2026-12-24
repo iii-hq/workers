@@ -988,6 +988,123 @@ async fn an_agent_reads_no_value_of_the_env_file_in_iii_clouds_own_log() {
     assert_eq!(lines[1]["worker"], "orders");
 }
 
+/// iii cloud looks for words in the values too: what it finds would tell one letter after another. So an agent's words
+/// are looked for here, in the lines as it reads them, and iii cloud never gets them.
+#[tokio::test]
+async fn an_agent_looks_for_words_only_in_the_lines_it_reads() {
+    const VALUE: &str = "copper-lantern-river";
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let known = [VALUE.to_string()];
+    h.ctx.known_secrets.lock().unwrap().extend(known);
+    let env = format!("/teams/{TEAM}/environments/{ENV}");
+    let said = [
+        format!("the bank refused {VALUE}"),
+        "the bank refused a card".into(),
+        "password=tide-lamp-9431".into(),
+    ];
+    // A page is full, as iii cloud tells it: there may be more.
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1{env}/logs")))
+        .respond_with(move |request: &wiremock::Request| {
+            let q = request.url.query_pairs().find(|(name, _)| name == "q");
+            let has = |text: &&String| q.as_ref().is_none_or(|(_, q)| text.contains(&**q));
+            let lines: Vec<_> = said
+                .iter()
+                .filter(has)
+                .map(|text| json!({"worker": "orders", "message": text}))
+                .collect();
+            let more = (!lines.is_empty()).then_some("c-2");
+            ResponseTemplate::new(200).set_body_json(json!({"lines": lines, "next_cursor": more}))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"total": 1})))
+        .mount(&server)
+        .await;
+    let ask = |route: &str, query: serde_json::Value| ApiRequest {
+        method: HttpMethod::Get,
+        path: format!("{env}/{route}"),
+        query: Some(query),
+        body: None,
+        if_match: None,
+        idempotency_key: None,
+    };
+    let logs = async |words: serde_json::Value| {
+        let asked = iii_cloud::api::api(&h.ctx, ask("logs", json!({"q": words, "level": "info"})));
+        let a = as_agent("a-chat", asked).await.unwrap();
+        (a.status, a.body, a.hidden)
+    };
+    let nothing = json!({"lines": [], "next_cursor": "c-2"});
+    for words in [
+        json!("refused c"),
+        json!("refused z"),
+        json!(VALUE),
+        json!("=tide"),
+        json!("=zebra"),
+        json!([VALUE]),
+        json!(9431),
+    ] {
+        assert_eq!(
+            logs(words.clone()).await,
+            (200, nothing.clone(), Some(0)),
+            "{words}"
+        );
+    }
+    let (_, found, hidden) = logs(json!("the bank refused")).await;
+    let texts: Vec<_> = found["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["message"])
+        .collect();
+    assert_eq!(
+        texts,
+        ["the bank refused [redacted]", "the bank refused a card"]
+    );
+    assert_eq!((hidden, &found["next_cursor"]), (Some(1), &json!("c-2")));
+    // What counts them, or goes on with them, isn't asked at all.
+    let asked = async |words: &str| {
+        let all = server.received_requests().await.unwrap();
+        let of = all
+            .iter()
+            .filter(|r| r.url.query().unwrap_or_default().contains(words));
+        of.count()
+    };
+    for route in [
+        "logs/facets",
+        "logs/histogram",
+        "Logs/Facets/",
+        "logs/tail",
+        "events",
+        "deployments/d1/events",
+        "deployments/d1/diagnoses",
+    ] {
+        let refused = as_agent(
+            "a-chat",
+            iii_cloud::api::api(&h.ctx, ask(route, json!({"q": "refused c"}))),
+        )
+        .await;
+        assert_eq!(refused.unwrap_err().code, "PERSON_ONLY", "{route}");
+        as_agent(
+            "a-chat",
+            iii_cloud::api::api(&h.ctx, ask(route, json!({"level": "info"}))),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!((asked("q=").await, asked("level=info").await), (0, 15));
+    // The person's own search is iii cloud's.
+    let mine = as_person(iii_cloud::api::api(
+        &h.ctx,
+        ask("logs", json!({"q": "refused c"})),
+    ))
+    .await;
+    assert_eq!(mine.unwrap().body["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(asked("q=refused").await, 1);
+}
+
 /// An answer without the words in it: its fields, and how many of each.
 fn shape(of: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;

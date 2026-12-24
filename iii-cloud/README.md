@@ -161,10 +161,10 @@ this version of the worker has for a screen.
 
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone` (said before it and not since, which can be told only once the version has served for as long as passed between two of them before). The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it. |
+| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone` (said before it and not since, which can be told only once the version has served for as long as passed between two of them before). The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it: its `search` looks in the lines that are read here, as it gets them, and iii cloud never gets those words, because what it finds would tell a value one letter after another. `SEARCH_HIDDEN` when a `.env` can't be read. |
 | `iii-cloud::logs::lines` | `environment_id`, `group`, `from`, `to`, the same filters, `cursor?` | The lines of one group, newest first, a page at a time. An agent may call it. |
 | `iii-cloud::environments::options` | `{}` | `{ options: [{ value, label, detail }] }`: for the form of a widget, the one that needs a look (`any`), then the active environments of your projects, production first, then by project. `detail` is the team. At most 64, read again after a minute. Only `any` when iii cloud doesn't answer, and empty when nobody is signed in. An agent gets the environment of its own hand-off, and no other. |
-| `iii-cloud::api` | `path`, `query?` | Reads any iii cloud route as you. What a resource holds (its rows, values, messages and files) and the link to download its export are refused with `PERSONS_DATA`, and the signature of a link in any answer is hidden. An agent reads an environment's variables and configuration without the secrets somebody saved as ordinary values (`postgres://ana:[redacted]@db/shop`), and `hidden` counts them. In the routes that give a log (`/logs`, a deployment's `/events` and `/diagnoses`) it reads each line as `logs::lines` tells it, `hidden` counts the lines that lost something, and every line is `[redacted]` when a `.env` of the project can't be read. An agent may call it. `iii-cloud::api::write` is yours only: it changes, and with `GET` it gives that link. |
+| `iii-cloud::api` | `path`, `query?` | Reads any iii cloud route as you. What a resource holds (its rows, values, messages and files) and the link to download its export are refused with `PERSONS_DATA`, and the signature of a link in any answer is hidden. An agent reads an environment's variables and configuration without the secrets somebody saved as ordinary values (`postgres://ana:[redacted]@db/shop`), and `hidden` counts them. In the routes that give a log (`/logs`, a deployment's `/events` and `/diagnoses`) it reads each line as `logs::lines` tells it, `hidden` counts the lines that lost something, and every line is `[redacted]` when a `.env` of the project can't be read. Its `q` keeps the lines of the page that have those words as it reads them (`next_cursor` goes on, also from a page with none), and is refused with `PERSON_ONLY` in `/logs/histogram`, `/logs/facets` and the other log routes: iii cloud would look in what is hidden too. An agent may call it. `iii-cloud::api::write` is yours only: it changes, and with `GET` it gives that link. |
 | `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh` (a file both versions changed since they parted has no count of lines then). `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
 | `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that is a secret by its name (`.env`, a key) is never opened, and a link is only named. In any other, each secret it can tell by its name, its place or its look is hidden in its line, and `hidden` counts them. `unhidden`, here, in `version::changes` and in the logs, says that a `.env` file of the project (`.env.local` and `.env.production` too) couldn't be read, so a value of it may be shown. An agent may call it. |
 | `iii-cloud::handoff::changes` | `handoff_id` | What an agent changed in its own copy, before it is a version: the commits, files and compose settings as in `version::changes`, from the commit it started from (`base`) to the last one of its branch (`commit`), and how many files it is still at (`uncommitted`). `NO_COPY` when its copy isn't on this machine. Your screens read those of your teams; an agent, only its own (`NOT_YOUR_HANDOFF`). |
@@ -233,10 +233,11 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   look tells. A value with an ordinary name and look (`COLOR=blue`) is shown, or it would hide that word everywhere.
 - **A `.env` that is a pipe is read as any other, and never written to**: 1Password's local `.env` files are such pipes,
   and may ask you first. It is opened when you check, open the values or read a log here, or when an agent calls a
-  function, once for each call and for at most 2 seconds; never for a page that only opens, for the status or for what
-  the worker does by itself, unless somebody asked before since the worker started. What it gave is kept in memory only,
-  until you sign out or remove a project: 10 seconds for a check, a minute for a log, an hour for what the worker does by
-  itself. A value that changed in 1Password meanwhile is hidden from then on, and the one before it stays hidden. Another
+  function, once for each call and for at most 2 seconds (two that give nothing can take 4, and many up to 10); never
+  for a page that only opens, for the status or for what the worker does by itself, unless somebody asked before since
+  the worker started. What it gave is kept in memory only, until you sign out or remove a project: 10 seconds for a check, a minute for a log, an hour for what the worker does by
+  itself. A value that changed in 1Password meanwhile is hidden from then on, and the one before it stays hidden until
+  this worker starts again: from then on an agent can read the old one in the older lines of a log. Another
   program that reads the pipe in the same moment can take its text: then it counts as not read.
 - **When a `.env` can't be read, an agent gets no words of the log**: not in a hand-off's brief and messages, in
   `logs::said` and `logs::lines`, in the lines of a deployment or in iii cloud's own log routes. The counts, the times
@@ -269,8 +270,16 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   doesn't know; a number under a secret's name in a program's code (`const PIN = 48391;`, which is hidden in `.env`,
   YAML, JSON, TOML and HCL); and what a value has on its second line when it goes on there after a `\` or a `+`.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
-- **The live lines a screen follows pass through the engine as they are**: whoever observes `iii-cloud::on-log` or
-  `iii-cloud::on-stream` there while your screen shows them reads them whole.
+- **An agent's search covers what is read here**, not the whole log: in a busy one `capped` says that a line with those
+  words may be missing, and there is no `total`. Your own search is iii cloud's, and covers all of it.
+- **The live lines are for your screens only.** `iii-cloud::on-log` and `iii-cloud::on-stream` refuse any other
+  observer (`PERSON_ONLY`), also one that was there before this worker started, and one whose worker the engine can't
+  tell. An engine from before iii 0.26 can't refuse one, and doesn't get these functions at all. A screen older than this
+  version (a page that is still open, or an iii app that doesn't close its own function yet) can be observed in their
+  place: such a screen gets its lines as an agent reads them, with the values of the `.env` files hidden. Of the other
+  functions only `iii-cloud::on-change` can be observed, and it tells what an agent may read.
+- **A value is hidden in a log as it is, as JSON has it and as an address has it** (`%2F`, `\/`, `\u002f`), not when it is
+  written in JSON twice, or in Base64.
 - **What a repository says is read within limits.** A compose file isn't read when it has more than 4 MB (also once the
   parts it repeats are written out), 128 parts one inside the other, 300 containers, 2,000 variables or 300 env
   files, more lists than can be read for its size, or takes 2 seconds: the check (`COMPOSE_FILE_NOT_READ`), the values,
@@ -538,8 +547,8 @@ iii call harness::observe function_id=iii-cloud::on-change \
   filters='{"input.kind":{"$eq":"deploy"},"input.terminal":{"$eq":true}}'
 ```
 
-The page observes the same function to stay live. Filter a deploy on its
-`input.id`. A deploy replaced by the worker's own confirmation is not the end, one replaced by someone else's deployment ends with `replaced_by`, and `needs_action` means the
+It is the only function of this worker that anybody may observe (Limits, above).
+The page observes it too, to stay live. Filter a deploy on its `input.id`. A deploy replaced by the worker's own confirmation is not the end, one replaced by someone else's deployment ends with `replaced_by`, and `needs_action` means the
 cloud waits for a confirmation.
 
 A failed call returns a code, such as `NOT_CONNECTED`, `CLOUD_ERROR`,

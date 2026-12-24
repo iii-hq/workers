@@ -36,6 +36,7 @@ pub mod local;
 pub mod measure;
 pub mod minichat;
 pub mod moment;
+pub(crate) mod observed;
 pub mod options;
 pub mod pipe;
 pub mod place;

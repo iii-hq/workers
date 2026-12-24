@@ -302,7 +302,8 @@ pub struct ApiResponse {
     pub body: Value,
     /// Of an environment's variables, configuration or log, read by an agent: how many of the values or the lines are
     /// hidden, whole or in part. Each says `[redacted]` where the secret was, and is not to be saved like that. Every line
-    /// is, whole, when a `.env` of the project couldn't be read: `iii-cloud::logs::said` says which (`unhidden`).
+    /// is, whole, when a `.env` of the project couldn't be read: `iii-cloud::logs::said` says which (`unhidden`). With
+    /// `q`, of the lines that are left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<u32>,
 }

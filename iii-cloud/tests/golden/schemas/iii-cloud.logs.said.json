@@ -46,7 +46,7 @@
       },
       "search": {
         "default": null,
-        "description": "Only lines that iii cloud's log search finds with this.",
+        "description": "Only lines with these words. For the person iii cloud looks for them. For an agent they are looked for in the lines that are read here, as it gets them: what is `[redacted]` is found by no other word (`SEARCH_HIDDEN` when all is).",
         "type": [
           "string",
           "null"
@@ -569,7 +569,7 @@
         "description": "Set when there are more sentences than an answer holds: the ones left out."
       },
       "total": {
-        "description": "Lines in the window, by iii cloud's own count when not all were read, up to a minute old; null when it doesn't tell it.",
+        "description": "Lines in the window, by iii cloud's own count when not all were read, up to a minute old; null when it doesn't tell it, and for an agent's `search` when not all were read.",
         "format": "uint64",
         "minimum": 0.0,
         "type": [

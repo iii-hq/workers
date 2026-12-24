@@ -49,6 +49,7 @@
       },
       "search": {
         "default": null,
+        "description": "As in `iii-cloud::logs::said`.",
         "type": [
           "string",
           "null"

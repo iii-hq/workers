@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1654,6 +1654,168 @@ async fn the_same_failure_with_other_values_is_the_same_and_says_which_are_new()
     assert!(said.groups[3..].iter().all(|g| new(g).is_empty()));
     let json = serde_json::to_value(&said.groups[3]).unwrap();
     assert!(json["holes"][0].get("new").is_none(), "{json}");
+}
+
+/// As an agent's call comes.
+async fn by_an_agent<T>(call: impl Future<Output = T>) -> T {
+    let agent = support::called_by("harness", true);
+    iii_sdk::scope(Some(agent), Box::pin(call)).await
+}
+
+const VALUE: &str = "copper-lantern-river";
+const KEY: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+/// Its last line: only the lines around it tell what it is.
+const TAIL: &str = "9vQ2xLw8Rk3TzP5s";
+
+/// Lines of the hour before `at` with a value, a password and a private key in them, and a few without.
+fn with_secrets(at: f64) -> Vec<L> {
+    let mut all: Vec<L> = (0..150)
+        .map(|i| {
+            l(
+                at + f64::from(i) * 2.0,
+                format!("The bank refused {VALUE} for order {i}"),
+            )
+        })
+        .collect();
+    all.extend((0..3).map(|i| {
+        l(
+            at + 600.0 + f64::from(i),
+            format!("The bank refused a card for order {i}"),
+        )
+    }));
+    let mut login = l(at + 700.0, "login password=tide-lamp-9431 refused");
+    login.level = "error";
+    all.push(login);
+    // A crash that says no level.
+    all.push(l(at + 710.0, format!("TypeError: no route for {VALUE}")));
+    let key = [
+        "-----END PRIVATE KEY-----",
+        TAIL,
+        KEY,
+        "-----BEGIN PRIVATE KEY-----",
+    ];
+    all.extend(
+        key.iter()
+            .enumerate()
+            .map(|(i, text)| l(at + 800.0 + i as f64, format!("cert {text}"))),
+    );
+    all
+}
+
+/// iii cloud looks for words in what is hidden too. What it finds, or how much, would tell an agent a value one letter
+/// after another: so an agent's right guess is answered as a wrong one is, and iii cloud gets neither.
+#[tokio::test]
+async fn an_agents_right_guess_at_a_secret_is_answered_as_a_wrong_one() {
+    const GUESSES: [[&str; 2]; 6] = [
+        ["refused copper", "refused zebra"],
+        [VALUE, "zebra-lantern-river"],
+        ["password=tide", "password=zebr"],
+        ["route for copper", "route for zebra"],
+        ["MIIEvQIBADAN", "MIIEvQIBADAZ"],
+        ["cert 9vQ2", "cert 9vQ3"],
+    ];
+    // All of the log is read, or only what is newer than half an hour.
+    for (broken, size) in [(None, 50), (Some(1_800.0), PAGE)] {
+        let mut lines = with_secrets(100.0);
+        lines.extend(with_secrets(4_000.0));
+        if broken.is_some() {
+            lines.extend(
+                (0..1_100).map(|i| l(1_900.0 + f64::from(i), format!("Label {i} printed"))),
+            );
+        }
+        let w = world_with(3_600.0, size, lines, broken, Duration::ZERO).await;
+        w.search.person.store(true, Ordering::SeqCst);
+        w.h.ctx.known_secrets.lock().unwrap().push(VALUE.into());
+        let said = async |search: &str| {
+            let mut ask = w.request(3_600.0, 0.0);
+            ask.search = Some(search.into());
+            by_an_agent(said_within(&w.h.ctx, ask, LONG)).await.unwrap()
+        };
+        let lines = async |group: &str, search: &str, cursor: Option<String>| {
+            let mut ask = ask_lines(&w, group, 3_600.0, cursor);
+            ask.search = Some(search.into());
+            by_an_agent(lines_within(&w.h.ctx, ask, LONG))
+                .await
+                .unwrap()
+        };
+        let all = by_an_agent(said_within(&w.h.ctx, w.request(3_600.0, 0.0), LONG));
+        let all = all.await.unwrap();
+        let refused = all.groups.iter().find(|g| g.count == 150).unwrap();
+        for [right, wrong] in GUESSES {
+            let [right_said, wrong_said] = [said(right).await, said(wrong).await];
+            assert_eq!(right_said, wrong_said, "{right}");
+            assert_eq!(
+                (right_said.read, right_said.groups.len()),
+                (0, 0),
+                "{right}"
+            );
+            assert_eq!(right_said.total, broken.is_none().then_some(0), "{right}");
+            let [right_lines, wrong_lines] = [
+                lines(&refused.id, right, None).await,
+                lines(&refused.id, wrong, None).await,
+            ];
+            assert_eq!(right_lines, wrong_lines, "{right}");
+            assert_eq!(right_lines.lines, [], "{right}");
+        }
+        // What it reads it finds: by the words, and where one was hidden.
+        for (words, count) in [
+            ("The bank refused", 153),
+            ("a card", 3),
+            ("refused [redacted] for", 150),
+            ("password=[redacted]", 1),
+            ("route for [redacted]", 1),
+            ("cert ", 4),
+        ] {
+            let found = said(words).await;
+            assert_eq!(
+                (
+                    found.read,
+                    found.groups.iter().map(|g| g.count).sum::<u64>()
+                ),
+                (count, count),
+                "{words}"
+            );
+            assert_eq!(found.capped.is_some(), broken.is_some());
+            for g in &found.groups {
+                let of = all
+                    .groups
+                    .iter()
+                    .find(|o| o.id == g.id)
+                    .unwrap_or_else(|| panic!("{words}: {}", g.say));
+                assert_eq!((&g.say, g.count), (&of.say, of.count));
+                let (mut told, mut cursor) = (0, None);
+                loop {
+                    let page = lines(&g.id, words, cursor).await;
+                    assert!(page.lines.iter().all(|l| l.text.contains(words)
+                        && ![VALUE, KEY, TAIL].iter().any(|s| l.text.contains(s))));
+                    told += page.lines.len() as u64;
+                    cursor = page.cursor.filter(|_| told < g.count);
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(told, g.count, "{words}: {}", g.say);
+            }
+        }
+        let asked = async || {
+            let all = w.server.received_requests().await.unwrap();
+            let words = all.iter().filter_map(|r| {
+                let mut of = r.url.query_pairs();
+                of.find(|(name, _)| name == "q")
+                    .map(|(_, q)| q.into_owned())
+            });
+            words
+                .filter(|q| !WORDS.contains(&q.as_str()))
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(asked().await, HashSet::new());
+        // The person's search is iii cloud's, and so is the count.
+        let mut ask = w.request(3_600.0, 0.0);
+        ask.search = Some("refused copper".into());
+        let mine = said_within(&w.h.ctx, ask, LONG).await.unwrap();
+        assert_eq!((mine.total, mine.read), (Some(150), 150));
+        assert_eq!(asked().await, HashSet::from(["refused copper".into()]));
+    }
 }
 
 /// Lines of another time that iii cloud answers are neither told nor counted.
