@@ -55,6 +55,7 @@ export function WorkerMentionPill({
   const color = mentionColor(view?.color, provider?.color)
   const missing =
     state.status === 'missing' || state.status === 'unknown-provider'
+  const lastLabel = state.status === 'missing' ? state.label : undefined
   const clickable = Boolean(openOnClick && view?.open)
 
   const title =
@@ -94,11 +95,12 @@ export function WorkerMentionPill({
       ) : (
         <span
           className={cn(
-            'min-w-0 truncate font-mono text-xs leading-none text-ink-faint',
+            'min-w-0 truncate leading-none text-ink-faint',
+            lastLabel ? 'font-sans font-medium' : 'font-mono text-xs',
             missing && 'line-through',
           )}
         >
-          {name} · {shortId(id)}
+          {lastLabel || `${name} · ${shortId(id)}`}
         </span>
       )}
     </>

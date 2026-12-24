@@ -11,8 +11,10 @@ import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import { iiiMentionRuntime, setMentionRuntime } from '@/lib/mentions/runtime'
 import type { MentionProvider, MentionView } from '@/lib/mentions/types'
 import {
+  getMentionViewState,
   mentionDeleted,
   mentionRenamed,
+  primeMentionView,
   requestMentionView,
 } from '@/lib/mentions/views'
 import { WorkerMentionPill } from '../mentions/WorkerMentionPill'
@@ -139,6 +141,9 @@ describe('ChatName', () => {
         (n) => n.textContent,
       ),
     ).toEqual(['Old plan (deleted)', 'Deleted chat'])
+    const [named, unnamed] = container.querySelectorAll('[data-chat-gone]')
+    expect(named.classList).toContain('line-through')
+    expect(unnamed.classList).not.toContain('line-through')
   })
 
   it('stops being a link when the chat it shows is deleted', async () => {
@@ -234,6 +239,31 @@ describe('ChatName', () => {
     expect(button()?.textContent).toBe('New name')
   })
 
+  it('shows a new name at once, also while a read is on its way', async () => {
+    await render(<ChatName sessionId="s_1" />)
+    const answer = heldRead()
+    await act(async () => {
+      void requestMentionView('session', 's_1', { force: true })
+    })
+    await act(async () => mentionRenamed('session', 's_1', 'New name'))
+    expect(button()?.textContent).toBe('New name')
+    await answer({ id: 's_1', label: 'New name' })
+    await settle()
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('stays deleted when a late answer finds its entry pushed out', async () => {
+    const answer = heldRead()
+    await render(<ChatName sessionId="s_1" />)
+    await act(async () => {
+      mentionDeleted('session', 's_1')
+      for (let i = 0; i < 501; i++)
+        primeMentionView('session', { id: `other-${i}`, label: 'Other' })
+    })
+    await answer({ id: 's_1', label: 'Fix login bug' })
+    expect(getMentionViewState('session', 's_1').status).not.toBe('ready')
+  })
+
   it('keeps a click in its card from the row around it', async () => {
     const row = vi.fn()
     await render(
@@ -313,8 +343,8 @@ describe('the @session pill', () => {
     await hold([])
     await settle()
     expect(
-      container.querySelector('[data-mention-state="missing"]'),
-    ).not.toBeNull()
+      container.querySelector('[data-mention-state="missing"]')?.textContent,
+    ).toBe('Fix login bug')
     expect(button()).toBeNull()
   })
 })

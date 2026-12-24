@@ -42,6 +42,8 @@ interface Entry {
 }
 
 let lastRead = 0
+/** Reads on their way whose item was deleted since: their answer is older. */
+const outdated = new Set<number>()
 
 const LOADING: MentionViewState = { status: 'loading' }
 const entries = new Map<string, Entry>()
@@ -105,6 +107,7 @@ export async function requestMentionView(
   setEntry(key, { state: shown, at: existing?.at ?? 0, inflight: true, read })
 
   const settle = (state: MentionViewState) => {
+    if (outdated.delete(read)) return
     if (generation !== mentionRuntimeGeneration()) return
     const now = entries.get(key)
     if (now && now.read !== read) return
@@ -193,19 +196,16 @@ function labelOf(state: MentionViewState): string | undefined {
 export function mentionRenamed(name: string, id: string, label: string): void {
   const entry = entries.get(mentionKey(name, id))
   if (!entry) return
-  if (entry.inflight) {
-    entry.expect = label
-    return
-  }
-  if (entry.state.status === 'ready') {
-    if (entry.state.view.label === label) return
-    // The new name is known: the read is for the rest, and may fail.
-    setEntry(mentionKey(name, id), {
-      ...entry,
-      state: withLabel(entry.state, label),
-    })
-  }
-  void requestMentionView(name, id, { force: true })
+  const same =
+    entry.state.status === 'ready' && entry.state.view.label === label
+  if (same && !entry.inflight) return
+  // The new name is known: the read is for the rest, and may fail.
+  setEntry(mentionKey(name, id), {
+    ...entry,
+    state: withLabel(entry.state, label),
+    expect: entry.inflight ? label : undefined,
+  })
+  if (!entry.inflight) void requestMentionView(name, id, { force: true })
 }
 
 /**
@@ -217,6 +217,7 @@ export function mentionDeleted(name: string, id: string): void {
   const entry = entries.get(key)
   const live = getLiveMentionView(name, id)
   if (!entry && !live) return
+  if (entry?.inflight && entry.read !== undefined) outdated.add(entry.read)
   const label = live?.label ?? (entry && labelOf(entry.state))
   setEntry(key, {
     state: { status: 'missing', label },
