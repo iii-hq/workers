@@ -72,10 +72,10 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
      the UI adds a free-text \"Something else\" choice, so do not include one. The questions are shown \
-     as a clickable card in the chat and stay open while you do other work. The answer arrives as a \
-     user message (one `Header: answer` line per question; a skipped question reads `(skipped)`, and \
-     a dismissed card sends a notice instead of answers), so do not repeat the questions in \
-     text. Set `about.class` to `security` for credentials or permissions, `publish` for a release \
+     as a clickable card in the chat and your turn ends; the answer arrives as the user's next \
+     message, one `Header: answer` line per question, so do not repeat the questions in text. With \
+     `keep_working: true` your turn goes on instead, for work that does not depend on the answer, \
+     and the answer joins it or starts a new one. Set `about.class` to `security` for credentials or permissions, `publish` for a release \
      or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. \
      It defaults to `scope` for other questions. Not available to sub-agents or structured-output turns.";
 

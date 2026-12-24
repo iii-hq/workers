@@ -170,6 +170,10 @@
               "null"
             ]
           },
+          "keep_working": {
+            "description": "Keep working while the question is open: your turn does not end on it, and the answer arrives as a user message, in this turn or as a new one. Set it only when useful work is left that no answer changes. Defaults to ending the turn on the question.",
+            "type": "boolean"
+          },
           "on_expiry": {
             "allOf": [
               {
@@ -421,6 +425,10 @@
           "object",
           "null"
         ]
+      },
+      "keep_working": {
+        "description": "The agent goes on while the question is open; absent when its turn ends on it.",
+        "type": "boolean"
       },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"

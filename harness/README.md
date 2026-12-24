@@ -1064,14 +1064,26 @@ the card:
 
 In `questions`, `multi_select` is always present and `description` is omitted
 when absent. Default optional metadata is omitted. The model reads one text
-block telling it the questions are shown, the answer will arrive as a message,
-and it must not repeat them in text. It may keep working and withdraw the ask
-if it stops needing the answer.
+block telling it the questions are shown, that its turn ends on them (or goes
+on, with `keep_working`), that the answer will arrive as a message, and that it
+must not repeat them in text.
 
-**The turn ends on the question.** A step that accepted an ask finalizes the
-turn without another model call, through the same path as a text-only step:
-`completed`, with the step's assistant text as the result. Three things change
-that:
+**Keep working.** `keep_working: true` on `harness::ask` leaves the turn
+running: the model is called again with the ask's result, for work that does
+not depend on the answer. The answer joins the running turn at its next step,
+or starts a new turn when the agent has finished. The entry and the result
+`details` carry `keep_working: true`; it is absent otherwise. While the agent
+works the session is `working` and the question is already in the Needs-you
+index; a turn that completes with any question still open projects `done`
+with the reason `awaiting answer`, until it is answered, dismissed or
+withdrawn. Because the person may tell a working agent something else, a
+message answers this card only when it holds a `Header: ` line for every
+question (see "Answered by the next message").
+
+**The turn ends on the question.** Without `keep_working`, a step that
+accepted an ask finalizes the turn without another model call, through the same
+path as a text-only step: `completed`, with the step's assistant text as the
+result. Three things change that:
 
 - A `submit_result` in the same step is handled first.
 - A user message that arrived during the step (steering or a queued message)
@@ -1177,7 +1189,9 @@ happen.
 arrives as the person's next message, and the apps answer the card that way:
 an ordinary `harness::send` of its `Header: answer` lines. A person's send
 settles every open card of the iii model in that session asked before it was
-sent, as `answered` with `by: {channel: "message"}`, the message text as
+sent (a `keep_working` card only when the message has its `Header: ` lines, and
+then no card the message is not for), as
+`answered` with `by: {channel: "message"}`, the message text as
 `answer_text` (at most 4,096 bytes) and no `answers`; `harness::on-ask-settled`
 fires and the card leaves the Needs-you index, and nothing is delivered (the
 message is the answer). The settle runs just after the send has answered, and
@@ -1272,7 +1286,7 @@ a card, set `about` and explain `about.why`, and mark the option you recommend.
 Link the work on a card with `harness::link-card { ticket }`; a call from a
 sub-agent links its root session while preserving the root's other metadata,
 and a later call with another ticket replaces the link.
-Keep working when the answer does not block the next step. Withdraw a question
+Set `keep_working` when the answer does not block the next step. Withdraw a question
 that no longer needs an answer. When a run-health issue prevents progress
 (repeated check timeouts or an unavailable service), ask a `run_health` question
 with a valid default instead of ending `blocked`. Neither `harness::ask::answer` nor
