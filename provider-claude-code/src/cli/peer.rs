@@ -66,6 +66,9 @@ pub struct Session {
     pub folder: PathBuf,
     pub id: String,
     pub cwd: String,
+    /// The iii conversation it is, once its process is known to be the one
+    /// that runs for it.
+    pub conversation: Option<String>,
 }
 
 /// Why Claude read a message without a card, or with one (`how`).
@@ -154,17 +157,35 @@ fn claimed_by_another(folders: &[PathBuf], id: uuid::Uuid, pid: u32) -> bool {
         })
 }
 
-/// Whether the daemon of the Claude Code folder `folder` runs the background
-/// session `bg`, which is the session `id`, as the process `pid`.
-fn daemon_runs(folder: &Path, bg: &str, id: &str, pid: u32) -> bool {
+/// The process of the background session `bg`, in the list the daemon of the
+/// Claude Code folder `folder` keeps of what it runs, and when it started.
+/// The session's id there is not read: `/clear` in its terminal gives the
+/// process another one, and the list keeps the first.
+fn daemon_row(folder: &Path, bg: &str) -> Option<(u32, Option<String>)> {
     let file = folder.join("daemon/roster.json");
-    let known = std::fs::metadata(&file)
-        .ok()
-        .filter(|m| m.is_file() && m.len() <= ROSTER_BYTES)
-        .and_then(|_| serde_json::from_slice::<Value>(&std::fs::read(&file).ok()?).ok())
-        .unwrap_or_default();
+    let meta = std::fs::metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > ROSTER_BYTES {
+        return None;
+    }
+    let known: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
     let row = &known["workers"][bg];
-    row["sessionId"] == id && row["replPid"] == pid
+    let pid = row["replPid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())?;
+    Some((pid, row["replProcStart"].as_str().map(str::to_string)))
+}
+
+/// Whether the process `pid` is the one that daemon runs for `bg`: false when
+/// that is another one, alive. None when the list says neither: it is not
+/// there or in another shape, or the session is not in it (stopped, maybe
+/// gone on in a terminal) or has ended.
+fn daemon_runs(folder: &Path, bg: &str, pid: u32) -> Option<bool> {
+    let (own, at) = daemon_row(folder, bg)?;
+    if own != pid {
+        return runs(own, at.as_deref()).then_some(false);
+    }
+    let same = started(pid).is_none_or(|live| at.is_none_or(|at| at == live));
+    same.then_some(true)
 }
 
 /// The end of `file`, at most `most` bytes, from a line's start.
@@ -216,6 +237,7 @@ pub fn session_at(folders: &[PathBuf], address: Address) -> Option<Session> {
             folder: folder.clone(),
             id: id.hyphenated().to_string(),
             cwd: cwd.to_string(),
+            conversation: None,
         })
     })
 }
@@ -465,8 +487,10 @@ fn modes_differ(entry: &Value, origin: &Value, bypass: bool) -> bool {
 
 impl Worker {
     /// The session at `address`, among every Claude Code folder known here.
-    /// One that says it is a conversation of this worker's has to be the
-    /// process its daemon runs for it.
+    /// One that says it is a conversation of this worker's is that one when
+    /// Claude Code's daemon runs its process for it, and no session at all
+    /// when the daemon runs another. When the daemon does not say, it is a
+    /// session of this computer, and not known to be the conversation.
     pub(crate) async fn session_at(&self, address: Address<'_>) -> Option<Session> {
         let process = address.pid?;
         let folders = self.claude_folders().await.unwrap_or_else(|error| {
@@ -478,7 +502,7 @@ impl Worker {
             address.pid,
             address.started.map(str::to_string),
         );
-        tokio::task::spawn_blocking(move || {
+        let mut session = tokio::task::spawn_blocking(move || {
             session_at(
                 &folders,
                 Address {
@@ -490,18 +514,22 @@ impl Worker {
         })
         .await
         .ok()
-        .flatten()
-        .filter(|session| {
-            let Some((conversation, bg)) = self.conversation_at(&session.id) else {
-                return true;
-            };
-            let folder = self.claude_config(&conversation).config_dir;
-            let known = bg.is_some_and(|bg| daemon_runs(&folder, &bg, &session.id, process));
-            if !known {
+        .flatten()?;
+        let Some((conversation, bg)) = self.conversation_at(&session.id) else {
+            return Some(session);
+        };
+        let folder = self.claude_config(&conversation).config_dir;
+        match bg.and_then(|bg| daemon_runs(&folder, &bg, process)) {
+            Some(true) => session.conversation = Some(conversation),
+            Some(false) => {
                 tracing::warn!(session = %conversation, pid = process, "a process says it is this conversation, and is not the one that runs for it");
+                return None;
             }
-            known
-        })
+            None => {
+                tracing::info!(session = %conversation, pid = process, "a process says it is this conversation, and Claude Code's daemon does not say so: it is shown by the name it gives");
+            }
+        }
+        Some(session)
     }
 
     /// The conversation whose Claude Code session is `id`, and its
@@ -520,7 +548,7 @@ impl Worker {
         let Some(session) = session else {
             return Sender::unknown(claimed);
         };
-        let conversation = self.conversation_at(&session.id).map(|(id, _)| id);
+        let conversation = session.conversation.clone();
         let title = match &conversation {
             None => None,
             Some(id) => self

@@ -8,6 +8,8 @@ use serde_json::json;
 const LINES: &str = include_str!("../../../tests/fixtures/held/claude-2.1.357-peer.jsonl");
 const LONG_BODY: &str = include_str!("../../../tests/fixtures/held/long.body");
 const LONG: &str = include_str!("../../../tests/fixtures/held/claude-2.1.357-long.txt");
+const ROSTER: &str = include_str!("../../../tests/fixtures/held/claude-2.1.357-roster.json");
+const SESSIONS: &str = include_str!("../../../tests/fixtures/held/claude-2.1.357-sessions.jsonl");
 const ID: &str = "52cd752c-28a9-4046-a023-4a883b0a6720";
 
 /// The captured line of `kind`: held, released, user, attachment, or a
@@ -127,6 +129,7 @@ fn the_whole_text_is_the_one_the_sender_sent_just_now() {
         folder: folder.clone(),
         id: ID.into(),
         cwd: "/w/acme-api".into(),
+        conversation: None,
     };
     let dir = folder.join("projects/-w-acme-api");
     std::fs::create_dir_all(&dir).unwrap();
@@ -206,6 +209,7 @@ fn a_text_with_more_than_what_shows_is_the_one_sent() {
         folder: root.path().into(),
         id: ID.into(),
         cwd: "/w/acme-api".into(),
+        conversation: None,
     };
     let dir = root.path().join("projects/-w-acme-api");
     std::fs::create_dir_all(&dir).unwrap();
@@ -538,28 +542,114 @@ async fn a_session_cannot_pass_for_another() {
     assert!(w.session_at(at).await.is_some());
     std::fs::remove_file(&theirs).unwrap();
 
-    // The id of a conversation here: only from the process that is it.
-    let roster = |repl: u32| {
-        std::fs::create_dir_all(folder.join("daemon")).unwrap();
-        let said =
-            json!({ "workers": { "ab12cd34": { "pid": 1, "replPid": repl, "sessionId": ID } } });
-        std::fs::write(folder.join("daemon/roster.json"), said.to_string()).unwrap();
-    };
+    // The id of a conversation here, from a process that is not the one that
+    // runs for it.
     w.with("c1", |s| {
         s.claude_session_id = Some(ID.into());
         s.bg = Some("ab12cd34".into());
     });
+    roster(&folder, "ab12cd34", other.id(), None);
     assert_eq!(w.session_at(at).await, None);
-    roster(other.id());
+    let at_start = started(other.id());
+    roster(&folder, "ab12cd34", other.id(), at_start.as_deref());
     assert_eq!(w.session_at(at).await, None);
-    roster(pid);
+    roster(&folder, "ab12cd34", pid, started(pid).as_deref());
     let session = w.session_at(at).await.unwrap();
-    let sender = w.sender(Some(&session), Some("Release checklist")).await;
+    let sender = w.sender(Some(&session), Some("acme-api-3c")).await;
     assert_eq!(sender.session_id.as_deref(), Some("c1"));
-    w.with("c1", |s| s.bg = None);
-    assert_eq!(w.session_at(at).await, None);
     let _ = other.kill();
     let _ = other.wait();
+}
+
+/// `folder/daemon/roster.json` as Claude Code writes it, where the background
+/// session `bg` runs as the process `pid`, the one that started at `at`.
+fn roster(folder: &Path, bg: &str, pid: u32, at: Option<&str>) {
+    let mut said: Value = serde_json::from_str(ROSTER).unwrap();
+    let mut row = said["workers"]["d17827be"].clone();
+    row["replPid"] = json!(pid);
+    row["replProcStart"] = json!(at);
+    said["workers"][bg] = row;
+    std::fs::create_dir_all(folder.join("daemon")).unwrap();
+    std::fs::write(folder.join("daemon/roster.json"), said.to_string()).unwrap();
+}
+
+// Prevents: a version of Claude Code whose list says it otherwise, and every
+// conversation shown by the name Claude Code gives it. As recorded: a new
+// conversation, one that started again after its process ended, a copy, and
+// one after `/clear` in its terminal.
+#[test]
+fn claude_codes_own_list_names_the_process_of_each_session() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("daemon")).unwrap();
+    std::fs::write(root.path().join("daemon/roster.json"), ROSTER).unwrap();
+    let list: Value = serde_json::from_str(ROSTER).unwrap();
+    let mut same_id = Vec::new();
+    for said in SESSIONS.lines() {
+        let said: Value = serde_json::from_str(said).unwrap();
+        let bg = said["jobId"].as_str().unwrap();
+        let (pid, at) = daemon_row(root.path(), bg).unwrap();
+        assert_eq!(said["pid"], pid, "{bg}");
+        assert_eq!(said["procStart"].as_str(), at.as_deref(), "{bg}");
+        same_id.push(list["workers"][bg]["sessionId"] == said["sessionId"]);
+    }
+    assert_eq!(same_id, [true, true, true, false]);
+    assert_eq!(daemon_row(root.path(), "00000000"), None);
+}
+
+// Prevents: an ordinary message of a conversation here with "Sender not
+// verified", because Claude Code's own list of what it runs is not there, is
+// in another shape, has another id for the session (its terminal's `/clear`),
+// or no longer has it (stopped, then gone on in a terminal).
+#[tokio::test]
+async fn an_ordinary_message_is_never_from_nobody() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let folder = root.path().join("slot");
+    let pid = std::process::id();
+    let from = format!("uds:/run/{pid}.sock");
+    let sender = async || {
+        let at = Address {
+            from: Some(&from),
+            pid: Some(pid),
+            started: None,
+        };
+        let session = w.session_at(at).await;
+        w.sender(session.as_ref(), Some("acme-api-3c")).await
+    };
+    session_file(&folder, pid, Value::Null);
+    w.with("c1", |s| {
+        s.claude_session_id = Some(ID.into());
+        s.bg = Some("ab12cd34".into());
+    });
+    // The list has it, under whatever id: it is the conversation.
+    roster(&folder, "ab12cd34", pid, started(pid).as_deref());
+    let known = sender().await;
+    assert_eq!(known.session_id.as_deref(), Some("c1"));
+
+    // Nothing says it is, nor that it is not: a session of this computer,
+    // by the name it has, and not the conversation.
+    let file = folder.join("daemon/roster.json");
+    let unsure = async |why: &str| {
+        let sender = sender().await;
+        assert!(sender.is_here(), "{why}");
+        assert_eq!(sender.name, "acme-api-3c", "{why}");
+        assert_eq!(sender.session_id, None, "{why}");
+        assert_eq!(sender.folder_name.as_deref(), Some("acme-api"), "{why}");
+    };
+    roster(&folder, "00000000", pid, started(pid).as_deref());
+    unsure("not in the list").await;
+    roster(&folder, "ab12cd34", pid, Some("1"));
+    unsure("a process number used again").await;
+    roster(&folder, "ab12cd34", 4_194_999, Some("1"));
+    unsure("a process that ended").await;
+    for text in ["", "{", "[]", r#"{"workers":{"ab12cd34":{"replPid":"1"}}}"#] {
+        std::fs::write(&file, text).unwrap();
+        unsure(text).await;
+    }
+    std::fs::remove_file(&file).unwrap();
+    unsure("no list").await;
+    w.with("c1", |s| s.bg = None);
+    unsure("no background session").await;
 }
 
 // Prevents: a message delivered as any other said to come of the setting,

@@ -699,11 +699,15 @@ in every conversation, Decline.
 
 - **The sender** is the session whose `sessions/<pid>.json`, in any Claude
   Code folder the worker knows, names the process Claude Code verified, its
-  socket and its start time. It gets its iii conversation's title when it is
-  one, and then the daemon's own list (`daemon/roster.json`) has to name that
-  process for it too: any process of the same user can write a session file,
-  and `claude agents` repeats what it says. Any other sender is
-  `where: unknown` (its process ended, it is not of this computer, or two
+  socket and its start time. It gets its iii conversation's title and link
+  when the daemon's own list (`daemon/roster.json`) names that process for
+  the conversation (`replPid`): any process of the same user can write a
+  session file, and `claude agents` repeats what it says. When the list names
+  another live process, the sender is `where: unknown`. When it says neither
+  (the list is not there or cannot be read, or the session was stopped and
+  goes on in a terminal), the sender is a session of this computer, by the
+  name Claude Code gives it and with no conversation. Any other sender is
+  `where: unknown` too (its process ended, it is not of this computer, or two
   processes say they are the same session), and "in this conversation" is not
   offered for it.
 - **The text** is whole (`complete`) when the dialog draws all of it, or when
