@@ -32,6 +32,7 @@ use serde_json::{Map, Value, json};
 use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::model_options;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest};
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
@@ -854,6 +855,7 @@ pub(crate) async fn prepare_send(
         }
     };
     if let Some(lock) = &lock {
+        check_picks(lock, req)?;
         check_lock(lock, req)?;
         let prev = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
         fill_from_lock(lock, prev.as_ref(), req);
@@ -1006,6 +1008,29 @@ pub fn check_lock(lock: &SideChatLock, req: &SendRequest) -> Result<(), HarnessE
             return Err(locked(field, json!(true), Value::Null));
         }
     }
+    Ok(())
+}
+
+/// What was picked must be what the lock runs at, however either is written.
+/// Then it says nothing new, and the send goes on as one that names no effort:
+/// also the older fields it carries for an older harness.
+fn check_picks(lock: &SideChatLock, req: &mut SendRequest) -> Result<(), HarnessError> {
+    let Some(options) = &mut req.options else {
+        return Ok(());
+    };
+    let Some(picks) = options.model_options.take() else {
+        return Ok(());
+    };
+    let runs = (lock.thinking_level, lock.provider_options.as_ref());
+    if !model_options::same_as(&picks, runs.0, runs.1, lock.provider.as_deref())? {
+        return Err(locked(
+            "model_options",
+            json!(picks),
+            json!({ "thinking_level": runs.0, "provider_options": runs.1 }),
+        ));
+    }
+    options.thinking_level = None;
+    options.provider_options = None;
     Ok(())
 }
 

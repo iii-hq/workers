@@ -418,6 +418,21 @@ provider's messages cache). Naming either field replaces the pair —
 `provider_options` slice, so it is sticky with the effort: a send that names
 neither field keeps the prior turn's speed, and naming either replaces it.
 
+`options.model_options` names both in the terms of the model's
+`option_descriptors` (llm-router § Options for a picker), one entry an
+option: `[{ "id": "effort", "value": "max" }, { "id": "fastMode", "value":
+true }]`. It wins over the two fields above, which older clients send, and
+replaces the pair the same way: an option left out is at its default, `[]`
+puts all of them there, and a send without the field keeps the prior turn's.
+`effort` takes the model's own level, `off`, or `default`; naming it, also as
+`default`, beats an agent profile's `reasoning_effort` on the send that starts
+the session; later sends no longer read the profile.
+A level that `thinking_level` has no word for, and a speed, need a provider:
+the send's, the profile's or the last turn's. Options iii's own loop does not
+have are ignored. Another harness's worker gets the list as it was sent, in
+`model_options` of `<namespace>::harness::turn`; from a send without one it
+gets the native effort as `reasoning_effort` there, `default` for a reset.
+
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
 `minimal` for a model that only reports `supports_thinking`, else no effort
