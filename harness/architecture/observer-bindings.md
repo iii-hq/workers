@@ -336,7 +336,9 @@ boot (`bindings/gc.rs`):
    both connections declare the worker name `harness` in the same namespace.
    When the id is held some other way (`OBSERVER_ID_CONFLICT`), the harness
    disposes that observer through `engine::observers::dispose` and observes
-   again.
+   the stored binding again. It does so under the topology lock and only while
+   the observer it keeps for the id is a refused one: a spawn that runs again
+   may have replaced it.
 4. **Catch up** — a one-shot `state::on-changed` observer that never delivered reads
    its watched key and delivers the value it missed.
 

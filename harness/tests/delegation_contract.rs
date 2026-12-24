@@ -12,16 +12,17 @@
 //! parent's notification can be read in its transcript. Nothing here reaches a live
 //! engine.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use harness::bindings::Binding;
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
 use harness::functions::ext_turn::REPORT_ID;
 use harness::types::turn::TurnRecord;
-use iii_sdk::{InitOptions, register_worker};
+use iii_sdk::{InitOptions, ObserverState, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
@@ -41,6 +42,8 @@ const FAKE_CONNECTION: &str = "conn-cc";
 const CHILD: &str = "s-child";
 const PARENT: &str = "p";
 const REPLY: &str = "DONE: the flaky test is fixed.";
+/// The binding of the parent's report on the child, and its observer.
+const REPORT: &str = "cr_t_p_call-1";
 
 #[derive(Default)]
 struct Store {
@@ -49,7 +52,8 @@ struct Store {
     sessions: BTreeMap<String, Value>,
     /// Session id to its transcript entries.
     entries: BTreeMap<String, Vec<Value>>,
-    /// Every harness -> engine call: `(function_id, data)`.
+    /// Every harness -> engine call: `(function_id, data)`, and every
+    /// `observe` message as `("observe", message)`.
     calls: Vec<(String, Value)>,
     /// The fake declares `delegation` (it runs a sub-agent safely), as well
     /// as `permissions`; without it, it is a worker that predates H32.
@@ -58,6 +62,11 @@ struct Store {
     failing: Option<(&'static str, &'static str)>,
     /// Observers the harness created (`observe`): id to `(target, metadata)`.
     bindings: HashMap<String, (String, Value)>,
+    /// Observer ids another connection holds, until they are disposed by id.
+    /// Their `observe` gets no answer before the test's [`Stack::refuse`].
+    held: HashSet<String>,
+    /// A function the engine takes calls of and never answers.
+    silent: Option<&'static str>,
     /// The observed calls the harness reported: `(observer id, observed)`.
     activations: Vec<(String, Value)>,
     /// The harness's answers to calls the engine delivered to it.
@@ -205,6 +214,10 @@ impl Store {
                 return (Ok(json!({ "cancelling": true })), Some(then));
             }
             "engine::workers::register" => Ok(json!({ "success": true })),
+            "engine::observers::dispose" => {
+                self.held.remove(data["id"].as_str().unwrap_or_default());
+                Ok(json!({ "disposed": true }))
+            }
             "sandbox::adapter::info" => Err("no sandbox router on this engine".into()),
             _ => Err(format!("unexpected mock RPC {function}: {data}")),
         };
@@ -308,6 +321,14 @@ impl Stack {
                 // the source's host, the harness itself.
                 if message["type"] == "observe" {
                     let id = message["id"].as_str().unwrap_or_default().to_string();
+                    let held = {
+                        let mut store = state.lock().unwrap();
+                        store.calls.push(("observe".into(), message.clone()));
+                        store.held.contains(&id)
+                    };
+                    if held {
+                        continue;
+                    }
                     let source = &message["source"];
                     let target = message["target"]["function_id"]
                         .as_str()
@@ -354,6 +375,9 @@ impl Stack {
                 }
                 let function = message["function_id"].as_str().unwrap_or_default();
                 let (result, then) = state.lock().unwrap().respond(function, &message["data"]);
+                if state.lock().unwrap().silent == Some(function) {
+                    continue;
+                }
                 if !message["invocation_id"].is_null() {
                     let mut reply = json!({ "type": "invocationresult",
                         "invocation_id": message["invocation_id"], "function_id": function });
@@ -425,6 +449,40 @@ impl Stack {
             .filter(|(f, _)| f == function)
             .map(|(_, data)| data.clone())
             .collect()
+    }
+
+    /// The engine refuses the last `observe` of a held observer id.
+    fn refuse(&self, id: &str) {
+        let refusal = json!({ "type": "observeresult", "id": id, "state": "error",
+            "error": { "code": "OBSERVER_ID_CONFLICT",
+                "message": format!("observer id already in use: {id}") } });
+        self.push.send(refusal).unwrap();
+    }
+
+    /// The child names of the report's observers, in the order the harness
+    /// asked for them.
+    fn observed_reports(&self) -> Vec<String> {
+        self.sent("observe")
+            .iter()
+            .filter(|message| message["id"] == REPORT)
+            .filter_map(|message| message["source"]["args"]["name"].as_str())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// What a spawn that runs again does to the report its first run stored
+    /// on another child, under the topology lock the caller holds: a changed
+    /// record, and a new observer under the same id.
+    async fn replace_report(&self) {
+        let mut record = self.store.lock().unwrap().get("harness_binding", REPORT);
+        record["source"]["args"]["name"] = json!("Again");
+        let next: Binding = serde_json::from_value(record.clone()).unwrap();
+        self.store
+            .lock()
+            .unwrap()
+            .put("harness_binding", REPORT, record);
+        harness::bindings::dispose_observer(&self.deps, REPORT).await;
+        harness::bindings::observe_binding(&self.deps, &next).expect("a report has a source");
     }
 
     /// The parent's turn that calls `harness::spawn`.
@@ -768,4 +826,134 @@ async fn a_read_that_failed_at_start_is_tried_again() {
         store.lock().unwrap().failing = None;
         notified_once(&stack, &turn_id).await;
     }
+}
+
+/// A harness back after a restart whose startup sweep asked for the report's
+/// observer, while another connection holds the id: not answered yet.
+async fn restarted_with_the_report_held() -> Stack {
+    let (store, _) = killed_with_a_sub_agent_at_work().await;
+    {
+        let mut store = store.lock().unwrap();
+        store.held.insert(REPORT.into());
+        store.calls.clear();
+    }
+    let stack = Stack::over(store).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    eventually("the report's observer is asked for", || {
+        stack.observed_reports().len() == 1
+    })
+    .await;
+    stack
+}
+
+// Prevents: a startup that takes an observer id over while a spawn that runs
+// again puts its new report there, and then watches the child of the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_takeover_leaves_an_observer_replaced_meanwhile_alone() {
+    let stack = restarted_with_the_report_held().await;
+    let first = stack.deps.observer_handles.get(REPORT).unwrap();
+    {
+        let _topology = stack.deps.topology.lock().await;
+        stack.refuse(REPORT);
+        eventually("the first observer is refused", || {
+            first.state() != ObserverState::Pending
+        })
+        .await;
+        // Time for a takeover that does not wait for the lock.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stack.store.lock().unwrap().held.clear();
+        stack.replace_report().await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    assert_eq!(stack.observed_reports(), ["Fixer", "Again"]);
+    let disposed = stack.sent("engine::observers::dispose");
+    assert!(disposed.is_empty(), "{disposed:?}");
+    let kept = stack.deps.observer_handles.get(REPORT).unwrap();
+    assert_eq!(kept.state(), ObserverState::Active);
+}
+
+// Prevents: a report nobody observes when the observer a spawn put there
+// meanwhile is refused as well, or one observed from the record it replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_observer_that_is_refused_too_is_taken_over() {
+    let stack = restarted_with_the_report_held().await;
+    {
+        let _topology = stack.deps.topology.lock().await;
+        stack.refuse(REPORT);
+        stack.replace_report().await;
+    }
+    eventually("the replacement is asked for", || {
+        stack.observed_reports().len() == 2
+    })
+    .await;
+    stack.refuse(REPORT);
+
+    eventually("the report is observed", || {
+        stack
+            .deps
+            .observer_handles
+            .get(REPORT)
+            .is_some_and(|handle| handle.state() == ObserverState::Active)
+    })
+    .await;
+    assert_eq!(stack.observed_reports(), ["Fixer", "Again", "Again"]);
+    assert_eq!(stack.sent("engine::observers::dispose").len(), 1);
+}
+
+// Prevents: a takeover that observes a binding again that was removed since
+// the startup sweep read it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_takeover_observes_no_removed_binding() {
+    let stack = restarted_with_the_report_held().await;
+    {
+        let mut store = stack.store.lock().unwrap();
+        store.put("harness_binding", REPORT, Value::Null);
+    }
+    stack.refuse(REPORT);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    assert_eq!(stack.observed_reports(), ["Fixer"]);
+}
+
+// Prevents: a send that waits for one takeover after another, each for
+// seconds, while the engine doesn't answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_waits_behind_one_takeover_at_most() {
+    const OTHER: &str = "cr_t_p_call-2";
+    const DISPOSE: &str = "engine::observers::dispose";
+    let (store, _) = killed_with_a_sub_agent_at_work().await;
+    {
+        let mut store = store.lock().unwrap();
+        let mut other = store.get("harness_binding", REPORT);
+        other["id"] = json!(OTHER);
+        other["observer_id"] = json!(OTHER);
+        store.put("harness_binding", OTHER, other);
+        store.held.extend([REPORT.to_string(), OTHER.to_string()]);
+        store.silent = Some(DISPOSE);
+        store.calls.clear();
+    }
+    let stack = Stack::over(store).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    eventually("both observers are asked for", || {
+        let asked = stack.sent("observe");
+        [REPORT, OTHER]
+            .iter()
+            .all(|id| asked.iter().any(|message| message["id"] == *id))
+    })
+    .await;
+    stack.refuse(REPORT);
+    stack.refuse(OTHER);
+    eventually("a takeover holds the lock", || {
+        !stack.sent(DISPOSE).is_empty()
+    })
+    .await;
+    // Time for the other one to queue for it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // The lock every send takes.
+    let _topology = tokio::time::timeout(Duration::from_secs(20), stack.deps.topology.lock())
+        .await
+        .expect("a takeover gives the lock back");
+    assert_eq!(stack.sent(DISPOSE).len(), 1);
 }
