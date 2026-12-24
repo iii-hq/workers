@@ -1044,6 +1044,7 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
         .store
         .read(|s| s.handoffs.iter().find(|h| h.is(id)).cloned())
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    let h = crate::project::catches_up(ctx, h).await;
     let (Some(env), false) = (h.env.clone(), h.workspace_path.is_empty()) else {
         // A hand-off made before it recorded its worktree: the global selection.
         return selected(ctx);

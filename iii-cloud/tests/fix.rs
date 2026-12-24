@@ -14,6 +14,7 @@ use iii_cloud::handoff::create;
 use iii_cloud::store::State;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
+use support::real_engine::RealEngine;
 use support::repo::{Repo, git, repo};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
@@ -888,6 +889,7 @@ async fn a_done_fix_leaves_something_to_merge_only_while_it_is_ready_and_did_not
     // It went up with the pull request still open on GitHub, or ended with nothing that is ready.
     w.h.ctx.store.update(|s| {
         s.handoffs[0].went_up = Some(WentUp {
+            on: None,
             commit: "b".repeat(40),
             at_ms: 1,
             more: false,
@@ -2774,6 +2776,19 @@ async fn do_it_for_me_waits_for_the_person_once_it_is_ready() {
     // Pressed again, it goes on where it was left.
     let again = w.ask(the_whole_way()).await;
     assert_eq!((&again.id, again.reused), (&asked.id, true));
+    // Live, it is over: the next one is another, in a chat of its own (D-211).
+    w.is(AgentPhase::Done).await;
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].went_up = Some(WentUp {
+            commit,
+            at_ms: now_ms(),
+            more: false,
+            on: None,
+        });
+    });
+    let next = w.ask(the_whole_way()).await;
+    assert!(next.id != asked.id && !next.reused, "{next:?}");
+    assert_eq!(next.session_id, None);
 }
 
 // --- `iii-cloud::handoff::push` ---------------------------------------------------------------
@@ -5548,7 +5563,422 @@ async fn a_ready_fix_merged_on_github_is_not_kept() {
     assert_eq!((w.commit(), w.handoff().branch), (main, next));
 }
 
+/// Who calls the worker through a real engine: the page of the console, and the harness for its agent.
+struct Callers {
+    page: Arc<iii_sdk::IIIClient>,
+    harness: Arc<iii_sdk::IIIClient>,
+    /// The calls of the chat that wait for the person's OK.
+    held: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Callers {
+    async fn ask(
+        iii: &iii_sdk::IIIClient,
+        function: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let request = iii_sdk::CallRequest {
+            timeout_ms: Some(120_000),
+            ..iii_sdk::CallRequest::new(function, payload)
+        };
+        iii.call(request)
+            .await
+            .map_err(|e| format!("{function}: {e}"))
+    }
+
+    async fn on_the_page(&self, function: &str, payload: Value) -> Value {
+        Self::ask(&self.page, function, payload).await.unwrap()
+    }
+
+    async fn agent(&self, function: &str, payload: Value) -> Result<Value, String> {
+        let from = [("iii.session.id", "chat-1")];
+        let call = Self::ask(&self.harness, function, payload);
+        iii_helpers::observability::run_with_baggage(&from, call).await
+    }
+}
+
 impl World {
+    /// The same machine, with a real engine between the worker, the harness and the page.
+    async fn through(mut self, engine: &RealEngine) -> (World, Callers) {
+        let harness = engine.client("harness").await;
+        let held = self.holds_a_call(now_ms());
+        held.lock().unwrap().clear();
+        for (id, answers) in self.h.fake.fns.lock().unwrap().clone() {
+            harness.register_function(
+                &id,
+                iii_sdk::RegisterFunction::new_async(move |request: Value| {
+                    let answer = answers(request).map_err(|e| iii_sdk::Error::Remote {
+                        code: e.code,
+                        message: e.message,
+                        stacktrace: None,
+                    });
+                    async move { answer }
+                }),
+            );
+        }
+        let iii = engine.client("iii-cloud").await;
+        let cfg = self.h.ctx.config().await;
+        let ctx = iii_cloud::ctx::Ctx::with_tick(
+            Arc::new(tokio::sync::RwLock::new(cfg.clone())),
+            Arc::new(iii_cloud::store::Store::open(&cfg.data_path())),
+            Arc::new(iii_cloud::ctx::IiiPlatform { iii: iii.clone() }),
+            Some(Duration::from_millis(20)),
+        );
+        *ctx.cred.lock().unwrap() = self.h.ctx.cred.lock().unwrap().clone();
+        iii_cloud::functions::register_all(&iii, &ctx);
+        self.h.ctx = ctx;
+        let page = engine.client(PAGE).await;
+        for id in [
+            PUSH,
+            "iii-cloud::check",
+            "iii-cloud::deploy",
+            "harness::send",
+        ] {
+            engine.function(&page, id).await;
+        }
+        (
+            self,
+            Callers {
+                page,
+                harness,
+                held,
+            },
+        )
+    }
+
+    /// The page shows this environment of the project, in the copy it checks, with the person's commits.
+    async fn opens(&self, by: &Callers, environment: &str) {
+        let project = json!({ "id": SHOP, "name": "Shop", "endpoint_slug": "shop",
+            "repository": { "id": 1, "full_name": "ada/hello-iii", "default_branch": "main" } });
+        let list = json!({ "projects": [project] });
+        get(&self.server, &format!("/teams/{ACME}/projects"), list).await;
+        let of = json!({ "path": self.repo.checkout, "environment_id": environment,
+            "cloud_project_id": SHOP, "mode": "worktree", "from": "checkout" });
+        by.on_the_page("iii-cloud::project::use", of).await;
+    }
+
+    fn commits_in_their_folder(&self, file: &str, message: &str) {
+        std::fs::write(self.repo.checkout.join(file), message).unwrap();
+        git(&self.repo.checkout, &["add", "."]);
+        git(&self.repo.checkout, &["commit", "-qm", message]);
+    }
+
+    /// "Check": what the person committed is brought in and run here, where it stops.
+    async fn checks(&self, by: &Callers) -> String {
+        let asked = json!({ "run": true, "from_page": true });
+        let check = by.on_the_page("iii-cloud::check", asked).await;
+        let id = check["id"].as_str().unwrap().to_owned();
+        for _ in 0..1_500 {
+            let failed = self.h.ctx.store.read(|s| {
+                let run = s.find_check(&id).and_then(|c| c.run.as_ref());
+                run.is_some_and(|run| run.status == RunStatus::Failed)
+            });
+            if failed {
+                return id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the run of {check} never failed");
+    }
+
+    fn copy_is_on(&self) -> String {
+        git(&self.worktree(), &["rev-parse", "--abbrev-ref", "HEAD"])
+    }
+
+    /// "Fix with your agent", beside the run that failed.
+    async fn presses(&self, by: &Callers, check: &str) -> Value {
+        self.presses_for(by, check, &json!(["local_run"])).await
+    }
+
+    async fn presses_for(&self, by: &Callers, check: &str, items: &Value) -> Value {
+        let asks = json!({ "kind": "ready", "check_id": check, "problem_ids": items,
+            "text": "Fix the local run.", "pressed": true });
+        by.on_the_page("iii-cloud::handoff", asks).await
+    }
+
+    /// What the gate says of the brief's own sending, in the turn `turn`.
+    async fn asked_to_send(&self, by: &Callers, turn: &str) -> (Value, Value) {
+        let brief = json!({ "handoff_id": self.handoff().id });
+        let brief = by.agent("iii-cloud::handoff::brief", brief).await.unwrap();
+        let mut push = brief["push"].clone();
+        push["message"] = json!(format!("Fix {turn}"));
+        let asked = json!({ "session_id": "chat-1", "turn_id": turn, "function_id": PUSH, "arguments": push });
+        let gate = Callers::ask(&by.harness, "iii-cloud::handoff::allows", asked).await;
+        (gate.unwrap(), push)
+    }
+
+    /// The agent writes its fix and sends it until it is ready. `alone`: with no OK of the person's.
+    async fn agent_fixes(&self, by: &Callers, round: &str, alone: bool) -> FixStatus {
+        self.write(&format!("fix-{round}"), "fixed");
+        let (gate, push) = self.asked_to_send(by, round).await;
+        assert_eq!(gate["allowed"], alone, "{round}: {gate}");
+        assert_eq!(gate["unreadable"], Value::Null, "{round}");
+        by.agent(PUSH, push.clone()).await.unwrap();
+        self.the_run_passed().await;
+        let sent = by.agent(PUSH, push).await.unwrap();
+        assert!(
+            sent["next"].as_str().unwrap().starts_with("Done"),
+            "{round}: {sent}"
+        );
+        self.rests().await;
+        let ready = self.fix(&self.handoff().id).await;
+        assert_eq!(ready.state, FixState::Ready, "{round}");
+        ready
+    }
+
+    async fn puts_it_up(&self, by: &Callers, ready: &FixStatus) {
+        let up = json!({ "check_id": ready.check_id, "handoff_id": ready.handoff_id });
+        by.on_the_page("iii-cloud::deploy", up).await;
+        assert!(self.handoff().went_up.is_some());
+    }
+
+    fn files_at(&self, branch: &str) -> String {
+        let files = ["ls-tree", "-r", "--name-only", branch];
+        git(&self.repo.origin, &files).replace('\n', " ")
+    }
+}
+
+/// The page shows an environment that is not production, with nothing checked yet.
+async fn on_the_page_of(engine: &RealEngine) -> (World, Callers) {
+    let w = world(&[]).await;
+    hub(&w).await;
+    git(&w.repo.origin, &["branch", "iii-cloud/staging", "main"]);
+    deploys_each_commit(&w, STAGING, "iii-cloud/staging").await;
+    w.h.fake.on("session::list", |_| {
+        let one = json!({ "session_id": "old", "metadata": { "model": "anthropic::claude" } });
+        Ok(json!({ "sessions": [one] }))
+    });
+    let (w, by) = w.through(engine).await;
+    w.commits_in_their_folder("worker-compose.yaml", APP);
+    w.opens(&by, STAGING).await;
+    (w, by)
+}
+
+/// D-211: the person checks, their agent fixes, they put it up, as many times as they commit. The second time the
+/// page's button went into the work that was live already: it was on a branch that its copy had left, it asked for
+/// an OK for each sending, and each was refused (`WRONG_WORKTREE`). Through a real engine (`III_ENGINE_BIN`;
+/// skipped when unset).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_checked_after_a_deploy_is_fixed_and_put_up_as_the_first_was() {
+    let Some(engine) = RealEngine::start().await else {
+        eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
+        return;
+    };
+    let (w, by) = on_the_page_of(&engine).await;
+    let mut before: Vec<Handoff> = vec![];
+    for round in ["one", "two", "three"] {
+        w.commits_in_their_folder(round, "The person's");
+        // The branch of what is live has more than what went, once: the check itself takes the copy to another one.
+        let of_before = before.last().filter(|_| round == "three");
+        if let Some(old) = of_before {
+            w.a_colleague_commits_on(&old.branch);
+        }
+        let check = w.checks(&by).await;
+        if let Some(old) = of_before {
+            assert_ne!(w.copy_is_on(), old.branch);
+        }
+        // What is live still had a call that waits for their OK, once: it waits no more, and nothing waits behind it.
+        if round == "two" {
+            let call = json!({ "kind": "approval", "session_id": "chat-1", "since_ms": now_ms(),
+                "ref": { "function_call_id": "c1", "function_id": "shell::exec" } });
+            by.held.lock().unwrap().push(call);
+            w.agent.lock().unwrap().status = "running".into();
+            w.until_it("asks", |h| h.agent.approval.is_some()).await;
+        }
+        let messages = w.sent().len();
+        let made = w.presses(&by, &check).await;
+        let held = std::mem::take(&mut *by.held.lock().unwrap());
+        assert_eq!(w.agent.lock().unwrap().stopped, !held.is_empty(), "{round}");
+        w.agent.lock().unwrap().stopped = false;
+        let h = w.handoff();
+        assert_eq!(
+            (&made["reused"], &made["delivered"]),
+            (&json!(false), &json!(true)),
+            "{round}"
+        );
+        assert_eq!(
+            (made["id"].as_str(), made["session_id"].as_str()),
+            (Some(&*h.id), Some("chat-1"))
+        );
+        assert!(
+            before.iter().all(|old| old.id != h.id),
+            "{round}: it is work of its own"
+        );
+        assert_eq!(
+            w.branch(),
+            h.branch,
+            "{round}: on the branch its copy is on"
+        );
+        assert_eq!(
+            w.sent().len(),
+            messages + 1,
+            "{round}: one message, in the same chat"
+        );
+        assert!(
+            w.worktree().join(round).exists(),
+            "{round}: what they committed is there"
+        );
+
+        // The agent fixes it, and sends it with no OK of the person's.
+        let ready = w.agent_fixes(&by, round, true).await;
+        // The person puts it up.
+        w.puts_it_up(&by, &ready).await;
+        let live = w.files_at("iii-cloud/staging");
+        let fixed = format!("fix-{round}");
+        assert!(
+            live.contains(round) && live.contains(&fixed),
+            "{round}: {live}"
+        );
+        before.push(h);
+    }
+    // What was sent before stays where it was, and nobody was asked for a pull request.
+    for (old, last) in before.iter().zip(&before[1..]) {
+        assert_ne!(old.branch, last.branch);
+        assert!(w.on_github().contains(&old.branch));
+    }
+    assert!(!w.asked_gh().contains("pr create"));
+}
+
+/// The button's other places. On a fix that waits for the person, it is the same work, still with no OK, from the
+/// first call on. Pressed again while the agent stands still, it goes to the agent again. And what the person
+/// writes in the chat of what is live goes on in the branch its copy is on by then; a question there changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_button_always_reaches_the_agent_and_its_chat_goes_on_after_a_deploy() {
+    let Some(engine) = RealEngine::start().await else {
+        eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
+        return;
+    };
+    let (w, by) = on_the_page_of(&engine).await;
+    w.commits_in_their_folder("one", "The person's");
+    let made = w.presses(&by, &w.checks(&by).await).await;
+    let first = w.agent_fixes(&by, "one", true).await;
+
+    // Ready, not put up yet, and they commit something else that does not run.
+    w.commits_in_their_folder("two", "The person's");
+    let check = w.checks(&by).await;
+    let again = w.presses(&by, &check).await;
+    assert_eq!(
+        (&again["id"], &again["delivered"]),
+        (&made["id"], &json!(true)),
+        "{again}"
+    );
+    let (gate, _) = w.asked_to_send(&by, "two").await;
+    assert_eq!(gate["allowed"], true, "{gate}");
+    // It does nothing about it, however often it is told to go on. The same press, beside the item or for all there
+    // is, goes to it again, once for any clicks: before its turn begins, and with it at work.
+    for items in [json!(["local_run"]), json!([])] {
+        w.gives_up().await;
+        let messages = w.sent().len();
+        for click in 0..3 {
+            if click == 2 {
+                w.until_it("began", |h| h.continue_at_ms.is_none()).await;
+            }
+            let again = w.presses_for(&by, &check, &items).await;
+            assert_eq!(
+                (&again["id"], &again["delivered"]),
+                (&made["id"], &json!(true))
+            );
+            assert_eq!(w.sent().len(), messages + 1, "{items}");
+        }
+    }
+    let ready = w.agent_fixes(&by, "two again", true).await;
+    assert_eq!(ready.handoff_id, first.handoff_id);
+    w.puts_it_up(&by, &ready).await;
+    let live = w.handoff();
+
+    // Their next check takes the copy to another branch. A question about what is live is only that.
+    w.a_colleague_commits_on(&live.branch);
+    w.commits_in_their_folder("three", "The person's");
+    w.checks(&by).await;
+    let on = w.copy_is_on();
+    assert_ne!(on, live.branch);
+    let messages = w.sent().len();
+    let turn = |said: &str| {
+        let mut agent = w.agent.lock().unwrap();
+        (agent.said, agent.status) = (Some(said.into()), "running".into());
+    };
+    turn("What was it?");
+    w.until_at_work().await;
+    let (_, push) = w.asked_to_send(&by, "four").await;
+    assert_eq!(push["branch"], on.as_str(), "where the copy is");
+    w.rests().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        w.sent().len(),
+        messages,
+        "nobody asked the agent for anything"
+    );
+    assert!(w.handoff().went_up.is_some());
+    // What they ask for there is work, which goes with their OK, as their own words always do.
+    turn("Fix the opening hours too.");
+    w.until_at_work().await;
+    let ready = w.agent_fixes(&by, "four", false).await;
+    assert_eq!((&ready.handoff_id, w.handoff().branch), (&live.id, on));
+    w.puts_it_up(&by, &ready).await;
+    let files = w.files_at("iii-cloud/staging");
+    assert!(
+        files.contains("three") && files.contains("fix-four"),
+        "{files}"
+    );
+
+    // Said in that chat with the next check in view, it is that check's fix.
+    w.commits_in_their_folder("five", "The person's");
+    let check = w.checks(&by).await;
+    let words = json!({ "text": "Fix it.", "intent": "fix",
+        "context": { "place": "check", "check_id": check, "problem_id": "local_run" } });
+    let told = by.on_the_page("iii-cloud::agent::send", words).await;
+    assert_eq!(told["session_id"], "chat-1");
+    let next = w.handoff();
+    assert_ne!(next.id, live.id);
+    assert_eq!((next.check_id, next.branch), (Some(check), w.copy_is_on()));
+    w.until_at_work().await;
+
+    // From a branch that is not the worker's nothing can go, so the person is not asked about it.
+    let (_, push) = w.asked_to_send(&by, "five").await;
+    git(&w.worktree(), &["checkout", "-q", "-b", "aside"]);
+    let asked = json!({ "session_id": "chat-1", "turn_id": "five", "function_id": PUSH, "arguments": push });
+    let gate = Callers::ask(&by.harness, "iii-cloud::handoff::allows", asked)
+        .await
+        .unwrap();
+    let why = gate["unreadable"].as_str().unwrap();
+    assert!(
+        why.contains("nobody was asked") && why.contains("the worktree is on aside"),
+        "{why}"
+    );
+}
+
+impl World {
+    /// Every turn of the agent ends with nothing done, until the worker sends it no more.
+    async fn gives_up(&self) {
+        let still = Duration::from_millis(500);
+        for _ in 0..100 {
+            self.stops();
+            let before = self.sent().len();
+            tokio::time::sleep(still).await;
+            let state = self.handoff().agent.state;
+            let rests = !matches!(state, AgentPhase::Working | AgentPhase::Starting);
+            if rests && self.sent().len() == before {
+                return;
+            }
+        }
+        panic!("it never gave up: {:?}", self.handoff().agent);
+    }
+
+    async fn until_at_work(&self) {
+        let works = |h: &Handoff| h.agent.state == AgentPhase::Working;
+        self.until_it("works", works).await;
+    }
+
+    async fn until_it(&self, what: &str, is: impl Fn(&Handoff) -> bool) {
+        for _ in 0..400 {
+            if is(&self.handoff()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("it never {what}: {:?}", self.handoff().agent);
+    }
+
     fn at_github(&self, of: &str) -> String {
         git(&self.repo.origin, &["rev-parse", of])
     }

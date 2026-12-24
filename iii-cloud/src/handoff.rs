@@ -274,7 +274,7 @@ fn env_folders(ctx: &Ctx) -> Vec<PathBuf> {
 }
 
 /// The worker's fix branches: a hand-off works on one of them, never another.
-const FIX_PREFIX: &str = "iii-cloud/ready-";
+pub(crate) const FIX_PREFIX: &str = "iii-cloud/ready-";
 
 /// A worker worktree on a fix branch, not the person's checkout.
 pub(crate) fn own_worktree(checkout: &str, path: &str, branch: &str) -> bool {
@@ -304,6 +304,7 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
         .ok_or_else(|| {
             CloudError::invalid("no such hand-off (or none open for the selected environment)")
         })?;
+    let h = crate::project::catches_up(ctx, h).await;
     let (project_path, selected_source) = ctx.store.read(|s| {
         let p = s.project.as_ref();
         (
@@ -366,22 +367,20 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
 /// retired, its chat and worktree there). Scoped hand-off + scoped request: the new items join
 /// its scope and go into its chat as one plain message. All-hand-off + scoped request: nothing to
 /// add. Scoped hand-off + unscoped request: it widens to all and the request goes on as a follow-up
-/// (None: the caller's usual path). None too when there is no such hand-off.
+/// (None: the caller's usual path). None too when there is no such hand-off, or its agent stands still with
+/// what is asked: the usual path sends it on. `there`: the hand-off a request may still go to.
 async fn join_active(
     ctx: &Arc<Ctx>,
+    there: impl Fn(&&Handoff) -> bool,
     env: &str,
     request: &HandoffRequest,
 ) -> Option<HandoffResponse> {
     let active = ctx.store.read(|s| {
-        s.handoffs
-            .iter()
-            .find(|h| {
-                h.environment_id == env
-                    && h.kind == HandoffKind::Ready
-                    && h.agent.state != AgentPhase::Stopped
-                    && !retired(ctx, h)
-            })
-            .cloned()
+        let mut all = s.handoffs.iter().filter(there);
+        all.find(|h| {
+            h.kind == HandoffKind::Ready && h.agent.state != AgentPhase::Stopped && !retired(ctx, h)
+        })
+        .cloned()
     })?;
     // A request for all of an all hand-off is the usual path.
     if active.agent.problem_ids.is_empty() && request.problem_ids.as_ref().is_none_or(Vec::is_empty)
@@ -417,12 +416,11 @@ async fn join_active(
         });
         return None;
     }
-    if scope.is_empty() {
-        return Some(reply(&active, active.agent.session_id.is_some(), false));
-    }
     let new: Vec<String> = ids.into_iter().filter(|i| !scope.contains(i)).collect();
-    if new.is_empty() {
-        return Some(reply(&active, active.agent.session_id.is_some(), false));
+    if scope.is_empty() || new.is_empty() {
+        let has_chat = active.agent.session_id.is_some();
+        let stands = has_chat && !crate::fix::at_work(&active) && !on_its_way(ctx, &active);
+        return (!stands).then(|| reply(&active, has_chat, false));
     }
     let text = ctx.store.read(|s| {
         let check = s
@@ -603,11 +601,16 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
         None => false,
     };
     Box::pin(crate::kept::merged_elsewhere(ctx, &sel.env.id, true)).await;
+    // What is live is over, however recent its chat: what the person asks for now is new work.
+    let past = crate::kept::takes_no_more(ctx, &sel.env.id).await;
+    let there = |h: &&Handoff| {
+        h.environment_id == sel.env.id && past.as_ref().is_none_or(|past| past.id != h.id)
+    };
     // The person picks items one by one: an active ready hand-off of this environment takes them
     // in (its scope grows, or becomes all) instead of a second agent starting.
     if request.kind == HandoffKind::Ready
         && ready.is_none()
-        && let Some(done) = join_active(ctx, &sel.env.id, &request).await
+        && let Some(done) = join_active(ctx, there, &sel.env.id, &request).await
     {
         if done.delivered || done.sent == Some(true) {
             crate::leave::pressed_again(ctx, &done.id, press);
@@ -619,9 +622,9 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
     let same = ctx.store.read(|s| {
         s.handoffs
             .iter()
+            .filter(there)
             .find(|h| {
-                h.environment_id == sel.env.id
-                    && h.kind == request.kind
+                h.kind == request.kind
                     && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.check_id == check_id
@@ -644,10 +647,10 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
         ctx.store.read(|s| {
             s.handoffs
                 .iter()
+                .filter(there)
                 .find(|h| {
-                    h.environment_id == sel.env.id
-                        // A fix is never folded into a question: it starts as its own hand-off, in the same chat.
-                        && h.kind != HandoffKind::Ask
+                    // A fix is never folded into a question: it starts as its own hand-off, in the same chat.
+                    h.kind != HandoffKind::Ask
                         && matches!(
                             h.agent.state,
                             AgentPhase::Starting | AgentPhase::Working | AgentPhase::Waiting
@@ -668,9 +671,9 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
         ctx.store.read(|s| {
             s.handoffs
                 .iter()
+                .filter(there)
                 .find(|h| {
-                    h.environment_id == sel.env.id
-                        && h.kind == request.kind
+                    h.kind == request.kind
                         && h.mode == request.mode
                         && h.deployment_id == request.deployment_id
                         && h.agent.session_id.is_some()
@@ -699,9 +702,9 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
     let asking = ctx.store.read(|s| {
         s.handoffs
             .iter()
+            .filter(there)
             .find(|h| {
-                h.environment_id == sel.env.id
-                    && h.kind == request.kind
+                h.kind == request.kind
                     && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.agent.session_id.is_some()
@@ -742,14 +745,26 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
             true
         } else {
             match (&h.agent.session_id, request.text.as_deref()) {
+                // A second click: its agent has what the first one sent.
+                (Some(_), _) if by_button && has_heard(&h, &check_id) => true,
                 (Some(session), Some(text)) => {
                     let (key, message) = (new_id(), format!("{}\n{text}", h.marker));
                     if by_button {
                         crate::leave::writes(ctx, &h.id, &key, &message);
                     }
-                    deliver(ctx, session, &message, &key, &h.workspace_path, Intent::Fix).await
+                    let path = &h.workspace_path;
+                    let went = deliver(ctx, session, &message, &key, path, Intent::Fix).await;
+                    if went && by_button {
+                        ctx.store.update(|s| {
+                            if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
+                                h.person_check_sent = check_id.clone();
+                            }
+                        });
+                    }
+                    went
                 }
-                (Some(_), None) => true,
+                // Nothing went: at work it has all there is, and at rest the person says it in the chat.
+                (Some(_), None) => crate::fix::at_work(&h),
                 // No chat yet: nothing to deliver to. The page starts the chat with the marker
                 // and its text; keeping the text here would send it a second time.
                 (None, _) => false,
@@ -770,7 +785,7 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
             waits_for: None,
         });
     }
-    let (mut workspace_path, mut branch, checkout, source) = ctx.store.read(|s| {
+    let (mut workspace_path, mut branch, checkout, source, took) = ctx.store.read(|s| {
         let p = s.project.as_ref();
         let w = p.and_then(|p| p.workspace.as_ref());
         (
@@ -778,8 +793,15 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
             w.map(|w| w.branch.clone()).unwrap_or_default(),
             p.map(|p| p.path.clone()).unwrap_or_default(),
             w.and_then(|w| w.source.clone()),
+            w.is_some_and(|w| w.from_head.is_some()),
         )
     });
+    // A call of what is live by now has nobody to answer it: until it ends, its branch is not left and nothing else
+    // begins in its chat.
+    let held = past.as_ref().filter(|past| past.agent.approval.is_some());
+    if let Some(past) = held {
+        let _ = give_up(ctx, past, None).await;
+    }
     // A hand-off never works in the person's checkout ("edits this folder"),
     // nor on a branch that is not a fix branch: it gets the worker's worktree.
     let mut worktree_note = None;
@@ -788,8 +810,13 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
     // On its branch, the first commit would change the pull request of the fix that is ready.
     let over = ready.as_ref();
     let over = over.filter(|h| works && (!own || h.workspace_path == workspace_path));
-    if works && (!own || over.is_some()) {
+    // Still on the branch of what went live: this work gets one of its own, with what the person brought in.
+    let anew = past.as_ref().is_some_and(|past| {
+        past.went_up.is_some() && past.workspace_path == workspace_path && past.branch == branch
+    });
+    if works && (!own || over.is_some() || anew) {
         let (from, source) = match own {
+            true if anew && took && !sel.env.production => (Some(UseFrom::Checkout), source),
             // The selection is the worktree already, with what the person brought in.
             true => (None, None),
             false => (Some(UseFrom::Checkout), source),
@@ -860,6 +887,7 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
         });
     // An automatic one always starts in its own new chat, in its worktree, on the model the person picks there.
     if request.kind != HandoffKind::Auto
+        && held.is_none()
         && let (Some((session, asks)), Some(text)) = (previous, text.as_deref())
     {
         let message = format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" });
@@ -963,7 +991,8 @@ async fn kept_by_a_fix(ctx: &Ctx, env: &str, kind: HandoffKind) -> Res<Option<Ha
         return Ok(None);
     };
     let ending = crate::fix::at_work(&h) && crate::fix::is_ready(ctx, &h);
-    let asks = kind != HandoffKind::Ask && crate::fix::asks_the_person(&h);
+    let asks =
+        kind != HandoffKind::Ask && crate::fix::asks_the_person(&h) && !crate::kept::is_live(&h);
     if !(ending || asks) || !hand_off_alive(ctx, &h).await {
         return Ok(None);
     }
@@ -1511,6 +1540,26 @@ pub(crate) async fn is_of_a_deployment(
     }
     let of = |(kind, ..): FixTarget| kind == HandoffKind::DeployFix;
     h.kind == HandoffKind::Ask && fix_target(ctx, &h.environment_id, context).is_ok_and(of)
+}
+
+/// Words that say to fix it, with a check in view that is not of the work this chat had: that work is live, or its
+/// copy went on to what the person has now, and the fix is another one.
+pub(crate) async fn is_of_a_later_check(
+    ctx: &Ctx,
+    h: &Handoff,
+    context: Option<&ChatContext>,
+) -> bool {
+    let Some(id) = context.and_then(|c| c.check_id.as_deref()) else {
+        return false;
+    };
+    let its = ctx
+        .store
+        .read(|s| own_checks(s, h).next().is_some_and(|c| c.id == id));
+    if h.kind == HandoffKind::Ask || its {
+        return false;
+    }
+    let past = crate::kept::takes_no_more(ctx, &h.environment_id).await;
+    past.is_some_and(|past| past.id == h.id)
 }
 
 /// The person authorized a fix in the journey's chat: a question hand-off becomes a fix of the check
@@ -3512,19 +3561,22 @@ pub(crate) async fn hand_off_alive(ctx: &Ctx, h: &Handoff) -> bool {
     chat && (h.workspace_path.is_empty() || Path::new(&h.workspace_path).exists())
 }
 
+/// Its agent works, and was told of this check.
+fn has_heard(h: &Handoff, check_id: &Option<String>) -> bool {
+    crate::fix::at_work(h) && check_id.is_some() && h.person_check_sent == *check_id
+}
+
+/// A message went to the agent, and the turn it begins was not seen yet.
+fn on_its_way(ctx: &Ctx, h: &Handoff) -> bool {
+    let grace = ctx.secs(STALL_SECONDS).as_millis() as i64;
+    !h.continue_refused && h.continue_at_ms.is_some_and(|at| now_ms() - at < grace)
+}
+
 /// An existing hand-off's agent is not working and the person asks again: send it on with what
 /// the newest check of the environment leaves it (its blocking problems and its failed run).
 /// Nothing for an agent that works, one with a real ask of its own open (the person owes an
 /// answer first), one with nothing open, or a check whose run still goes. Whether it went.
 async fn send_on(ctx: &Ctx, h: &Handoff) -> bool {
-    let idle = match h.agent.state {
-        AgentPhase::Waiting | AgentPhase::Done | AgentPhase::Stalled => true,
-        AgentPhase::WaitingForYou => !h.agent.owed(),
-        _ => false,
-    };
-    let Some(session) = h.agent.session_id.clone().filter(|_| idle) else {
-        return false;
-    };
     let Some(check_id) = ctx.store.read(|s| {
         s.check
             .iter()
@@ -3534,12 +3586,21 @@ async fn send_on(ctx: &Ctx, h: &Handoff) -> bool {
     }) else {
         return false;
     };
-    // That check was already sent to the agent (the poll, or this button a moment ago): not twice,
-    // and the answer is yes. One only marked told (the agent was working, the cap was reached, the
-    // session was observing) sent nothing: it goes now when the cap allows, else the page's text goes.
-    if h.person_check_sent.as_deref() == Some(check_id.as_str()) {
+    // That check was sent to the agent a moment ago (the poll, or this button), and its turn has not begun:
+    // not twice, and the answer is yes. One only marked told (the agent was working, the cap was reached, the
+    // session was observing) sent nothing, and one whose turn ended did not end it: it goes now when the cap
+    // allows, else the page's text goes.
+    if h.person_check_sent.as_deref() == Some(check_id.as_str()) && on_its_way(ctx, h) {
         return true;
     }
+    let idle = match h.agent.state {
+        AgentPhase::Waiting | AgentPhase::Done | AgentPhase::Stalled => true,
+        AgentPhase::WaitingForYou => !h.agent.owed(),
+        _ => false,
+    };
+    let Some(session) = h.agent.session_id.clone().filter(|_| idle) else {
+        return false;
+    };
     let Some(lines) =
         person_check_lines(ctx, &check_id, &h.agent.problem_ids).filter(|l| !l.is_empty())
     else {

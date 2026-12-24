@@ -303,9 +303,13 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
         .intent
         .unwrap_or_else(|| intent_of(text, h.agent.intent));
     // The chat of a question holds no fix yet: one of a deployment begins there as every fix does.
-    // So does the one of another deployment than the chat's, when they name it.
+    // So does the one of another deployment than the chat's, when they name it, and the one of a check that came
+    // after what this chat put up.
     let context = request.context.as_ref();
-    if intent == Intent::Fix && crate::handoff::is_of_a_deployment(ctx, &h, text, context).await {
+    if intent == Intent::Fix
+        && (crate::handoff::is_of_a_deployment(ctx, &h, text, context).await
+            || crate::handoff::is_of_a_later_check(ctx, &h, context).await)
+    {
         let fix = HandoffRequest {
             kind: HandoffKind::Ask,
             text: Some(text.to_owned()),

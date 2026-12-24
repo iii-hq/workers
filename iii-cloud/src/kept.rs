@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::check::Selected;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::fix::{by_another, check_of, is_ready, nothing_changed};
+use crate::fix::{at_work, by_another, check_of, is_ready, nothing_changed};
 use crate::project::{is_ancestor, merged_at, merging, selection_follows, was_closed, was_merged};
 use crate::queue::now_ms;
 use crate::store::State;
@@ -360,8 +360,23 @@ fn is_up(s: &mut State, check: &Check, at_ms: i64) {
             commit,
             at_ms,
             more,
+            on: None,
         });
     }
+}
+
+/// Its work is live and its agent is done with it: only what the person asked for since then goes on there.
+pub(crate) fn is_live(h: &Handoff) -> bool {
+    let more = |up: &WentUp| up.more && h.agent.owed();
+    h.went_up.as_ref().is_some_and(|up| !more(up)) && !at_work(h)
+}
+
+/// The hand-off of this environment that takes no other request, though its chat is there: its work is live, or
+/// this worker took its copy to another branch since, for what the person has now. From its own it sends nothing.
+pub(crate) async fn takes_no_more(ctx: &Ctx, env: &str) -> Option<Handoff> {
+    let of = |s: &State| s.handoffs.iter().find(|h| h.environment_id == env).cloned();
+    let h = ctx.store.read(of)?;
+    (is_live(&h) || crate::project::taken_to(ctx, &h).await.is_some()).then_some(h)
 }
 
 /// Whether the hand-off's work is live, so that nothing is asked for it any more: not of its agent, nor
@@ -457,10 +472,14 @@ fn waits(h: &Handoff) -> bool {
 
 /// The person asked for more after it went live, and the worktree has work for it.
 async fn has_more(ctx: &Ctx, h: &Handoff, up: &WentUp, session: &str) -> bool {
+    // What is there on another branch is not its work.
+    if crate::project::taken_to(ctx, h).await.is_some() {
+        return false;
+    }
     let dir = Path::new(&h.workspace_path);
     let same = git(dir, &["rev-parse", "HEAD"])
         .await
-        .is_ok_and(|head| head.trim() == up.commit);
+        .is_ok_and(|head| head.trim() == up.commit || Some(head.trim()) == up.on.as_deref());
     let changed = !same
         || crate::snapshot::dirty_paths(ctx, dir)
             .await

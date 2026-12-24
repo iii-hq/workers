@@ -9,6 +9,7 @@ use crate::bounded::{self, Bounds};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
+use crate::handoff::FIX_PREFIX;
 use crate::tool::{self, git};
 use crate::types::*;
 
@@ -2064,6 +2065,61 @@ pub(crate) async fn without(
     true
 }
 
+/// Who works in the worktree at `path`, on `from`, is on `to` from here on.
+fn now_on(s: &mut crate::store::State, path: &str, from: &str, to: &str) {
+    let mut projects: Vec<&mut Project> = s.project.iter_mut().collect();
+    for h in s.handoffs.iter_mut() {
+        if h.workspace_path == path && h.branch == from {
+            h.branch = to.to_owned();
+        }
+        projects.extend(h.fix.iter_mut().map(|f| &mut f.project));
+    }
+    for w in projects.into_iter().filter_map(|p| p.workspace.as_mut()) {
+        if w.path == path && w.branch == from {
+            w.branch = to.to_owned();
+        }
+    }
+}
+
+/// The branch this worker took the copy of a hand-off to since, for what the person has now. None: the copy is
+/// where the hand-off left it, or somebody else took it elsewhere.
+pub(crate) async fn taken_to(ctx: &Ctx, h: &Handoff) -> Option<String> {
+    let path = &h.workspace_path;
+    if path.is_empty() || !h.branch.starts_with(FIX_PREFIX) {
+        return None;
+    }
+    let head = git(Path::new(path), &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    let head = head.ok()?.trim().to_owned();
+    let ours = ctx.store.read(|s| {
+        let began = |branch: &str| s.worktree_started.get(&format!("{path}\n{branch}"));
+        let shown = s.project.as_ref().and_then(|p| p.workspace.as_ref());
+        let kept = s.ready_fixes.iter().any(|k| k.branch == head);
+        !kept
+            && (shown.is_some_and(|w| w.path == *path && w.branch == head)
+                || began(&head).is_some_and(|at| began(&h.branch).is_none_or(|was| at >= was)))
+    });
+    (ours && head != h.branch && head.starts_with(FIX_PREFIX)).then_some(head)
+}
+
+/// The agent of a hand-off works in its copy again, which is on another branch by now (`taken_to`): the hand-off
+/// goes on there, where what it sends can go. What went live stays on the branch it went from.
+pub(crate) async fn catches_up(ctx: &Ctx, h: Handoff) -> Handoff {
+    let Some(branch) = taken_to(ctx, &h).await else {
+        return h;
+    };
+    let at = git(Path::new(&h.workspace_path), &["rev-parse", "HEAD"]).await;
+    let at = at.ok().map(|at| at.trim().to_owned());
+    let now = ctx.store.update(|s| {
+        now_on(s, &h.workspace_path, &h.branch, &branch);
+        let x = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
+        if let Some(up) = &mut x.went_up {
+            up.on = at;
+        }
+        Some(x.clone())
+    });
+    now.unwrap_or(h)
+}
+
 /// Gives a worktree on a name of before (`ready-<env>`, the same on every machine) this machine's
 /// name, commits and all: a push to the old one would meet a colleague's. It keeps the old name only
 /// while origin has unfinished work under it that is all here, since its pull request follows the
@@ -2089,18 +2145,7 @@ async fn own_name(ctx: &Ctx, wt: &Path, branch: String, mine: String, base: &str
         if let Some(at) = s.worktree_started.remove(&format!("{path}\n{branch}")) {
             s.worktree_started.insert(format!("{path}\n{mine}"), at);
         }
-        let mut projects: Vec<&mut Project> = s.project.iter_mut().collect();
-        for h in s.handoffs.iter_mut() {
-            if h.workspace_path == path && h.branch == branch {
-                h.branch = mine.clone();
-            }
-            projects.extend(h.fix.iter_mut().map(|f| &mut f.project));
-        }
-        for w in projects.into_iter().filter_map(|p| p.workspace.as_mut()) {
-            if w.path == path && w.branch == branch {
-                w.branch = mine.clone();
-            }
-        }
+        now_on(s, &path, &branch, &mine);
     });
     mine
 }

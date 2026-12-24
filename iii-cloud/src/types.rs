@@ -1545,6 +1545,9 @@ pub struct WentUp {
     /// The person asked it for more since then, on the page.
     #[serde(default)]
     pub more: bool,
+    /// The commit its copy was at when its agent worked there again, on another branch by then.
+    #[serde(default)]
+    pub on: Option<String>,
 }
 
 /// Where a fix was asked for, as this machine recorded it: never what an agent or a call's

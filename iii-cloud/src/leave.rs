@@ -123,17 +123,32 @@ pub(crate) fn says_more(text: Option<&str>, environment: &str) -> bool {
         && !number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The person pressed for a fix that is already there. One that goes on alone stays as it is, with
-/// what they said since; pressed for on this machine, it no longer hangs on what iii cloud may do.
+/// The person pressed for a fix that is already there, and its agent has it. One that goes on alone stays as it
+/// is, with what they said since; pressed for on this machine, it no longer hangs on what iii cloud may do.
 pub(crate) fn pressed_again(ctx: &Ctx, id: &str, press: Leave) {
-    ctx.store.update(|s| {
-        if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
-            again(&mut h.leave, press);
-            if let Some(up) = &mut h.went_up {
-                up.more = true;
-            }
+    let agent = ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+        again(&mut h.leave, press);
+        if let Some(up) = &mut h.went_up {
+            up.more = true;
         }
+        if crate::fix::at_work(h) {
+            return None;
+        }
+        // Its turn has not begun yet: until it does, what it was at rest with says nothing of it.
+        (h.agent.state, h.agent.intent) = (AgentPhase::Working, Intent::Fix);
+        (h.agent.question, h.agent.question_source) = (None, None);
+        let now = chrono::Utc::now().timestamp_millis();
+        h.continue_at_ms.get_or_insert(now);
+        h.continue_refused = false;
+        if let Some(fix) = &mut h.fix {
+            fix.ready_in_turn = false;
+        }
+        Some(h.agent.clone())
     });
+    if let Some(agent) = agent {
+        emit(ctx, &agent);
+    }
 }
 
 /// The same, of one that may still wait for the agent. True: this press is the one it goes by now.
@@ -412,7 +427,15 @@ async fn why_nothing_goes(
         }
         own => own.ok()?,
     };
-    let copy = its_copy(ctx, &h).await.ok()?;
+    let copy = match its_copy(ctx, &h).await {
+        Err(e) if e.code == "WRONG_WORKTREE" => {
+            return Some(format!(
+                "Nothing was sent, and nobody was asked. {}",
+                e.message
+            ));
+        }
+        copy => copy.ok()?,
+    };
     let why = match crate::push::nothing_new(ctx, &h, &copy, &request.files).await {
         None if !covered => crate::push::all_there(ctx, &h, &copy).await,
         why => why,

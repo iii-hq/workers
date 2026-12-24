@@ -38,6 +38,7 @@ const NAMED: usize = 20;
 pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPushed> {
     let callers = callers();
     let h = own(ctx, &request.handoff_id, &callers)?;
+    let h = crate::project::catches_up(ctx, h).await;
     let copy = its_copy(ctx, &h).await?;
     let (ws, repository) = (copy.sel.workspace.as_path(), copy.repository.as_str());
     let env = environment(ctx, &copy.sel).await?;
@@ -176,6 +177,7 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
     if h.agent.intent != Intent::Fix {
         return None;
     }
+    let h = crate::project::catches_up(ctx, h).await;
     let copy = its_copy(ctx, &h).await.ok()?;
     let ws = copy.sel.workspace.as_path();
     let (changed, _) = crate::run::dirty_split(ctx, ws).await?;
