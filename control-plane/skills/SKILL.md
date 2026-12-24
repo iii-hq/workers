@@ -23,7 +23,8 @@ Install it with `iii call compose::add worker=control-plane`.
 
 - `control-plane::activities::list` — what runs now (`filter.state` is `active`
   by default; use `terminal` or `all` for what ended). Filter by `project_id`,
-  `kinds`, `provider`, `owner_type`, `root_id`, `management` or `text`.
+  `kinds`, `provider`, `owner_type`, `root_id`, `management` or `text` (part of
+  the name; it finds what ended too).
 - `control-plane::activities::get`, `::graph`, `::history`, `::explain` — one
   activity, the tree around it, its transitions, and why it exists.
 - `control-plane::attention::list` — items that need a person (approvals,
@@ -45,6 +46,8 @@ they ask directly. An `<iii-context scope="project" project="prj_…">` block
 on top of the first message says what the conversation is about; it limits
 nothing.
 
+- Find work they name: `activities::list` with `filter.text`. Idle conversations
+  are there too, and not in the summary: look before you say it isn't there.
 - Approve, deny or answer an item: `control-plane::attention::respond`.
 - Stop, pause, resume or restart work, start new work
   (`{action: "start", target: {project_id}, args: {kind, input}}`; with

@@ -550,7 +550,7 @@ export function contextOf(selection: { project?: { id: string; name: string } | 
 
 /** What the block says to the agent. The control plane's `context_block` (Rust) writes the same bytes. */
 export const CONTEXT_BODY =
-  "This conversation is about the person's work on this machine. Read it with control-plane::summary::get and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how)."
+  "This conversation is about the person's work on this machine. Read it with control-plane::summary::get, control-plane::activities::list (filter.text finds any work by its name) and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how)."
 
 /**
  * The block the chip writes into a message: ids only, never names. An opening line, a body line and a
