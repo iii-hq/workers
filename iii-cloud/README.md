@@ -255,8 +255,9 @@ What the log, the versions and the files can't tell, so that nobody takes them f
 - **A program that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make
   a secret is refused, and so is one from the code it gives to `code-runner`, from a queue, from a schedule and from an
   observer that one of those made. `iii call` in a shell is not. An agent can also put that shell in a queue
-  (`shell::exec` through `engine::queue::enqueue`). With approvals on, you are asked first, and the question names
-  `shell::exec`. With approvals off nobody asks.
+  (`shell::exec` through `engine::queue::enqueue`). When it does so with a call of its own and approvals are on, you are
+  asked first, and the question names `shell::exec`. With approvals off nobody asks. And the code it gives to
+  `code-runner` puts any function in a queue or in a schedule with approvals on or off, and nobody asks.
 - **"Always allow" given to `engine::queue::enqueue` is given to every function.** An agent then queues any of them and
   nobody asks, also one it is asked about when it calls it itself (`shell::exec`). Say yes to it once at a time.
 
