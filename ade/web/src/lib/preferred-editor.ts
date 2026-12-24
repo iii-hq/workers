@@ -29,7 +29,8 @@ export function savePreferredEditor(editor: EditorId): void {
 function subscribe(onChange: () => void): () => void {
   // Another tab's change arrives as a storage event; this tab's as ours.
   const onStorage = (event: StorageEvent) => {
-    if (event.key === KEY) onChange()
+    // No key: that tab cleared the whole storage.
+    if (event.key === KEY || event.key === null) onChange()
   }
   window.addEventListener(CHANGE_EVENT, onChange)
   window.addEventListener('storage', onStorage)

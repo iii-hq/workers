@@ -16,6 +16,7 @@ import {
 } from '@/lib/keybindings/registry'
 import {
   getPageCommands,
+  offeredPageCommands,
   paneCommands,
   registerPageCommands,
   resetPageCommands,
@@ -79,6 +80,21 @@ describe('OpenInEditorControl', () => {
     await press(item('Open in Zed'))
     expect(follow).toHaveBeenCalledExactlyOnceWith('zed://file/work/orchard')
     expect(button('Open in Zed')).not.toBeNull()
+  })
+
+  it('follows a pick made in another tab, and storage cleared there', async () => {
+    await render(<OpenInEditorControl folder="/work/orchard" />)
+    // Another tab writes without this one's own event.
+    const elsewhere = (key: string | null) =>
+      act(async () =>
+        window.dispatchEvent(new StorageEvent('storage', { key })),
+      )
+    localStorage.setItem('iii-preferred-editor', 'zed')
+    await elsewhere('iii-preferred-editor')
+    expect(button('Open in Zed')).not.toBeNull()
+    localStorage.clear()
+    await elsewhere(null)
+    expect(button('Open in VS Code')).not.toBeNull()
   })
 
   it('shows nothing on a phone or a tablet', async () => {
@@ -184,17 +200,30 @@ describe('the shortcut', () => {
     expect(preventDefault).toHaveBeenCalled()
   })
 
-  it('names the folder in the palette, so two chats read apart', async () => {
+  it('has a palette row per folder: two chats offer both, not only the first', async () => {
+    const offered = () =>
+      offeredPageCommands(getPageCommands()).map((row) => row.command)
     await render(
       <>
         <Pane api={api('left')} folder="/work/one/orchard" />
         <Pane api={api('right')} folder="/work/two/orchard" />
       </>,
     )
-    expect(getPageCommands().map((row) => row.command.detail)).toEqual([
+    expect(offered().map((command) => command.detail)).toEqual([
       'Open orchard (/work/one/orchard)',
       'Open orchard (/work/two/orchard)',
     ])
+    offered()[1].run()
+    expect(follow).toHaveBeenCalledExactlyOnceWith(
+      'vscode://file/work/two/orchard?windowId=_blank',
+    )
+    await render(
+      <>
+        <Pane api={api('left')} folder="/work/one/orchard" />
+        <Pane api={api('right')} folder="/work/one/orchard" />
+      </>,
+    )
+    expect(offered()).toHaveLength(1)
   })
 
   it('names the preferred editor in the palette, and leaves without a folder', async () => {

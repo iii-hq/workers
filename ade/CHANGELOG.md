@@ -14,9 +14,10 @@
 ### Added
 
 - **Open in VS Code, Cursor or Zed, always in reach.** The chat header has a button that opens the
-  chat's folder in your preferred editor, the one you picked last. Its menu, the context pane's
-  folder menu and the palette have it too; the key is ⌃⌘O on a Mac and Alt+Shift+O elsewhere. A
-  folder opens in a window of its own instead of replacing the last one.
+  chat's folder in your preferred editor, the one you picked last. Its menu and the
+  context pane's folder menu list all three; the palette has the preferred one. The key is ⌃⌘O on a
+  Mac and Alt+Shift+O elsewhere. In VS Code and Cursor a folder opens in a window of its own instead
+  of replacing the last one; Zed follows its own setting.
 - **Your editor opens files on another machine over SSH.** Set the SSH host under "Editor
   settings…" in the same menu. When the engine's address is another machine, the first open asks
   for it. VS Code and Cursor need their Remote SSH extension.
