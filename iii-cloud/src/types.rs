@@ -1651,7 +1651,8 @@ pub struct HandoffProgressResponse {
     pub note: Option<String>,
 }
 
-/// A hand-off the worker follows. One open per environment; a new one replaces it.
+/// A hand-off the worker follows. One open per environment, which a new one replaces, and beside it a live fix about a
+/// moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Handoff {
     pub id: String,

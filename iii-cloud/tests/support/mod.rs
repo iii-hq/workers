@@ -2,6 +2,7 @@
 //! events) and a context builder that points at a mock cloud.
 #![allow(dead_code)]
 
+pub mod fixes;
 pub mod keys;
 pub mod live;
 #[cfg(unix)]

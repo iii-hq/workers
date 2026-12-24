@@ -17,6 +17,7 @@ use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res};
 use crate::handoff::{NOTHING_CHANGED, Turn, deliver_turn, function_policy, let_read, own_checks};
+use crate::home::Home;
 use crate::queue;
 use crate::tool::git;
 use crate::types::*;
@@ -142,7 +143,7 @@ pub(crate) async fn start(
     let ready = ready.filter(|_| !over);
     Box::pin(crate::kept::merged_elsewhere(ctx, &env, true)).await;
     let before = ctx.store.read(|s| {
-        let h = s.handoffs.iter().find(|h| h.environment_id == env)?;
+        let h = s.in_line(&env)?;
         Some((h.workspace_path.clone(), h.branch.clone()))
     });
     let from = (request.kind == HandoffKind::Ready).then_some(UseFrom::Checkout);
@@ -205,31 +206,39 @@ pub(crate) async fn start(
         ready_in_turn: false,
         told_lacks: None,
         said_no: None,
-        over,
+        over: over.clone(),
         landed: None,
         up: None,
         told_changes: None,
         asked_again: None,
         also: vec![],
     }));
+    handoff.live = Box::new(crate::live::Live {
+        home: handoff.fix.as_deref().map(|fix| Home::of(&fix.project)),
+        base: ctx.store.read(|s| {
+            let of = s.worktree_base.get(&handoff.workspace_path);
+            over.or_else(|| Some(of?.1.clone()))
+        }),
+        title: Some(title.clone()),
+        started_by: crate::history::person(ctx),
+        ..Default::default()
+    });
+    // The row of the one before it says what that one changed.
+    let line = |h: &Handoff| h.environment_id == env && !crate::live::of_a_moment(h);
+    crate::history::keep_changed(ctx, line).await;
     // The brief answers for this hand-off from its first call on.
     let marker = handoff.marker.clone();
+    let ready_id = ready.as_ref().map(|h| h.id.clone());
     let replaced = ctx.store.update(|s| {
         if queued {
             // It keeps its place until its chat has the message, so a restart now loses nothing.
             let waits = |q: &&mut QueuedFix| q.id == id && q.left_at_ms.is_none();
             s.fix_queue.iter_mut().find(waits)?.chat = previous.clone();
         }
-        let old: Vec<Handoff> = s
-            .handoffs
-            .iter()
-            .filter(|h| h.environment_id == handoff.environment_id)
-            .cloned()
-            .collect();
-        s.handoffs
-            .retain(|h| h.environment_id != handoff.environment_id);
+        let ready = ready.clone().map(|h| crate::history::up_to_now(s, h));
+        let old: Vec<Handoff> = s.handoffs.extract_if(.., |h| line(h)).collect();
         s.handoffs.push(handoff.clone());
-        s.ready_fixes.extend(ready.clone());
+        s.ready_fixes.extend(ready);
         Some(old)
     });
     // Nothing began: the worktree and the ready fix are as they were.
@@ -282,6 +291,9 @@ pub(crate) async fn start(
         }
         let agent = h.agent.clone();
         queue::began(s, &env, &id, &request);
+        // One that is ready stays, and is told of as it is.
+        let over = replaced.iter().filter(|h| Some(&h.id) != ready_id.as_ref());
+        crate::history::remember(s, over);
         Some(agent)
     });
     if let Some(agent) = agent {
@@ -611,6 +623,12 @@ pub(crate) fn of_a_check(h: &Handoff) -> bool {
     matches!(h.kind, HandoffKind::Ready | HandoffKind::Auto) && h.check_id.is_some()
 }
 
+/// Asked for with its target: iii cloud's and the machines page's. It has its line, its own branch and pull request, and
+/// waits for the press.
+pub(crate) fn with_a_target(h: &Handoff) -> bool {
+    h.fix.is_some() && !of_a_check(h)
+}
+
 /// Whether the fix that is ready is of a check: `begins_over` gives a copy that has the check it is ready by.
 pub(crate) fn asked_here(ctx: &Ctx, h: &Handoff) -> bool {
     let own = |s: &crate::store::State| s.handoffs.iter().any(|x| x.id == h.id && of_a_check(x));
@@ -671,7 +689,7 @@ pub(crate) fn at_work(h: &Handoff) -> bool {
 /// What whoever asked for a fix that waits is told.
 fn waits(ctx: &Ctx, env: &str, id: &str) -> HandoffResponse {
     ctx.store.read(|s| {
-        let agent = s.handoffs.iter().find(|h| h.environment_id == env);
+        let agent = s.in_line(env);
         HandoffResponse {
             id: id.to_string(),
             marker: crate::handoff::marker_of(id),
@@ -737,7 +755,7 @@ async fn join(
         // Its own goes on, whatever was said of it while it waited.
         let there = |h: &&Handoff| h.id == id || h.agent.state != AgentPhase::Stopped;
         let mut here = s.handoffs.iter().filter(|h| h.environment_id == sel.env.id);
-        let h = here.find(there)?;
+        let h = here.find(|h| !crate::live::of_a_moment(h) && there(h))?;
         Some((h.clone(), own_checks(s, h).next().cloned()))
     }) else {
         return Ok(Joined::None);
@@ -1888,10 +1906,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
     let waits_for = queue::waits_for(s, &q.environment_id, &q.id);
     // Its turn may have come and gone with something missing: behind an agent again, it only waits.
     let why = q.why.clone().filter(|_| waits_for.is_none());
-    let agent = s
-        .handoffs
-        .iter()
-        .find(|h| h.environment_id == q.environment_id);
+    let agent = s.in_line(&q.environment_id);
     let chat = agent.and_then(|h| h.agent.session_id.clone());
     FixStatus {
         handoff_id: q.id.clone(),

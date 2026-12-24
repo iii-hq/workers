@@ -98,10 +98,11 @@ pub(crate) fn began(s: &mut State, env: &str, id: &str, request: &HandoffRequest
 fn leave(s: &mut State, id: &str, why: Option<String>) {
     s.handoffs
         .retain(|h| h.id != id || h.agent.session_id.is_some());
-    let chats = &s.handoffs;
+    let of = s.fix_queue.iter().find(|q| q.id == id);
+    let there = of.and_then(|q| s.in_line(&q.environment_id));
+    let chat = there.and_then(|h| h.agent.session_id.clone());
     if let Some(q) = s.fix_queue.iter_mut().find(|q| q.id == id) {
-        let there = chats.iter().find(|h| h.environment_id == q.environment_id);
-        q.chat = there.and_then(|h| h.agent.session_id.clone());
+        q.chat = chat;
         (q.why, q.left_at_ms) = (why, Some(now_ms()));
     }
     s.fix_queue
@@ -191,9 +192,9 @@ pub(crate) fn number_of(s: &State, q: &QueuedFix) -> Option<u64> {
 /// The agent the queue of an environment waits for: it works there, or waits for the person.
 pub(crate) fn ahead<'a>(s: &'a State, env: &str) -> Option<&'a Handoff> {
     let first = waiting(s, env).next()?;
-    let mut agents = s.handoffs.iter().filter(|h| h.environment_id == env);
     // Its own hand-off is a start that a restart of the worker cut: it goes on.
-    agents.find(|h| h.id != first.id && (at_work(h) || asks_the_person(h)))
+    s.in_line(env)
+        .filter(|h| h.id != first.id && (at_work(h) || asks_the_person(h)))
 }
 
 /// The environment is free for the first that waits.

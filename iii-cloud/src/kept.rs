@@ -38,8 +38,7 @@ pub(crate) fn check<'a>(s: &'a State, h: &Handoff) -> Option<&'a Check> {
 /// None: there is none, or it went up already.
 pub(crate) async fn begins_over(ctx: &Ctx, env: &str) -> Option<Handoff> {
     let (mut h, check) = ctx.store.read(|s| {
-        let of = |h: &&Handoff| h.environment_id == env && h.went_up.is_none();
-        let h = s.handoffs.iter().find(of)?;
+        let h = s.in_line(env).filter(|h| h.went_up.is_none())?;
         let check = check_of(s, h, h.fix.as_ref()?)?;
         let mut deploys = s.deploys.iter();
         let up = deploys.any(|d| d.check_id.as_deref() == Some(check.id.as_str()));
@@ -180,8 +179,13 @@ pub(crate) async fn let_go(ctx: &Ctx, env: &EnvironmentInfo) {
             _ => true,
         };
         if gone {
-            ctx.store
-                .update(|s| s.ready_fixes.retain(|kept| kept.id != h.id));
+            ctx.store.update(|s| {
+                let over: Vec<Handoff> = s
+                    .ready_fixes
+                    .extract_if(.., |kept| kept.id == h.id)
+                    .collect();
+                crate::history::remember(s, over.iter());
+            });
         }
     }
 }
@@ -228,8 +232,8 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
         let kept: Vec<Handoff> = s.ready_fixes.iter().filter(of).cloned().collect();
         let own = |h: &&Handoff| h.check_id.as_deref() == Some(check_id);
         let of_kept = kept.iter().find(own).map(|h| h.id.clone());
-        let mut top = s.handoffs.iter().filter(of);
-        let of_top = top.find(|h| crate::handoff::own_checks(s, h).any(|c| c.id == check_id));
+        let top = s.in_line(env);
+        let of_top = top.filter(|h| crate::handoff::own_checks(s, h).any(|c| c.id == check_id));
         // Up with what is not a fix, it is up by itself: nobody follows that one here.
         let of_top = of_top.filter(|h| h.fix.is_some());
         let with = of_kept.clone().or(of_top.map(|h| h.id.clone()));
@@ -256,7 +260,8 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
         went_with(s, &up, with.as_deref());
         is_up(s, &checked, now_ms());
         let shown = s.check.clone().filter(|c| deployed && its(c));
-        let top = s.handoffs.iter_mut().find(|h| h.environment_id == env);
+        let top = s.in_line(env).map(|h| h.id.clone());
+        let top = s.handoffs.iter_mut().find(|h| Some(&h.id) == top.as_ref());
         let agent = top.map(|top| {
             if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
                 fix.landed = Some(landed);
@@ -374,8 +379,7 @@ pub(crate) fn is_live(h: &Handoff) -> bool {
 /// The hand-off of this environment that takes no other request, though its chat is there: its work is live, or
 /// this worker took its copy to another branch since, for what the person has now. From its own it sends nothing.
 pub(crate) async fn takes_no_more(ctx: &Ctx, env: &str) -> Option<Handoff> {
-    let of = |s: &State| s.handoffs.iter().find(|h| h.environment_id == env).cloned();
-    let h = ctx.store.read(of)?;
+    let h = ctx.store.read(|s| s.in_line(env).cloned())?;
     (is_live(&h) || crate::project::taken_to(ctx, &h).await.is_some()).then_some(h)
 }
 

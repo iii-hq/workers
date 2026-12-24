@@ -290,17 +290,9 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
     let selected_env = ctx.store.read(|s| s.environment_id().map(str::to_owned));
     let h = ctx
         .store
-        .read(|s| {
-            s.handoffs
-                .iter()
-                .find(|h| match &request.handoff_id {
-                    Some(id) => h.is(id),
-                    None => {
-                        Some(&h.environment_id) == selected_env.as_ref()
-                            && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
-                    }
-                })
-                .cloned()
+        .read(|s| match &request.handoff_id {
+            Some(id) => s.handoffs.iter().find(|h| h.is(id)).cloned(),
+            None => open_here(s, selected_env.as_deref()?).cloned(),
         })
         .ok_or_else(|| {
             CloudError::invalid("no such hand-off (or none open for the selected environment)")
@@ -873,6 +865,11 @@ async fn make(
     if !live_fix && let Some(answer) = kept_by_a_fix(ctx, &sel.env.id, request.kind).await? {
         return Ok(answer);
     }
+    if request.kind == HandoffKind::DeployFix
+        && let Some(answer) = fixed_in_line(ctx, sel, request.deployment_id.as_deref())?
+    {
+        return Ok(answer);
+    }
     // What the person gave one agent, for one problem, is not another's: other work never joins it.
     if !live_fix && !asks && crate::live::going(ctx, &sel.env.id, reach) {
         return Err(crate::live::busy(&sel.env.name));
@@ -883,6 +880,8 @@ async fn make(
     let ready = ready.filter(|h| match request.kind {
         HandoffKind::Ready => !crate::fix::asked_here(ctx, h),
         HandoffKind::Auto => h.kind != HandoffKind::Auto,
+        // Beside it, in a copy of its own: nothing begins over it.
+        HandoffKind::LiveFix => !crate::fix::with_a_target(h),
         _ => true,
     });
     let gone = match &ready {
@@ -892,6 +891,7 @@ async fn make(
     Box::pin(crate::kept::merged_elsewhere(ctx, &sel.env.id, true)).await;
     // What is live is over, however recent its chat: what the person asks for now is new work.
     let past = crate::kept::takes_no_more(ctx, &sel.env.id).await;
+    let past = past.filter(|_| !live_fix);
     let there = |h: &&Handoff| {
         h.environment_id == sel.env.id
             && !live_fix
@@ -1195,9 +1195,9 @@ async fn make(
     // else is set aside, in words, so the agent does not read this as its answer. An old chat that
     // is gone delivers nothing.
     let previous = ctx.store.read(|s| {
-        s.handoffs
-            .iter()
-            .find(|h| h.environment_id == handoff.environment_id)
+        let mut any = s.handoffs.iter();
+        s.in_line(&sel.env.id)
+            .or_else(|| any.find(|h| h.environment_id == sel.env.id))
             .and_then(|h| {
                 let asks = h.agent.owed() && h.agent.approval.is_none();
                 let own = crate::power::its_own_chat(h);
@@ -1268,12 +1268,17 @@ async fn make(
         let draft = request.text.as_ref().map(|t| format!("{marker}\n{t}"));
         handoff.leave.draft = draft;
     }
-    // One open hand-off per environment: a new one replaces it, and a fix that is ready keeps its press.
-    crate::history::keep_changed(ctx, |h| h.environment_id == handoff.environment_id).await;
+    // One open hand-off per environment: a new one replaces it, and a fix that is ready keeps its press. A live fix
+    // replaces no fix with a target: they go side by side.
+    let over = |h: &Handoff| {
+        h.environment_id == handoff.environment_id && !(live_fix && crate::fix::with_a_target(h))
+    };
+    crate::history::keep_changed(ctx, over).await;
     ctx.store.update(|s| {
+        let ready = ready.map(|h| crate::history::up_to_now(s, h));
         s.handoffs
             .retain(|h| ready.as_ref().is_none_or(|r| r.id != h.id));
-        crate::history::put_away(s, &handoff.environment_id);
+        crate::history::put_away(s, over);
         s.handoffs.push(handoff.clone());
         s.ready_fixes.extend(ready);
     });
@@ -1357,6 +1362,46 @@ async fn kept_by_a_fix(ctx: &Ctx, env: &str, kind: HandoffKind) -> Res<Option<Ha
         asks: true,
         ..standing(h)
     }))
+}
+
+/// A fix with a target keeps to its one failure. `deploy_fix` for another one waits: it never goes into that chat, nor
+/// takes its place. For the same one, the fix that is ready already is the answer.
+fn fixed_in_line(
+    ctx: &Ctx,
+    sel: &crate::home::Site,
+    deployment: Option<&str>,
+) -> Res<Option<HandoffResponse>> {
+    let here = |h: &&Handoff| h.environment_id == sel.env.id && crate::fix::with_a_target(h);
+    let same = |h: &Handoff| h.deployment_id.as_deref() == deployment;
+    let (top, kept) = ctx.store.read(|s| {
+        let waits = |h: &&Handoff| h.fix.as_ref().is_some_and(|fix| fix.up.is_none());
+        let mut kept = s.ready_fixes.iter().filter(here).filter(waits);
+        let top = s.in_line(&sel.env.id).filter(here);
+        (top.cloned(), kept.find(|h| same(h)).cloned())
+    });
+    let ready = kept.or_else(|| {
+        top.clone()
+            .filter(|h| same(h) && !crate::fix::at_work(h) && crate::fix::is_ready(ctx, h))
+    });
+    if let Some(h) = ready {
+        return Ok(Some(HandoffResponse {
+            delivered: false,
+            ..standing(h)
+        }));
+    }
+    match top.is_some_and(|h| crate::fix::at_work(&h) && !same(&h)) {
+        true => Err(crate::live::busy(&sel.env.name)),
+        false => Ok(None),
+    }
+}
+
+/// The open hand-off of an environment, for a call that names none.
+fn open_here<'a>(s: &'a crate::store::State, env: &str) -> Option<&'a Handoff> {
+    let open = |h: &&Handoff| {
+        h.environment_id == env && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
+    };
+    let mut all = s.handoffs.iter();
+    s.in_line(env).filter(open).or_else(|| all.find(open))
 }
 
 /// The first line of a hand-off's messages, which says which one it is.
@@ -1502,14 +1547,13 @@ async fn ask_live(
     live: &crate::live::Live,
 ) -> Option<HandoffResponse> {
     let h = ctx.store.read(|s| {
-        s.handoffs
-            .iter()
-            .find(|h| {
-                h.environment_id == env
-                    && h.agent.session_id.is_some()
-                    && h.agent.state != AgentPhase::Stopped
-            })
-            .cloned()
+        let of = |h: &&Handoff| {
+            h.environment_id == env
+                && h.agent.session_id.is_some()
+                && h.agent.state != AgentPhase::Stopped
+        };
+        let mut all = s.handoffs.iter();
+        s.shown(env).filter(of).or_else(|| all.find(of)).cloned()
     })?;
     // One that is ready waits for the person, however long: a question about it goes to its chat.
     if retired(ctx, &h) && !crate::fix::is_ready(ctx, &h) || !hand_off_alive(ctx, &h).await {
@@ -2721,14 +2765,12 @@ pub async fn progress(
         .store
         .update(|s| {
             let resolved = resolve_working_on(s, &sel.env.id, &request.working_on);
-            let h = s.handoffs.iter_mut().find(|h| match &request.handoff_id {
-                // The caller's own hand-off, not whichever is first open.
-                Some(id) => h.is(id),
-                None => {
-                    h.environment_id == sel.env.id
-                        && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
-                }
-            })?;
+            // The caller's own hand-off, not whichever is first open.
+            let id = match &request.handoff_id {
+                Some(id) => id.clone(),
+                None => open_here(s, &sel.env.id)?.id.clone(),
+            };
+            let h = s.handoffs.iter_mut().find(|h| h.is(&id))?;
             // What the person picks an answer from is told by its own agent only.
             if measured && h.live.chat.is_some() && caller.is_another(h) {
                 return Some(Err(crate::power::not_yours()));

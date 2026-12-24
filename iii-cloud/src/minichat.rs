@@ -21,12 +21,14 @@ const LINES: usize = 4;
 const LINE_MAX: usize = 400;
 
 /// The environment's journey: its hand-off, when it has a chat. `env`: the one a screen names, else the
-/// selected one. `page` is the hand-off the page shows: another one (the selection moved since it drew) is
-/// `WRONG_CHAT`, so the person's words never reach another environment's agent.
+/// selected one. `page` is the hand-off the page shows: one that is not of the environment (the selection moved
+/// since it drew) is `WRONG_CHAT`, so the person's words never reach another environment's agent.
 fn journey(ctx: &Ctx, env: Option<&str>, page: Option<&str>) -> Res<Option<Handoff>> {
     let h = ctx.store.read(|s| {
         let env = env.or_else(|| s.environment_id())?;
-        s.handoffs.iter().find(|h| h.environment_id == env).cloned()
+        let named = |h: &&Handoff| h.environment_id == env && page.is_some_and(|id| h.is(id));
+        let named = s.handoffs.iter().find(named);
+        named.or_else(|| s.shown(env)).cloned()
     });
     if let Some(id) = page
         && !h.as_ref().is_some_and(|h| h.is(id))

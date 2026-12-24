@@ -1320,6 +1320,8 @@ pub async fn follow_checkout(ctx: &Arc<Ctx>, expected_environment_id: Option<&st
         };
         let busy = s.handoffs.iter().any(|h| {
             h.environment_id == env.id
+                // One in a copy of its own is in nobody's way here.
+                && !crate::live::of_a_moment(h)
                 && h.agent.session_id.is_some()
                 && (h.agent.approval.is_some()
                     || matches!(
@@ -1918,7 +1920,7 @@ async fn prepare_worktree(
             (is_own(branch) && ours).then(|| branch.to_owned())
         });
         let last = ctx.store.read(|s| {
-            let h = s.handoffs.iter().find(|h| h.environment_id == env.id)?;
+            let h = s.in_line(&env.id)?;
             Some(h.branch.clone()).filter(|b| is_own(b) && !is_held(b) && on(b).is_none())
         });
         if let Some(numbered) = numbered {

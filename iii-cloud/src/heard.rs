@@ -460,7 +460,7 @@ fn in_line(
         let of = |x: &&Handoff| x.environment_id == env && x.deployment_id == request.deployment_id;
         let up = |x: &Handoff| x.fix.as_ref().is_some_and(|fix| fix.up.is_some());
         let ready = s.ready_fixes.iter().filter(of).any(|x| !up(x));
-        let works = s.handoffs.iter().filter(of).any(crate::fix::at_work);
+        let works = s.in_line(env).filter(of).is_some_and(crate::fix::at_work);
         (ready, works)
     });
     match there {

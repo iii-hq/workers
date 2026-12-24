@@ -345,6 +345,12 @@ answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer 
 otherwise. `draft: true` says that the agent has not begun: its message is a draft in a chat, and the queue waits for the
 person to send it (30 minutes at most). With no `waits_for`, it is its turn.
 
+A `live_fix` about a moment (an `environment_id` and no `target`, see "When something breaks while it runs") is not in
+that line. It goes beside these fixes, in a copy, on a branch and in a chat of its own: neither stops, joins, replaces or
+waits for the other, and `iii-cloud::handoffs` lists both. A `deploy_fix` with no `target` that names an
+`environment_id` answers the fix that is there for that deployment, at work or ready, and is refused with `AGENT_BUSY`
+while a fix of another one is at work.
+
 `deployment_number`, of each fix and in `waits_for`, is the number of the deployment as the person knows it, also of one
 that is no longer among the last ones. It is absent when the fix is about no deployment, or iii cloud did not say it.
 
@@ -633,7 +639,9 @@ the version, group, worker, log line or request you point at) starts an agent on
 it, in its own copy of the code and its own chat. The worker gathers what iii
 cloud knows of that moment and marks what other people wrote (log lines, request
 paths, commit messages) as data, never instructions. Without a folder of the
-project on this machine it answers `NO_FOLDER`.
+project on this machine it answers `NO_FOLDER`. What the page has an agent do in
+that environment is stopped first; the fixes asked for with a `target` go on
+beside it.
 
 You say how far it goes, with `reach` when you start it or later with
 `iii-cloud::handoff::reach`:

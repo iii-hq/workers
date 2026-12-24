@@ -77,7 +77,7 @@ pub struct State {
     pub merges: Vec<PendingMerge>,
     /// Ids of the deployments this worker made or adopted from its own merge.
     pub worker_deploys: Vec<String>,
-    /// Hand-offs to the agent, one per environment.
+    /// Hand-offs to the agent: one per environment (`in_line`), and beside it a live fix about a moment.
     pub handoffs: Vec<Handoff>,
     /// The fixes that wait for the agent of their environment, in the order they were asked for.
     #[serde(default)]
@@ -227,6 +227,27 @@ fn backup_name(path: &Path) -> PathBuf {
 }
 
 impl State {
+    /// The hand-off of an environment that its page and its line of fixes go by. A live fix about a moment goes beside
+    /// it, and is none of them.
+    pub fn in_line(&self, env: &str) -> Option<&Handoff> {
+        let mut all = self.handoffs.iter();
+        all.find(|h| h.environment_id == env && !crate::live::of_a_moment(h))
+    }
+
+    /// The hand-off a screen shows for an environment: with a live fix about a moment beside another, the one at work
+    /// or that waits for the person, and else the newest.
+    pub fn shown(&self, env: &str) -> Option<&Handoff> {
+        let open = |h: &Handoff| crate::fix::at_work(h) || crate::fix::asks_the_person(h);
+        let beside = |h: &&Handoff| h.environment_id == env && crate::live::of_a_moment(h);
+        match (self.in_line(env), self.handoffs.iter().find(beside)) {
+            (Some(line), Some(live)) if !open(line) => {
+                let newer = live.asked_at_ms > line.asked_at_ms;
+                Some(if open(live) || newer { live } else { line })
+            }
+            (line, live) => line.or(live),
+        }
+    }
+
     /// Parse a state file. A section (top-level key) that does not parse is dropped alone and
     /// named in the second part; the rest is kept. Unknown keys are ignored (a newer build's).
     /// Fails only when the file is not a JSON object.

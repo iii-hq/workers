@@ -88,9 +88,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     gone.retain(|p| !Path::new(p).exists());
     let mut status = ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
-        let handoff = env
-            .as_deref()
-            .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e));
+        let handoff = env.as_deref().and_then(|e| s.shown(e));
         let mut open: Vec<SecretRequest> = vec![];
         let mut done: Vec<SecretRequest> = vec![];
         for r in s

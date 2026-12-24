@@ -29,6 +29,19 @@ pub struct Home {
     pub checkout: Option<String>,
 }
 
+impl Home {
+    pub fn of(p: &Project) -> Self {
+        let known = |t: &String| Some(t.clone()).filter(|t| !t.is_empty());
+        Self {
+            cloud_project_id: p.cloud_project.as_ref().map(|c| c.id.clone()),
+            project: p.cloud_project.as_ref().map(|c| c.name.clone()),
+            project_slug: p.cloud_project.as_ref().and_then(|c| known(&c.slug)),
+            repository: known(&p.repository),
+            checkout: known(&p.path),
+        }
+    }
+}
+
 /// An environment, its team and its project.
 #[derive(Debug, Clone)]
 pub struct Site {
