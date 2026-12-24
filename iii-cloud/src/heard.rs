@@ -108,6 +108,11 @@ fn first_steps() -> Value {
     })
 }
 
+/// The words that say it is a deployment, and no issue of the code.
+const OF_THE_CLOUD: &[&str] = &["deploy", "implanta", "iii cloud"];
+/// The words that say it is a fix, and nothing else that goes live.
+const OF_A_FIX: &[&str] = &["fix", "consert", "corre"];
+
 /// How the note on top of a message begins that says what of the person's work the chat is about.
 const ABOUT: &str = "<iii-context ";
 
@@ -237,17 +242,23 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     }
     let until = Instant::now() + READS;
     let new = new_words(ctx, session, until).await?;
+    let linked = !ctx.linked.here().is_empty();
     let (mut notes, mut ready) = (vec![], None);
     for entry in new.iter().filter(|entry| is_typed(entry)) {
         let text = first_text(&entry["message"]);
         let words = iii_activity::without_context(&text);
-        let to_fix = asks_to_fix(words) && !ctx.linked.here().is_empty();
+        let to_fix = asks_to_fix(words) && linked;
         let to_go_live = !to_fix && asks_to_go_live(words);
         if !(to_fix || to_go_live) {
             continue;
         }
-        let Some(from) = opened_from(ctx, session, false, until).await else {
-            continue;
+        let from = match opened_from(ctx, session, false, until).await {
+            Some(Opened::Person(from)) => from,
+            Some(Opened::Channel) if linked => {
+                ready = of_the_persons_screen(words, to_fix).or(ready);
+                continue;
+            }
+            _ => continue,
         };
         if to_go_live {
             ready = to_put_live(ctx, words, (from == CLOUD).then_some(session), until).await;
@@ -269,20 +280,36 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
 /// what a fix may do. Not when it can't be told now. The chat `of_a_fix` this worker opens says nothing of it.
 async fn is_the_persons(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> bool {
     let from = opened_from(ctx, session, of_a_fix, until).await;
-    from.is_some()
+    matches!(from, Some(Opened::Person(_)))
 }
 
 /// What the harness says of a conversation that iii cloud opened, for the person.
 const CLOUD: &str = "cloud";
+/// What it says of one that a message in a channel opened.
+const CHANNELS: [&str; 4] = ["slack", "telegram", "whatsapp", "email"];
 
-/// Where the person opened the conversation; `None`: they did not ([`is_the_persons`]).
-async fn opened_from(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> Option<String> {
+/// Who opened a conversation.
+enum Opened {
+    /// The person ([`is_the_persons`]), and where.
+    Person(String),
+    /// Somebody who wrote in a channel.
+    Channel,
+}
+
+/// Who opened the conversation; `None`: something else did, or it can't be told now.
+async fn opened_from(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> Option<Opened> {
     let chat = json!({ "session_id": session });
     let chat = timeout_at(until, ctx.plat.call("session::get", chat));
     let chat = chat.await.ok()?.ok()?;
     let kept = &chat["meta"]["metadata"];
     let context = &kept["activity_context"];
     let from = context["started_from"].as_str();
+    if kept["side_chat_of"].is_string() {
+        return None;
+    }
+    if from.is_some_and(|from| CHANNELS.contains(&from)) {
+        return Some(Opened::Channel);
+    }
     let opened = match from {
         // iii cloud's own names what they asked for there.
         Some(CLOUD) => true,
@@ -291,7 +318,31 @@ async fn opened_from(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -
         Some(_) => false,
         None => of_a_fix,
     };
-    (opened && !kept["side_chat_of"].is_string()).then(|| from.unwrap_or_default().to_owned())
+    opened.then(|| Opened::Person(from.unwrap_or_default().to_owned()))
+}
+
+/// The words in a channel ask for what only the person does, on a screen of theirs: the fix of a deployment, or
+/// to put one live. Its agent is told where the button is, so that it does not try, and answers with that and not
+/// with the function it was refused. It is not told what this machine has: who writes there may be anybody.
+/// `None` when the words are of something else.
+fn of_the_persons_screen(words: &str, to_fix: bool) -> Option<String> {
+    let lower = words.to_lowercase();
+    let says = |all: &[&str]| all.iter().any(|w| lower.contains(w));
+    let (asks, button) = if to_fix {
+        let of_a_deployment = !numbers(words).is_empty();
+        (of_a_deployment && says(OF_THE_CLOUD)).then_some((
+            "for the fix of a deployment",
+            "the button that fixes it is on the deployment that failed",
+        ))?
+    } else {
+        says(OF_A_FIX).then_some((
+            "to put a fix live",
+            "the button that deploys it is on the fix, once it is ready",
+        ))?
+    };
+    Some(format!(
+        "The worker iii-cloud read the message above: it asks {asks} in iii cloud, which is never done from this channel, whoever asks. Call no function for it. Answer with one short sentence, in the language they write in, that says where it is done: {button}, in iii cloud or in Activity on the machine that has the project. Say nothing of functions, permissions, policies or settings, and do nothing else about it."
+    ))
 }
 
 /// A fix of this machine that waits for the person, as the control plane has it.
@@ -413,9 +464,7 @@ async fn to_put_live(
             )
         }
         [] => {
-            let of_a_fix = ["fix", "consert", "corre"]
-                .iter()
-                .any(|w| lower.contains(w));
+            let of_a_fix = OF_A_FIX.iter().any(|w| lower.contains(w));
             if !of_a_fix && numbered.is_empty() {
                 return None;
             }
@@ -471,9 +520,7 @@ async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<S
     let text = iii_activity::without_context(message);
     let numbers = numbers(text);
     let (first, lower) = (*numbers.first()?, text.to_lowercase());
-    let of_the_cloud = ["deploy", "implanta", "iii cloud"]
-        .iter()
-        .any(|w| lower.contains(w));
+    let of_the_cloud = OF_THE_CLOUD.iter().any(|w| lower.contains(w));
     let mut here = ctx.linked.here();
     here.retain(|link| !link.other_repository && link.path.is_some());
     here.sort_by(|a, b| a.cloud_project_id.cmp(&b.cloud_project_id));

@@ -354,6 +354,14 @@ mod tests {
         assert!(!first.contains("(new)"));
     }
 
+    /// The harness's own prompt has a refusal begin with `FAILED: <function> is denied by policy`, for the
+    /// pipelines that read it. Here a person does.
+    #[test]
+    fn a_refusal_is_told_to_a_person_and_not_to_a_pipeline() {
+        let prompt = build_system_prompt(&WorkerConfig::default(), "C1", "1.0", "s");
+        assert!(prompt.contains("never begin with\n`FAILED:`"));
+    }
+
     #[test]
     fn only_a_leading_compact_word_is_the_command() {
         assert!(is_compact("/compact") && is_compact(" /compact keep the plan "));

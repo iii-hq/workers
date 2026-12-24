@@ -457,7 +457,9 @@ name; with none it says so, and what there is. The chat of a fix never puts it l
 **Only in a conversation the person opened**, all of the above: in the Console, the iii app, a terminal or iii cloud. In
 one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be
 anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, and the
-conversation goes on as any other. It goes by where the harness keeps that the conversation came from
+conversation goes on as any other. In a channel, the agent of one that asks for the fix of a deployment, or to put one
+live, is told to answer with where that is pressed (iii cloud, or Activity on the machine that has the project), and
+nothing of what this machine has. It goes by where the harness keeps that the conversation came from
 (`iii.started_from`), never by what it says; one with no origin, or that can't be read, begins nothing.
 
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and

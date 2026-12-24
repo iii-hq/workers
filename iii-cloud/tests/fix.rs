@@ -4679,6 +4679,49 @@ async fn words_in_a_conversation_the_person_did_not_open_begin_nothing() {
     }
 }
 
+/// Asked in a channel, the agent went for a shell and answered with the policy that refused it. It is told where the
+/// person presses, and nothing of what this machine has.
+#[tokio::test]
+async fn words_in_a_channel_are_answered_with_where_the_button_is() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let chat = opened_by(Some("slack"), Some("9f86d081884c7d65"));
+    w.h.fake.on("session::get", move |_| Ok(chat.clone()));
+    w.agent.lock().unwrap().by = Some("e_idem_slack-C1-1700_1".into());
+    // A machine with no project of iii cloud has nothing to say of it.
+    assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
+    w.links().await;
+    for (text, button) in [
+        (
+            "Conserte o deploy #41 da shop",
+            "the deployment that failed",
+        ),
+        (
+            "Fix deploy #7 of a project of another machine",
+            "the deployment that failed",
+        ),
+        ("Deploy the fix", "the fix, once it is ready"),
+        (
+            "Coloque no ar o conserto da shop.",
+            "the fix, once it is ready",
+        ),
+    ] {
+        let told = w.writes_elsewhere(text).await;
+        assert!(told.contains(button), "{text}: {told}");
+        assert!(told.contains("the language they write in"), "{told}");
+        assert!(!told.contains("::") && !told.contains("Shop"), "{told}");
+    }
+    // Of the code, or of something else that is published: the agent's, as before.
+    for text in [
+        "Fix #41 of the tracker",
+        "Fix the title",
+        "Publish the post",
+    ] {
+        assert_eq!(w.writes_elsewhere(text).await, "", "{text}");
+    }
+    assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
+}
+
 /// The chat of a fix may be one that a channel opened: what is written there begins no other fix either.
 #[tokio::test]
 async fn words_in_the_chat_of_a_fix_that_a_channel_opened_begin_no_other() {
@@ -4871,9 +4914,18 @@ async fn words_in_any_chat_that_ask_to_put_a_fix_live_say_which_one_is_ready() {
     assert!(told.contains(&press("a")), "{told}");
     assert_eq!(reader.lock().unwrap().as_deref(), Some("talk"));
 
-    // Nobody else's conversation is told how, nor one the control plane does not answer.
+    // Nobody else's conversation is told how, nor one the control plane does not answer. A channel's hears where
+    // the button is, and not that a fix is ready.
     let slack = opened_by(Some("slack"), Some("9f86d081884c7d65"));
     w.h.fake.on("session::get", move |_| Ok(slack.clone()));
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains("never done from this channel"), "{told}");
+    assert!(
+        !told.contains("attention::respond") && !told.contains("#10"),
+        "{told}"
+    );
+    let job = opened_by(Some("cron"), Some("nightly"));
+    w.h.fake.on("session::get", move |_| Ok(job.clone()));
     assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
     let mine = opened_by(Some("terminal"), None);
     w.h.fake.on("session::get", move |_| Ok(mine.clone()));
