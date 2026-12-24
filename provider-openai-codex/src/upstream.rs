@@ -135,8 +135,8 @@ async fn run_upstream(
         }
     }
 
-    // A rejected priority tier runs once more at standard. The backend's
-    // fast and standard traffic share the plan's limits, so a 429 is not
+    // A rejected service tier runs once more at standard. The backend's
+    // tiers share the plan's limits, so a 429 is not
     // retried. Reading the body consumes the response: a failure is held as
     // (status, text).
     let settled = if resp.status().is_success() {
@@ -146,11 +146,14 @@ async fn run_upstream(
         let text = resp.text().await.unwrap_or_default();
         let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
         match (args.standard_fallback.take(), reason) {
-            (Some(fallback), Some(reason)) => {
-                tracing::warn!(model = %args.model, %status,
-                    upstream = %reason_text(&text), "codex refused the priority tier; retrying at standard");
-                args.warnings
-                    .push(fallback_warning(&fallback.speed, &args.model, reason));
+            (Some(fallback), Some(_)) => {
+                tracing::warn!(model = %args.model, %status, speed = %fallback.speed,
+                    upstream = %reason_text(&text), "codex refused the service tier; retrying at standard");
+                args.warnings.push(fallback_warning(
+                    &fallback.speed,
+                    &args.model,
+                    "not available",
+                ));
                 let mut retry = client.post(&args.api_url);
                 for (name, value) in &args.headers {
                     if renewed.is_none() || *name != "authorization" {
