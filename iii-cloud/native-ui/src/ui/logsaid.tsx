@@ -67,7 +67,7 @@ import {
 } from '../model/logs'
 import { isLive, linesOf } from '../model/logs-read'
 import { fraction, versionBefore } from '../model/versions'
-import { grouped, LEVEL, lasting, many, why } from '../model/words'
+import { grouped, LEVEL, lasting, many, SECOND, why } from '../model/words'
 import { now, toast } from '../store'
 import { AtMoment, Over } from './clock'
 import { HandButton } from './hand'
@@ -193,12 +193,27 @@ export function SaidList(props: {
     onCleanup(() => clearTimeout(soon))
   })
   const line = () => liveAt(p())
+  // The app turns its circle until it is told that this is over: at the answer, whichever, or once none can come.
+  const [pulled, setPulled] = createSignal(false)
+  createEffect(() => {
+    const { at, error } = p().said()
+    if (at || error) setPulled(false)
+  })
+  createEffect(() => {
+    if (!pulled()) return
+    const end = setTimeout(() => setPulled(false), iii.env.online ? 30 * SECOND : SECOND)
+    onCleanup(() => clearTimeout(end))
+  })
   return (
     <List
       testTag={props.testTag ?? 'said'}
       weight={1}
       source={rows}
-      onRefresh={() => againLog(p().env())}
+      refreshing={pulled()}
+      onRefresh={() => {
+        setPulled(true)
+        againLog(p().env())
+      }}
       header={props.header}
       footer={props.footer}
       templates={[

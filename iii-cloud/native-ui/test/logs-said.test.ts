@@ -96,6 +96,39 @@ describe('what it says', () => {
     await host.tick(20 * MINUTE)
     expect(called(host, SAID)).toHaveLength(3)
   })
+  it('turns its circle while a pull is answered, and no longer, whatever the answer', async () => {
+    let turn = () => {}
+    let fails = false
+    const w = speaking({
+      [SAID]: async (p) => {
+        if (called(host, SAID).length > 1)
+          await new Promise<void>((go) => {
+            turn = go
+          })
+        if (fails) throw new HostError('CLOUD_UNREACHABLE', 'x')
+        return answerSaid(p)
+      },
+    })
+    await open(w)
+    const turns = () => host.prop('said', 'refreshing') ?? false
+    expect(turns()).toBe(false)
+    for (const no of [false, true]) {
+      fails = no
+      await host.emit('said', 'refresh')
+      await host.tick(2000)
+      expect([no, turns()]).toEqual([no, true])
+      turn()
+      await host.tick(100)
+      expect([no, turns()]).toEqual([no, false])
+    }
+    // Nobody answers while the engine is away: it doesn't turn for ever.
+    await host.env({ online: false })
+    await host.emit('said', 'refresh')
+    await host.tick(100)
+    expect(turns()).toBe(true)
+    await host.tick(2000)
+    expect(turns()).toBe(false)
+  })
   it('tells the time a person came from, not the last hours', async () => {
     const [from, to] = [Date.parse('2026-12-18T17:00:00Z'), Date.parse('2026-12-18T17:15:00Z')]
     await open(speaking(), {}, { id: 'cour-prod', from, to })

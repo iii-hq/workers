@@ -9,7 +9,7 @@ import { giveInside, inside } from './inside'
 import { LOGS } from './logs'
 import { domain } from './settings'
 import { aFile } from './stores'
-import { type Json, MINUTE, world } from './world'
+import { type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
 afterEach(() => host?.dispose())
@@ -98,6 +98,42 @@ describe('a page that stays open', () => {
     await host.tick(30 * MINUTE)
     expect(called(host, OPENS[1]).length).toBeGreaterThan(before + 1)
     expect(pressed()).toEqual([])
+  })
+  it('reads no log again for what is new: a deploy tells every stage, and a log is up to 40,000 lines', async () => {
+    const said = () => called(host, OPENS[1])
+    /** Every reading of lines, by whichever way. */
+    const logs = () =>
+      said().length + called(host, 'iii-cloud::api').filter((p) => /\/logs(\/\w+)?$/.test(String(p.path))).length
+    const news = async (minutes: number) => {
+      for (let i = 0; i < minutes * 30; i++) {
+        await host.emitObserved('iii-cloud::on-change', { kind: 'deploy' })
+        await host.tick(2000)
+      }
+    }
+    const [from, to] = [NOW - 60 * MINUTE, NOW - 45 * MINUTE]
+    const agent = { id: String(hand().id) }
+    for (const [page, params, minute] of [
+      ['logs', { id: 'cour-prod' }, 1],
+      ['logs', { id: 'cour-prod', from, to }, 1],
+      ['env', { id: 'cour-prod' }, 1],
+      ['agent', agent, 1],
+    ] as const) {
+      host = await app(moving(), { env: DESK })
+      await host.mount(page, params)
+      await host.tick(2500)
+      const [had, read] = [said().length, logs()]
+      expect([page, had]).toEqual([page, expect.any(Number)])
+      await news(3)
+      expect([page, said().length - had <= 3 * minute]).toEqual([page, true])
+      // On a desk the hours and the voices are counted by themselves, a few times a minute.
+      expect([page, logs() - read <= 3 * 12]).toEqual([page, true])
+      host.dispose()
+    }
+    host = await app(moving())
+    await host.mountWidget('repeats', {}, { size: 'M', w: 352, h: 118 })
+    await host.tick(2500)
+    await news(3)
+    expect(said().length).toBeLessThanOrEqual(2)
   })
   it('never asks a worker for what it says it doesn’t have', async () => {
     const w = moving()

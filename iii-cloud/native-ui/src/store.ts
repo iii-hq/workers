@@ -971,6 +971,9 @@ export function useWaiting(world: World, most = 8): (projectId: string) => Cross
 
 // ── What the worker says by itself ──────────────────────────────────────────
 
+/** What no change makes new, and what is read of a log: that can be 40,000 lines, and has its own time. Of a build it is a page. */
+const STEADY =
+  /^(commits|activity|usage|traffic|changes|file|values|given|said|log(?! of)|problems|talk|tally|facets|aged|leaf|around|near|request)/
 /** In a page: what changed is read again at once, also when another device did it. */
 export function useNews(): void {
   const onScreen = useContext(OnScreen)
@@ -980,7 +983,7 @@ export function useNews(): void {
     const off = iii.on(FN.onChange, {}, () => {
       // A deploy says every stage: one reading for all of them.
       clearTimeout(soon)
-      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic|changes|file|values|given)/.test(k)), 400)
+      soon = setTimeout(() => again((k) => !STEADY.test(k)), 400)
     })
     off.ready.catch(() => undefined)
     onCleanup(() => {
