@@ -717,8 +717,7 @@ async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Re
 }
 
 /// The account of `family` that a side chat's lock holds: the one its
-/// conversation's last turn ran on. None for a conversation, and when that
-/// turn ran on the built-in sign-in only because no worker held the family.
+/// conversation's last turn ran on. None for a conversation.
 async fn locked_in(
     deps: &Deps,
     session_id: &str,
@@ -731,7 +730,7 @@ async fn locked_in(
     let lock = crate::side_chat::load_lock(deps, session_id).await?;
     let account = lock.and_then(|lock| lock.account);
     Ok(account
-        .filter(|a| a.family() == family && a.source != AccountSource::Fallback)
+        .filter(|account| account.family() == family)
         .map(|account| (account.id, account.source)))
 }
 
@@ -758,7 +757,8 @@ async fn resolve_owned(
     match crate::accounts_facade::owner_family(deps, family).await {
         Ok(Some(listed)) => pick_owned(family, &listed, pin),
         Ok(None) => match pin.account {
-            None => fallback(deps, family, pin.project_id),
+            // A side chat's lock may name the default: nobody chose it.
+            None | Some((_, AccountSource::Global)) => fallback(deps, family, pin.project_id),
             Some((id, _)) => Resolved::Unavailable(format!(
                 "no worker holds the {} accounts, and the conversation runs on {id}",
                 family_name(family).unwrap_or(family)

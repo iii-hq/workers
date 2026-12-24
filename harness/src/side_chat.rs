@@ -34,6 +34,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::accounts::AccountSource;
 use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -322,7 +323,10 @@ impl SideChatLock {
             provider,
             thinking_level: last.and_then(|last| last.thinking_level),
             provider_options: None,
-            account: last.and_then(|last| last.account.clone()),
+            // `Fallback`: only what was left while no worker held the accounts.
+            account: last
+                .and_then(|last| last.account.clone())
+                .filter(|account| account.source != AccountSource::Fallback),
             functions: None,
             skills: None,
             fs_scope: root.map(|root| json!({ FS_SCOPE_ROOT_KEY: root })),

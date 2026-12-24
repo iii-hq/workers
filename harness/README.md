@@ -1717,8 +1717,8 @@ messages up to the fork from its worker, before the first message. The lock
 holds the model, provider, effort, folder and account of the conversation's
 last turn there (for a chat continued from elsewhere with no turn yet, the
 model and folder of its session; no model means the agent's own default), and
-each turn of the side chat runs on them. While a turn runs, the fork ends at
-the message it answers: what that turn wrote so far, and a message sent into
+each turn of the side chat runs on them. While a turn runs, the fork ends by
+default at the message it answers: what that turn wrote so far, and a message sent into
 it, are left out. `summarize` with `items` is refused (`unsupported_by_harness`).
 
 **The lock.** `harness::send` on a side chat runs on the lock. A send that
@@ -1880,7 +1880,7 @@ family's accounts the same way. Each of its turns, when it starts, resolves
 its account from the conversation's `accounts.<family>`, else its project's
 pin on `accounts.<family>`, else the default account the family's owner
 lists now (`"global"` in the conversation follows the default, even in a
-pinned project); its owner is asked, never tmux. `<namespace>::harness::turn`
+pinned project), a side chat's from its lock; its owner is asked, never tmux. `<namespace>::harness::turn`
 gets it as `account {id, source, family, name}`, the record and the verbose
 `harness::status` keep it. With no worker holding the family (it left, is
 restarting, or two workers claim it), a turn gets no account and its agent

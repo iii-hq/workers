@@ -3376,6 +3376,23 @@ async fn a_codex_side_chat_runs_on_the_account_of_its_lock() {
     assert_eq!(turns[1]["account"]["id"], "default");
 }
 
+// Prevents: a side chat that fails while its conversation runs on, because
+// the worker that holds the Codex accounts is away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_side_chat_on_the_default_account_runs_without_the_accounts_owner() {
+    for (source, runs) in [("global", true), ("session", false)] {
+        let (stack, _dir) = codex_harness(json!({ "side_chat_of": "s_main" }), Value::Null).await;
+        let lock = json!({
+            "session_id": "s1", "parent_session_id": "s_main", "model": "",
+            "created_at_ms": 1, "source": "open",
+            "account": { "id": "studio", "source": source, "family": "codex" },
+        });
+        let key = (crate::side_chat::LOCK_SCOPE.to_string(), "s1".to_string());
+        stack.data.lock().unwrap().state.insert(key, lock);
+        assert_eq!(!codex_turn(&stack).await.is_empty(), runs, "{source}");
+    }
+}
+
 // Prevents: a Codex conversation that runs on the default account while it,
 // or its project, names another one (harness-hub W8), or one that asks tmux
 // (Claude Code's accounts) for it.
