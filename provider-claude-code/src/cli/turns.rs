@@ -53,6 +53,9 @@ const IDLE_END_MS: u64 = 30_000;
 /// running, and how often it asks.
 const HARNESS_WAIT_MS: u64 = 30_000;
 const HARNESS_POLL_MS: u64 = 500;
+/// When a relay the last run left `applying` is surely `failed`: the harness
+/// calls it so 2 minutes after its last word.
+const LEFT_RELAYS_MS: u64 = 150_000;
 /// The idempotency key of a wake's send (and its marker in `Sess::external`).
 const WAKE_PREFIX: &str = "cc_wake_";
 /// How long after Claude Code's sign-in error a wake's turn ends (D396):
@@ -3151,6 +3154,7 @@ impl Worker {
         // The engine starts this worker and the harness together, and the
         // harness can come second: its status is waited for, a while.
         let mut wait_ms = HARNESS_WAIT_MS;
+        let any = !ids.is_empty();
         for (id, bg_id) in ids {
             // A terminal card withdrawn here leaves its dialog waiting.
             let stale = self.withdraw_stale_cards(&id).await;
@@ -3246,6 +3250,15 @@ impl Worker {
                     tracing::warn!(%error, turn = %turn_id, session = %id, "turn resumed; listing the background sessions failed");
                 }
             }
+        }
+        if any {
+            let me = self.clone();
+            tokio::spawn(async move {
+                me.close_left_relays(None).await;
+                // One the last run was giving as it stopped.
+                sleep_ms(LEFT_RELAYS_MS).await;
+                me.close_left_relays(None).await;
+            });
         }
     }
 

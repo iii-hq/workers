@@ -2482,7 +2482,9 @@ These internal functions serve the owning worker:
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.
 - `harness::ask::open { session_id, turn_id, question_id, request }`: opens a
-  question card for the running turn. Its answer goes to
+  question card for the running turn, or, while another card of the same
+  worker waits in the session, for its last turn (a turn may end on its card,
+  and the agent's sub-agents ask for more meanwhile). Its answer goes to
   `<namespace>::harness::answer`, never into a new turn, with `by` (the
   channel and, from the apps, `by.user`, the answering device's label).
   `request` may carry one v2 object next to the question: `permission`,

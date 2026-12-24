@@ -621,13 +621,7 @@ impl Worker {
         match self.with(id, look)? {
             (Some(turn), _) => Some((turn, false)),
             (None, true) => Some((self.turn_for_card(id).await?, true)),
-            (None, false) => {
-                let status = self
-                    .call("harness::status", json!({ "session_id": id }), 10_000)
-                    .await
-                    .ok()?;
-                Some((status["turn_id"].as_str()?.to_string(), false))
-            }
+            (None, false) => Some((self.last_turn(id).await?, false)),
         }
     }
 
