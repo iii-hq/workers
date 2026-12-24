@@ -165,7 +165,6 @@ impl RouterProvider {
 
 #[derive(Debug, Deserialize)]
 struct WireProviders {
-    #[serde(default)]
     providers: Vec<RouterProvider>,
 }
 
@@ -199,7 +198,6 @@ struct WireVoices {
 
 #[derive(Debug, Deserialize)]
 struct WireModels {
-    #[serde(default)]
     models: Vec<RouterSpeechModel>,
 }
 

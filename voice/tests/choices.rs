@@ -2559,6 +2559,80 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
 }
 
 #[tokio::test]
+async fn a_failed_doctor_lookup_keeps_the_chat_provider_only_for_the_same_route() {
+    for model in ["", "voice"] {
+        let world = World::new(json!({
+            "tts": { "backend": "router", "router": { "model": model } }
+        }))
+        .await;
+        let report = async || {
+            voice::functions::doctor::handle(&world.state, Default::default())
+                .await
+                .unwrap()
+        };
+        let models = "router::models::list";
+        let providers = "router::provider::list";
+        world.bus.fail(models, "unavailable");
+        assert!(report().await.chat_router_provider.is_none());
+
+        let catalog = json!({"models":[{"provider":"first","id":"voice"}]});
+        world.bus.answer(models, catalog.clone());
+        world
+            .bus
+            .answer(providers, json!({"providers":[{"id":"first"}]}));
+        let first = report().await;
+        assert_eq!(first.chat_router_provider.as_deref(), Some("first"));
+        let request = || speak::Request {
+            text: "Example".into(),
+            require_provider: true,
+            if_router_provider: first.chat_router_provider.clone(),
+            if_instance: Some(first.worker_instance.clone()),
+            if_tts_revision: Some(first.tts_revision),
+            ..Default::default()
+        };
+        let unchanged = async || {
+            let next = report().await;
+            assert_eq!(next.tts_revision, first.tts_revision);
+            assert_eq!(next.chat_router_provider, first.chat_router_provider);
+            assert!(next.chat_problem.is_none());
+        };
+        world.bus.fail(models, "unavailable");
+        unchanged().await;
+        world.bus.answer(models, json!({}));
+        unchanged().await;
+        if model.is_empty() {
+            world.bus.answer(models, catalog);
+            world.bus.fail(providers, "unavailable");
+            unchanged().await;
+            world.bus.answer(providers, json!({}));
+            unchanged().await;
+        }
+        let _ = speak::handle(&world.state, request()).await;
+        let sent = world.bus.asked("router::speak");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["provider"], "first");
+
+        if model.is_empty() {
+            world.bus.answer(providers, json!({"providers":[]}));
+            let removed = report().await;
+            assert!(removed.chat_router_provider.is_none());
+            assert_ne!(removed.tts_revision, first.tts_revision);
+        } else {
+            // A failed lookup after a settings change cannot authorize the old provider.
+            let next = WorkerConfig::from_json(&json!({
+                "tts": { "backend": "router", "router": { "model": "other" } }
+            }))
+            .unwrap();
+            voice::configuration::apply_config(&world.state.cfg, next).await;
+        }
+        world.bus.fail(models, "still unavailable");
+        assert!(report().await.chat_router_provider.is_none());
+        assert!(speak::handle(&world.state, request()).await.is_err());
+        assert_eq!(world.bus.asked("router::speak").len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn voice_chat_never_guesses_between_owners_of_a_bare_model() {
     let world = World::new(json!({
         "tts": { "backend": "router", "router": { "model": "shared" } }

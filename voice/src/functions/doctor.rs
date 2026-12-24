@@ -349,9 +349,11 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         TtsBackend::Router => {
             let models = crate::router::models(&state.iii, "tts").await;
             let problem = crate::router::model_problem(&models, "tts");
-            chat_router_provider =
-                super::chat_route::resolve(&state.iii, &cfg, models.as_deref().unwrap_or_default())
-                    .await;
+            chat_router_provider = state
+                .settings
+                .chat
+                .resolve(&state.iii, &cfg, models.as_deref().ok())
+                .await;
             TtsReport {
                 backend: "router".into(),
                 command: None,
