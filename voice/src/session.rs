@@ -515,7 +515,7 @@ pub struct Session {
     /// Of the call that opened it.
     by_a_step: Option<ByAStep>,
     /// The settings it was opened with.
-    pub(crate) had: Arc<WorkerConfig>,
+    had: Arc<WorkerConfig>,
     pub(crate) taken_back: TakenBack,
     stream: Ears,
     /// Why an utterance has no text, once one could not be written.
@@ -549,6 +549,24 @@ pub struct Session {
 }
 
 impl Session {
+    /// A replacement call can bring the first consent list. Check the actual
+    /// listener of the unfinished sentence and pin it before the final pass.
+    pub(crate) async fn hold_last_listener(
+        session: &Mutex<Self>,
+        agreed: &Agreed,
+    ) -> Result<(), Problem> {
+        let refiner = session.lock().await.refiner.clone();
+        if let Some(Refiner::Remote { iii, cfg, language }) = refiner.as_deref() {
+            let held = agreed::held(iii, cfg.clone(), Side::Listening, agreed).await?;
+            session.lock().await.refiner = Some(Arc::new(Refiner::Remote {
+                iii: iii.clone(),
+                cfg: held,
+                language: language.clone(),
+            }));
+        }
+        Ok(())
+    }
+
     fn next_seq(&mut self) -> u64 {
         self.seq += 1;
         self.seq

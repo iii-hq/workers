@@ -28,6 +28,10 @@ const RETURNED: &str = "harness::on-message-returned";
 struct Seen {
     /// The settings of the worker.
     configuration: Value,
+    speech: Value,
+    transcriptions: Vec<Value>,
+    pause_models: bool,
+    models_reply: Option<Value>,
     registered: Vec<String>,
     /// The frames that ask for an observer.
     observers: Vec<Value>,
@@ -51,12 +55,13 @@ struct Harness {
 }
 
 impl Harness {
-    async fn start(configuration: Value) -> Self {
+    async fn start(configuration: Value, speech: Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (to_worker, mut from_test) = mpsc::unbounded_channel::<Value>();
         let seen = Arc::new(Mutex::new(Seen {
             configuration,
+            speech,
             ..Seen::default()
         }));
         let shared = seen.clone();
@@ -190,6 +195,10 @@ impl Seen {
                             json!({ "code": "invocation_failed", "message": message.to_string() })
                     }
                 }
+                if self.pause_models && function_id == "router::models::list" {
+                    self.models_reply = Some(answer);
+                    return None;
+                }
                 frame["invocation_id"].is_string().then_some(answer)
             }
             _ => None,
@@ -223,9 +232,19 @@ impl Seen {
                 self.events.push(data.clone());
                 Value::Null
             }
+            "router::models::list" => json!({ "models": [
+                { "provider": "elevenlabs", "id": "scribe" }
+            ] }),
+            "router::transcribe" => {
+                self.transcriptions
+                    .push(json!([data["model"], data["provider"]]));
+                json!({ "provider": "elevenlabs", "model": "scribe", "text": "Bom dia." })
+            }
             "configuration::get" => match data["id"].as_str() {
                 Some("voice") => json!({ "value": self.configuration }),
-                Some(id) if id.starts_with("voice-speech-") => json!({ "value": { "speech": {} } }),
+                Some(id) if id.starts_with("voice-speech-") => {
+                    json!({ "value": { "speech": self.speech } })
+                }
                 _ => json!({ "value": null }),
             },
             _ => json!({}),
@@ -323,18 +342,32 @@ async fn talk_read_at(reads: &str, agreed: Value) -> Talk {
 
 /// With a server that listens as well, or the Whisper fixture.
 async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk {
+    talk_with(listens, reads, agreed, json!({}), None).await
+}
+
+async fn talk_with(
+    listens: Option<&str>,
+    reads: &str,
+    agreed: Value,
+    speech: Value,
+    router: Option<&str>,
+) -> Talk {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.bin");
     std::fs::write(&model, b"custom weights").unwrap();
     let whisper = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/whisper-cli.sh");
     let backend = listens.map_or("whisper_cpp", |_| "openai");
-    let harness = Harness::start(json!({
+    let mut configuration = json!({
         "stt": { "backend": backend,
                  "whisper_cpp": { "model": model, "command": whisper },
                  "openai": { "base_url": listens.unwrap_or_default(), "model": "whisper-1" } },
         "tts": { "backend": "openai", "openai": { "base_url": reads } },
-    }))
-    .await;
+    });
+    if let Some(model) = router {
+        configuration["stt"]["backend"] = json!("router");
+        configuration["stt"]["router"] = json!({ "model": model });
+    }
+    let harness = Harness::start(configuration, speech).await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
         .env("III_URL", &harness.url)
         .env_remove("III_CONFIG_NAME")
@@ -723,6 +756,64 @@ async fn a_new_call_without_that_yes_takes_back_what_was_being_said() {
         let turns = ended["turns"].as_array().unwrap();
         let asked = listened.lock().unwrap().asked;
         assert_eq!((asked, turns.len()), (sent, sent), "{agreed}: {ended}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacement_checks_the_language_listener_of_the_unfinished_sentence() {
+    for (model, provider, sent) in [
+        ("elevenlabs::scribe", "openai", false),
+        ("elevenlabs::scribe", "elevenlabs", true),
+        ("scribe", "elevenlabs", true),
+    ] {
+        let mut talk = talk_with(
+            None,
+            "http://localhost:9/v1",
+            Value::Null,
+            json!({ "languages": { "pt-BR": { "transcribe": { "final": model } } } }),
+            Some("openai::whisper"),
+        )
+        .await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        assert_eq!(microphone.call["model"], model);
+        microphone.says(harness, 0.0).await;
+        harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("whisper_cpp");
+        harness.configuration_changed().await;
+        let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP,
+            "language": "en", "agreed": ["address:localhost", provider] });
+        let replace = harness.call("voice::call::start", start);
+        if model == "scribe" {
+            // Send the old call a final chunk while the router is resolving
+            // the bare model. It must not open another listening session.
+            harness.seen.lock().unwrap().pause_models = true;
+            let late = async {
+                let reply = harness
+                    .until("model lookup", |seen| seen.models_reply.clone())
+                    .await;
+                let (answer, ()) = tokio::join!(biased;
+                    microphone.pushes(harness, &[0; 1600], true),
+                    async { harness.to_worker.send(reply).unwrap() },
+                );
+                let error = answer["error"]["message"].as_str().unwrap();
+                assert!(error.contains("call_ended"), "{error}");
+            };
+            tokio::join!(replace, late);
+        } else {
+            replace.await;
+        }
+        let ended = microphone.stops(harness, false).await;
+        assert_eq!(ended["reason"], "replaced");
+        let expected = if sent {
+            json!([["elevenlabs::scribe", "elevenlabs"]])
+        } else {
+            json!([])
+        };
+        assert_eq!(
+            json!(harness.seen.lock().unwrap().transcriptions),
+            expected,
+            "{provider}"
+        );
+        assert_eq!(ended["turns"].as_array().unwrap().len(), usize::from(sent));
     }
 }
 
