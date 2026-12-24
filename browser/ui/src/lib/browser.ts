@@ -46,6 +46,9 @@ export const BROWSER_ON_PICKED_FUNCTION_ID = 'browser::on-picked'
  * paint. */
 export const BROWSER_ON_FRAME_EVENT_FUNCTION_ID = 'browser::on-frame-event'
 
+export const BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID = 'browser::on-handoff-requested'
+export const BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID = 'browser::on-handoff-resolved'
+
 /** The tab lifecycle functions the tab strip re-reads on: opened, closed,
  * slept/woke, navigated. */
 export const BROWSER_LIFECYCLE_FUNCTION_IDS = [
@@ -59,6 +62,15 @@ export const BROWSER_LIFECYCLE_FUNCTION_IDS = [
 export function isBrowserFunction(functionId: string): boolean {
   return functionId.startsWith('browser::')
 }
+
+/** A step the tab waits for a person to do (`browser::handoff`). */
+export const handoffSchema = z.object({
+  handoff_id: z.string(),
+  instructions: z.string(),
+  confirm_label: z.string(),
+  timestamp: z.number(),
+})
+export type BrowserHandoff = z.infer<typeof handoffSchema>
 
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
@@ -76,6 +88,8 @@ export const sessionInfoSchema = z.object({
   /** False while the tab sleeps (page closed, tab kept); selecting it wakes it. */
   active: z.boolean().optional(),
   ttl_ms: z.number().optional(),
+  /** What the tab waits for a person to do, oldest first. */
+  handoffs: z.array(handoffSchema).optional(),
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -1180,47 +1194,17 @@ function bool(v: unknown): boolean | undefined {
   return typeof v === 'boolean' ? v : undefined
 }
 
-export const BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID = 'browser::on-handoff-requested'
-export const BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID = 'browser::on-handoff-resolved'
 export const BROWSER_HANDOFF_CONFIRM_FUNCTION_ID = 'browser::handoff::confirm'
 
-const handoffEventSchema = z.object({
-  session_id: z.string(),
-  handoff_id: z.string(),
-  instructions: z.string(),
-  timestamp: z.number(),
-})
-export type BrowserHandoffEvent = z.infer<typeof handoffEventSchema>
-
-export function parseHandoffEvent(
-  payload: unknown,
-): BrowserHandoffEvent | null {
-  const parsed = handoffEventSchema.safeParse(payload)
-  return parsed.success ? parsed.data : null
-}
-
-const handoffResolvedSchema = z.object({
-  session_id: z.string(),
-  handoff_id: z.string(),
-  via: z.string(),
-  timestamp: z.number(),
-})
-export type BrowserHandoffResolved = z.infer<typeof handoffResolvedSchema>
-
-export function parseHandoffResolved(
-  payload: unknown,
-): BrowserHandoffResolved | null {
-  const parsed = handoffResolvedSchema.safeParse(payload)
-  return parsed.success ? parsed.data : null
-}
-
+/** False when nothing waited for this answer any more. */
 export async function confirmBrowserHandoff(
   iii: ExtensionIii,
   sessionId: string,
   handoffId: string,
-): Promise<void> {
-  await iii.call(BROWSER_HANDOFF_CONFIRM_FUNCTION_ID, {
+): Promise<boolean> {
+  const res = await iii.call<{ ok?: unknown } | null>(BROWSER_HANDOFF_CONFIRM_FUNCTION_ID, {
     session_id: sessionId,
     handoff_id: handoffId,
   })
+  return res?.ok === true
 }
