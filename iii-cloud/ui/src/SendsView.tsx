@@ -36,7 +36,7 @@ type Held = FunctionCallMessage & { sessionId?: string; functionCallId?: string;
 export function HeldSend({ host, message }: { host: Host; message: Held }) {
   const { sessionId: session_id, functionCallId: function_call_id, pendingAt } = message
   const [sends, setSends] = useState<Sends | null | undefined>()
-  // biome-ignore lint/correctness/useExhaustiveDependencies: held again, the same call may ask for something else
+  // `pendingAt` too: held again, the same call may ask for something else.
   useEffect(() => {
     let on = true
     host.iii
