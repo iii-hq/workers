@@ -110,8 +110,33 @@
     "words": "Ready.\n- Cause: a guess\nDone."
   },
   {
-    "is": "the field inside a sentence",
+    "is": "the field with its value inside a sentence",
     "text": "The check reads cause_found: true from the call.",
-    "words": "The check reads cause_found: true from the call."
+    "words": "The check reads cause: found from the call."
+  },
+  {
+    "is": "the field between parentheses, after what it repeats",
+    "text": "The cause is confirmed (`cause_found: true`). In `cupons.py`, line 2 had `i[\"id\" for i in itens]`.",
+    "words": "The cause is confirmed. In `cupons.py`, line 2 had `i[\"id\" for i in itens]`."
+  },
+  {
+    "is": "a guess between parentheses",
+    "text": "A causa é um palpite (**cause_found**: `false`), e o log não ajuda [cause_found=true].",
+    "words": "A causa é um palpite (a guess), e o log não ajuda."
+  },
+  {
+    "is": "the marks around the field, and one that was open before it",
+    "text": "I sent `cause_found`: `true`, cause_found: `true`, **cause_found:** false, **cause_found:** `true` and **said cause_found: true**.",
+    "words": "I sent cause: found, cause: found, cause: a guess, cause: found and **said cause: found**."
+  },
+  {
+    "is": "a field whose name only ends the same, and the name alone",
+    "text": "root_cause_found: true, cause_founded: true and the field `cause_found` of the call.",
+    "words": "root_cause_found: true, cause_founded: true and the field `cause_found` of the call."
+  },
+  {
+    "is": "the field in a block of code",
+    "text": "See:\n```json\ncause_found: true\n```\nSent with `cause_found: true`.",
+    "words": "See:\n```json\ncause_found: true\n```\nSent with cause: found."
   }
 ]
