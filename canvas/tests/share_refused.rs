@@ -338,6 +338,27 @@ fn files_that_arent_what_they_say_are_refused() {
     assert!(lie.refused(files).contains("can't be read"));
 }
 
+/// Nor is the canvas that came before asked for what a whole one lacks.
+#[test]
+fn a_whole_canvas_leans_on_nothing() {
+    let lie = Lie::new();
+    let of = |files: &Files| sealed(Kind::Canvas, files, &lie.a, &lie.b);
+    lie.b.takes(&of(&lie.files));
+    let mut files = lie.files.clone();
+    let mut canvas: Value = serde_json::from_slice(&files[0].1).unwrap();
+    canvas["nth"] = json!(2);
+    files[0].1 = canvas.to_string().into_bytes();
+    let css = files
+        .iter()
+        .position(|(_, bytes)| bytes.starts_with(b"p{background"));
+    let css = files.remove(css.unwrap());
+    assert!(lie.refused(files.clone()).contains("isn't in it"));
+    files.push(css);
+    sort(&mut files);
+    let taken = lie.b.receive(&of(&files));
+    assert!(matches!(taken, Ok(Arrived::Newer { .. })), "{taken:?}");
+}
+
 /// Two screens that need another file each in the same place: one of them
 /// would show what the other one brought.
 #[test]

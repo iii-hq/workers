@@ -205,6 +205,8 @@ fn a_round_goes_when_it_is_over_and_a_note_when_it_is_sent() {
     let here = b.takes(&package);
     let cart = b.with(&here, |canvas| canvas.page("cart"));
     assert!(cart.contains("<h1>Cart</h1>"), "as that round found it");
+    let pay = b.with(&here, |canvas| Ok(canvas.board("pay")?.file.clone()));
+    assert_eq!(pay.as_deref(), Some("Pay.html"), "where the cart leads");
     assert!(
         a.pack_rounds(&there, &b, &packed.sent).is_none(),
         "nothing ended"

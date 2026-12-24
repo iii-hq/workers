@@ -337,5 +337,12 @@ skipped where there is none; `CANVAS_TEST_REQUIRE_CHROMIUM=1` makes it fail
 instead, and `CANVAS_TEST_CHROMIUM=<path>` says which to use. `UPDATE_GOLDENS=1 cargo test --test schemas` writes the schemas in
 `tests/golden/` again.
 
+`src/share` packs a canvas for another engine, sealed with
+[`crates/sealed-package`](../crates/sealed-package), and takes one in. **No
+function calls it yet**: nothing leaves an engine or arrives at one. What goes is
+a list of fields, in `src/share/wire.rs`; pages, pictures and words go as they
+are, with whatever is written in them. `cargo test --release --test share_large
+-- --ignored --nocapture` measures it with 200 MB.
+
 The screens are in [`native-ui/`](native-ui): `pnpm --dir canvas/native-ui
 watch`, and the worker with `III_CANVAS_NATIVE_UI_WATCH=1`.
