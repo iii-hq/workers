@@ -3,11 +3,16 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readDiffPrefs, writeDiffPrefs } from '@iii-workers/editor-prefs'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FileDiff, resolveFileDiffEditState } from './FileDiff'
+import {
+  FileDiff,
+  type FileDiffProps,
+  resolveFileDiffEditState,
+} from './FileDiff'
 
 const { renderedProps } = vi.hoisted(() => ({
   renderedProps: [] as Array<Record<string, unknown>>,
@@ -312,6 +317,138 @@ describe('FileDiff', () => {
 
     await act(async () => root.unmount())
     vi.unstubAllGlobals()
+  })
+
+  it('follows the settings, where the page passes nothing', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const place = document.createElement('div')
+    const root = createRoot(place)
+    const spaced = { ...newFile, contents: 'const value  = 1\n' }
+    const render = (props: Partial<FileDiffProps>) =>
+      act(async () =>
+        root.render(<FileDiff oldFile={oldFile} newFile={spaced} {...props} />),
+      )
+    await render({})
+    expect(renderedProps.at(-1)).toMatchObject({
+      options: { diffStyle: 'unified' },
+      fileDiff: { hunks: [{ additionLines: 1 }] },
+    })
+
+    // An open diff changes at once, and offers the way back.
+    await act(async () => {
+      writeDiffPrefs({ diffLayout: 'split', diffIgnoreWhitespace: true })
+    })
+    expect(renderedProps.at(-1)).toMatchObject({
+      options: { diffStyle: 'split' },
+      fileDiff: { hunks: [] },
+    })
+    expect(place.textContent).toContain('Only whitespace changed.')
+    await act(async () => place.querySelector('button')?.click())
+    expect(renderedProps.at(-1)).toMatchObject({
+      fileDiff: { hunks: [{ additionLines: 1 }] },
+    })
+    expect(readDiffPrefs().diffIgnoreWhitespace).toBe(true)
+
+    // Shown for that file only, and only until the setting is switched.
+    await render({ newFile: { ...spaced, name: 'other.ts' } })
+    expect(place.textContent).toContain('Only whitespace changed.')
+    await render({})
+    await act(async () => {
+      writeDiffPrefs({ diffIgnoreWhitespace: false })
+    })
+    await act(async () => {
+      writeDiffPrefs({ diffIgnoreWhitespace: true })
+    })
+    expect(place.textContent).toContain('Only whitespace changed.')
+
+    // What a page passes counts for its diff, without a button beside it.
+    await render({ diffStyle: 'unified', ignoreWhitespace: true })
+    expect(renderedProps.at(-1)).toMatchObject({
+      options: { diffStyle: 'unified' },
+      fileDiff: { hunks: [] },
+    })
+    expect(place.querySelector('button')).toBeNull()
+
+    await act(async () => root.unmount())
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  })
+
+  it('stacks a new or a deleted file, whatever is chosen', () => {
+    renderToStaticMarkup(
+      <FileDiff
+        oldFile={{ ...oldFile, contents: '' }}
+        newFile={newFile}
+        diffStyle="split"
+      />,
+    )
+    expect(renderedProps[0]).toMatchObject({
+      options: { diffStyle: 'unified' },
+    })
+  })
+
+  it('stacks a split diff where its place is narrow, and splits it again', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    let resized = () => {}
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized = callback
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    const root = createRoot(document.createElement('div'))
+    await act(async () =>
+      root.render(
+        <FileDiff oldFile={oldFile} newFile={newFile} diffStyle="split" />,
+      ),
+    )
+    const lastOptions = () =>
+      renderedProps[renderedProps.length - 1].options as {
+        diffStyle: string
+        onPostRender(place: HTMLElement, instance: null, phase: string): void
+      }
+    const container = document.createElement('div')
+    const atWidth = async (width: number) => {
+      container.getBoundingClientRect = () => ({ width }) as DOMRect
+      await act(async () => resized())
+      return lastOptions().diffStyle
+    }
+    container.getBoundingClientRect = () => ({ width: 500 }) as DOMRect
+    const { onPostRender } = lastOptions()
+    container.attachShadow({ mode: 'open' })
+    await act(async () => onPostRender(container, null, 'mount'))
+    expect(renderedProps.at(-1)).toMatchObject({
+      options: { diffStyle: 'unified' },
+    })
+    expect(await atWidth(650)).toBe('unified') // a scrollbar's width is no reason
+    expect(await atWidth(700)).toBe('split')
+    expect(await atWidth(0)).toBe('split') // hidden: nothing to go by
+    expect(await atWidth(639)).toBe('unified')
+
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  })
+
+  it('says that only the line ends changed', () => {
+    const html = renderToStaticMarkup(
+      <FileDiff
+        oldFile={oldFile}
+        newFile={{ ...oldFile, contents: 'const value = 1\r\n' }}
+      />,
+    )
+    expect(html).toContain('The line ends changed from LF to CRLF.')
+    expect(
+      renderToStaticMarkup(
+        <FileDiff
+          oldFile={{ ...oldFile, contents: 'a\nb\n' }}
+          newFile={{ ...oldFile, contents: 'a\r\nb\n' }}
+        />,
+      ),
+    ).toContain('In some lines only the line end changed.')
   })
 
   it('says when too much changed to mark words, and edits such a file above its diff', () => {

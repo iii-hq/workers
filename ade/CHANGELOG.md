@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
+  they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
+  It only looked past the start and the end of a line before.
+- A new file in the chat has the same colours as every other diff.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,6 +24,13 @@
 
 ### Added
 
+- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
+  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
+  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
+  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
+  deleted file.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

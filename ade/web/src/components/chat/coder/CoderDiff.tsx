@@ -1,18 +1,8 @@
-import type { FileContents } from '@pierre/diffs'
-import { DEFAULT_THEMES } from '@pierre/diffs'
-import { File, MultiFileDiff } from '@pierre/diffs/react'
+import { File } from '@pierre/diffs/react'
 import { Chip } from '@/components/chat/sandbox/terminal/Terminal'
+import { FileDiff } from '@/components/ui/FileDiff'
 import { useTheme } from '@/hooks/use-theme'
-
-function usePierreDiffOptions() {
-  const [theme] = useTheme()
-  return {
-    diffStyle: 'unified' as const,
-    overflow: 'wrap' as const,
-    theme: DEFAULT_THEMES,
-    themeType: theme,
-  }
-}
+import { FILE_DIFF_THEME } from '@/lib/file-diff-theme'
 
 /** Input-derived diff: empty old side for new files. */
 export function CoderNewFilePreview({
@@ -22,13 +12,12 @@ export function CoderNewFilePreview({
   path: string
   content: string
 }) {
-  const options = usePierreDiffOptions()
-  const oldFile: FileContents = { name: path, contents: '' }
-  const newFile: FileContents = { name: path, contents: content }
-
   return (
     <div className="border-b border-border last:border-b-0">
-      <MultiFileDiff oldFile={oldFile} newFile={newFile} options={options} />
+      <FileDiff
+        oldFile={{ name: path, contents: '' }}
+        newFile={{ name: path, contents: content }}
+      />
     </div>
   )
 }
@@ -41,8 +30,7 @@ export function CoderOverwritePreview({
   path: string
   content: string
 }) {
-  const options = usePierreDiffOptions()
-  const file: FileContents = { name: path, contents: content }
+  const [theme] = useTheme()
 
   return (
     <div className="border-b border-border last:border-b-0">
@@ -52,7 +40,11 @@ export function CoderOverwritePreview({
           true
         </Chip>
       </div>
-      <File file={file} options={options} />
+      <File
+        file={{ name: path, contents: content }}
+        className="[--diffs-font-family:var(--font-code)]"
+        options={{ overflow: 'wrap', theme: FILE_DIFF_THEME, themeType: theme }}
+      />
     </div>
   )
 }

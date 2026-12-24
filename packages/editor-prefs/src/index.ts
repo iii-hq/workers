@@ -7,6 +7,7 @@
 
 import { createPrefStore } from './pref-store'
 
+export * from './diff-prefs'
 export { createPrefStore, type PrefStore } from './pref-store'
 
 export const MIN_EDITOR_FONT_SIZE = 10

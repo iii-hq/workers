@@ -53,4 +53,8 @@ web/src/lib/file-diff-parse.ts takes from T3 Code
 (https://github.com/pingdotgg/t3code, commit
 5847357354ee53c638cd0eddd414cfbaaa7d7fe5, apps/web/src/lib/diffRendering.ts)
 how a rewritten file is compared: without the lines that only one side has.
+packages/editor-prefs/src/diff-prefs.ts, web/src/index.css and
+web/src/components/ui/FileDiff.tsx take the names and values of its diff
+settings, its rule for whitespace, its blue and orange, and its words for screen
+readers; web/src/pages/Configuration/tabs/DiffsSection.tsx its settings rows.
 T3 Code is under the MIT License above.

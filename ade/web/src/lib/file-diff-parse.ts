@@ -1,3 +1,4 @@
+import { withoutWhitespace } from '@iii-workers/editor-prefs'
 import { type FileDiffMetadata, processFile } from '@pierre/diffs'
 import { createTwoFilesPatch, diffArrays } from 'diff'
 
@@ -42,9 +43,14 @@ export interface ParsedFileDiff {
   quick: boolean
   /** The longest line that gets code colours; unset, it is Pierre's limit. */
   tokenizeMaxLineLength?: number
+  /** Whitespace changes the diff leaves out: these only, or these as well. */
+  hidden: 'all' | 'some' | null
 }
 
-/** Pierre's `parseDiffFromFile`, with an end to how long it may take. */
+/**
+ * Pierre's `parseDiffFromFile`, with an end to how long it may take, and with
+ * git's meaning of whitespace: Pierre only looks past it around a line.
+ */
 export function parseFileDiff(
   oldFile: DiffFile,
   newFile: DiffFile,
@@ -53,23 +59,14 @@ export function parseFileDiff(
   // The patch only says whether the names differ: written into it, a tab or
   // an umlaut in a name comes back as something else.
   const renamed = oldFile.name !== newFile.name
-  const exact = createTwoFilesPatch(
-    'a',
-    renamed ? 'b' : 'a',
-    oldFile.contents,
-    newFile.contents,
-    undefined,
-    undefined,
-    { ignoreWhitespace, maxEditLength: MAX_EDITS },
-  )
-  const { patch, matched } = exact
-    ? { patch: exact, matched: true }
-    : patchByKeys(
-        oldFile.contents,
-        newFile.contents,
-        ignoreWhitespace ? (line) => line.trim() : (line) => line,
-        renamed,
-      )
+  const { patch, matched, quick, hidden } =
+    (ignoreWhitespace ? null : exactPatch(oldFile, newFile, renamed)) ??
+    patchByKeys(
+      oldFile.contents,
+      newFile.contents,
+      ignoreWhitespace ? withoutWhitespace : (line) => line,
+      renamed,
+    )
   const fileDiff = processFile(patch, { oldFile, newFile, throwOnError: true })
   if (!fileDiff) throw new Error(`No diff for ${newFile.name}`)
   fileDiff.name = newFile.name
@@ -83,10 +80,37 @@ export function parseFileDiff(
       : wordCost(fileDiff) > MAX_WORD_COST
         ? 'words'
         : null,
-    quick: exact !== undefined,
+    quick,
     tokenizeMaxLineLength:
       colorCost(fileDiff) > MAX_COLOR_COST ? MAX_COLOR_LINE : undefined,
+    hidden: !hidden ? null : fileDiff.hunks.length ? 'some' : 'all',
   }
+}
+
+interface Patch {
+  patch: string
+  /** False if it was too much to match the lines. */
+  matched: boolean
+  quick: boolean
+  /** Whether lines count as the same that are not. */
+  hidden: boolean
+}
+
+function exactPatch(
+  oldFile: DiffFile,
+  newFile: DiffFile,
+  renamed: boolean,
+): Patch | null {
+  const patch = createTwoFilesPatch(
+    'a',
+    renamed ? 'b' : 'a',
+    oldFile.contents,
+    newFile.contents,
+    undefined,
+    undefined,
+    { maxEditLength: MAX_EDITS },
+  )
+  return patch ? { patch, matched: true, quick: true, hidden: false } : null
 }
 
 /** What marking the changed words would take: each removed line is compared
@@ -132,20 +156,19 @@ export function patchByKeys(
   newText: string,
   key: (line: string) => string,
   renamed: boolean,
-): { patch: string; matched: boolean } {
+): Patch {
   const oldLines = linesOf(oldText)
   const newLines = linesOf(newText)
   const oldKeys = oldLines.map(key)
   const newKeys = newLines.map(key)
-  const pairs = matchLines(oldKeys, newKeys)
+  const matches = matchLines(oldKeys, newKeys)
+  const pairs = matches ?? sameEnds(oldKeys, newKeys)
+  const edits = oldLines.length + newLines.length - 2 * pairs.length
   return {
-    patch: patchFromPairs(
-      oldLines,
-      newLines,
-      pairs ?? sameEnds(oldKeys, newKeys),
-      renamed,
-    ),
-    matched: pairs !== null,
+    patch: patchFromPairs(oldLines, newLines, pairs, renamed),
+    matched: matches !== null,
+    quick: matches !== null && edits <= MAX_EDITS,
+    hidden: pairs.some(([o, n]) => oldLines[o] !== newLines[n]),
   }
 }
 

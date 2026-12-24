@@ -35,6 +35,7 @@
     "@fontsource/geist-mono": "^5.2.8",
     "@fontsource/inter": "^5.2.8",
     "@iii-dev/traces-ui": "workspace:*",
+    "@iii-workers/editor-prefs": "workspace:*",
     "@iii-workers/icons": "workspace:*",
     "@lexical/code-core": "^0.44.0",
     "@lexical/list": "^0.44.0",

@@ -1,3 +1,4 @@
+import { useDiffPrefs } from '@iii-workers/editor-prefs'
 import {
   cloneFileDiffMetadata,
   type FileDiffOptions,
@@ -9,15 +10,18 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
 import { useTheme } from '@/hooks/use-theme'
-import { type ParsedFileDiff, parseFileDiff } from '@/lib/file-diff-parse'
+import { parseFileDiff } from '@/lib/file-diff-parse'
 import { FILE_DIFF_THEME } from '@/lib/file-diff-theme'
 import { cn } from '@/lib/utils'
+import { Button } from './Button'
 import { CodeEditor } from './CodeEditor'
+import { fileDiffNotes } from './file-diff-notes'
 
 type PierreEditorConstructor = new (
   options?: EditorOptions<undefined>,
@@ -46,12 +50,14 @@ export interface FileDiffProps {
   /** Pass empty `contents` for a created (old) / deleted (new) file. */
   oldFile: FileDiffSide
   newFile: FileDiffSide
+  /** Unset, it follows the person's setting, as the next options do. Split
+   * needs room: in a narrow place the diff is stacked either way. */
   diffStyle?: 'unified' | 'split'
   /** Long lines wrap by default; `'scroll'` preserves strict columns. */
   overflow?: 'scroll' | 'wrap'
   /** Intraline emphasis. `'none'` keeps only whole-line highlighting. */
   lineDiffType?: 'word-alt' | 'word' | 'char' | 'none'
-  /** Ignore leading/trailing whitespace when computing changed lines. */
+  /** Leave out changes in spaces, tabs and line ends, like `git diff -w`. */
   ignoreWhitespace?: boolean
   /** Render the file body folded; useful for collapse-all review controls. */
   collapsed?: boolean
@@ -196,25 +202,6 @@ function makeContextExpandersAccessible(
   if (target?.isConnected) target.focus({ preventScroll: true })
 }
 
-function largeDiffNote(
-  { simplified }: ParsedFileDiff,
-  marksWords: boolean,
-  editsAbove: boolean,
-): string {
-  const notes = []
-  if (simplified === 'lines')
-    notes.push(
-      'Too different to compare line by line. Everything between the first and the last change is shown as removed, then added.',
-    )
-  else if (simplified === 'words' && marksWords)
-    notes.push('Too much changed to mark the changed words.')
-  if (editsAbove)
-    notes.push(
-      'Too much changed to edit in the diff. Edit the file here instead.',
-    )
-  return notes.join(' ')
-}
-
 /** Edits a file whose diff is too slow to compare with every change. */
 function EditAbove({
   file,
@@ -240,6 +227,30 @@ function EditAbove({
   )
 }
 
+/** Two halves need about 40 characters each: below that a diff is stacked. */
+const SPLIT_MIN_WIDTH = 640
+
+/** Whether the place a diff is drawn in, not the window, is too narrow for
+ * two halves. Measured before the first paint; a little more width is needed
+ * to go back, so a scrollbar can't make it flicker. */
+function useTooNarrow(place: HTMLElement | null, wanted: boolean): boolean {
+  const [narrow, setNarrow] = useState(false)
+  useLayoutEffect(() => {
+    if (!place || !wanted || typeof ResizeObserver === 'undefined') return
+    const measure = () => {
+      const { width } = place.getBoundingClientRect()
+      // Hidden, as in a tab in the background: nothing to go by.
+      if (width > 0)
+        setNarrow((was) => width < SPLIT_MIN_WIDTH + (was ? 24 : 0))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(place)
+    return () => observer.disconnect()
+  }, [place, wanted])
+  return narrow
+}
+
 /**
  * The console's one file-diff surface — `@pierre/diffs`'s `FileDiff` pinned to the console's diff conventions and following the active theme.
  * The diff is computed from the two full file bodies, so callers never
@@ -250,10 +261,10 @@ function EditAbove({
 export function FileDiff({
   oldFile,
   newFile,
-  diffStyle = 'unified',
+  diffStyle: ownDiffStyle,
   overflow = 'wrap',
   lineDiffType = 'word-alt',
-  ignoreWhitespace = false,
+  ignoreWhitespace: ownIgnoreWhitespace,
   collapsed = false,
   expandUnchanged = false,
   disableFileHeader = false,
@@ -264,6 +275,25 @@ export function FileDiff({
   className,
 }: FileDiffProps) {
   const [theme] = useTheme()
+  const [prefs] = useDiffPrefs()
+  // Shown for this file, until the setting is switched.
+  const file = `${oldFile.name}\0${newFile.name}`
+  const [whitespaceOf, setWhitespaceOf] = useState<string | null>(null)
+  if (whitespaceOf !== null && !prefs.diffIgnoreWhitespace)
+    setWhitespaceOf(null)
+  const ignoreWhitespace =
+    ownIgnoreWhitespace ??
+    // Who edits a file has to see all that they change.
+    (prefs.diffIgnoreWhitespace && whitespaceOf !== file && !edit)
+  const [place, setPlace] = useState<HTMLElement | null>(null)
+  const wantsSplit =
+    (ownDiffStyle ?? (prefs.diffLayout === 'split' ? 'split' : 'unified')) ===
+      'split' &&
+    // A new or a deleted file would be half a page of nothing.
+    oldFile.contents !== '' &&
+    newFile.contents !== ''
+  const tooNarrow = useTooNarrow(place, wantsSplit)
+  const diffStyle = wantsSplit && !tooNarrow ? 'split' : 'unified'
   const [EditorConstructor, setEditorConstructor] =
     useState<PierreEditorConstructor | null>(null)
   const [editLoadFailed, setEditLoadFailed] = useState(false)
@@ -389,6 +419,7 @@ export function FileDiff({
       theme: FILE_DIFF_THEME,
       themeType: theme,
       onPostRender(container, _instance, phase) {
+        setPlace(phase === 'unmount' ? null : container)
         makeContextExpandersAccessible(
           container,
           phase,
@@ -398,9 +429,16 @@ export function FileDiff({
       unsafeCSS: `
         /* Keep semantic fills separate from Shiki's ANSI placeholders. */
         :host {
-          --diffs-addition-color-override: var(--color-ok);
-          --diffs-deletion-color-override: var(--color-alert-strong);
+          --diffs-addition-color-override: var(--diff-addition, var(--color-ok));
+          --diffs-deletion-color-override: var(--diff-deletion, var(--color-alert-strong));
           --diffs-modified-color-override: var(--color-accent);
+        }
+ /* Name the change bars for screen readers, as T3 Code does. */
+ [data-indicators="bars"] [data-line][data-line-type="change-deletion"]::before {
+ content: "" / "Removed";
+        }
+ [data-indicators="bars"] [data-line][data-line-type="change-addition"]::before {
+ content: "" / "Added";
         }
  [data-gutter] [data-line-number-content] {
  color: var(--diffs-fg-number);
@@ -466,9 +504,15 @@ export function FileDiff({
     />
   )
 
-  const note = collapsed
-    ? ''
-    : largeDiffNote(parsed, lineDiffType !== 'none', editsAbove)
+  const notes = collapsed
+    ? []
+    : fileDiffNotes({
+        parsed,
+        oldText: oldFile.contents,
+        newText: newFile.contents,
+        marksWords: lineDiffType !== 'none',
+        editsAbove,
+      })
 
   if (editing) {
     return <EditProvider createEditor={createEditor}>{diff}</EditProvider>
@@ -476,7 +520,20 @@ export function FileDiff({
 
   return (
     <>
-      {note && <p className="px-3 py-2 text-meta text-ink-faint">{note}</p>}
+      {notes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-2 px-3 py-2 text-meta text-ink-faint">
+          <span>{notes.join(' ')}</span>
+          {parsed.hidden !== null && ownIgnoreWhitespace === undefined && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setWhitespaceOf(file)}
+            >
+              Show whitespace
+            </Button>
+          )}
+        </div>
+      )}
       {editsAbove && !collapsed && (
         <EditAbove key={newFile.name} file={newFile} onChange={onChange} />
       )}

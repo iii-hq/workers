@@ -24,7 +24,7 @@
    answer is final. */
 
 import type { Host } from '@iii-dev/console-ui'
-import type { DiffOptions } from './DiffTab'
+import type { DiffOptions } from './use-diff-options'
 import { parseRootMemory, type RootUiState, serializeRootMemory } from './root-memory'
 import {
   createTerminalWorkspace,

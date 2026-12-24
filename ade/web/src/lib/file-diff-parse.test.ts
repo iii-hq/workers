@@ -95,7 +95,7 @@ describe('parseFileDiff', () => {
       flags((i) => i % 2 === 0),
       flags((i) => i % 2 === 0 || i % 40 !== 1),
     )
-    expect(result).toEqual({ quick: false, simplified: null })
+    expect(result).toMatchObject({ quick: false, simplified: null })
     const added = fileDiff.hunks.map((hunk) => hunk.additionLines)
     expect(added.reduce((a, b) => a + b)).toBe(522)
   })
@@ -147,6 +147,38 @@ it('hides indents, line ends and trailing spaces in a large file when asked', ()
   expect(fileDiff.hunks[0]).toMatchObject({
     additionLines: 1,
     deletionLines: 1,
+  })
+})
+
+describe('hidden whitespace', () => {
+  const changed = (before: string, after: string) => {
+    const { fileDiff, hidden } = parse(before, after, true)
+    return [
+      fileDiff.hunks.reduce((n, h) => n + h.additionLines + h.deletionLines, 0),
+      hidden,
+    ]
+  }
+
+  it.each([
+    ['an indent', 'a\n  b\n', 'a\n\tb\n'],
+    ['a space inside a line', 'foo(a,b)\n', 'foo(a, b)\n'],
+    ['line ends', 'a\nb\n', 'a\r\nb\r\n'],
+    ['the last line end', 'a\nb', 'a\nb\n'],
+  ])('leaves out %s and says so', (_, before, after) => {
+    expect(changed(before, after)).toEqual([0, 'all'])
+  })
+
+  it.each([
+    ['a hard space', 'a b\n', 'a\u00A0b\n', 2],
+    ['a byte order mark', 'a\n', '\uFEFFa\n', 2],
+    ['a new empty line', 'a\nb\n', 'a\n\nb\n', 1],
+  ])('keeps %s', (_, before, after, count) => {
+    expect(changed(before, after)).toEqual([count, null])
+  })
+
+  it('knows when other changes are left', () => {
+    expect(changed('a\nb\nc\n', ' a\nb\nd\n')).toEqual([2, 'some'])
+    expect(parse('a\n', ' a\n').hidden).toBeNull()
   })
 })
 
