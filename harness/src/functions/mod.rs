@@ -92,8 +92,9 @@ pub const FUNCTION_RESOLVE_DESC: &str =
     "Internal: settle a pending call's result (or release a held call) and resume the parked turn.";
 
 pub const STOP_ID: &str = "harness::stop";
-pub const STOP_DESC: &str =
-    "Request cancellation of an in-flight turn (cascades to spawned children).";
+pub const STOP_DESC: &str = "Request cancellation of an in-flight turn (cascades to spawned children). For a conversation or a job \
+     that a person names, use control-plane::activities::list and control-plane::commands::preview when they \
+     are installed: they find it by its name and say what else stops with it.";
 
 pub const STATUS_ID: &str = "harness::status";
 pub const STATUS_DESC: &str = "Read a session's current turn. Returns a lean summary by default; pass verbose: true for the \

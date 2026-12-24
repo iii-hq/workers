@@ -69,7 +69,7 @@ pub struct Conversation {
 
 /// What the block tells the agent: where the person's work is read and acted
 /// on. The Console writes the same bytes (`CONTEXT_BODY` in `ui/src/company.ts`).
-pub const CONTEXT_BODY: &str = "This conversation is about the person's work on this machine. Read it with control-plane::summary::get, control-plane::activities::list (filter.text finds any work by its name) and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how).";
+pub const CONTEXT_BODY: &str = "This conversation is about the person's work on this machine. Read it with control-plane::summary::get, control-plane::activities::list and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how). Pre-verified, no discovery needed: control-plane::activities::list { filter: { text: <part of the name> } } finds a conversation, an agent or a job by its name, and control-plane::commands::preview { action: stop, target: { activity_id: <its id> } } is how to stop it.";
 
 /// The block on top of the first message: the ids as attributes, drawn as a
 /// chip, and a line for the agent. It opens and closes on lines of its own,

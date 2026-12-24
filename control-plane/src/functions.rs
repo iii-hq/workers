@@ -25,6 +25,18 @@ use crate::{commands, ingest, providers, queries, recovery, resources};
 /// worker that registers it.
 pub const STATUS_FN: &str = "control-plane::status";
 
+// The function search shows the first eight words of a description to the judge, and ranks the first
+// sentence: they carry the words an agent looks for when a person names a conversation (D-190).
+const FIND_DESC: &str = "Find chat sessions, agents and jobs by name, running or ended, and list what \
+    runs on this machine. `filter.text` is part of the name; an activity's `id` is the `target` of \
+    control-plane::commands::preview, which is how to stop it.";
+const PREVIEW_DESC: &str = "Stop or abort a running chat session, agent or job: the first step. Shows what this or \
+    another action would do before it runs. When will_apply has more than one item, or one with the \
+    effect `deleted`, tell the person which ones, by name, and wait for their answer before you \
+    execute it.";
+const EXECUTE_DESC: &str = "Stop or abort a running chat session, agent or job: the last step. Runs the action \
+    that control-plane::commands::preview showed.";
+
 pub(crate) fn remote(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
         code: code.into(),
@@ -227,7 +239,7 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "activities::list",
-        "Lists what runs, or ran, on this machine.",
+        FIND_DESC,
         |ctx, mut req: ListActivitiesRequest| {
             req.filter.scope = read_scope(ctx);
             let (mut activities, cursor) = ctx
@@ -439,16 +451,14 @@ fn control(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "commands::preview",
-        "Shows what an action would do before it runs. When will_apply has more than one item, or one \
-         with the effect `deleted`, tell the person which ones, by name, and wait for their answer \
-         before you execute it.",
+        PREVIEW_DESC,
         |ctx, req: PreviewRequest| commands::preview(ctx, &req).map(Json),
     );
     register_async(
         iii,
         ctx,
         "commands::execute",
-        "Runs a previewed action.",
+        EXECUTE_DESC,
         |ctx, req: ExecuteRequest| async move {
             let by = authority::current_in(&ctx);
             let out = commands::execute(&ctx, req).await;
