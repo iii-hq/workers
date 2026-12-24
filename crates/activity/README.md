@@ -86,7 +86,8 @@ whether it was one of the options or the person's own words.
 `channel::register(iii, &ChannelManifest::new("slack", "Slack", "dm"), deliver, withdraw)` registers
 `<c>::attention::deliver` (manifest under `iii.attention_channel` in its metadata) and `<c>::attention::withdraw`,
 both for the control plane only. The control plane sends a `ChannelItem` (a closed list of keys: machine, project,
-kind, severity, the kind's label, the function id of an approval, a question's text only when the channel is set to
+kind, severity, the kind's label, the function id of an approval, what a fix that asks to be sent to GitHub says of
+itself (`asks`: the files only of a project whose names are shared, the agent's words only with Conversations on), a question's text only when the channel is set to
 `answer`, actions). The worker calls `channel::pair` with a pairing code (`find_pairing_code`) that arrived through
 the platform's authenticated entry, and `channel::reply` with what the person answered and who they are, as the
 platform proved it. An answer refused as `item_closed` brings the same `standing`, when it is known.

@@ -289,7 +289,8 @@ to the person is still reported.
 
 - **Delivery.** A mail to that address whose `Message-ID` is
   `<{item_ref}.iii@{domain of the account's from}>`; the subject and body hold
-  the machine, the project, the kind and, for an approval, the function id.
+  the machine, the project, the kind and, for an approval, the function id or, of a fix that asks to be sent to
+  GitHub, what it does and changes.
   A question always carries its text and its lettered options (`A.`, `B.`, ...).
   `email::attention::status` returns `{ready, account}`, the address mail is
   sent from.

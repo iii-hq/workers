@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use iii_activity::channel::{
-    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest,
-    DeliverResponse, DeliverTo, DestinationRequest, PairRequest, ReplyResponse, StatusRequest,
-    StatusResponse, WithdrawRequest,
+    self, ChannelAction, ChannelAsks, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow,
+    DeliverRequest, DeliverResponse, DeliverTo, DestinationRequest, PairRequest, ReplyResponse,
+    StatusRequest, StatusResponse, WithdrawRequest,
 };
 use iii_activity::{Actor, AttentionAction, Authority, CallerCheck, Origin, now_ms};
 use iii_sdk::{CallRequest, Error, IIIClient};
@@ -445,6 +445,7 @@ async fn test(ctx: &Ctx, request: ChannelRequest) -> Result<DeliverResponse, Err
         kind: "test".into(),
         severity: "info".into(),
         who: "iii".into(),
+        asks: None,
         function_id: None,
         question: None,
         actions: Vec::<ChannelAction>::new(),
@@ -917,6 +918,7 @@ async fn take_back(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
                 outcome: "moved".into(),
                 resolved_in: String::new(),
                 answer: None,
+                by: None,
             };
             if let Err(error) = call_channel(ctx, &found, &found.manifest.withdraw, &request).await
             {
@@ -960,7 +962,7 @@ async fn deliver(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
             continue;
         };
         if source.is_none() {
-            source = Some(source_of(ctx, row).await);
+            source = Some(source_of(ctx, item_id, row).await);
         }
         let Some(source) = &source else { continue };
         let item_ref = new_item_ref();
@@ -1026,7 +1028,7 @@ async fn deliver(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
     }
 }
 
-async fn source_of(ctx: &Arc<Ctx>, row: &ItemRow) -> item::Source {
+async fn source_of(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) -> item::Source {
     let project = match &row.project_id {
         Some(id) => crate::federation::known_projects(ctx)
             .await
@@ -1035,6 +1037,7 @@ async fn source_of(ctx: &Arc<Ctx>, row: &ItemRow) -> item::Source {
             .map(|(_, name)| name),
         None => None,
     };
+    let asks = asks_of(ctx, item_id, row).await;
     item::Source {
         machine: crate::federation::machine_name(&ctx.store),
         project,
@@ -1046,6 +1049,7 @@ async fn source_of(ctx: &Arc<Ctx>, row: &ItemRow) -> item::Source {
             .as_ref()
             .filter(|s| s["type"] == "function_id")
             .and_then(|s| s["value"].as_str().map(str::to_owned)),
+        asks,
         question_text: if row.description.is_empty() {
             row.title.clone()
         } else {
@@ -1054,6 +1058,27 @@ async fn source_of(ctx: &Arc<Ctx>, row: &ItemRow) -> item::Source {
         actions: row.actions.clone(),
         created_at: row.created_at,
     }
+}
+
+/// What a fix that asks to be sent says of it, as the other screens do. The title is the worker's own
+/// and names no file. The files go when the names of the project's work do, and the agent's words when
+/// Conversations are on too.
+async fn asks_of(ctx: &Ctx, item_id: &str, row: &ItemRow) -> Option<ChannelAsks> {
+    let sends = crate::attention::asked::sends_of(ctx, item_id).await?;
+    let subject = row.subject.clone().unwrap_or_default();
+    let (title, _) = crate::attention::words_of(&subject, "", "")?;
+    let grants = crate::federation::grants(&config::current(&ctx.policy));
+    let shared = crate::federation::shared(&ctx.store);
+    let named = row
+        .project_id
+        .as_ref()
+        .is_some_and(|id| shared.contains_key(id));
+    let changes = match (grants.sharing && named, grants.chat) {
+        (false, _) => vec![],
+        (true, true) => sends.lines(),
+        (true, false) => sends.unsaid().lines(),
+    };
+    Some(ChannelAsks { title, changes })
 }
 
 /// Whether a person closed it (in the Console, iii cloud or a channel), not
@@ -1114,6 +1139,11 @@ async fn withdraw(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
                 from == channel && resolved_where(row.resolved_by.as_ref()) == channel
             })
             .map(|(_, said)| said.clone()),
+        // The name is the channel's own, and goes nowhere else.
+        by: by_someone(row.resolved_by.as_ref())
+            .filter(|by| by["origin"] == "channel" && by["actor"]["id"] == channel)
+            .and_then(|by| by["actor"]["person"].as_str())
+            .map(str::to_owned),
     };
     for delivery in sent {
         let Some(found) = channels

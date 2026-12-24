@@ -265,6 +265,7 @@ fn approval(item_ref: &str) -> DeliverRequest {
             kind: "approval".into(),
             severity: "warning".into(),
             who: "Agent session".into(),
+            asks: None,
             function_id: Some("github::pr::create".into()),
             question: None,
             actions: vec![
@@ -393,6 +394,7 @@ async fn withdrawing_takes_the_keyboard_away_and_says_where() {
             item_ref: "r_1".into(),
             outcome: "answered".into(),
             resolved_in: "slack".into(),
+            by: None,
             answer: None,
         },
     )
@@ -1076,7 +1078,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
 }
 
 #[tokio::test]
-async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
+async fn the_message_ends_by_who_answered_here_and_by_where_otherwise() {
     let rig = rig(true, polling()).await;
     channel::deliver(&rig.deps, approval("r_1")).await;
     channel::withdraw(
@@ -1085,6 +1087,7 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
             item_ref: "r_1".into(),
             outcome: "approved".into(),
             resolved_in: "telegram".into(),
+            by: Some("@bob".into()),
             answer: None,
         },
     )
@@ -1097,6 +1100,7 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
             item_ref: "r_2".into(),
             outcome: "answered".into(),
             resolved_in: "telegram".into(),
+            by: Some("@bob".into()),
             answer: Some("dev".into()),
         },
     )
@@ -1109,6 +1113,7 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
             item_ref: "r_3".into(),
             outcome: "answered".into(),
             resolved_in: "console".into(),
+            by: None,
             answer: None,
         },
     )
@@ -1130,8 +1135,8 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
     assert_eq!(
         ends,
         [
-            "Approved by you.",
-            "You answered dev.",
+            "Approved by @bob.",
+            "@bob answered dev.",
             "Answered on the Console."
         ]
     );

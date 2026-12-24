@@ -434,7 +434,10 @@ fn compose(item: &ChannelItem) -> (String, Vec<Vec<(String, String)>>) {
     // These only inform: no buttons, whatever the item lists.
     let informs = matches!(item.kind.as_str(), "terminal_wait" | "test");
     let mut lines = vec![match item.kind.as_str() {
-        "approval" => format!("Approval needed from {}", item.who),
+        "approval" => match &item.asks {
+            Some(asks) => format!("Approval needed: {}", asks.title),
+            None => format!("Approval needed from {}", item.who),
+        },
         "question" => format!("{} has a question", item.who),
         "failure" => format!("{} failed", item.who),
         "orphan" => format!("{} lost its process", item.who),
@@ -451,7 +454,7 @@ fn compose(item: &ChannelItem) -> (String, Vec<Vec<(String, String)>>) {
     if let Some(function) = item
         .function_id
         .as_ref()
-        .filter(|_| item.kind == "approval")
+        .filter(|_| item.kind == "approval" && item.asks.is_none())
     {
         lines.push(function.clone());
     }
@@ -461,6 +464,12 @@ fn compose(item: &ChannelItem) -> (String, Vec<Vec<(String, String)>>) {
     }
     let mut text = format!("{title}\n{} · {project}", item.machine);
 
+    if let Some(asks) = item.asks.as_ref().filter(|asks| !asks.changes.is_empty()) {
+        text.push_str(&format!(
+            "\n\n{}",
+            cut(&asks.changes.join("\n"), TEXT_LIMIT)
+        ));
+    }
     let mut options = Vec::new();
     if let Some(question) = &item.question {
         text.push_str(&format!("\n\n{}", cut(&question.text, TEXT_LIMIT)));
@@ -581,12 +590,17 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     }
 }
 
-/// How the message ends: "Approved by you" where the person answered, "You
-/// answered <answer>" when the channel was told the answer, else "<Outcome> on <where>".
+/// How the message ends: "Approved by @ana" and "@ana answered <answer>" where it
+/// was answered, else "<Outcome> on <where>". Whoever is in the chat may
+/// answer, so it is never "you".
 fn resolved_line(req: &WithdrawRequest) -> String {
     let here = req.resolved_in == "telegram";
+    let by = req.by.as_deref().filter(|_| here);
     if let Some(answer) = req.answer.as_deref().filter(|_| here) {
-        return format!("You answered {answer}");
+        return match by {
+            Some(by) => format!("{by} answered {answer}"),
+            None => format!("Answered {answer}"),
+        };
     }
     let outcome = match req.outcome.as_str() {
         "approved" => "Approved",
@@ -595,8 +609,8 @@ fn resolved_line(req: &WithdrawRequest) -> String {
         "dismissed" => "Dismissed",
         _ => "Closed",
     };
-    if here && matches!(req.outcome.as_str(), "approved" | "denied") {
-        return format!("{outcome} by you");
+    if let Some(by) = by {
+        return format!("{outcome} by {by}");
     }
     // The control plane sends no place when nobody answered (the item closed on its own).
     if req.resolved_in.trim().is_empty() {
@@ -930,6 +944,7 @@ mod tests {
             kind: kind.into(),
             severity: "warning".into(),
             who: "Agent session".into(),
+            asks: None,
             function_id: None,
             question: None,
             actions: vec![],
@@ -961,6 +976,22 @@ mod tests {
             ]
         );
         assert!(data.iter().all(|d| d.len() <= DATA_LIMIT));
+    }
+
+    /// D-201: whoever decides reads what the fix sends, and not the name of a function.
+    #[test]
+    fn a_fix_that_asks_to_be_sent_says_what_it_changes() {
+        let mut approval = item("approval");
+        approval.function_id = Some("iii-cloud::handoff::push".into());
+        approval.asks = Some(channel::ChannelAsks {
+            title: "Send Fix #10 to GitHub".into(),
+            changes: vec!["Adds the comma · brindes.py · Not tested".into()],
+        });
+        assert_eq!(
+            compose(&approval).0,
+            "Approval needed: Send Fix #10 to GitHub\nWork laptop · Other work\n\n\
+             Adds the comma · brindes.py · Not tested"
+        );
     }
 
     #[test]
@@ -1043,6 +1074,7 @@ mod tests {
                 item_ref: "r_1".into(),
                 outcome: outcome.into(),
                 resolved_in: place.into(),
+                by: None,
                 answer: None,
             })
         };
@@ -1051,20 +1083,21 @@ mod tests {
     }
 
     #[test]
-    fn the_resolved_line_says_you_here_and_where_elsewhere() {
+    fn the_resolved_line_names_who_answered_here_and_where_elsewhere() {
         let line = |outcome: &str, place: &str, answer: Option<&str>| {
             resolved_line(&WithdrawRequest {
                 item_ref: "r_1".into(),
                 outcome: outcome.into(),
                 resolved_in: place.into(),
+                by: (place == "telegram").then(|| "@bob".to_string()),
                 answer: answer.map(str::to_string),
             })
         };
-        assert_eq!(line("approved", "telegram", None), "Approved by you");
-        assert_eq!(line("denied", "telegram", None), "Denied by you");
+        assert_eq!(line("approved", "telegram", None), "Approved by @bob");
+        assert_eq!(line("denied", "telegram", None), "Denied by @bob");
         assert_eq!(
             line("answered", "telegram", Some("dev")),
-            "You answered dev"
+            "@bob answered dev"
         );
         assert_eq!(line("answered", "console", None), "Answered on the Console");
         assert_eq!(line("approved", "slack", None), "Approved on Slack");

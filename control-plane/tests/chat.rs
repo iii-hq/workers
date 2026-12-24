@@ -20,8 +20,8 @@ use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Kem, OpModeS, Serializable, single_shot_seal};
 use iii_activity::channel::{
-    ChannelManifest, DeliverRequest, DeliverResponse, PairRequest, PairSender, WithdrawRequest,
-    WithdrawResponse,
+    ChannelAsks, ChannelManifest, ChannelReply, DeliverRequest, DeliverResponse, PairRequest,
+    PairSender, ReplySender, WithdrawRequest, WithdrawResponse,
 };
 use iii_activity::{
     ActivityRecord, AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity,
@@ -2974,6 +2974,125 @@ async fn a_sending_says_what_changes_and_never_that_nobody_knows_if_it_can_be_un
             let kept = std::fs::read(&file).unwrap_or_default();
             assert!(!contains(&kept, said), "{} has it", file.display());
         }
+    }
+}
+
+/// D-201: a channel reads what a fix would send in the words the other screens have, and is told who
+/// answered there. The files stay here without the names of the project, and the agent's words without
+/// Conversations. Who answered in one channel is not told to another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_reads_what_a_fix_sends_and_who_approved_it() {
+    let Some(w) = rig().await else { return };
+    let grants = |chat: bool, named: bool| json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": chat, "projects": { "p1": named } });
+    w.share(grants(true, true)).await;
+    w.put(session("s1", Some("p1"))).await;
+    let (what, title) = (sentinel("what"), "Send Fix #10 to GitHub");
+    *w.pending.lock().unwrap() = json!({ "pending": {
+        "function_id": "iii-cloud::handoff::push", "pending_at": 1700,
+        "sends": { "title": title, "undo": "", "repository": "ada/loja-api", "branch": "iii-cloud/x",
+            "message": sentinel("message"),
+            "changes": [{ "what": what, "files": [{ "file": "brindes.py" }], "tested": "no" }] } } });
+
+    let mut seen = vec![];
+    for name in ["slack", "telegram"] {
+        let worker = connect(&w._engine.url, &format!("{name}-fake")).await;
+        let got = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+        let (cards, closed) = (got.clone(), got.clone());
+        iii_activity::channel::register(
+            &worker,
+            &ChannelManifest::new(name, name, "message"),
+            move |request: DeliverRequest| {
+                cards.lock().unwrap().0.push(request.item);
+                async {
+                    Ok::<_, Error>(DeliverResponse {
+                        delivered: true,
+                        reason: None,
+                    })
+                }
+            },
+            move |request: WithdrawRequest| {
+                closed.lock().unwrap().1.push(request);
+                async { Ok::<_, Error>(WithdrawResponse {}) }
+            },
+        );
+        let group = PairRequest {
+            channel: name.into(),
+            sender: PairSender {
+                id: "C1".into(),
+                label: None,
+            },
+            by: None,
+            text: None,
+        };
+        let paired = until(10, || async {
+            iii_activity::channel::pair(&worker, &group).await.ok()
+        });
+        assert!(paired.await.unwrap().paired);
+        let on = json!({ "channel": name, "enabled": true });
+        call(&w.person, "control-plane::channels::set", on)
+            .await
+            .unwrap();
+        seen.push((worker, got));
+    }
+    let slack = &seen[0];
+    let asks = async |call: &str| {
+        let before = slack.1.lock().unwrap().0.len();
+        let id = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.{call}@1700");
+        let mut held = attention(&id, "s1", "approval", &["approve", "deny"]);
+        held.subject = Some(AttentionSubject {
+            kind: "function_id".into(),
+            value: "iii-cloud::handoff::push".into(),
+            words: Some(title.into()),
+            words_cut: true,
+        });
+        w.raise(held).await;
+        until(10, || async {
+            slack.1.lock().unwrap().0.get(before).cloned()
+        })
+        .await
+        .expect("the card")
+    };
+    let says = |changes: &[String]| {
+        Some(ChannelAsks {
+            title: title.into(),
+            changes: changes.to_vec(),
+        })
+    };
+    let card = asks("c1").await;
+    assert_eq!(
+        card.asks,
+        says(&[format!("{what} · brindes.py · Not tested")])
+    );
+    w.share(grants(false, true)).await;
+    assert_eq!(
+        asks("c2").await.asks,
+        says(&["brindes.py · Not tested".into()])
+    );
+    w.share(grants(true, false)).await;
+    assert_eq!(asks("c3").await.asks, says(&[]));
+
+    let bob = ChannelReply {
+        channel: "slack".into(),
+        item_ref: card.item_ref,
+        action_id: "approve".into(),
+        input: None,
+        sender: ReplySender {
+            id: "T1:U2".into(),
+            verified: true,
+            label: Some("@Bob".into()),
+        },
+        given_in: Some("C1".into()),
+    };
+    let answer = iii_activity::channel::reply(&slack.0, &bob).await.unwrap();
+    assert_eq!(answer.result, "applied", "{answer:?}");
+    for ((_, got), by) in seen.iter().zip([Some("@Bob"), None]) {
+        let closed = until(10, || async { got.lock().unwrap().1.first().cloned() });
+        let closed = closed.await.expect("the card closes");
+        assert_eq!(
+            (closed.outcome.as_str(), closed.resolved_in.as_str()),
+            ("approved", "slack")
+        );
+        assert_eq!(closed.by.as_deref(), by);
     }
 }
 

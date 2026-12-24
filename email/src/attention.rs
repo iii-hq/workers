@@ -713,16 +713,17 @@ fn subject_of(item: &ChannelItem) -> String {
 const NOTHING: &str = "There is nothing to answer here. Open iii on that machine to see it.";
 
 fn body_of(item: &ChannelItem) -> String {
-    let mut lines = vec![format!(
-        "{} {}.",
-        printable(&item.who, 80),
-        phrase(&item.kind)
-    )];
+    let mut lines = vec![match &item.asks {
+        Some(asks) => format!("Approval needed: {}.", printable(&asks.title, 200)),
+        None => format!("{} {}.", printable(&item.who, 80), phrase(&item.kind)),
+    }];
     lines.push(format!("Machine: {}", printable(&item.machine, 80)));
     if let Some(project) = &item.project {
         lines.push(format!("Project: {}", printable(project, 80)));
     }
-    if let Some(function_id) = &item.function_id {
+    if let Some(asks) = &item.asks {
+        lines.extend(asks.changes.iter().map(|change| printable(change, 500)));
+    } else if let Some(function_id) = &item.function_id {
         lines.push(format!("Function: {}", printable(function_id, 120)));
     }
     let can = |id: &str| item.actions.iter().any(|a: &ChannelAction| a.id == id);
@@ -929,6 +930,7 @@ mod tests {
             kind: "approval".into(),
             severity: "warning".into(),
             who: "Agent session".into(),
+            asks: None,
             function_id: Some("github::pr::create".into()),
             question: None,
             actions: vec![
@@ -1000,6 +1002,22 @@ mod tests {
             "Work laptop / my-app: Agent session asks for your approval"
         );
         assert!(mail.text.contains("Function: github::pr::create"));
+        // A fix that asks to be sent says what it changes (D-201).
+        let mut asks = approval("r_2");
+        asks.asks = Some(channel::ChannelAsks {
+            title: "Send Fix #10 to GitHub".into(),
+            changes: vec!["Adds the comma · brindes.py · Not tested".into()],
+        });
+        let text = body_of(&asks);
+        assert!(
+            text.starts_with("Approval needed: Send Fix #10 to GitHub.\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nAdds the comma · brindes.py · Not tested\n"),
+            "{text}"
+        );
+        assert!(!text.contains("::"), "{text}");
         assert!(mail.text.contains("approve or deny"));
     }
 
@@ -1303,6 +1321,7 @@ mod tests {
                 item_ref: "r_abc123".into(),
                 outcome: "answered".into(),
                 resolved_in: "slack".into(),
+                by: None,
                 answer: Some("Ship it".into()),
             })
             .unwrap();
@@ -1347,6 +1366,7 @@ mod tests {
                 item_ref: "r_abc123".into(),
                 outcome: "dismissed".into(),
                 resolved_in: "".into(),
+                by: None,
                 answer: None,
             })
             .unwrap();
@@ -1371,6 +1391,7 @@ mod tests {
                 item_ref: "r_abc123".into(),
                 outcome: "approved".into(),
                 resolved_in: "console".into(),
+                by: None,
                 answer: None,
             })
             .unwrap();
@@ -1469,6 +1490,7 @@ mod tests {
             item_ref: "r_abc123".into(),
             outcome: "moved".into(),
             resolved_in: "".into(),
+            by: None,
             answer: None,
         };
         attention.withdraw(moved).unwrap();

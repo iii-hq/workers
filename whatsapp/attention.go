@@ -69,6 +69,10 @@ type attentionQuestion struct {
 	Options  []string `json:"options"`
 	Multiple bool     `json:"multiple"`
 }
+type attentionAsks struct {
+	Title   string   `json:"title"`
+	Changes []string `json:"changes,omitempty"`
+}
 type attentionItem struct {
 	Contract   int                `json:"contract"`
 	ItemRef    string             `json:"item_ref"`
@@ -78,6 +82,7 @@ type attentionItem struct {
 	Severity   string             `json:"severity"`
 	Who        string             `json:"who"`
 	FunctionID string             `json:"function_id,omitempty"`
+	Asks       *attentionAsks     `json:"asks,omitempty"`
 	Question   *attentionQuestion `json:"question,omitempty"`
 	Actions    []attentionAction  `json:"actions"`
 	CreatedAt  int64              `json:"created_at"`
@@ -946,13 +951,21 @@ func attentionClip(text string, limit int) string {
 // attentionText is the body every transport shows, and the answers the item
 // offers.
 func attentionText(item attentionItem) (string, []attentionChoice) {
-	lines := []string{attentionLine(item.Who, 80) + " " + attentionPhrase(item.Kind) + "."}
+	first := attentionLine(item.Who, 80) + " " + attentionPhrase(item.Kind) + "."
+	if item.Asks != nil {
+		first = "Approval needed: " + attentionLine(item.Asks.Title, 200) + "."
+	}
+	lines := []string{first}
 	place := attentionLine(item.Machine, 80)
 	if item.Project != nil {
 		place += " / " + attentionLine(*item.Project, 80)
 	}
 	lines = append(lines, place)
-	if item.FunctionID != "" {
+	if item.Asks != nil {
+		for _, change := range item.Asks.Changes {
+			lines = append(lines, attentionLine(change, 300))
+		}
+	} else if item.FunctionID != "" {
 		lines = append(lines, "Function: "+attentionLine(item.FunctionID, 120))
 	}
 	can := func(id string) bool {

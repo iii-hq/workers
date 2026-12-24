@@ -265,6 +265,7 @@ fn approval(item_ref: &str) -> DeliverRequest {
             kind: "approval".into(),
             severity: "warning".into(),
             who: "Agent session".into(),
+            asks: None,
             function_id: Some("github::pr::create".into()),
             question: None,
             actions: vec![
@@ -378,6 +379,7 @@ async fn withdrawing_takes_the_buttons_away_and_says_where() {
             item_ref: "r_1".into(),
             outcome: "approved".into(),
             resolved_in: "console".into(),
+            by: None,
             answer: None,
         },
     )
@@ -398,6 +400,7 @@ async fn withdrawing_takes_the_buttons_away_and_says_where() {
             item_ref: "r_1".into(),
             outcome: "closed".into(),
             resolved_in: "console".into(),
+            by: None,
             answer: None,
         },
     )
@@ -1179,7 +1182,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
 }
 
 #[tokio::test]
-async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
+async fn the_message_ends_by_who_answered_here_and_by_where_otherwise() {
     let rig = rig(true).await;
     channel::deliver(&rig.deps, approval("r_1")).await;
     channel::withdraw(
@@ -1188,6 +1191,7 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
             item_ref: "r_1".into(),
             outcome: "approved".into(),
             resolved_in: "slack".into(),
+            by: Some("@Bob".into()),
             answer: None,
         },
     )
@@ -1200,6 +1204,7 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
             item_ref: "r_2".into(),
             outcome: "answered".into(),
             resolved_in: "slack".into(),
+            by: Some("@Bob".into()),
             answer: Some("dev".into()),
         },
     )
@@ -1209,12 +1214,12 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
     assert!(
         serde_json::to_string(&updates[0]["blocks"])
             .unwrap()
-            .contains("Approved by you.")
+            .contains("Approved by @Bob.")
     );
     assert!(
         serde_json::to_string(&updates[1]["blocks"])
             .unwrap()
-            .contains("You answered dev.")
+            .contains("@Bob answered dev.")
     );
 }
 

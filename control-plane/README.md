@@ -391,7 +391,8 @@ they answer `caller_unknown` to everybody and nothing changes. So does allowing 
 When what is kept of the channels cannot be read, they answer `database_error` and nothing changes.
 Only the place a channel sends to answers (`given_in` in `channels::reply`; an answer from anywhere else is refused as
 `not_destination`), an old message too; the record names who answered. In a group or a Slack channel that is anybody
-there. A terminal agent's wait goes with Approve, Deny and Answer (in the person's words); opening its pane stays on the machine. `channels::set` turns a channel on or
+there, so the channel is told the name (`by` in `withdraw`), and the other channels only where it was answered. A fix
+that asks to be sent to GitHub goes with its title and what it changes (`asks`), as in the Console. A terminal agent's wait goes with Approve, Deny and Answer (in the person's words); opening its pane stays on the machine. `channels::set` turns a channel on or
 off and chooses the kinds it receives; `channels::test` sends a test notice.
 
 **After a time off.** Every minute the control plane notes that the machine is on; more than 90 seconds without that

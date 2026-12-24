@@ -182,8 +182,22 @@ pub struct ChannelQuestion {
     pub multiple: bool,
 }
 
+/// What an approval asks for, in words for whoever decides: today, a fix that
+/// asks to be sent to GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelAsks {
+    /// "Send Fix #10 to GitHub and open its pull request".
+    pub title: String,
+    /// One line for each change, with its files and whether it was tested. The
+    /// agent's words only with Conversations on, and the files only of a
+    /// project whose names are shared; empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+}
+
 /// The only thing a channel receives. The control plane builds it from a
-/// closed list of keys: never an activity's name, a path, arguments or output.
+/// closed list of keys: never an activity's name, arguments or output, and
+/// files only in [`ChannelAsks::changes`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChannelItem {
     pub contract: u32,
@@ -206,6 +220,10 @@ pub struct ChannelItem {
     /// Only on an approval: the function asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_id: Option<String>,
+    /// Only on an approval that has words of its own: what to show in place of
+    /// `who` and `function_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<ChannelAsks>,
     /// Only on a question, and only when the channel is set to `answer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<ChannelQuestion>,
@@ -259,9 +277,14 @@ pub struct WithdrawRequest {
     pub resolved_in: String,
     /// The option the person chose, sent only to the channel where they
     /// answered and only when it is set to `answer`, so the message can say
-    /// "You answered <answer>".
+    /// "@ana answered <answer>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// Who answered, as the channel itself said it ("@ana"): sent only to the
+    /// channel where they answered. Anybody there may: it is not always the
+    /// person this machine is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1022,6 +1045,7 @@ mod tests {
             item_ref: "r_1".into(),
             outcome: "answered".into(),
             resolved_in: "slack".into(),
+            by: None,
             answer: Some("Ship it".into()),
         };
         let wire = serde_json::to_value(&withdraw).unwrap();
@@ -1057,6 +1081,7 @@ mod tests {
             item_ref: "r_1".into(),
             outcome: "approved".into(),
             resolved_in: "console".into(),
+            by: None,
             answer: None,
         };
         let json = serde_json::to_value(&request).unwrap();
@@ -1172,6 +1197,7 @@ mod tests {
             kind: "approval".into(),
             severity: "warning".into(),
             who: "Agent session".into(),
+            asks: None,
             function_id: Some("github::pr::create".into()),
             question: None,
             actions: vec![ChannelAction {

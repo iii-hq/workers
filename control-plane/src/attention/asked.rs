@@ -96,14 +96,27 @@ impl Sends {
         (!sends.branch.is_empty()).then_some(sends)
     }
 
+    /// Without the agent's words.
+    pub(crate) fn unsaid(mut self) -> Self {
+        self.changes
+            .iter_mut()
+            .for_each(|change| change.what = None);
+        self.changes.retain(|change| !change.files.is_empty());
+        Self {
+            message: None,
+            ..self
+        }
+    }
+
     /// One line for each change: "Adds the comma · brindes.py · Not tested".
     pub fn lines(&self) -> Vec<String> {
+        let told = self.changes.iter().any(|change| change.what.is_some());
         let line = |change: &Change| {
             let files: Vec<&str> = change.files.iter().map(|f| f.file.as_str()).collect();
-            let what = change.what.clone().or_else(|| {
-                let alone = self.changes.len() == 1;
-                (!alone).then(|| "Also changes, with no word of the agent".to_owned())
-            });
+            let what = change
+                .what
+                .clone()
+                .or_else(|| told.then(|| "Also changes, with no word of the agent".to_owned()));
             let tested = match (change.tested.as_deref(), change.with.as_deref()) {
                 (Some("no"), _) => Some("Not tested".to_owned()),
                 (Some("said"), Some("run")) => Some("Tested when it runs here".to_owned()),
@@ -162,23 +175,26 @@ pub struct Asked {
 impl Asked {
     /// Without what is of the conversation: the agent's words and the question.
     pub fn unsaid(self) -> Self {
-        let sends = self.sends.map(|mut sends| {
-            sends
-                .changes
-                .iter_mut()
-                .for_each(|change| change.what = None);
-            sends.changes.retain(|change| !change.files.is_empty());
-            Sends {
-                message: None,
-                ..sends
-            }
-        });
         Self {
             why: None,
             question: None,
-            sends,
+            sends: self.sends.map(Sends::unsaid),
             ..self
         }
+    }
+}
+
+/// What the item `id` would send to GitHub. A channel may be told of it before it is kept here: then
+/// the gate is asked.
+pub(crate) async fn sends_of(ctx: &Ctx, id: &str) -> Option<Sends> {
+    held_ids(id)?;
+    let kept = ctx.store.with_conn(|conn| kept(conn, id));
+    if let Some(sends) = kept.ok().flatten().and_then(|asked| asked.sends) {
+        return Some(sends);
+    }
+    match pending_of(ctx, id).await {
+        Pending::Held(pending) => Sends::of(&pending["sends"]),
+        _ => None,
     }
 }
 

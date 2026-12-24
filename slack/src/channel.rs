@@ -410,6 +410,17 @@ fn button(text: &str, action_id: &str, value: &str, style: Option<&str>) -> Valu
     button
 }
 
+/// What the item says under its first line: the text of a question, or what a
+/// fix that asks to be sent changes.
+fn says(item: &ChannelItem) -> Option<String> {
+    let text = match (&item.question, &item.asks) {
+        (Some(question), _) => question.text.clone(),
+        (None, Some(asks)) => asks.changes.join("\n"),
+        (None, None) => return None,
+    };
+    (!text.is_empty()).then(|| cut(&escape(&text), TEXT_LIMIT))
+}
+
 /// The message of an item: its first line (kept after the buttons go), the
 /// fallback text and the blocks. Only what the `ChannelItem` carries is shown.
 fn compose(item: &ChannelItem) -> (String, String, Vec<Value>) {
@@ -417,9 +428,12 @@ fn compose(item: &ChannelItem) -> (String, String, Vec<Value>) {
     let machine = escape(&item.machine);
     let project = item.project.as_deref().unwrap_or("Other work");
     let title = match item.kind.as_str() {
-        "approval" => match &item.function_id {
-            Some(function) => format!("*Approval needed* from {who}: `{}`", escape(function)),
-            None => format!("*Approval needed* from {who}"),
+        "approval" => match (&item.asks, &item.function_id) {
+            (Some(asks), _) => format!("*Approval needed:* {}", escape(&asks.title)),
+            (None, Some(function)) => {
+                format!("*Approval needed* from {who}: `{}`", escape(function))
+            }
+            (None, None) => format!("*Approval needed* from {who}"),
         },
         "question" => format!("*{who} has a question*"),
         "failure" => format!("*{who} failed*"),
@@ -441,9 +455,10 @@ fn compose(item: &ChannelItem) -> (String, String, Vec<Value>) {
         );
         return (title.clone(), title.replace('*', ""), blocks);
     }
+    if let Some(says) = says(item) {
+        blocks.push(json!({ "type": "section", "text": { "type": "mrkdwn", "text": says } }));
+    }
     if let Some(question) = &item.question {
-        blocks.push(json!({ "type": "section",
-            "text": { "type": "mrkdwn", "text": cut(&escape(&question.text), TEXT_LIMIT) } }));
         options = question.options.clone();
     }
     blocks.push(json!({ "type": "context",
@@ -539,11 +554,7 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
         ts: ts.to_string(),
         title,
         machine: req.item.machine.clone(),
-        question: req
-            .item
-            .question
-            .as_ref()
-            .map(|question| cut(&escape(&question.text), TEXT_LIMIT)),
+        question: says(&req.item),
     };
     let timeout = deps.cfg().await.timeout_ms;
     let stored = state::set(
@@ -576,12 +587,18 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     }
 }
 
-/// How the message ends: "Approved by you" where the person answered, "You
-/// answered <answer>" when the channel was told the answer, else "<Outcome> on <where>".
+/// How the message ends: "Approved by @ana" and "@ana answered <answer>" where it
+/// was answered, else "<Outcome> on <where>". Whoever is in the channel may
+/// answer, so it is never "you".
 fn resolved_line(req: &WithdrawRequest) -> String {
     let here = req.resolved_in == CHANNEL;
+    let by = req.by.as_deref().filter(|_| here).map(escape);
     if let Some(answer) = req.answer.as_deref().filter(|_| here) {
-        return format!("You answered {}", escape(answer));
+        let answer = escape(answer);
+        return match by {
+            Some(by) => format!("{by} answered {answer}"),
+            None => format!("Answered {answer}"),
+        };
     }
     let outcome = match req.outcome.as_str() {
         "approved" => "Approved",
@@ -590,8 +607,8 @@ fn resolved_line(req: &WithdrawRequest) -> String {
         "dismissed" => "Dismissed",
         _ => "Closed",
     };
-    if here && matches!(req.outcome.as_str(), "approved" | "denied") {
-        return format!("{outcome} by you");
+    if let Some(by) = by {
+        return format!("{outcome} by {by}");
     }
     // The control plane sends no place when nobody answered (the item closed on its own).
     if req.resolved_in.trim().is_empty() {
@@ -1069,7 +1086,7 @@ fn click_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iii_activity::channel::{CHANNEL_CONTRACT, ChannelQuestion};
+    use iii_activity::channel::{CHANNEL_CONTRACT, ChannelAsks, ChannelQuestion};
 
     fn item(kind: &str) -> ChannelItem {
         ChannelItem {
@@ -1080,6 +1097,7 @@ mod tests {
             kind: kind.into(),
             severity: "warning".into(),
             who: "Agent session".into(),
+            asks: None,
             function_id: None,
             question: None,
             actions: vec![],
@@ -1116,6 +1134,24 @@ mod tests {
         assert!(buttons.iter().all(|b| b["value"] == "r_1"));
         let shown = serde_json::to_string(&blocks).unwrap();
         assert!(shown.contains("Work laptop") && shown.contains("Other work"));
+    }
+
+    /// D-201: whoever decides reads what the fix sends, and not the name of a function.
+    #[test]
+    fn a_fix_that_asks_to_be_sent_says_what_it_changes_and_keeps_it_once_closed() {
+        let mut approval = item("approval");
+        approval.function_id = Some("iii-cloud::handoff::push".into());
+        approval.asks = Some(ChannelAsks {
+            title: "Send Fix #10 to GitHub".into(),
+            changes: vec!["Adds <the> comma · brindes.py · Not tested".into()],
+        });
+        let (title, fallback, blocks) = compose(&approval);
+        assert_eq!(title, "*Approval needed:* Send Fix #10 to GitHub");
+        assert!(fallback.starts_with("Approval needed: Send Fix #10 to GitHub ("));
+        let changes = "Adds &lt;the&gt; comma · brindes.py · Not tested";
+        assert_eq!(blocks[1]["text"]["text"], changes);
+        assert!(!serde_json::to_string(&blocks).unwrap().contains("::"));
+        assert_eq!(says(&approval).as_deref(), Some(changes));
     }
 
     #[test]
@@ -1175,20 +1211,28 @@ mod tests {
     }
 
     fn withdraw_of(outcome: &str, place: &str, answer: Option<&str>) -> WithdrawRequest {
+        let by = (place == "slack").then(|| "@Bob".to_string());
         WithdrawRequest {
             item_ref: "r_1".into(),
             outcome: outcome.into(),
             resolved_in: place.into(),
+            by,
             answer: answer.map(str::to_string),
         }
     }
 
     #[test]
-    fn the_resolved_line_says_you_here_and_where_elsewhere() {
+    fn the_resolved_line_names_who_answered_here_and_where_elsewhere() {
         let line = |o, p, a| resolved_line(&withdraw_of(o, p, a));
-        assert_eq!(line("approved", "slack", None), "Approved by you");
-        assert_eq!(line("denied", "slack", None), "Denied by you");
-        assert_eq!(line("answered", "slack", Some("dev")), "You answered dev");
+        assert_eq!(line("approved", "slack", None), "Approved by @Bob");
+        assert_eq!(line("denied", "slack", None), "Denied by @Bob");
+        assert_eq!(line("answered", "slack", Some("dev")), "@Bob answered dev");
+        // A control plane that does not say who.
+        let unnamed = WithdrawRequest {
+            by: None,
+            ..withdraw_of("approved", "slack", None)
+        };
+        assert_eq!(resolved_line(&unnamed), "Approved on Slack");
         assert_eq!(line("answered", "console", None), "Answered on the Console");
         assert_eq!(line("approved", "iii_cloud", None), "Approved on iii cloud");
         assert_eq!(line("answered", "whatsapp", None), "Answered on Whatsapp");
@@ -1206,7 +1250,7 @@ mod tests {
             machine: "Work laptop".into(),
             question: Some("Which day goes in the report?".into()),
         };
-        let message = closed(&record, "You answered Hoje.");
+        let message = closed(&record, "@Ada answered Hoje.");
         let texts: Vec<&str> = message["blocks"]
             .as_array()
             .unwrap()
@@ -1223,7 +1267,7 @@ mod tests {
             [
                 "*Agent session has a question*",
                 "Which day goes in the report?",
-                "You answered Hoje."
+                "@Ada answered Hoje."
             ]
         );
         assert!(
@@ -1239,7 +1283,7 @@ mod tests {
             ..record
         };
         assert_eq!(
-            closed(&approval, "Approved by you.")["blocks"]
+            closed(&approval, "Approved by @Bob.")["blocks"]
                 .as_array()
                 .unwrap()
                 .len(),

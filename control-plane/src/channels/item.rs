@@ -2,10 +2,13 @@
 //! keys, built here and nowhere else. Never an activity's name, a path,
 //! arguments or output: the machine name, the project's name, the kind of item,
 //! the label of the kind of activity, and, by what the person allowed, the
-//! function an approval asks for and the text of a question.
+//! function an approval asks for and the text of a question. A fix that asks to be
+//! sent to GitHub says so in the words the other screens have (`asks`).
 
 use iii_activity::AttentionAction;
-use iii_activity::channel::{CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion};
+use iii_activity::channel::{
+    CHANNEL_CONTRACT, ChannelAction, ChannelAsks, ChannelItem, ChannelQuestion,
+};
 
 /// What the item is, read from the store. Titles, descriptions and the
 /// arguments of an approval are not here on purpose: only `question_text`
@@ -19,6 +22,7 @@ pub struct Source {
     pub who: String,
     /// The item's `subject` when it is of type `function_id`.
     pub function_id: Option<String>,
+    pub asks: Option<ChannelAsks>,
     pub question_text: String,
     pub actions: Vec<AttentionAction>,
     pub created_at: i64,
@@ -92,6 +96,7 @@ pub fn build(item_ref: &str, source: &Source) -> ChannelItem {
         } else {
             None
         },
+        asks: source.asks.clone().filter(|_| is_approval),
         question,
         actions,
         created_at: source.created_at,
@@ -113,6 +118,7 @@ mod tests {
             severity: "warning".into(),
             who: "Agent session".into(),
             function_id: Some("github::pr::create".into()),
+            asks: None,
             question_text: format!("Which branch? {SENTINEL}"),
             actions: vec![AttentionAction {
                 id: "reply".into(),

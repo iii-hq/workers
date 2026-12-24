@@ -212,7 +212,8 @@ while the functions keep this worker's `telegram-bot::` prefix.
   `url` of the thread or conversation that started a session (no url for an
   unknown ref; it never leaves the machine). Both are declared in the manifest as
   `status` and `link`. `terminal_wait` and `test` items are drawn without buttons.
-  A message ends "Approved by you", "You answered <answer>" or "Answered on <where>".
+  A message ends "Approved by @ana", "@ana answered <answer>" or "Answered on <where>".
+  A fix that asks to be sent to GitHub is shown as what it does and changes, not as the function's name.
 - **Where sessions come from.** The `harness::send` that opens a session carries
   `iii.started_from=telegram` and `iii.started_from.ref`, the first 16 bytes of
   the SHA-256 of `chat:{id}` as 32 hex characters.

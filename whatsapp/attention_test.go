@@ -123,6 +123,17 @@ func approvalItem(ref string) attentionItem {
 	return attentionItem{Contract: 1, ItemRef: ref, Machine: "Work laptop", Project: &project, Kind: "approval", Severity: "warning", Who: "Agent session", FunctionID: "github::pr::create",
 		Actions: []attentionAction{{ID: "approve", Label: "Approve"}, {ID: "deny", Label: "Deny"}}}
 }
+
+// D-201: whoever decides reads what the fix sends, and not the name of a function.
+func TestAFixThatAsksToBeSentSaysWhatItChanges(t *testing.T) {
+	item := approvalItem("r_1")
+	item.Asks = &attentionAsks{Title: "Send Fix #10 to GitHub", Changes: []string{"Adds the comma · brindes.py · Not tested"}}
+	text, _ := attentionText(item)
+	if text != "Approval needed: Send Fix #10 to GitHub.\nWork laptop / my-app\nAdds the comma · brindes.py · Not tested" {
+		t.Fatalf("card: %q", text)
+	}
+}
+
 func questionItem(ref string, options ...string) attentionItem {
 	return attentionItem{Contract: 1, ItemRef: ref, Machine: "Work laptop", Kind: "question", Severity: "info", Who: "Agent session",
 		Question: &attentionQuestion{Text: "Which branch?", Options: options}, Actions: []attentionAction{{ID: "answer", Label: "Answer"}}}
