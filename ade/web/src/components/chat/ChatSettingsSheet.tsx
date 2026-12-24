@@ -92,6 +92,8 @@ interface ChatSettingsSheetProps {
    * live here, under the model, instead of on the one-row toolbar.
    */
   controls?: ReactNode
+  /** A worker's controls that belong to the folder (its branch). */
+  projectControls?: ReactNode
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -166,6 +168,7 @@ export function ChatSettingsSheet({
   onAttachFiles,
   attachDisabled,
   controls,
+  projectControls,
   agentOptions,
   running = false,
   agentOptionsDisabled,
@@ -305,6 +308,11 @@ export function ChatSettingsSheet({
                   disabled={disabled || workingDirLocked}
                   onClick={() => navigation.push('directory')}
                 />
+                {projectControls ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 has-[>[data-iii-ui]:only-child:empty]:hidden">
+                    {projectControls}
+                  </div>
+                ) : null}
               </SettingsSection>
             ) : null}
           </SheetPage>
