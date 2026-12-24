@@ -67,6 +67,7 @@ use uuid::Uuid;
 use crate::adapter::{
     Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, Stage, TopicInfo,
 };
+use crate::config::broker_address;
 use crate::store::{Counted, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
@@ -249,8 +250,7 @@ impl OpsConnection {
     async fn connect(amqp_url: &str) -> anyhow::Result<Self> {
         let connection = Connection::connect(amqp_url, ConnectionProperties::default())
             .await
-            // Never the URL: it carries the password.
-            .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?;
+            .map_err(|e| connect_error(amqp_url, e))?;
         let errored = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&errored);
         let mut events = Box::pin(connection.events_listener());
@@ -1112,8 +1112,7 @@ impl RabbitMQAdapter {
             tokio::time::timeout(RECONNECT_CONNECT_TIMEOUT, connect)
                 .await
                 .map_err(|_| no_connection(&config.amqp_url))?
-                // Never the URL: it carries the password.
-                .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?,
+                .map_err(|e| connect_error(&config.amqp_url, e))?,
         );
         let (lost_tx, lost) = watch::channel(false);
         let mut events = Box::pin(connection.events_listener());
@@ -1231,15 +1230,21 @@ impl std::error::Error for NoSuchQueue {}
 /// The broker did not answer the connect in time: names it without the user and
 /// the password, in the log too.
 fn no_connection(amqp_url: &str) -> anyhow::Error {
-    let broker = amqp_url.parse::<lapin::uri::AMQPUri>().map_or_else(
-        |_| "the configured address".to_string(),
-        |uri| format!("{}:{}", uri.authority.host, uri.authority.port),
-    );
+    let broker = broker_address(amqp_url);
     let error = anyhow::anyhow!(
         "Failed to connect to RabbitMQ at {broker}: no answer in {RECONNECT_CONNECT_TIMEOUT:?}"
     );
     tracing::error!("{error}");
     error
+}
+
+/// The client's error for a URL it cannot read holds the whole URL.
+fn connect_error(amqp_url: &str, error: lapin::Error) -> anyhow::Error {
+    let text = error.to_string();
+    anyhow::anyhow!(
+        "Failed to connect to RabbitMQ: {}",
+        text.replace(amqp_url, &broker_address(amqp_url))
+    )
 }
 
 /// One of the DLQs a name covers.
@@ -2799,6 +2804,17 @@ mod tests {
             while socket.read(&mut read).is_ok_and(|n| n > 0) {}
         });
         (port, waits)
+    }
+
+    #[tokio::test]
+    async fn a_url_the_client_cannot_read_is_not_in_the_error() {
+        let url = "amqp:user:made-up@host";
+        let error = OpsConnection::connect(url).await.err().unwrap().to_string();
+        assert!(
+            error.starts_with("Failed to connect to RabbitMQ: "),
+            "{error}"
+        );
+        assert!(!error.contains("made-up"), "{error}");
     }
 
     #[tokio::test]
