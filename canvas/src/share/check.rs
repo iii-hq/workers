@@ -62,11 +62,10 @@ pub fn parcel(parcel: &Parcel) -> Res<()> {
         if screen.version.is_none() {
             return Err(wrong(format!("the screen {:?} isn't drawn", screen.id)));
         }
-        if let Some(file) = &screen.file {
-            if !is_file_name(file) || !is_board_name(file) || !files.insert(file.as_str()) {
-                let shown: String = file.chars().take(80).collect();
-                return Err(wrong(format!("{shown:?} can't be the file of a screen")));
-            }
+        let Some(file) = &screen.file else { continue };
+        if !is_file_name(file) || !is_board_name(file) || !files.insert(file.as_str()) {
+            let shown: String = file.chars().take(80).collect();
+            return Err(wrong(format!("{shown:?} can't be the file of a screen")));
         }
     }
     places(files)?;

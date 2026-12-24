@@ -35,6 +35,14 @@ pub struct Look {
     pub time: i64,
 }
 
+/// For the tests, right before each change to the disk.
+macro_rules! step {
+    () => {
+        #[cfg(test)]
+        crate::folder::moments::step()?;
+    };
+}
+
 pub fn missing(error: &io::Error) -> bool {
     error.kind() == ErrorKind::NotFound
 }
@@ -115,6 +123,7 @@ mod open {
         }
 
         pub(super) fn make(&self, name: &OsStr) -> io::Result<()> {
+            step!();
             match mkdirat(&self.0, name, Mode::from_raw_mode(0o777)) {
                 Err(error) if error != rustix::io::Errno::EXIST => Err(error.into()),
                 _ => Ok(()),
@@ -135,21 +144,25 @@ mod open {
         }
 
         pub(super) fn create(&self, name: &str) -> io::Result<File> {
+            step!();
             let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
             Ok(openat(&self.0, name, flags, Mode::from_raw_mode(0o666))?.into())
         }
 
         pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            step!();
             Ok(renameat(&self.0, from, &self.0, to)?)
         }
 
         /// Each of the two takes the other's name, in one go.
         pub(super) fn swap(&self, a: &str, b: &str) -> io::Result<()> {
+            step!();
             self.rename_as(a, b, true)
         }
 
         /// In one go, or not at all when there is something of that name.
         pub(super) fn rename_free(&self, from: &str, to: &str) -> io::Result<()> {
+            step!();
             self.rename_as(from, to, false)
         }
 
@@ -170,10 +183,12 @@ mod open {
 
         /// A second name for a file.
         pub(super) fn link(&self, name: &str, other: &str) -> io::Result<()> {
+            step!();
             Ok(linkat(&self.0, name, &self.0, other, AtFlags::empty())?)
         }
 
         pub fn remove(&self, name: &str) -> io::Result<()> {
+            step!();
             Ok(unlinkat(&self.0, name, AtFlags::empty())?)
         }
 
@@ -247,6 +262,7 @@ mod open {
         }
 
         pub(super) fn make(&self, name: &OsStr) -> io::Result<()> {
+            step!();
             match fs::create_dir(self.0.join(name)) {
                 Err(error) if error.kind() != ErrorKind::AlreadyExists => Err(error),
                 _ => Ok(()),
@@ -268,10 +284,12 @@ mod open {
         }
 
         pub(super) fn create(&self, name: &str) -> io::Result<File> {
+            step!();
             File::create_new(self.0.join(name))
         }
 
         pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            step!();
             fs::rename(self.0.join(from), self.0.join(to))
         }
 
@@ -284,10 +302,12 @@ mod open {
         }
 
         pub(super) fn link(&self, name: &str, other: &str) -> io::Result<()> {
+            step!();
             fs::hard_link(self.0.join(name), self.0.join(other))
         }
 
         pub fn remove(&self, name: &str) -> io::Result<()> {
+            step!();
             fs::remove_file(self.0.join(name))
         }
 
@@ -383,6 +403,15 @@ impl Held {
     pub fn put(&self, name: &str, bytes: &[u8], safely: bool) -> io::Result<Look> {
         let half = self.half(name, bytes, safely)?;
         self.land(&half, name, safely)
+    }
+
+    /// Moves a folder from elsewhere on this disk into the one at `path`, in one
+    /// step.
+    pub fn adopt(path: &Path, folder: &Path, name: &str) -> io::Result<()> {
+        step!();
+        std::fs::rename(folder, path.join(name))?;
+        Self::at(path)?.sync();
+        Ok(())
     }
 
     /// The first part of it, which takes the room and the time: all of

@@ -58,7 +58,7 @@ fn a_canvas_with_names_for_devices_opens() {
     a.file(&id, "assets/NUL.png", png(4, 4));
     a.file(&id, "boards/con.html", "<img src=assets/NUL.png><p>1");
     let pack = |a: &Engine| {
-        let keys = (&a.key, Engine::new().key.public().clone());
+        let keys = (&a.key, *Engine::new().key.public());
         let look = |canvas: &mut Canvas| pack(canvas, (keys.0, &keys.1), None, std::io::sink());
         a.store.look(&id, look).map(drop)
     };

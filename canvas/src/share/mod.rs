@@ -73,10 +73,14 @@ pub enum Arrived {
     /// The canvas that was here is up to date. The rounds it hadn't, or that
     /// said something else.
     Newer { canvas_id: String, rounds: Vec<u32> },
-    /// This very package had arrived. Nothing changed.
-    Already { canvas_id: String },
+    /// This very package had arrived. Nothing changed. Without an id, the
+    /// canvas it made was deleted here since, and stays deleted.
+    Already { canvas_id: Option<String> },
     /// A later one had. Nothing changed. `have` is the number of the last.
-    Older { canvas_id: String, have: u32 },
+    Older {
+        canvas_id: Option<String>,
+        have: u32,
+    },
     /// It can't go on what is here. Nothing changed, and the way out is the
     /// whole canvas once more: `Ask` is what to answer with.
     Ask(Ask),
@@ -96,7 +100,8 @@ pub struct Ask {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
-    /// There is no such canvas here: it never arrived, or was deleted.
+    /// There is no such canvas here: it never arrived, or was deleted. Only a
+    /// person may answer this one, by sending the canvas again.
     Gone,
     /// A package between the last one here and this one didn't arrive.
     Missing,

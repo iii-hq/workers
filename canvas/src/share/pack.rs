@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::bundle::{Entry, index};
 use super::wire::{Parcel, Round, Scene, now};
 use super::{MOST, Packed, Sent, check, located, said};
-use crate::error::{Refusal, Res, codes, disk, refuse};
+use crate::error::{Refusal, Res, bad, codes, disk, refuse};
 use crate::folder::model::Status;
 use crate::folder::objects::sha256;
 use crate::folder::{Canvas, objects};
@@ -86,6 +86,11 @@ fn send(
     sent: Sent,
     package: impl Write,
 ) -> Res<Packed> {
+    if keys.0.public() == keys.1 {
+        return Err(bad(
+            "this is this engine's own key: a canvas is sent to another one",
+        ));
+    }
     let reader = check::Reader {
         sender: "",
         now: i64::MAX,

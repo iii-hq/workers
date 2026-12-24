@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::io::Read;
 
-use iii_sealed_package::{Incoming, Kind, Opened};
+use iii_sealed_package::{Header, Incoming, Kind, Opened};
 use serde::de::DeserializeOwned;
 
 use super::bundle::{Bundle, Entry};
@@ -15,6 +15,7 @@ use crate::folder::dir::Dir;
 use crate::folder::model::{Came, Scene, Shown};
 use crate::folder::names::Rel;
 use crate::folder::objects::{self, sha256};
+use crate::folder::taken::Taken;
 use crate::folder::{MAX_FILE, Store, json, line, rounds};
 use crate::page::kind;
 use crate::page::version::{Source, Version};
@@ -42,7 +43,11 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
     if sender.is_empty() {
         return Err(bad("say who has the key this came from"));
     }
-    let (package, key) = (incoming.header().id(), incoming.header().from.to_string());
+    let Header { from, to, .. } = incoming.header();
+    if from == to {
+        return Err(wrong("it is this engine's own"));
+    }
+    let (package, key) = (incoming.header().id(), from.to_string());
     let opened = incoming.open(MOST, store.folder()).map_err(refused)?;
     let size = opened.header().size;
     let mut bundle = Bundle::read(opened, size)?;
@@ -55,9 +60,24 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
     }
 
     let _alone = store.alone();
-    let here = store.came_from(&key, &parcel.canvas)?;
-    if let Some(done) = settled(&parcel, &package, here.as_ref()) {
+    let mut here = store.came_from(&key, &parcel.canvas)?;
+    if let Some((id, _)) = &here
+        && store.is_arriving(id)
+    {
+        // Whoever opens the canvas ends what the last package began.
+        store.with(id, |_| Ok(()))?;
+        here = store.came_from(&key, &parcel.canvas)?;
+    }
+    let taken = store.taken(&key, &parcel.canvas)?;
+    if let Some(done) = settled(&parcel, &package, here.as_ref(), taken.as_ref()) {
+        // It says so only once it is remembered.
+        if let Some((_, came)) = &here {
+            store.remember(came)?;
+        }
         return Ok(done);
+    }
+    if taken.is_none() {
+        store.may_take_another(&key)?;
     }
     let ask = |why| {
         Ok(Arrived::Ask(Ask {
@@ -94,15 +114,16 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         title: canvas.file.title.clone(),
         agreed: sha256(canvas.agreed()?.as_bytes()),
     };
-    canvas.file.came = Some(came);
+    canvas.file.came = Some(came.clone());
 
     if let Some((id, _)) = &here {
         let brought = store.with(id, |canvas| match canvas.went_its_own_way()? {
             true => Ok(None),
-            false => canvas.follow(&staged.canvas).map(Some),
+            false => canvas.follow(&mut staged).map(Some),
         })?;
         match brought {
             Some(rounds) => {
+                store.remember(&came)?;
                 let canvas_id = id.clone();
                 return Ok(Arrived::Newer { canvas_id, rounds });
             }
@@ -111,35 +132,42 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         }
     }
     let canvas_id = store.move_in(staged)?;
+    store.remember(&came)?;
     Ok(Arrived::New { canvas_id })
 }
 
 /// What becomes of a package that doesn't go on what is here. `None`: it does.
-fn settled(parcel: &Parcel, package: &str, here: Option<&(String, Came)>) -> Option<Arrived> {
-    let ask = |have, why| {
-        Some(Arrived::Ask(Ask {
-            canvas: parcel.canvas.clone(),
-            have,
-            why,
-        }))
-    };
-    let Some((id, came)) = here else {
-        return parcel.after.as_ref().and_then(|_| ask(None, Why::Gone));
-    };
-    let canvas_id = id.clone();
-    if came.packages.iter().any(|known| known == package) {
+fn settled(
+    parcel: &Parcel,
+    package: &str,
+    here: Option<&(String, Came)>,
+    taken: Option<&Taken>,
+) -> Option<Arrived> {
+    let have = here.map(|(_, came)| came.nth);
+    let have = have.max(taken.map(|taken| taken.nth));
+    // What the last one made may be gone, and an older copy that somebody drew
+    // on still here.
+    let here = here.filter(|(_, came)| Some(came.nth) == have);
+    let canvas_id = here.map(|(id, _)| id.clone());
+    let lists = [
+        here.map(|(_, came)| &came.packages),
+        taken.map(|taken| &taken.packages),
+    ];
+    let mut known = lists.into_iter().flatten().flatten();
+    if known.any(|known| known == package) {
         return Some(Arrived::Already { canvas_id });
     }
-    if parcel.nth <= came.nth {
-        let have = came.nth;
+    if let Some(have) = have.filter(|have| parcel.nth <= *have) {
         return Some(Arrived::Older { canvas_id, have });
     }
-    let goes_on = parcel.after.as_ref();
-    let goes_on = goes_on.is_none_or(|after| came.packages.last() == Some(after));
-    match goes_on {
-        true => None,
-        false => ask(Some(came.nth), Why::Missing),
-    }
+    let after = parcel.after.as_ref()?;
+    let (have, why) = match here {
+        Some((_, came)) if came.packages.last() == Some(after) => return None,
+        Some((_, came)) => (Some(came.nth), Why::Missing),
+        None => (None, Why::Gone),
+    };
+    let canvas = parcel.canvas.clone();
+    Some(Arrived::Ask(Ask { canvas, have, why }))
 }
 
 fn read<T: DeserializeOwned>(bundle: &mut Bundle<Opened>, entry: &Entry) -> Res<T> {
@@ -316,3 +344,7 @@ fn is_drawn(staged: &Staged, scene: &Scene) -> Res<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "landing_tests.rs"]
+mod tests;

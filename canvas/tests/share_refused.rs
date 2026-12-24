@@ -427,6 +427,8 @@ fn any_byte_changed_by_its_own_sender_breaks_nothing() {
                     canvas.bring_back(1, None, None).map(drop).or(Ok(()))
                 });
                 lie.b.store.delete(&canvas_id).unwrap();
+                // What it remembers of it would refuse the next one.
+                std::fs::remove_dir_all(lie.b.store.folder().join("taken_in")).unwrap();
                 taken += 1;
             }
             Ok(other) => panic!("byte {at}: {other:?}"),
@@ -441,9 +443,10 @@ fn any_byte_changed_by_its_own_sender_breaks_nothing() {
     assert!(taken > 0, "a word of a note may be any word");
 }
 
+/// What happens later is in `src/share/landing_tests.rs`, step by step.
 #[cfg(unix)]
 #[test]
-fn a_disk_that_says_no_keeps_what_was() {
+fn a_library_that_cant_be_written_takes_nothing_in() {
     use std::os::unix::fs::PermissionsExt;
     let lie = Lie::new();
     let package = sealed(Kind::Canvas, &lie.files, &lie.a, &lie.b);

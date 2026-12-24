@@ -352,7 +352,7 @@ fn what_arrives_twice_late_or_after_a_gap_is_told_apart() {
     let note = b.note(&here, "cart", "Larger, please");
     assert!(matches!(receive(1), Arrived::Newer { .. }));
     let before = b.disk();
-    let canvas_id = here.clone();
+    let canvas_id = Some(here.clone());
     let already = Arrived::Already { canvas_id };
     assert_eq!((receive(1), receive(0)), (already.clone(), already));
     // The third one was lost.
@@ -374,12 +374,12 @@ fn what_arrives_twice_late_or_after_a_gap_is_told_apart() {
     assert_eq!((page.as_str(), notes), ("<p>3", vec![note]));
     assert_eq!(b.ids(), [here.as_str()]);
     // What was lost turns up.
-    let canvas_id = here.clone();
+    let canvas_id = Some(here.clone());
     let older = Arrived::Older { canvas_id, have: 6 };
     assert_eq!((receive(2), receive(3)), (older.clone(), older));
     // And it goes on.
     a.round(&there, "The last", &[("cart", "<p>last")]);
-    let (next, _) = a.pack_rounds(&there, &b, &last.sent).unwrap();
+    let (next, last) = a.pack_rounds(&there, &b, &last.sent).unwrap();
     assert!(matches!(b.receive(&next).unwrap(), Arrived::Newer { .. }));
 
     // Deleted here, it is asked for again.
@@ -527,7 +527,7 @@ fn files_that_were_dropped_are_missing_and_no_more() {
 }
 
 #[test]
-fn a_photograph_that_says_where_it_was_taken_is_told() {
+fn a_photograph_that_says_where_it_was_taken_is_listed_and_goes_as_it_is() {
     let (a, b) = (Engine::new(), Engine::new());
     let there = a.create("Trip");
     let photo = photo();
@@ -544,7 +544,6 @@ fn a_photograph_that_says_where_it_was_taken_is_told() {
     a.with(&there, |canvas| canvas.finish(None, None));
     let (package, packed) = a.pack(&there, &b, None);
     assert_eq!(packed.located, ["assets/beach.jpg", "whole"]);
-    // And goes as it is.
     let here = b.takes(&package);
     assert_eq!(
         std::fs::read(b.path(&here, "assets/beach.jpg")).unwrap(),
@@ -555,11 +554,11 @@ fn a_photograph_that_says_where_it_was_taken_is_told() {
 /// Who sends is told, and not only who receives.
 #[test]
 fn what_the_other_engine_would_refuse_isnt_packed() {
-    let a = Engine::new();
+    let (a, b) = (Engine::new(), Engine::new());
     let there = checkout(&a);
     let refused = || {
         let mut package = Vec::new();
-        let keys = (&a.key, a.key.public());
+        let keys = (&a.key, b.key.public());
         let refused = a
             .store
             .look(&there, |canvas| pack(canvas, keys, None, &mut package));
@@ -584,7 +583,7 @@ fn what_the_other_engine_would_refuse_isnt_packed() {
 
 #[test]
 fn a_canvas_over_the_limit_isnt_packed() {
-    let a = Engine::new();
+    let (a, b) = (Engine::new(), Engine::new());
     let there = a.create("Large");
     let uses: String = (1..=26)
         .map(|n| format!("<img src=assets/{n}.png>"))
@@ -594,7 +593,7 @@ fn a_canvas_over_the_limit_isnt_packed() {
     }
     a.draw(&there, "cart", uses);
     a.with(&there, |canvas| canvas.finish(None, None));
-    let keys = (&a.key, a.key.public());
+    let keys = (&a.key, b.key.public());
     let mut package = Vec::new();
     let refused = a.store.look(&there, |canvas| {
         (1..=26).for_each(|n| grow(canvas, &png(n, 1)));

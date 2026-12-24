@@ -64,6 +64,7 @@ impl Store {
     fn catch_up(&self, canvas: &mut Canvas) -> Res<Vec<Event>> {
         canvas.heard = self.heard_of(&canvas.id);
         canvas.no_future();
+        canvas.land()?;
         canvas.settle()?;
         canvas.sync()?;
         canvas.save()?;

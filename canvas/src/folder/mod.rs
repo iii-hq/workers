@@ -17,7 +17,7 @@ mod meanwhile;
 mod meanwhile_tests;
 pub mod model;
 #[cfg(test)]
-mod moments;
+pub(crate) mod moments;
 pub mod names;
 pub mod notes;
 pub mod objects;
@@ -26,6 +26,7 @@ mod replies;
 pub mod rounds;
 pub mod saving;
 pub mod sync;
+pub(crate) mod taken;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod watched;
@@ -290,6 +291,10 @@ impl Store {
             let _alone = lock(&gate);
             // One that can't be read can be deleted.
             let file = self.open(id).map(|canvas| canvas.file).unwrap_or_default();
+            // It was when it arrived, unless something went wrong right then.
+            if let Some(Err(refusal)) = file.came.as_ref().map(|came| self.remember(came)) {
+                tracing::warn!(canvas = %id, "the package it came in may be taken in again: {refusal}");
+            }
             self.root.remove_folder(id)?;
             lock(&self.locks).remove(id);
             self.forget(id);
