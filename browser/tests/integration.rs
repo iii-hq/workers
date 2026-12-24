@@ -4432,3 +4432,252 @@ async fn an_attached_browser_that_ignores_urls_loses_no_cookie() {
 
     client.shutdown_async().await;
 }
+
+/// [`serve_bytes`] that holds every answer back until the sender says so.
+fn serve_when_told(body: Vec<u8>) -> (String, tokio::sync::watch::Sender<bool>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (tell, told) = tokio::sync::watch::channel(false);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let url = format!("http://{}/build.tar.gz", listener.local_addr().unwrap());
+    let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (body, mut told) = (body.clone(), told.clone());
+            tokio::spawn(async move {
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                if told.wait_for(|told| *told).await.is_err() {
+                    return;
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    (url, tell)
+}
+
+/// An engine and a browser worker whose `chromium_provider` names a build that
+/// arrives only when `arrive` says so.
+struct SlowProvider {
+    h: Harness,
+    client: iii_sdk::IIIClient,
+    worker: String,
+    reply: serde_json::Value,
+    arrive: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for SlowProvider {
+    fn drop(&mut self) {
+        // The worker shares the real cache: only this run's builds go.
+        let _ = std::fs::remove_dir_all(browser::chromium::provided::dir_for(
+            &browser::chromium::provided::root(),
+            &self.worker,
+        ));
+    }
+}
+
+impl SlowProvider {
+    async fn boot(more: &str) -> Option<Self> {
+        use sha2::Digest;
+
+        if !chromium_present() || !private_home::in_child() {
+            return None;
+        }
+        let chromium =
+            browser::chromium::resolve_executable(&browser::config::WorkerConfig::default())?;
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let archive = provider_build(&chromium.path, &home.join("launches.log"));
+        let sha256: String = sha2::Sha256::digest(&archive)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (url, arrive) = serve_when_told(archive);
+        let worker = format!("vendor-chromium-{}", uuid::Uuid::new_v4().simple());
+        let seed = format!("browser:\n{more}  chromium_provider:\n    worker: {worker}\n");
+        let Some(h) = boot_seeded(&seed).await else {
+            eprintln!("skipping: `iii` or Chromium not available");
+            return None;
+        };
+        let client = register_worker(&h.engine_ws, InitOptions::default());
+        let slow = Self {
+            client,
+            h,
+            worker,
+            reply: json!({ "build": {
+                "id": "vendor-1", "url": url, "sha256": sha256,
+                "format": "tar.gz", "executable": "chrome"
+            } }),
+            arrive,
+        };
+        for id in [
+            "browser::sessions::start",
+            "browser::sessions::stop",
+            "browser::chromium::status",
+            "browser::clear-browser-data",
+            "browser::render-pdf-page",
+        ] {
+            slow.until_served(id).await;
+        }
+        Some(slow)
+    }
+
+    async fn until_served(&self, id: &str) {
+        timeout(Duration::from_secs(30), async {
+            let id = json!({ "function_id": id });
+            while self
+                .try_call("engine::functions::info", id.clone())
+                .await
+                .is_err()
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("nobody serves {id}"));
+    }
+
+    /// The provider comes up; returns once the engine lists its function.
+    async fn serve(&self) -> iii_sdk::IIIClient {
+        let provider = register_worker(
+            &self.h.engine_ws,
+            InitOptions {
+                metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                    name: self.worker.clone(),
+                    ..Default::default()
+                }),
+                ..InitOptions::default()
+            },
+        );
+        let (id, reply) = (
+            format!("{}::browser::launch", self.worker),
+            self.reply.clone(),
+        );
+        provider.register_function(
+            id.clone(),
+            RegisterFunction::new_async(move |_: serde_json::Value| {
+                let reply = reply.clone();
+                async move { Ok::<_, iii_sdk::errors::Error>(reply) }
+            }),
+        );
+        self.until_served(&id).await;
+        // The browser asks only a worker the engine lists by name.
+        timeout(Duration::from_secs(30), async {
+            let name = json!({ "name": self.worker });
+            while self
+                .try_call("engine::workers::info", name.clone())
+                .await
+                .is_err()
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the engine lists the provider");
+        provider
+    }
+
+    async fn try_call(
+        &self,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, iii_sdk::errors::Error> {
+        self.client
+            .call(CallRequest {
+                function_id: function_id.to_string(),
+                payload,
+                action: None,
+                timeout_ms: Some(150_000),
+            })
+            .await
+    }
+
+    async fn call(&self, function_id: &str, payload: serde_json::Value) -> serde_json::Value {
+        self.try_call(function_id, payload)
+            .await
+            .unwrap_or_else(|error| panic!("{function_id}: {error:?}"))
+    }
+
+    /// The provider's part in `browser::chromium::status`.
+    async fn status(&self) -> serde_json::Value {
+        self.call("browser::chromium::status", json!({})).await["provider"].clone()
+    }
+}
+
+// Prevents: a render that spends all its time on a provider's download, fails,
+// and leaves the status saying that a launch still waits.
+#[tokio::test]
+async fn a_render_draws_while_a_provider_still_downloads() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    // Half of it for Chromium to start and draw on a busy machine; all of it is
+    // less than the two minutes a tab waits for a build.
+    let Some(slow) = SlowProvider::boot("  render_pdf_timeout_ms: 60000\n").await else {
+        return;
+    };
+    let provider = slow.serve().await;
+    let pdf = STANDARD.encode(marked_letter_pdf());
+    let page = json!({ "pdf": pdf, "page": 1, "format": "png", "settle_ms": 200 });
+    let drawn = slow.try_call("browser::render-pdf-page", page).await;
+    let status = slow.status().await;
+    let drawn = drawn.unwrap_or_else(|error| panic!("{error:?}, provider: {status}"));
+    assert_pdf_page(&drawn, 1);
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["code"], "install_pending", "{status}");
+    slow.client.shutdown_async().await;
+    provider.shutdown_async().await;
+}
+
+// Prevents: a stop that answers only once somebody else's launch is over, or
+// that closes the browser the launch was for.
+#[tokio::test]
+async fn a_stop_answers_while_a_launch_waits_for_a_provider() {
+    let Some(slow) = SlowProvider::boot("").await else {
+        return;
+    };
+    // A tab asleep and no browser: opened before there is a provider.
+    let asleep = slow.call("browser::sessions::start", json!({})).await;
+    slow.call("browser::clear-browser-data", json!({})).await;
+    let provider = slow.serve().await;
+
+    let opening = slow.call("browser::sessions::start", json!({}));
+    tokio::pin!(opening);
+    let stopping = async {
+        timeout(Duration::from_secs(20), async {
+            while slow.status().await["state"] != "installing" {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the launch waits for the download");
+        let stop = json!({ "session_id": asleep["session_id"] });
+        let stop = slow.call("browser::sessions::stop", stop);
+        timeout(Duration::from_secs(10), stop).await
+    };
+    let stopped = tokio::select! {
+        stopped = stopping => stopped,
+        opened = &mut opening => panic!("the launch didn't wait: {opened}"),
+    };
+    stopped.expect("the stop waits for the launch");
+
+    // The late close leaves the tab its browser, and the last stop closes it.
+    slow.arrive.send_replace(true);
+    let opened = opening.await;
+    let status = slow.status().await;
+    assert_eq!(status["state"], "launched", "{status}");
+    let title = json!({ "session_id": opened["session_id"], "expression": "1 + 1" });
+    let answer = slow.call("browser::evaluate", title).await;
+    assert_eq!(answer["value"], 2, "{answer}");
+    let stop = json!({ "session_id": opened["session_id"] });
+    slow.call("browser::sessions::stop", stop).await;
+    let doctor = slow.call("browser::doctor", json!({})).await;
+    assert_eq!(doctor["browser_running"], false, "{doctor}");
+    slow.client.shutdown_async().await;
+    provider.shutdown_async().await;
+}
