@@ -30,6 +30,24 @@ describe('the model a new chat starts on', () => {
     expect(loadLastThinkingLevel()).toBe('high')
   })
 
+  it('uses the first favorite that is offered, with its own effort', () => {
+    savePinnedModels([
+      { id: 'away::one', effort: 'high' },
+      { id: 'claude-code::opus', effort: 'max', harness: 'claude-code' },
+      { id: 'here::two', effort: 'low', harness: 'iii' },
+    ])
+    const offered = new Set(['here::two', 'here::three', 'claude-code::opus'])
+
+    expect(loadLastModel(offered)).toBe('here::two')
+    expect(loadLastThinkingLevel(offered)).toBe('low')
+    // Before the catalogue is known, and once the provider is back.
+    expect(loadLastModel()).toBe('away::one')
+    expect(loadLastModel(new Set([...offered, 'away::one']))).toBe('away::one')
+    // None offered: the caller falls back to the catalogue.
+    expect(loadLastModel(new Set(['here::three']))).toBeNull()
+    expect(loadLastThinkingLevel(new Set(['here::three']))).toBeNull()
+  })
+
   it('is unset with neither', () => {
     expect(loadLastModel()).toBeNull()
     expect(loadLastThinkingLevel()).toBeNull()

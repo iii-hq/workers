@@ -77,11 +77,20 @@ export function savePinnedModels(list: readonly PinnedModel[]): void {
   }
 }
 
-/** iii's first favorite: what a new chat starts on before there was one. */
-export function pinnedDefaultModel(): PinnedModel | null {
+/**
+ * iii's first favorite: what a new chat starts on before there was one. With
+ * the models `offered` now, the first of those: a favorite whose provider is
+ * away stays stored, and Manage models badges the next one.
+ */
+export function pinnedDefaultModel(
+  offered: ReadonlySet<string> | null = null,
+): PinnedModel | null {
   return (
-    loadPinnedModels().find((entry) => inHarness(entry, DEFAULT_HARNESS_ID)) ??
-    null
+    loadPinnedModels().find(
+      (entry) =>
+        inHarness(entry, DEFAULT_HARNESS_ID) &&
+        (offered === null || offered.has(entry.id)),
+    ) ?? null
   )
 }
 

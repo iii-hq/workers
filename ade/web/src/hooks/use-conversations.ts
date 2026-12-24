@@ -1530,6 +1530,8 @@ export function applyCatalogModelFallback(
       gone. A draft on it keeps it (the picker marks it unavailable) instead
       of hopping to another provider and back. */
   missingNow: ReadonlySet<string> = EMPTY_MODEL_SET,
+  /** The effort that goes with `draftModel`; null leaves a draft its own. */
+  draftLevel: ThinkingLevel | null = null,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
@@ -1546,7 +1548,13 @@ export function applyCatalogModelFallback(
     ) {
       if (c.model === draftModel) return c
       changed = true
-      return { ...c, model: draftModel }
+      return {
+        ...c,
+        model: draftModel,
+        ...(draftLevel === null || c.agentProfile
+          ? {}
+          : { thinkingLevel: draftLevel }),
+      }
     }
     if (c.model && validModels.has(c.model)) {
       if (
@@ -2264,6 +2272,10 @@ let tailReaderUnavailable = false
 // socket stays connected. The SDK's 30s default leaves the chat loading until
 // then; use a shorter deadline for these interactive, read-only requests.
 const HYDRATION_READ_TIMEOUT_MS = 5_000
+
+/** The models of a catalogue signature; null while there is none. */
+const offeredNow = (catalogSig: string): ReadonlySet<string> | null =>
+  catalogSig ? new Set(catalogSig.split('\u0001')) : null
 
 /**
  * The model a new chat starts on: the person's last pick while the catalog
@@ -3732,7 +3744,13 @@ export function useConversations(
     const interim = interimModelRef.current
     interimModelRef.current = preferred ? null : fallback
     const last = loadLastModel()
-    const draftModel = last && valid.has(last) ? last : fallback
+    const start = loadLastModel(valid)
+    const draftModel = start && valid.has(start) ? start : fallback
+    // Before any chat was started that is a favorite, which has an effort.
+    const draftLevel =
+      loadLastModel(EMPTY_MODEL_SET) === null
+        ? (loadLastThinkingLevel(valid) ?? DEFAULT_THINKING_LEVEL)
+        : null
     for (const key of keys) offeredModelsRef.current.add(key)
     // Only the person's own pick waits out its provider's restart (picking
     // saves it as the last model); a draft the page seated on a fallback
@@ -3749,6 +3767,7 @@ export function useConversations(
         interim,
         draftModel,
         missingNow,
+        draftLevel,
       )
     })
     // The person's last model is kept even when this read lacks it (a
@@ -3804,14 +3823,15 @@ export function useConversations(
         requestComposerFocus()
         return pending.id
       }
+      const offered = offeredNow(catalogSig)
       const next = emptyConversation(
         startingModel(
-          loadLastModel(),
-          catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+          loadLastModel(offered),
+          offered,
           preferredModel,
           firstCatalogKey,
         ),
-        loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+        loadLastThinkingLevel(offered) ?? DEFAULT_THINKING_LEVEL,
         draft,
         loadLastSpeed() ?? DEFAULT_SPEED,
       )
@@ -3825,15 +3845,16 @@ export function useConversations(
   const restoreDraft = useCallback(
     (id: string, draft: { text: string; title?: string }) => {
       if (conversationsRef.current.some((c) => c.id === id)) return
+      const offered = offeredNow(catalogSig)
       const restored: Conversation = {
         ...emptyConversation(
           startingModel(
-            loadLastModel(),
-            catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+            loadLastModel(offered),
+            offered,
             preferredModel,
             firstCatalogKey,
           ),
-          loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+          loadLastThinkingLevel(offered) ?? DEFAULT_THINKING_LEVEL,
           // What this browser typed in it since beats the text it was opened with.
           { ...draft, text: loadDraftText(id) ?? draft.text },
           loadLastSpeed() ?? DEFAULT_SPEED,
