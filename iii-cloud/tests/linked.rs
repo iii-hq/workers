@@ -809,6 +809,63 @@ async fn iii_cloud_is_read_once_a_minute_and_again_after_an_event() {
     assert_eq!(ids(&after.folders[0]), ids(&before.folders[0]));
 }
 
+/// D-203: a deployment that fails in a project the page does not have open is known when it fails, and not at
+/// the next minute's read.
+#[tokio::test]
+async fn what_fails_in_a_linked_project_is_told_as_it_fails() {
+    let repo = repo();
+    let head = git(&repo.checkout, &["rev-parse", "HEAD"]);
+    let place = environment(
+        "prod",
+        true,
+        Some("main"),
+        deployment(40, Some(&head), "ready"),
+    );
+    let server = cloud(vec![project(
+        SHOP,
+        "Shop",
+        Some("ada/hello-iii"),
+        vec![place],
+    )])
+    .await;
+    let of = format!("/api/v1/teams/{ACME}/environments/prod");
+    let failed = json!({ "type": "deployment", "deployment_id": "d41", "status": "failed" });
+    let stream = ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(format!("id: 7\nevent: deployment\ndata: {failed}\n\n"));
+    let answers = [
+        (format!("{of}/events"), stream),
+        (
+            format!("{of}/deployments/d41"),
+            ResponseTemplate::new(200).set_body_json(deployment(41, Some(&head), "failed")),
+        ),
+    ];
+    for (at, answer) in answers {
+        let get = Mock::given(method("GET")).and(path(at));
+        get.respond_with(answer).mount(&server).await;
+    }
+    let h = signed_in(&server);
+    assert_eq!(iii_cloud::alerts::watching(&h.ctx).len(), 0);
+    ask(&h.ctx, &[&repo.checkout], &[]).await;
+    assert_eq!(iii_cloud::alerts::watching(&h.ctx), ["prod"]);
+    let told = || {
+        let events = h.fake.events.lock().unwrap();
+        let mut all = events.iter();
+        all.any(|e| {
+            e.kind == EventKind::Deploy
+                && e.record["number"] == 41
+                && e.record["outcome"] == "failed"
+        })
+    };
+    for _ in 0..300 {
+        if told() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("nobody was told that #41 failed");
+}
+
 /// A project linked to a folder is one of this machine's, though the page was never on it: `status`
 /// says it, and selects nothing. One the person unlinked is not, nor one of a team they left.
 #[tokio::test]

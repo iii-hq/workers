@@ -13,6 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 
+use crate::alerts::Place;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
@@ -99,6 +100,31 @@ impl Cache {
         out
     }
 
+    /// The environments of those projects with their team, as iii cloud last said them: the one that went live
+    /// last first.
+    pub(crate) fn environments(&self) -> Vec<(String, Place)> {
+        let here = self.here();
+        let cloud = lock(&self.cloud);
+        let all = cloud.iter().flat_map(|(_, read)| &read.projects);
+        let linked = all.filter(|p| here.iter().any(|link| link.cloud_project_id == p.id));
+        let mut out: Vec<_> = linked
+            .flat_map(|p| p.environments.iter().map(move |e| (p, e)))
+            .collect();
+        out.sort_by_key(|(_, e)| {
+            std::cmp::Reverse(e.current.as_ref().and_then(|live| live.finished_at.clone()))
+        });
+        let place = |(p, e): (&Seen, &LinkedEnvironment)| {
+            let place = Place {
+                environment_id: e.id.clone(),
+                cloud_project_id: Some(p.id.clone()),
+                project: p.name.clone(),
+                environment: e.name.clone(),
+            };
+            (p.team.id.clone(), place)
+        };
+        out.into_iter().map(place).collect()
+    }
+
     /// What a folder is linked to now.
     fn keep(&self, folder: &FolderStatus, cloud: &[Seen], removed: &[String]) {
         let mut here = lock(&self.here);
@@ -164,6 +190,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
     for folder in &folders {
         ctx.linked.keep(folder, &cloud.projects, &request.removed);
     }
+    // What happens in them is told as it happens, as in the project the page has open.
+    crate::alerts::reconcile(ctx);
     Ok(ProjectStatus {
         account,
         read_at: cloud.read_at,
