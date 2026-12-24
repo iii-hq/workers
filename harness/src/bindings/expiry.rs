@@ -396,7 +396,11 @@ pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String
     record
         .ok()
         .flatten()
-        .filter(|record| record.status == TurnStatus::Cancelled || record.abort)
+        .filter(|record| {
+            // A stop can be answered before it is written on the turn.
+            let told = !record.status.is_terminal() && deps.cancels.is_fired(&record.turn_id);
+            record.status == TurnStatus::Cancelled || record.abort || told
+        })
         .map(|record| record.turn_id)
 }
 

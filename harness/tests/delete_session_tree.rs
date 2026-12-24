@@ -2181,20 +2181,22 @@ async fn a_stop_that_answers_early_has_flagged_the_parked_sessions() {
     drop(step);
 }
 
-/// The person goes on as soon as the stop has answered: what is left of the stop
-/// must not reach their next turn, nor the jobs it started.
+/// The person goes on as soon as the stop has answered. The jobs of the stopped
+/// turn are gone by then, and what is left of the stop must not reach the next one
+/// or its jobs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_is_left_of_an_answered_stop_spares_the_next_turn() {
     let stack = Stack::new("completed").await;
     runs(&stack, "t_live");
     let step = stack.deps.locks.guard("child2").await;
     assert!(ordinary_stop(&stack, "child2").await.stopping);
-    assert!(swept_sessions(&stack).is_empty());
+    let all = json!(["child2", "grandchild1"]);
+    assert_eq!(swept_sessions(&stack), [all.clone()]);
 
     runs(&stack, "t_next");
     drop(step);
     let swept = async {
-        while swept_sessions(&stack).is_empty() {
+        while swept_sessions(&stack).len() < 2 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     };
@@ -2202,7 +2204,7 @@ async fn what_is_left_of_an_answered_stop_spares_the_next_turn() {
         .await
         .expect("the stop goes on by itself");
 
-    assert_eq!(swept_sessions(&stack), [json!(["grandchild1"])]);
+    assert_eq!(swept_sessions(&stack), [all, json!(["grandchild1"])]);
     assert_ne!(turn_field(&stack, "child2", "abort"), true);
 }
 

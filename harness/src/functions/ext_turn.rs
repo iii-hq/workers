@@ -2034,12 +2034,16 @@ pub(super) async fn stop_soon(
         None => BUSY_WITHIN,
     };
     let rest = {
-        let (deps, req) = (deps.clone(), req.clone());
+        let (deps, mut req) = (deps.clone(), req.clone());
+        let turn_id = record.turn_id.clone();
         async move {
             let mut tries = Tries::new();
             loop {
                 match stop(&deps, &req).await {
-                    Err(error) if tries.again(&req.session_id, &error).await => {}
+                    // By then the person can have gone on: only this turn.
+                    Err(error) if tries.again(&req.session_id, &error).await => {
+                        req.turn_id = Some(turn_id.clone());
+                    }
                     answer => return answer,
                 }
             }
@@ -2050,8 +2054,9 @@ pub(super) async fn stop_soon(
     }
     let asked = Asked {
         session_id: record.session_id,
-        turn_id: record.turn_id,
+        turn_id: Some(record.turn_id),
         asked_at: deps.cancels.tick(None),
+        dropped: Vec::new(),
     };
     Ok(Some(answer_early(deps, vec![asked]).await))
 }

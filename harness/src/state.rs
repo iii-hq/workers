@@ -127,7 +127,10 @@ pub(crate) async fn state_set(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::functions::stop::SCOPE
+                | crate::todo::SCOPE
         )
     {
         for _ in 0..8 {
@@ -173,7 +176,10 @@ pub(crate) async fn state_delete(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::functions::stop::SCOPE
+                | crate::todo::SCOPE
         )
     {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
@@ -1010,7 +1016,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 11] = [
+const PRIVATE_SCOPES: [&str; 12] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1025,6 +1031,8 @@ const PRIVATE_SCOPES: [&str; 11] = [
     // Foreign turn records: a public state write could start or end a turn
     // that another harness runs.
     crate::functions::ext_turn::SCOPE,
+    // As above: a stop that is noted there ends a turn at the next start.
+    crate::functions::stop::SCOPE,
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
@@ -1903,6 +1911,7 @@ mod tests {
             crate::ask_store::SCOPE,
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
+            crate::functions::stop::SCOPE,
             crate::todo::SCOPE,
         ] {
             assert!(

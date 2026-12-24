@@ -162,6 +162,9 @@ async fn main() -> Result<()> {
     harness::needs_you::restore_revision_at_boot(&deps)
         .await
         .context("restoring the Needs-you index's revision")?;
+    // Claim the private state namespace before its first read (the next line), so
+    // that read never misses the not-yet-registered `harness::state::*`.
+    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
     // Before `harness::turn` is there to go on with a turn the person stopped.
     let cut_stops = harness::functions::stop::flag_cut_at_boot(&deps).await;
     functions::register_all(&iii, &deps);
@@ -198,9 +201,6 @@ async fn main() -> Result<()> {
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
 
-    // Claim the private state namespace before its first read (recover), so
-    // that read never misses the not-yet-registered `harness::state::*`.
-    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;

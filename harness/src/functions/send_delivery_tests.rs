@@ -4943,18 +4943,28 @@ mod after_a_stop {
         };
         assert!(!read().await.abort);
 
-        // The next process knows only what is stored.
+        // The next process knows only what is stored. It has one turn it cannot
+        // read, which must not cost the others their stop.
+        let unreadable = json!({ "session_id": "broken", "turn_id": "t-broken", "asked_at": 1 });
+        crate::state::state_set(&stack.deps.iii, stop::SCOPE, "broken", unreadable, 1_000)
+            .await
+            .unwrap();
+        stack.data.lock().unwrap().state.insert(
+            (crate::state::TURN_SCOPE.into(), "broken".into()),
+            json!("no turn"),
+        );
         let next = Deps {
             locks: Default::default(),
             cancels: Default::default(),
             ..stack.deps.clone()
         };
         let notes = stop::flag_cut_at_boot(&next).await;
-        assert_eq!(notes.len(), 1);
+        assert_eq!(notes.len(), 2);
         let flagged = read().await;
         assert!(flagged.abort && flagged.stopped_at.is_some());
         stop::finish_cut(&next, notes).await;
-        assert!(stop::flag_cut_at_boot(&next).await.is_empty());
+        // The one it could not read keeps its note.
+        assert_eq!(stop::flag_cut_at_boot(&next).await.len(), 1);
     }
 
     // Prevents: a note that was left over stopping a later turn.

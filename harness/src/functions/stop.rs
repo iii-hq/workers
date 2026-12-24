@@ -3,6 +3,9 @@
 //! in-flight stream via `router::abort`. The cascade to spawned children
 //! layers on with sub-agents.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -114,6 +117,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         noted_at: asked_at,
         turns: nodes.iter().map(Node::turn).collect(),
         dropped,
+        swept: Default::default(),
     };
     let (running, idle): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|node| node.runs);
     // Sessions without a running turn come first, and are waited for: nobody holds
@@ -133,108 +137,160 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     } else {
         FREE_WITHIN
     };
-    let asked: Vec<_> = running.iter().filter_map(Asked::of).collect();
+    let notes = plan.notes(&running);
+    let sessions: Vec<_> = plan.turns.iter().map(|(id, _)| id.clone()).collect();
+    let swept = plan.swept.clone();
     let rest = {
         let deps = deps.clone();
         async move { settle(&deps, &plan, running, done).await }
     };
-    match within(rest, accepted.then_some(patience)).await? {
-        Some(answer) => answer,
-        None => Ok(answer_early(deps, asked).await),
+    if let Some(answer) = within(rest, accepted.then_some(patience)).await? {
+        return answer;
     }
+    // Now, not when the locks are free: the jobs of the turns that were stopped must
+    // not outlive them, and by then the person's next turn can have jobs of its own.
+    swept.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sweep = {
+        let deps = deps.clone();
+        async move { kill_session_jobs(&deps, sessions).await }
+    };
+    let (_, answer) = tokio::join!(within(sweep, Some(NOTED_WITHIN)), answer_early(deps, notes));
+    Ok(answer)
 }
 
 /// Stops that were answered before they were written on their turn, by session. The
 /// next start finishes what a restart cut ([`flag_cut_at_boot`], [`finish_cut`]) and
-/// clears them. One that is left over is about a turn that has ended.
+/// clears them. One that is left over is about a turn that has ended. Private: a
+/// public write could end a turn another harness runs.
 pub const SCOPE: &str = "harness_stop";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Asked {
     pub(super) session_id: String,
-    pub(super) turn_id: String,
+    /// The turn it was for; none for a session that only waited on `dropped`.
+    pub(super) turn_id: Option<String>,
     pub(super) asked_at: i64,
+    /// The child reports the stop took from the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) dropped: Vec<crate::bindings::Binding>,
 }
 
-impl Asked {
-    fn of(node: &Node) -> Option<Self> {
-        Some(Self {
-            session_id: node.session_id.clone(),
-            turn_id: node.turn_id.clone()?,
-            asked_at: node.asked_at,
-        })
-    }
-}
+/// How long the answer waits for the note and the sweep of the jobs.
+const NOTED_WITHIN: Duration = Duration::from_secs(1);
 
 /// Answer a stop whose rest goes on by itself. The note comes first: without it a
 /// restart in between would lose a stop the person was told of.
-pub(super) async fn answer_early(deps: &Deps, asked: Vec<Asked>) -> StopResponse {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let notes = asked.iter().map(|stop| async move {
-        let key = &stop.session_id;
-        let noted = crate::state::state_set(&deps.iii, SCOPE, key, json!(stop), timeout).await;
-        if let Err(error) = noted {
-            tracing::warn!(session_id = %key, %error, "could not note a stop; a restart now would lose it");
+pub(super) async fn answer_early(deps: &Deps, notes: Vec<Asked>) -> StopResponse {
+    let write = {
+        let deps = deps.clone();
+        async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let notes = notes.iter().map(|note| {
+                let deps = &deps;
+                async move {
+                    let key = &note.session_id;
+                    let written =
+                        crate::state::state_set(&deps.iii, SCOPE, key, json!(note), timeout).await;
+                    if let Err(error) = written {
+                        tracing::warn!(session_id = %key, %error, "could not note a stop; a restart now would lose it");
+                    }
+                }
+            });
+            futures_util::future::join_all(notes).await;
         }
-    });
-    futures_util::future::join_all(notes).await;
+    };
+    let _ = within(write, Some(NOTED_WITHIN)).await;
     StopResponse { stopping: true }
 }
 
 /// Flag the turns whose stop a restart cut, before `harness::turn` is there to run a
 /// step of them. Answers every note, for [`finish_cut`].
 pub async fn flag_cut_at_boot(deps: &Deps) -> Vec<Asked> {
-    let flagged = crate::needs_you::at_boot("finish the stops a restart cut", || async {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        let notes: Vec<serde_json::Value> =
-            crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
-        let notes: Vec<Asked> = notes
-            .into_iter()
-            .filter_map(|note| serde_json::from_value(note).ok())
-            .collect();
-        for stop in &notes {
-            let read =
-                crate::state::get_turn_unhydrated(&deps.iii, &stop.session_id, timeout).await?;
-            let Some(mut record) = read.filter(|r| r.turn_id == stop.turn_id) else {
-                continue;
-            };
-            if record.status.is_terminal() {
-                continue;
-            }
-            record.abort = true;
-            record.stopped_at = record.stopped_at.max(Some(stop.asked_at));
-            crate::state::put_turn(&deps.iii, &record, timeout).await?;
-        }
-        Ok(notes)
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let read = crate::needs_you::at_boot("read the stops a restart cut", || async {
+        crate::state::list_values::<serde_json::Value>(&deps.iii, SCOPE, timeout).await
     });
-    flagged.await.unwrap_or_else(|error| {
-        tracing::error!(%error, "stops from before the restart may be lost");
-        Vec::new()
-    })
+    let notes = match read.await {
+        Ok(notes) => notes,
+        Err(error) => {
+            tracing::error!(%error, "stops from before the restart may be lost");
+            return Vec::new();
+        }
+    };
+    let notes: Vec<Asked> = notes
+        .into_iter()
+        .filter_map(|note| serde_json::from_value(note).ok())
+        .collect();
+    for note in &notes {
+        if let Err(error) = flag_cut(deps, note, timeout).await {
+            // Only this one: `finish_cut` tries it again, and it keeps its note.
+            tracing::warn!(session_id = %note.session_id, %error, "could not flag a stop from before the restart");
+        }
+    }
+    notes
+}
+
+async fn flag_cut(deps: &Deps, note: &Asked, timeout: u64) -> Result<(), HarnessError> {
+    let read = crate::state::get_turn_unhydrated(&deps.iii, &note.session_id, timeout).await?;
+    let Some(mut record) = read.filter(|r| Some(&r.turn_id) == note.turn_id.as_ref()) else {
+        return Ok(());
+    };
+    // One that only compacts at its end has its reply (D158): the stop is about the
+    // compaction, and what waited behind it keeps its turn.
+    if record.status.is_terminal() || record.compacting.is_some() {
+        return Ok(());
+    }
+    record.abort = true;
+    record.stopped_at = record.stopped_at.max(Some(note.asked_at));
+    crate::state::put_turn(&deps.iii, &record, timeout).await
 }
 
 /// The rest of those stops: a turn that waits for an approval, or that another harness
-/// runs, has no step to see the flag.
+/// runs, has no step to see the flag, and jobs and parents outlive the harness.
 pub async fn finish_cut(deps: &Deps, notes: Vec<Asked>) {
     let timeout = deps.cfg().await.session_timeout_ms;
-    for stop in notes {
-        let req = StopRequest {
-            session_id: stop.session_id.clone(),
-            turn_id: Some(stop.turn_id),
-            quiet_deadlines: false,
-        };
-        let finished = match super::ext_turn::stop(deps, &req).await {
-            Ok(None) => stop_one_at(deps, req, stop.asked_at).await.map(|_| ()),
-            other => other.map(|_| ()),
-        };
-        let cleared = match finished {
-            Ok(()) => crate::state::state_delete(&deps.iii, SCOPE, &stop.session_id, timeout).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = cleared {
-            tracing::warn!(session_id = %stop.session_id, %error, "could not finish a stop from before the restart");
+    let mut finished = Vec::new();
+    for note in notes {
+        match Box::pin(finish_turn(deps, &note)).await {
+            Ok(()) => finished.push(note),
+            Err(error) => {
+                tracing::warn!(session_id = %note.session_id, %error, "could not finish a stop from before the restart");
+            }
         }
     }
+    let mut sessions = Vec::new();
+    for note in &finished {
+        crate::child_report::close_parked(deps, &note.session_id, &note.dropped).await;
+        if !runs_anew(deps, &note.session_id, note.turn_id.as_deref()).await {
+            sessions.push(note.session_id.clone());
+        }
+    }
+    kill_session_jobs(deps, sessions).await;
+    for note in &finished {
+        let key = &note.session_id;
+        // A newer stop of the session may have left its own by now.
+        let stored = crate::state::state_get(&deps.iii, SCOPE, key, timeout).await;
+        if stored.is_ok_and(|stored| stored == json!(note))
+            && let Err(error) = crate::state::state_delete(&deps.iii, SCOPE, key, timeout).await
+        {
+            tracing::warn!(session_id = %key, %error, "could not clear the note of a finished stop");
+        }
+    }
+}
+
+async fn finish_turn(deps: &Deps, note: &Asked) -> Result<(), HarnessError> {
+    let Some(turn_id) = &note.turn_id else {
+        return Ok(());
+    };
+    let req = StopRequest {
+        session_id: note.session_id.clone(),
+        turn_id: Some(turn_id.clone()),
+        quiet_deadlines: false,
+    };
+    if super::ext_turn::stop(deps, &req).await?.is_none() {
+        stop_one_at(deps, req, note.asked_at).await?;
+    }
+    Ok(())
 }
 
 /// How long a stop waits for a session whose lock is taken. A step holds it for as
@@ -316,6 +372,28 @@ struct Plan {
     turns: Vec<(String, Option<String>)>,
     /// The child reports taken from each.
     dropped: Vec<(String, Vec<crate::bindings::Binding>)>,
+    /// The jobs of every session were killed when the stop was answered early.
+    swept: Arc<AtomicBool>,
+}
+
+impl Plan {
+    /// What a restart must not lose of a stop that is answered early.
+    fn notes(&self, running: &[Node]) -> Vec<Asked> {
+        let turns = running.iter().map(|node| (&node.session_id, node));
+        let turns: BTreeMap<_, _> = turns.collect();
+        let notes = self.dropped.iter().map(|(session_id, dropped)| {
+            let node = turns.get(session_id);
+            Asked {
+                session_id: session_id.clone(),
+                turn_id: node.and_then(|node| node.turn_id.clone()),
+                asked_at: node.map_or(self.noted_at, |node| node.asked_at),
+                dropped: dropped.clone(),
+            }
+        });
+        notes
+            .filter(|note| note.turn_id.is_some() || !note.dropped.is_empty())
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -365,9 +443,11 @@ async fn settle(
     for (session_id, reports) in &plan.dropped {
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
+    // Again, for a job whose start was on its way.
+    let swept = plan.swept.load(std::sync::atomic::Ordering::SeqCst);
     let mut stopped = Vec::new();
     for (session_id, turn_id) in &plan.turns {
-        if !runs_anew(deps, session_id, turn_id.as_deref()).await {
+        if !swept || !runs_anew(deps, session_id, turn_id.as_deref()).await {
             stopped.push(session_id.clone());
         }
     }
