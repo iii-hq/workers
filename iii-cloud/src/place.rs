@@ -329,9 +329,13 @@ fn owner_in<'a>(
     })
 }
 
-/// Asks iii cloud for the compose files that whose `dir` is depends on, where this machine doesn't know them: it never
-/// kept them before.
-pub async fn know_owners(ctx: &Ctx, environment: &str, dir: &Path) {
+/// [`owner_in`], once iii cloud was asked for the compose files this machine doesn't know: it never kept them before.
+async fn owner_of(
+    ctx: &Ctx,
+    environment: &str,
+    manifest: Option<&str>,
+    dir: &Path,
+) -> Option<String> {
     let unknown: Vec<String> = ctx.store.read(|s| {
         let before = used_for(s, dir).take_while(|id| *id != environment);
         let unknown = before.filter(|id| !s.compose_files.contains_key(*id));
@@ -343,16 +347,6 @@ pub async fn know_owners(ctx: &Ctx, environment: &str, dir: &Path) {
             let _ = self::environment(ctx, &place).await;
         }
     }
-}
-
-/// [`owner_in`], once what it depends on is known.
-async fn owner_of(
-    ctx: &Ctx,
-    environment: &str,
-    manifest: Option<&str>,
-    dir: &Path,
-) -> Option<String> {
-    know_owners(ctx, environment, dir).await;
     ctx.store
         .read(|s| owner_in(s, environment, manifest, dir).map(str::to_owned))
 }

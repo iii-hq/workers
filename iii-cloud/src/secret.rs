@@ -505,9 +505,6 @@ pub async fn write_value(
             None => Some(LocalSkip::NoRepository),
         }
     };
-    if skip.is_none() {
-        place::know_owners(ctx, &sel.env.id, &sel.workspace).await;
-    }
     let (local, skipped, local_error) = match skip {
         Some(why) => (LocalOutcome::Skipped, Some(why), None),
         // Looked at again now: the folder may have been put to another environment while iii cloud answered. Inside the
