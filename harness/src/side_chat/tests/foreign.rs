@@ -127,6 +127,18 @@ async fn a_side_chat_opened_while_another_harness_answers_leaves_that_answer_out
     let fake = Fake::with_codex(TurnStatus::Running).await;
     fake.try_open().await.unwrap();
     assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_u2");
+
+    // Nor a message sent into the running turn, which comes after half of it.
+    let fake = Fake::with_codex(TurnStatus::Running).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let key = (crate::functions::ext_turn::SCOPE.into(), MAIN.into());
+        data.state.get_mut(&key).unwrap()["user_entry_id"] = json!("e_u2");
+        let steered = json!({ "entry_id": "e_u3", "message": user("Shorter, please") });
+        data.entries.get_mut(MAIN).unwrap().push(steered);
+    }
+    fake.try_open().await.unwrap();
+    assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_u2");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

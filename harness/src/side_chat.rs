@@ -715,6 +715,18 @@ impl Base {
         }
     }
 
+    /// The message another harness's running turn answers. Where a side chat
+    /// starts then: what that turn wrote, and a message sent into it, come
+    /// after it and aren't final.
+    fn answering(&self) -> Option<String> {
+        match self {
+            Self::Foreign {
+                last: Some(last), ..
+            } if last.status == TurnStatus::Running => last.user_entry_id.clone(),
+            _ => None,
+        }
+    }
+
     /// Whether the entry is a reply the running turn may still change.
     fn is_streaming(&self, entry_id: &str) -> bool {
         match self {
@@ -802,9 +814,12 @@ pub async fn open(
         .filter(|e| !e.is_empty())
     {
         Some(entry_id) => entry_id.to_string(),
-        None => last_spoken_entry(&session, parent_id, |id| base.is_streaming(id))
-            .await?
-            .ok_or_else(|| nothing_to_fork(parent_id))?,
+        None => match base.answering() {
+            Some(entry_id) => entry_id,
+            None => last_spoken_entry(&session, parent_id, |id| base.is_streaming(id))
+                .await?
+                .ok_or_else(|| nothing_to_fork(parent_id))?,
+        },
     };
     let forked = deps
         .iii

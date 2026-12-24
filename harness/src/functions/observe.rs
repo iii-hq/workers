@@ -637,7 +637,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// this harness or the import (`adopt`) calls in the worker that runs a
 /// foreign conversation (`steer` types a message into its running turn), and
 /// what the ADE's import dialog calls in another harness's worker
-/// (`sessions`, which lists that agent's own sessions). This harness's own
+/// (`sessions`, which lists that agent's own sessions), and `fork`, which
+/// writes a chat's picked options into its copy. This harness's own
 /// `harness::turn` has no namespace before it, so it never matches. Also
 /// `<ns>::background::list|read|stop|on-changed` (H26): the person's tray
 /// reads and stops another harness's background shells and monitors; an

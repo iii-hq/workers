@@ -1717,8 +1717,9 @@ messages up to the fork from its worker, before the first message. The lock
 holds the model, provider, effort, folder and account of the conversation's
 last turn there (for a chat continued from elsewhere with no turn yet, the
 model and folder of its session; no model means the agent's own default), and
-each send hands them to the worker. A reply the running turn is still writing
-is left out. `summarize` with `items` is refused (`unsupported_by_harness`).
+each turn of the side chat runs on them. While a turn runs, the fork ends at
+the message it answers: what that turn wrote so far, and a message sent into
+it, are left out. `summarize` with `items` is refused (`unsupported_by_harness`).
 
 **The lock.** `harness::send` on a side chat runs on the lock. A send that
 names a different `model`, `provider`, `thinking_level`, `provider_options`,

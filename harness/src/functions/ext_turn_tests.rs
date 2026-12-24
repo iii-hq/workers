@@ -3345,6 +3345,37 @@ async fn codex_turn(stack: &Stack) -> Vec<Value> {
     stack.calls("acp-codex::harness::turn")
 }
 
+// Prevents: a side chat that moves to another Codex account than it says it
+// runs on, because the default or its project's pin changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_side_chat_runs_on_the_account_of_its_lock() {
+    let metadata = json!({ "side_chat_of": "s_main" });
+    let (stack, _dir) = codex_harness(metadata, codex_accounts(json!("default"))).await;
+    let mut lock = json!({
+        "session_id": "s1", "parent_session_id": "s_main", "model": "",
+        "created_at_ms": 1, "source": "open",
+        "account": { "id": "studio", "source": "global", "family": "codex" },
+    });
+    let key = (crate::side_chat::LOCK_SCOPE.to_string(), "s1".to_string());
+    let set = |lock: &Value| {
+        let mut data = stack.data.lock().unwrap();
+        data.state.insert(key.clone(), lock.clone());
+    };
+    set(&lock);
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    assert_eq!(turns[0]["account"]["name"], "Studio");
+
+    // The account of another family isn't Codex's.
+    lock["account"]["family"] = Value::Null;
+    set(&lock);
+    let turn_id = turns[0]["turn_id"].clone();
+    let end = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    assert!(report(&stack.deps, report_req(end)).await.unwrap().ok);
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[1]["account"]["id"], "default");
+}
+
 // Prevents: a Codex conversation that runs on the default account while it,
 // or its project, names another one (harness-hub W8), or one that asks tmux
 // (Claude Code's accounts) for it.

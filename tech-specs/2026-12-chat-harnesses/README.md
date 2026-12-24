@@ -168,6 +168,7 @@ keeps its harness whatever a later `ensure` names.
       compact: boolean;    // /compact; a foreign harness gets it as the turn's message (H21)
       stop: boolean;
       switch_from: boolean; switch_to: boolean;  // harness::switch (H7)
+      fork: boolean;       // a copy of a chat goes on in it; side chats need it
       accounts: boolean; retry: boolean;         // H22, H23
       steer: boolean;      // a send while a turn runs goes into that turn (H24)
       background: boolean; // <id>::background::* lists its background shells and monitors (H26)
