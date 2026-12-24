@@ -416,38 +416,29 @@ async fn a_pull_request_that_goes_past_the_commit_is_told() {
     assert_eq!((out.number, out.created), (43, false));
 }
 
-/// It pushes a branch with the person's git: a queue, a schedule or the code of an agent doesn't. Without a commit it
-/// pushes nothing, and stays open to them.
+/// It takes the person's `gh`, and up to a commit their git: a queue, a schedule or the code of an agent doesn't.
 #[tokio::test]
-async fn only_the_person_promotes_up_to_a_commit() {
+async fn only_the_person_promotes() {
     let s = setup().await;
     opens(&s);
     let one = sha(&s, "Add one");
-    let branches = || {
-        git(
-            &s.repo.origin,
-            &["for-each-ref", "refs/heads/iii-cloud/promote-*"],
-        )
+    let promotes = async |s: &Setup, call, asked| {
+        let asked = promote(&s.h.ctx, asked);
+        s.h.as_called(call, "iii-cloud::promote", asked).await
     };
     for call in not_the_person() {
         let who = format!("{:?}", call.caller);
-        let e = iii_sdk::scope(Some(call), promote(&s.h.ctx, up_to(&one)))
-            .await
-            .unwrap_err();
-        assert_eq!(e.code, "PERSON_ONLY", "{who}");
-        assert_eq!((branches().as_str(), argv(&s).as_str()), ("", ""), "{who}");
+        for asked in [up_to(&one), request(DEV, ENV)] {
+            let e = promotes(&s, Some(call.clone()), asked).await;
+            assert_eq!(e.unwrap_err().code, "PERSON_ONLY", "{who}");
+        }
+        let branches = ["for-each-ref", "refs/heads/iii-cloud/promote-*"];
+        let branches = git(&s.repo.origin, &branches);
+        assert_eq!((branches.as_str(), argv(&s).as_str()), ("", ""), "{who}");
     }
-    for call in not_the_person() {
-        let out = iii_sdk::scope(Some(call), promote(&s.h.ctx, request(DEV, ENV)));
-        assert_eq!(out.await.unwrap().head, BRANCH);
-    }
-    assert_eq!(branches(), "");
-    let s = setup().await;
-    opens(&s);
-    let one = sha(&s, "Add one");
     for call in the_person() {
-        let out = iii_sdk::scope(call, promote(&s.h.ctx, up_to(&one)));
-        assert_eq!(at_origin(&s, &out.await.unwrap().head), one);
+        let out = promotes(&s, call, up_to(&one)).await.unwrap();
+        assert_eq!(at_origin(&s, &out.head), one);
     }
 }
 
@@ -626,15 +617,17 @@ async fn a_project_that_is_not_in_use_is_found_by_its_environments() {
             missing: false,
         }];
     });
-    // Before, only the project in use could be promoted: another one is the person's.
+    // The person's too, as in the project in use.
     for call in not_the_person() {
         let who = format!("{:?}", call.caller);
-        let out = iii_sdk::scope(Some(call), promote(&s.h.ctx, request(DEV, ENV)));
+        let asked = promote(&s.h.ctx, request(DEV, ENV));
+        let out = s.h.as_called(Some(call), "iii-cloud::promote", asked);
         assert_eq!(out.await.unwrap_err().code, "PERSON_ONLY", "{who}");
         assert_eq!(argv(&s), "", "{who}");
     }
     for call in the_person() {
-        let out = iii_sdk::scope(call, promote(&s.h.ctx, request(DEV, ENV)));
+        let asked = promote(&s.h.ctx, request(DEV, ENV));
+        let out = s.h.as_called(call, "iii-cloud::promote", asked);
         let out = out.await.unwrap();
         assert_eq!((out.number, out.head.as_str()), (43, BRANCH));
     }
