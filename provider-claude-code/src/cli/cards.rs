@@ -9,7 +9,7 @@ use crate::cli::config::{NS, PROVIDER};
 use crate::cli::ended::{Call, Ended};
 use crate::cli::hooks::Abort;
 use crate::cli::permission::{self, Decision, Place, Request};
-use crate::cli::sess::{CardAnswer, Pending};
+use crate::cli::sess::{CardAnswer, Pending, Sess};
 use crate::cli::turns::card_answer_json;
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -38,6 +38,15 @@ pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Valu
             is_terminal_card(question)
                 && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
         })
+}
+
+/// How long a card looks for its Chat turn.
+const TURN_FOR_CARD_MS: u64 = 15_000;
+
+/// Whether a hook of Claude Code's waits on the card `question`: a permission
+/// or a question.
+pub(crate) fn is_hook_card(question: &str) -> bool {
+    (question.starts_with("cc_p_") || question.starts_with("cc_q_")) && !is_terminal_card(question)
 }
 
 /// Whether `question` is a card the tick opened for a dialog with no card.
@@ -109,8 +118,7 @@ pub fn orphan_cards(list: &Value) -> Vec<String> {
         .flatten()
         .filter(|entry| entry["state"] == "open")
         .filter_map(|entry| entry["question_id"].as_str())
-        .filter(|q| q.starts_with("cc_p_") || q.starts_with("cc_q_"))
-        .filter(|q| !is_terminal_card(q))
+        .filter(|q| is_hook_card(q))
         .map(str::to_string)
         .collect()
 }
@@ -320,19 +328,44 @@ impl Worker {
         }
     }
 
-    /// The Chat turn a card belongs to: the running one, or one opened for it
-    /// (a question with no turn).
+    /// The Chat turn a card belongs to: the running one; while another card
+    /// waits for its answer, which holds back a new turn, the last one, which
+    /// that card is in; else one opened for it (a question with no turn).
     pub(crate) async fn turn_for_card(self: &Arc<Self>, id: &str) -> Option<String> {
-        if self.with(id, |s| s.turn.is_none()) == Some(true) {
-            self.wake(id, "Claude Code has a question.").await;
-        }
-        for _ in 0..60 {
-            if let Some(turn) = self.with(id, |s| s.turn_id()).flatten() {
-                return Some(turn);
+        let mut woken = false;
+        let since = now_ms();
+        // Claude Code asks for several calls at once (its sub-agents'), and
+        // each card ends the turn it opens in: looked at anew each time.
+        while now_ms().saturating_sub(since) < TURN_FOR_CARD_MS {
+            let look = |s: &mut Sess| (s.turn_id(), s.waking, s.asks.is_empty());
+            match self.with(id, look)? {
+                (Some(turn), ..) => return Some(turn),
+                (None, true, _) => {}
+                (None, false, false) => {
+                    if let Some(turn) = self.last_turn(id).await {
+                        return Some(turn);
+                    }
+                }
+                (None, false, true) if !woken => {
+                    woken = true;
+                    self.wake(id, "Claude Code has a question.").await;
+                    continue;
+                }
+                (None, false, true) => {}
             }
             sleep_ms(250).await;
         }
         None
+    }
+
+    /// The conversation's last Chat turn, as the harness knows it.
+    pub(crate) async fn last_turn(&self, id: &str) -> Option<String> {
+        let status = self
+            .call("harness::status", json!({ "session_id": id }), 10_000)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, session = %id, "harness::status failed"))
+            .ok()?;
+        status["turn_id"].as_str().map(str::to_string)
     }
 
     /// The card `question` when the harness still holds it open (the hook
@@ -463,6 +496,9 @@ impl Worker {
                 Ok(details) => details,
                 Err(error) => {
                     tracing::warn!(%error, "harness::ask::open failed");
+                    if format!("{error:#}").contains("stale_turn") {
+                        self.with(id, |s| s.none_beside = s.asks.iter().any(|(q, _)| q != question));
+                    }
                     // The open may still have reached the harness and the
                     // card been answered (`on_answer` took the waiter and
                     // said delivered): that answer goes to the hook, and
@@ -1919,6 +1955,56 @@ mod tests {
             assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
             assert!(tests_support::turn_reports(&w).is_empty());
         }
+    }
+
+    // Prevents: a permission asked for while another card waits getting none:
+    // with no turn running, none can be opened for it (the waiting card holds
+    // back its wake), and its hook gave up after 15 seconds, leaving Claude
+    // Code's dialog in the terminal (two sub-agents, 2026-12-24).
+    #[tokio::test]
+    async fn a_card_opens_while_another_waits_and_no_turn_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        tests_support::reply(
+            &w,
+            "harness::status",
+            |_| json!({ "status": "completed", "turn_id": "t1" }),
+        );
+        let first = asked(&w, bash_event(&cwd, "r1")).await;
+        // The turn that asked ended with its card.
+        for _ in 0..100 {
+            if w.with("c1", |s| s.turn.is_none()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.turn.is_none()), Some(true));
+        let second = {
+            let (w, event) = (w.clone(), bash_event(&cwd, "r2"));
+            tokio::spawn(async move { w.on_hook(event, Abort::default()).await })
+        };
+        let end = now_ms() + 3_000;
+        while calls_to(&w, "harness::ask::open").len() < 2 {
+            assert!(now_ms() < end, "no card for the second");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let opened: Vec<(Value, Value)> = calls_to(&w, "harness::ask::open")
+            .into_iter()
+            .map(|p| (p["question_id"].clone(), p["turn_id"].clone()))
+            .collect();
+        assert_eq!(
+            opened,
+            [
+                (json!("cc_p_r1"), json!("t1")),
+                (json!("cc_p_r2"), json!("t1"))
+            ]
+        );
+        // No turn opened for it, and both wait.
+        assert!(calls_to(&w, "harness::send").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(2));
+        first.abort();
+        second.abort();
     }
 
     // Prevents: a resumed worker leaving open for good a hook card whose

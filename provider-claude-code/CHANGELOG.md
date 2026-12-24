@@ -127,6 +127,26 @@
 
 ### Fixed
 
+- **Every dialog Claude Code shows gets its card, also while another card
+  waits.** Sub-agents ask for several calls at once, and Claude Code shows
+  their dialogs one at a time. The first card ends its Chat turn, so the second
+  call found no turn to open its card in, and its dialog waited in the terminal
+  alone until the first card was answered. The card now opens in the turn the
+  waiting one is in (it needs the harness with the same fix; with an older one
+  it opens once no other card waits). So does the card of a held message. A
+  dialog whose hook failed also gets its card while the others wait, when it is
+  surely about none of them.
+- **An answer Claude Code took is not said refused.** "Claude Code didn't take
+  your answer" came when another call's dialog was on the screen right after
+  the answer. The dialogs of Claude Code's own tools (a command, a file, a
+  fetch) are known by what they show now, so another call's is told from the
+  card's. An answer with no dialog known for it (as after a restart of the
+  worker) says what the terminal shows (`closed_in_terminal`), and a dialog
+  still there gets a card of its own.
+- **The answers an earlier worker left as not taken are closed.** They were
+  kept in memory only, so after a restart the conversation stayed in "Needs
+  you" for good and Try again answered `not_found`. The worker closes them when
+  it starts (`closed_in_terminal`), and on Try again.
 - **A permission card goes when Claude Code ends the call by itself.** Claude
   Code's own safety check asks also with permissions skipped, refuses the call
   after two minutes with no answer, and leaves the hook running. The card
