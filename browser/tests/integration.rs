@@ -4077,3 +4077,262 @@ async fn a_blocked_host_never_reaches_a_tabs_proxy() {
         "{seen:?}"
     );
 }
+
+/// A site whose pages are asked for as `/<call>/<way>`: `redirect` and its
+/// `robots.txt` send the caller to `other`; `page` has a frame, a script and a
+/// picture there.
+fn serve_site_leading_to(other: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let other = other.to_string();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut stream in listener.incoming().flatten() {
+            // Chromium also opens connections it sends nothing on.
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let path = request.split_whitespace().nth(1).unwrap_or("/");
+            let call = path.split('/').nth(1).unwrap_or_default();
+            let response = if path.ends_with("/redirect") || path == "/robots.txt" {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {other}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            } else {
+                let page = format!(
+                    "<!doctype html><title>reachable</title><p>This page stays reachable, and says enough \
+                     to be taken for a whole one by whoever reads it without running a script.</p>\
+                     <img src='{other}/{call}/picture'><iframe src='{other}/{call}/frame'></iframe>\
+                     <script>fetch('{other}/{call}/script', {{ mode: 'no-cors' }}).catch(() => {{}})</script>"
+                );
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// Every function that opens a URL without a tab, as a name for its paths, its
+/// id, the rest of its payload, whether Chromium opens the page, and what the
+/// answer says of a refused address: Chromium shows the 403 it was given, and
+/// a picture is not read here.
+const URL_CALLS: &[(&str, &str, &str, bool, &str)] = &[
+    ("fetch", "browser::fetch", "{}", false, "blocked_hosts"),
+    ("map", "browser::map", "{}", false, "blocked_hosts"),
+    ("crawl", "browser::crawl", "{}", false, "blocked_hosts"),
+    ("auto", "browser::auto-fetch", "{}", false, "blocked_hosts"),
+    (
+        "session",
+        "browser::session-fetch",
+        "{}",
+        false,
+        "blocked_hosts",
+    ),
+    (
+        "dynamic",
+        "browser::dynamic-fetch",
+        "{}",
+        true,
+        "\"status\":403",
+    ),
+    (
+        "stealthy",
+        "browser::stealthy-fetch",
+        "{}",
+        true,
+        "\"status\":403",
+    ),
+    (
+        "tab",
+        "browser::session-fetch",
+        "{}",
+        true,
+        "\"status\":403",
+    ),
+    (
+        "spider",
+        "browser::crawl",
+        r#"{"fetcher":"dynamic"}"#,
+        true,
+        "\"status\":403",
+    ),
+    ("shot", "browser::screenshot-url", "{}", true, ""),
+];
+
+/// Runs every call of [`URL_CALLS`] on `site` and on `service`, which only
+/// the list keeps apart. Returns what the calls answered, as `<call>/<way>`.
+async fn open_urls_without_a_tab(
+    h: &Harness,
+    site: &str,
+    service: &str,
+) -> std::collections::BTreeMap<String, Result<String, String>> {
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let request = CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(90_000),
+        };
+        let client = &client;
+        async move {
+            timeout(Duration::from_secs(90), client.call(request))
+                .await
+                .expect("call timed out")
+        }
+    };
+    let port = service.rsplit(':').next().expect("port");
+    let mut answers = std::collections::BTreeMap::new();
+    for &(name, function_id, more, chromium, _) in URL_CALLS {
+        let mut payload: serde_json::Value = serde_json::from_str(more).unwrap();
+        if chromium {
+            // Long enough for a page's own requests.
+            payload["network_idle"] = json!(true);
+        }
+        if function_id == "browser::session-fetch" {
+            let kind = if chromium { "dynamic" } else { "http" };
+            let opened = call("browser::session-open", json!({ "type": kind }))
+                .await
+                .expect("a session opens");
+            payload["session_id"] = opened["session_id"].clone();
+        }
+        for (way, url) in [
+            ("address", format!("{service}/{name}/address")),
+            ("name", format!("http://localhost:{port}/{name}/name")),
+            ("redirect", format!("{site}/{name}/redirect")),
+            ("page", format!("{site}/{name}/page")),
+        ] {
+            let mut payload = payload.clone();
+            payload["url"] = json!(url);
+            if function_id == "browser::crawl" {
+                payload["max_pages"] = json!(1);
+                payload["ignore_robots"] = json!(true);
+            }
+            let answer = call(function_id, payload).await;
+            let answer = answer
+                .map(|answer| answer.to_string())
+                .map_err(|error| format!("{error:?}"));
+            answers.insert(format!("{name}/{way}"), answer);
+        }
+    }
+    // The robots.txt a crawl reads by itself.
+    let _ = call(
+        "browser::crawl",
+        json!({ "url": format!("{site}/crawl/robots") }),
+    )
+    .await;
+    client.shutdown_async().await;
+    answers
+}
+
+/// The functions that open a URL without a tab follow `blocked_hosts` too, by
+/// name, by address, through a redirect and in what a page loads.
+#[tokio::test]
+async fn no_url_function_reaches_a_blocked_host() {
+    // Without the list every call gets there, by every way, so it is tried.
+    let (service, seen) = serve_recording();
+    let site = serve_site_leading_to(&service);
+    let scraping = "browser:\n  scrapling:\n    allow_loopback: true\n";
+    let Some(open) = boot_seeded(scraping).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    open_urls_without_a_tab(&open, &site, &service).await;
+    drop(open);
+    let reached = seen.lock().unwrap().clone();
+    let mut wanted = vec!["/robots.txt".to_string()];
+    for &(name, _, _, chromium, _) in URL_CALLS {
+        wanted.push(format!("/{name}/address"));
+        wanted.push(format!("/{name}/redirect"));
+        if chromium {
+            for part in ["picture", "frame", "script"] {
+                wanted.push(format!("/{name}/{part}"));
+            }
+        }
+    }
+    let missing: Vec<_> = wanted.iter().filter(|p| !reached.contains(p)).collect();
+    assert!(missing.is_empty(), "never asked for: {missing:?}");
+
+    let (service, seen) = serve_recording();
+    let site = serve_site_leading_to(&service);
+    let host = site.strip_prefix("http://").expect("http url");
+    let h = boot_seeded(&format!(
+        "{scraping}  blocked_hosts: [localhost, '127.*', '::1']\n  allowed_hosts: ['{host}']\n"
+    ))
+    .await
+    .expect("booted before");
+    let answers = open_urls_without_a_tab(&h, &site, &service).await;
+    let reached = seen.lock().unwrap().clone();
+    assert!(reached.is_empty(), "{reached:?}");
+    for &(name, _, _, _, refusal) in URL_CALLS {
+        for way in ["address", "name", "redirect"] {
+            let (Ok(answer) | Err(answer)) = &answers[&format!("{name}/{way}")];
+            assert!(answer.contains(refusal), "{name}/{way}: {answer}");
+        }
+        // The exception: the same address on the port that is named.
+        let answer = answers[&format!("{name}/page")].as_ref();
+        let answer = answer.unwrap_or_else(|error| panic!("{name}/page: {error}"));
+        assert!(!answer.contains("blocked_hosts"), "{name}/page: {answer}");
+    }
+}
+
+/// A Chromium session holds the list it was opened with, so it ends with it.
+#[tokio::test]
+async fn a_scraping_session_does_not_outlive_a_change_of_blocked_hosts() {
+    let Some(h) = boot_seeded("browser:\n  scrapling:\n    allow_loopback: true\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html("<title>before</title><p>a page");
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        client.call(CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(60_000),
+        })
+    };
+    let opened = call("browser::session-open", json!({ "type": "dynamic" }))
+        .await
+        .expect("a session opens");
+    let fetch = json!({ "session_id": opened["session_id"], "url": url });
+    call("browser::session-fetch", fetch.clone())
+        .await
+        .expect("no list yet");
+    let mut stored = call("configuration::get", json!({ "id": "browser" }))
+        .await
+        .expect("the configuration")["value"]
+        .clone();
+    // Stored as seeded, under the worker's name, or without it.
+    let settings = match stored.get("browser") {
+        Some(_) => &mut stored["browser"],
+        None => &mut stored,
+    };
+    settings["blocked_hosts"] = json!(["127.*"]);
+    call(
+        "configuration::set",
+        json!({ "id": "browser", "value": stored }),
+    )
+    .await
+    .expect("the list is set");
+    let mut refused = String::new();
+    for _ in 0..40 {
+        match call("browser::session-fetch", fetch.clone()).await {
+            Err(error) => {
+                refused = format!("{error:?}");
+                break;
+            }
+            Ok(_) => sleep(Duration::from_millis(250)).await,
+        }
+    }
+    assert!(refused.contains("close and reopen"), "{refused}");
+    client.shutdown_async().await;
+}

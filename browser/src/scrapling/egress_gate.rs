@@ -32,7 +32,7 @@ impl EgressGate {
                     _ = &mut stopped => break,
                     accepted = listener.accept() => match accepted {
                         Ok((socket, _)) => {
-                            tokio::spawn(handle(socket, policy));
+                            tokio::spawn(handle(socket, policy.clone()));
                         }
                         Err(_) => break,
                     }
@@ -72,7 +72,7 @@ impl Drop for EgressGate {
 }
 
 async fn handle(mut client: TcpStream, policy: SsrfPolicy) {
-    if let Err((status, detail)) = proxy(&mut client, policy).await {
+    if let Err((status, detail)) = proxy(&mut client, &policy).await {
         let body = format!("browser egress denied: {detail}\n");
         let _ = client
             .write_all(
@@ -86,7 +86,7 @@ async fn handle(mut client: TcpStream, policy: SsrfPolicy) {
     }
 }
 
-async fn proxy(client: &mut TcpStream, policy: SsrfPolicy) -> Result<(), (&'static str, String)> {
+async fn proxy(client: &mut TcpStream, policy: &SsrfPolicy) -> Result<(), (&'static str, String)> {
     let request = read_head(client).await?;
     let split = request
         .windows(4)
@@ -116,7 +116,7 @@ async fn proxy(client: &mut TcpStream, policy: SsrfPolicy) -> Result<(), (&'stat
         (parse_target(target), false)
     };
     let parsed = parsed.map_err(|e| ("400 Bad Request", e))?;
-    let resolved = check_target(&parsed, &policy)
+    let resolved = check_target(&parsed, policy)
         .await
         .map_err(|e| ("403 Forbidden", e.message))?;
     let mut upstream = TcpStream::connect(SocketAddr::new(resolved.address, resolved.port))
@@ -228,6 +228,7 @@ mod tests {
         });
         let gate = EgressGate::start(SsrfPolicy {
             allow_loopback: true,
+            ..SsrfPolicy::default()
         })
         .await
         .unwrap();

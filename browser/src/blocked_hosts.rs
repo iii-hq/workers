@@ -1,4 +1,5 @@
-//! `blocked_hosts` and `allowed_hosts`: addresses no tab may reach.
+//! `blocked_hosts` and `allowed_hosts`: addresses neither a tab nor the
+//! worker's own requests may reach.
 //!
 //! Chromium refuses the names, addresses and ports itself, for pages, frames,
 //! scripts and sockets alike (`--host-resolver-rules`). A tab with a proxy
@@ -8,6 +9,14 @@
 //! The rules see what a page asks for, not where a name leads: a name nobody
 //! listed that points at a private address gets through, except to a port
 //! blocked under every name (`*:3113`).
+//!
+//! The requests the worker makes itself (`browser::fetch`, `browser::map`,
+//! ...) and the Chromiums it reads pages with ask [`HostRules`] before every
+//! connection (`ssrf::check_target`). The worker looks those names up itself,
+//! so there the address a name leads to is held to the list too.
+
+use std::net::IpAddr;
+use std::sync::Arc;
 
 use crate::config::{WorkerConfig, normalize_proxy};
 
@@ -119,9 +128,165 @@ pub fn proxy_bypass(cfg: &WorkerConfig, caller: Option<&str>) -> Option<String> 
     )
 }
 
+/// The two lists as the worker's own requests ask them: the same patterns,
+/// matched the way Chromium matches them. Empty lists refuse nothing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostRules {
+    allowed: Arc<[String]>,
+    blocked: Arc<[String]>,
+}
+
+impl HostRules {
+    pub fn new(cfg: &WorkerConfig) -> Self {
+        let lower = |list: Vec<String>| list.iter().map(|p| p.to_ascii_lowercase()).collect();
+        Self {
+            allowed: lower(cfg.allowed_hosts.clone()),
+            blocked: lower(patterns(cfg)),
+        }
+    }
+
+    /// Whether nothing is blocked.
+    pub fn is_empty(&self) -> bool {
+        self.blocked.is_empty()
+    }
+
+    /// Whether an exception names this host, which then stays reachable
+    /// wherever it leads.
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        listed(&self.allowed, host, port)
+    }
+
+    /// Whether the lists refuse this host. IPv6 without brackets.
+    pub fn blocks(&self, host: &str, port: u16) -> bool {
+        listed(&self.blocked, host, port) && !self.allows(host, port)
+    }
+
+    /// [`Self::blocks`] for the address a name was looked up to.
+    pub fn blocks_address(&self, address: IpAddr, port: u16) -> bool {
+        // Not `Ipv6Addr`'s own text: that has ::ffff:127.0.0.1 where a URL,
+        // and so a pattern, has ::ffff:7f00:1.
+        let host = match address {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => url::Host::<&str>::Ipv6(v6).to_string(),
+        };
+        self.blocks(host.trim_matches(['[', ']']), port)
+    }
+}
+
+/// Whether a pattern matches the host or its `host:port`, as Chromium's rules
+/// see them.
+fn listed(patterns: &[String], host: &str, port: u16) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let host = host.to_ascii_lowercase();
+    let with_port = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    patterns
+        .iter()
+        .any(|pattern| matches(pattern, &host) || matches(pattern, &with_port))
+}
+
+/// Chromium's `base::MatchPattern`: `*` is any run of characters, `?` one
+/// character or none.
+fn matches(pattern: &str, text: &str) -> bool {
+    let text = text.as_bytes();
+    // reached[i]: the pattern read so far matches the first i bytes.
+    let mut reached = vec![false; text.len() + 1];
+    reached[0] = true;
+    for wanted in pattern.bytes() {
+        match wanted {
+            b'*' => {
+                for i in 1..=text.len() {
+                    reached[i] |= reached[i - 1];
+                }
+            }
+            b'?' => {
+                for i in (1..=text.len()).rev() {
+                    reached[i] |= reached[i - 1];
+                }
+            }
+            _ => {
+                for i in (1..=text.len()).rev() {
+                    reached[i] = reached[i - 1] && text[i - 1] == wanted;
+                }
+                reached[0] = false;
+            }
+        }
+    }
+    reached[text.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_matches_as_in_chromium() {
+        for (pattern, text, wanted) in [
+            ("*", "", true),
+            ("*.inside.example", "a.b.inside.example", true),
+            ("*.inside.example", "inside.example", false),
+            ("*.inside.example", "a.inside.example.org", false),
+            ("10.*", "10.1.2.3", true),
+            ("10.*", "110.1.2.3", false),
+            ("172.2?.*", "172.20.0.1", true),
+            // `?` may be no character at all.
+            ("172.2?.*", "172.2.0.1", true),
+            ("172.2?.*", "172.200.0.1", false),
+            ("*:3113", "a.example:3113", true),
+            ("*:3113", "a.example:13113", false),
+            ("a*b*c", "a-b-b-c", true),
+            ("a*b*c", "a-c-b", false),
+        ] {
+            assert_eq!(matches(pattern, text), wanted, "{pattern} on {text}");
+        }
+    }
+
+    #[test]
+    fn the_workers_own_requests_meet_the_same_lists() {
+        let rules = HostRules::new(&cfg());
+        for (host, port) in [
+            ("a.inside.example", 443),
+            ("A.Inside.Example", 443),
+            ("a.inside.example.", 443),
+            ("auth.inside.example", 80),
+            ("127.0.0.1", 80),
+            ("fd12::1", 80),
+            ("anything.example", 3113),
+            ("2001:db8::1", 3113),
+        ] {
+            assert!(rules.blocks(host, port), "{host}:{port}");
+        }
+        for (host, port) in [
+            ("inside.example", 443),
+            ("auth.inside.example", 443),
+            ("anything.example", 443),
+            ("2001:db8::1", 443),
+        ] {
+            assert!(!rules.blocks(host, port), "{host}:{port}");
+        }
+        assert!(rules.allows("auth.inside.example", 443));
+        assert!(!rules.allows("anything.example", 443));
+
+        let none = HostRules::new(&WorkerConfig::default());
+        assert!(!none.blocks("127.0.0.1", 3113));
+    }
+
+    #[test]
+    fn a_looked_up_address_is_written_as_in_a_url() {
+        let rules = HostRules::new(&WorkerConfig {
+            blocked_hosts: vec!["203.0.113.7".into(), "::ffff:cb00:7108".into()],
+            ..WorkerConfig::default()
+        });
+        let blocks = |address: &str| rules.blocks_address(address.parse().unwrap(), 80);
+        assert!(blocks("203.0.113.7"));
+        assert!(blocks("::ffff:203.0.113.8"));
+        assert!(!blocks("203.0.113.8"));
+    }
 
     fn cfg() -> WorkerConfig {
         let list = |items: &[&str]| items.iter().map(|i| i.to_string()).collect();

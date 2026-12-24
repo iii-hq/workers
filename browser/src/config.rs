@@ -427,15 +427,17 @@ pub struct WorkerConfig {
     /// proxy until it closes.
     #[serde(deserialize_with = "proxy_list")]
     pub allowed_proxies: Vec<String>,
-    /// Hosts no tab may reach, as Chromium's patterns: a host, an address or
-    /// `host:port`, with `*` and `?` (`*.internal.example`, `10.*`, `fd??:*`,
-    /// or `*:3113` for a port under every name). IPv6 without brackets. They hold for pages, frames,
-    /// scripts and sockets, with and without a proxy, for people and agents
-    /// alike. Chromium engine only; the scraping functions have their own
-    /// address rules. Applies when the browser next launches.
+    /// Hosts neither a tab nor a scraping function may reach, as Chromium's
+    /// patterns: a host, an address or `host:port`, with `*` and `?`
+    /// (`*.internal.example`, `10.*`, `fd??:*`, or `*:3113` for a port under
+    /// every name). IPv6 without brackets. They hold for pages, frames,
+    /// scripts, sockets and redirects, with and without a proxy, for people
+    /// and agents alike. Chromium engine and safe scraping mode only. Applies
+    /// to tabs when the browser next launches, to scraping calls at once.
     pub blocked_hosts: Vec<String>,
     /// Hosts that stay reachable although `blocked_hosts` covers them, as
-    /// `host` or `host:port`, without wildcards.
+    /// `host` or `host:port`, without wildcards. The private addresses that
+    /// safe scraping mode refuses stay refused.
     pub allowed_hosts: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
@@ -556,6 +558,10 @@ impl WorkerConfig {
                 "blocked_hosts cannot hold in an attached browser: turn allow_attach off"
                     .to_string(),
             );
+        }
+        // Compat scraping follows redirects and opens pages without asking.
+        if !self.blocked_hosts.is_empty() && self.scrapling.security_mode == SecurityMode::Compat {
+            return Err("blocked_hosts needs browser.scrapling.security_mode=safe".to_string());
         }
         Ok(())
     }
@@ -1260,5 +1266,11 @@ mod tests {
         ] {
             assert!(read(bad.clone()).is_err(), "{bad} should be refused");
         }
+        let mut compat = WorkerConfig::default();
+        compat.scrapling.security_mode = SecurityMode::Compat;
+        assert_eq!(compat.validate_with_compat_support(true), Ok(()));
+        compat.blocked_hosts = vec!["10.*".to_string()];
+        let refused = compat.validate_with_compat_support(true).unwrap_err();
+        assert!(refused.contains("security_mode=safe"), "{refused}");
     }
 }

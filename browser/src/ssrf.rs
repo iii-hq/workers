@@ -17,9 +17,24 @@ use std::sync::OnceLock;
 
 use ipnet::{Ipv4Net, Ipv6Net};
 
-#[derive(Debug, Clone, Copy)]
+use crate::blocked_hosts::HostRules;
+use crate::config::WorkerConfig;
+
+#[derive(Debug, Clone, Default)]
 pub struct SsrfPolicy {
     pub allow_loopback: bool,
+    /// `blocked_hosts` and `allowed_hosts`, on top of the ranges below. An
+    /// exception there opens none of these ranges.
+    pub hosts: HostRules,
+}
+
+impl SsrfPolicy {
+    pub fn new(config: &WorkerConfig) -> Self {
+        Self {
+            allow_loopback: config.scrapling.allow_loopback,
+            hosts: HostRules::new(config),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -193,9 +208,10 @@ fn loopback_hint(policy: &SsrfPolicy) -> &'static str {
     }
 }
 
-/// Resolve the host (or accept a literal IP), validate EVERY resolved
-/// address against the blocklist, and return the address to dial (the
-/// first resolved address). If ANY address is blocked, the whole call is
+/// Hold the host against `blocked_hosts`, resolve it (or accept a literal
+/// IP), validate EVERY resolved address against the blocklist and
+/// `blocked_hosts`, and return the address to dial (the first resolved
+/// address). If ANY address is blocked, the whole call is
 /// refused as `blocked_host`. Fail-closed: a DNS failure or an empty result
 /// is refused too, as `dns_failed`.
 pub async fn check_target(
@@ -203,6 +219,15 @@ pub async fn check_target(
     policy: &SsrfPolicy,
 ) -> Result<ResolvedTarget, SsrfReject> {
     let host = &target.hostname;
+    if policy.hosts.blocks(host, target.port) {
+        return Err(SsrfReject {
+            code: "blocked_host",
+            message: format!(
+                "{host}:{} is refused by blocked_hosts in the browser worker config",
+                target.port
+            ),
+        });
+    }
 
     // Literal IP short-circuit: skip DNS. Brackets were already stripped
     // from IPv6 literals in parse_target.
@@ -242,7 +267,18 @@ pub async fn check_target(
         });
     }
 
+    // An exception names the host, wherever it leads.
+    let named = policy.hosts.allows(host, target.port);
     for sa in &resolved {
+        if !named && policy.hosts.blocks_address(sa.ip(), target.port) {
+            return Err(SsrfReject {
+                code: "blocked_host",
+                message: format!(
+                    "{host} resolves to {}, which blocked_hosts in the browser worker config refuses",
+                    sa.ip()
+                ),
+            });
+        }
         if let Some(label) = check_ip(sa.ip(), policy) {
             let hint = if label == "loopback" {
                 loopback_hint(policy)
@@ -274,7 +310,10 @@ mod tests {
     fn blocked(ip: &str, allow_loopback: bool) -> Option<&'static str> {
         check_ip(
             ip.parse::<IpAddr>().unwrap(),
-            &SsrfPolicy { allow_loopback },
+            &SsrfPolicy {
+                allow_loopback,
+                ..SsrfPolicy::default()
+            },
         )
     }
 
@@ -362,6 +401,7 @@ mod tests {
             &t,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -377,11 +417,65 @@ mod tests {
             &t,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
         .unwrap_err();
         assert_eq!(rej.code, "blocked_host");
+    }
+
+    /// What `check_target` says of a URL: the code of its refusal, or none.
+    async fn refusal(blocked: &[&str], allowed: &[&str], url: &str) -> Option<&'static str> {
+        let list = |items: &[&str]| items.iter().map(|i| i.to_string()).collect();
+        let mut config = WorkerConfig {
+            blocked_hosts: list(blocked),
+            allowed_hosts: list(allowed),
+            ..WorkerConfig::default()
+        };
+        config.scrapling.allow_loopback = true;
+        check_target(&parse_target(url).unwrap(), &SsrfPolicy::new(&config))
+            .await
+            .err()
+            .map(|reject| reject.code)
+    }
+
+    #[tokio::test]
+    async fn blocked_hosts_refuse_names_addresses_and_where_a_name_leads() {
+        let refused = Some("blocked_host");
+        // Before the lookup, which this name would fail.
+        let inside = "http://a.inside.invalid/";
+        assert_eq!(refusal(&["*.inside.invalid"], &[], inside).await, refused);
+        assert_eq!(refusal(&[], &[], inside).await, Some("dns_failed"));
+
+        for url in ["http://1.1.1.1/", "http://[::ffff:1.1.1.1]/"] {
+            assert_eq!(refusal(&["1.1.*", "::ffff:*"], &[], url).await, refused);
+            assert_eq!(refusal(&[], &[], url).await, None);
+        }
+        assert_eq!(refusal(&["*:81"], &[], "http://1.1.1.1:81/").await, refused);
+        assert_eq!(refusal(&["*:81"], &[], "http://1.1.1.1/").await, None);
+
+        // `localhost` is on no list, the addresses it leads to are.
+        let loopback = ["127.*", "::1"];
+        let local = "http://localhost:81/";
+        assert_eq!(refusal(&loopback, &[], local).await, refused);
+        assert_eq!(refusal(&[], &[], local).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_exception_opens_its_host_and_no_private_range() {
+        let loopback = ["127.*", "::1", "localhost"];
+        for (allowed, url) in [
+            ("127.0.0.1:81", "http://127.0.0.1:81/"),
+            ("localhost:81", "http://localhost:81/"),
+        ] {
+            assert_eq!(refusal(&loopback, &[allowed], url).await, None, "{url}");
+            let other = url.replace("81", "82");
+            let refused = refusal(&loopback, &[allowed], &other).await;
+            assert_eq!(refused, Some("blocked_host"), "{other}");
+        }
+        let metadata = refusal(&[], &["169.254.169.254"], "http://169.254.169.254/").await;
+        assert_eq!(metadata, Some("blocked_host"));
     }
 
     #[tokio::test]
@@ -391,6 +485,7 @@ mod tests {
             &t,
             &SsrfPolicy {
                 allow_loopback: false,
+                ..SsrfPolicy::default()
             },
         )
         .await

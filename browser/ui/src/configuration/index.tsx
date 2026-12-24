@@ -111,6 +111,8 @@ const DEFAULTS = {
   allow_cookie_import: true,
   allow_attach: false,
   allowed_proxies: [] as string[],
+  blocked_hosts: [] as string[],
+  allowed_hosts: [] as string[],
   scrapling: {
     security_mode: 'safe',
     chromium_executable: '',
@@ -173,6 +175,8 @@ const FIELD_SECTION: Record<string, SectionId> = {
   allow_history_access: 'access',
   allow_cookie_import: 'access',
   allowed_proxies: 'access',
+  blocked_hosts: 'access',
+  allowed_hosts: 'access',
   scrapling: 'scraping',
 }
 
@@ -543,7 +547,7 @@ function CommaListField({
   error,
   onChange,
 }: {
-  field: 'allowed_schemes' | 'allowed_proxies'
+  field: 'allowed_schemes' | 'allowed_proxies' | 'blocked_hosts' | 'allowed_hosts'
   label: string
   hint: string
   placeholder: string
@@ -1432,6 +1436,31 @@ export function BrowserConfigEditor({
                   value={stringList(value.allowed_proxies, DEFAULTS.allowed_proxies)}
                   error={fieldError(errors, 'allowed_proxies')}
                   onChange={(proxies) => onChange({ ...value, allowed_proxies: proxies })}
+                />
+              </SettingsList>
+            </ConfigSection>
+            <ConfigSection
+              title="Blocked hosts"
+              description="No tab and no scraping call reaches these, whoever asks. Tabs follow a change when the browser next starts."
+            >
+              <SettingsList className="br-cfg-section-list">
+                <CommaListField
+                  field="blocked_hosts"
+                  label="Blocked hosts"
+                  hint="Comma-separated hosts, addresses or host:port, with * and ? as wildcards. *:3113 blocks a port under every name."
+                  placeholder="*.internal.example, 10.*, *:3113"
+                  value={stringList(value.blocked_hosts, DEFAULTS.blocked_hosts)}
+                  error={fieldError(errors, 'blocked_hosts')}
+                  onChange={(hosts) => onChange({ ...value, blocked_hosts: hosts })}
+                />
+                <CommaListField
+                  field="allowed_hosts"
+                  label="Exceptions"
+                  hint="Hosts or host:port that stay reachable although the list covers them. No wildcards."
+                  placeholder="auth.internal.example:443"
+                  value={stringList(value.allowed_hosts, DEFAULTS.allowed_hosts)}
+                  error={fieldError(errors, 'allowed_hosts')}
+                  onChange={(hosts) => onChange({ ...value, allowed_hosts: hosts })}
                 />
               </SettingsList>
             </ConfigSection>

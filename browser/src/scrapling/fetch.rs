@@ -911,6 +911,11 @@ pub async fn fetch_page(
     policy: &SsrfPolicy,
 ) -> Result<PageData, String> {
     if opts.mode == HttpMode::Compat {
+        // The configuration refuses this pair; a session opened before the
+        // list was set still gets here.
+        if !policy.hosts.is_empty() {
+            return Err("blocked_hosts is set and compat mode does not ask it; close and reopen the session".to_string());
+        }
         #[cfg(feature = "scrapling-compat")]
         {
             if let Some(session) = opts.compat_session.clone() {
@@ -1358,6 +1363,7 @@ mod tests {
         let opts = HttpOptions::from_payload(&json!({"stealthy_headers": false})).unwrap();
         let policy = SsrfPolicy {
             allow_loopback: true,
+            ..SsrfPolicy::default()
         };
         let page = fetch_page(&serve_once("text/html", body.clone()), &opts, &policy)
             .await
@@ -1392,6 +1398,7 @@ mod tests {
         let opts = HttpOptions::from_payload(&json!({"stealthy_headers": false})).unwrap();
         let policy = SsrfPolicy {
             allow_loopback: true,
+            ..SsrfPolicy::default()
         };
         let pdf = b"%PDF-1.5\n\x80\x81 q3 body\n".to_vec();
         let page = fetch_page(&serve_once("application/pdf", pdf.clone()), &opts, &policy)
@@ -1557,6 +1564,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1607,6 +1615,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1642,6 +1651,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1666,6 +1676,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: false,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1681,6 +1692,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1696,6 +1708,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1728,7 +1741,8 @@ mod tests {
             check_proxy(
                 &opts,
                 &SsrfPolicy {
-                    allow_loopback: false
+                    allow_loopback: false,
+                    ..SsrfPolicy::default()
                 }
             )
             .await
@@ -1743,7 +1757,8 @@ mod tests {
             check_proxy(
                 &opts,
                 &SsrfPolicy {
-                    allow_loopback: false
+                    allow_loopback: false,
+                    ..SsrfPolicy::default()
                 }
             )
             .await
@@ -1756,6 +1771,7 @@ mod tests {
         let opts = HttpOptions::from_payload(&json!({"retries": 3, "retry_delay": 0})).unwrap();
         let policy = SsrfPolicy {
             allow_loopback: false,
+            ..SsrfPolicy::default()
         };
         let err = fetch_page("http://169.254.169.254/latest/meta-data/", &opts, &policy)
             .await
@@ -1778,6 +1794,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1812,6 +1829,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1846,6 +1864,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
