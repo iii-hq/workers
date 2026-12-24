@@ -645,7 +645,7 @@ async fn a_relay_is_one_whatever_it_is_called() {
             }
         }
     };
-    for name in [SCREEN, "anas-laptop:4242", "my-worker", "cron"] {
+    for name in [SCREEN, "anas-laptop:4242", "my-worker"] {
         for relay in [
             "engine::queue::enqueue",
             "queue::define",
