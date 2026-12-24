@@ -126,8 +126,8 @@ export const runAt = (run: Pick<Run, 'startedAt' | 'scheduledAt'>): number | nul
 /** For how long an answer may still come: after that a call without one is not confirmed. */
 const AWAITED = 10 * MINUTE
 
-/** One somebody asked for, whose end may still come. */
-const isStarted = (run: Run, now: number): boolean => run.status === 'sent' && run.scheduledAt === null && now - (runAt(run) ?? 0) < AWAITED
+/** One whose end may still come, asked for or on time. Of a chat that was notified on time, nothing comes. */
+const isStarted = (run: Run, now: number): boolean => run.status === 'sent' && (run.scheduledAt === null || !run.sessionId) && now - (runAt(run) ?? 0) < AWAITED
 
 export const toneOf = (run: Run, now: number): RunTone => (isStarted(run, now) ? 'running' : toneOfRun(run.status))
 export const wentOf = (run: Run, now: number): string => (isStarted(run, now) ? 'Started' : wentText(run))

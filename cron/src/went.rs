@@ -24,7 +24,10 @@ use crate::schedules::HARNESS_DELIVER_FN;
 pub const SPANS_FN: &str = "engine::traces::spans";
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// Of all the runs asked about, the newest first.
-const MAX_SPANS: usize = 1000;
+const MAX_SPANS: usize = 1500;
+/// Whose code made a span. The engine leaves the caller's in what a function
+/// of the platform (`state::set`, `configuration::set`) runs.
+const RAN_BY: &str = "iii.function.id";
 
 /// What a tick's observer calls.
 pub enum Calls<'a> {
@@ -54,7 +57,11 @@ pub async fn tell(
     if ids.is_empty() {
         return;
     }
-    let ask = json!({ "trace_ids": ids, "search_all_spans": true, "sort_order": "desc", "limit": MAX_SPANS });
+    // The engine's own spans too: the call of a platform's function goes through one.
+    let ask = json!({
+        "trace_ids": ids, "search_all_spans": true, "include_internal": true,
+        "sort_order": "desc", "limit": MAX_SPANS,
+    });
     let answer = match bus.call(Outgoing::new(SPANS_FN, ask, TIMEOUT)).await {
         Ok(answer) => answer,
         Err(error) => {
@@ -101,19 +108,20 @@ fn call_for<'a>(
     if twin && !made_for(tick, observer_id) {
         return None;
     }
-    only(under(trace, tick, called).filter(|span| named_by(span).is_none()))
+    let calls = under(trace, tick, called).into_iter();
+    only(calls.filter(|span| named_by(span).is_none()))
 }
 
 /// Whether a tick was made on behalf of one schedule, and it is this one.
 fn made_for(tick: &Value, observer_id: &str) -> bool {
-    let of = tick["attributes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|pair| pair[0] == BAGGAGE_STARTED_FROM_REF);
-    of.and_then(|pair| pair[1].as_str())
+    attribute(tick, BAGGAGE_STARTED_FROM_REF)
         .and_then(|activity| activity.strip_suffix(observer_id))
         .is_some_and(|before| before.ends_with(':'))
+}
+
+fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a str> {
+    let mut all = span["attributes"].as_array().into_iter().flatten();
+    all.find(|pair| pair[0] == key)?[1].as_str()
 }
 
 /// The spans of the workers that ran `function_id`.
@@ -125,13 +133,49 @@ fn executed<'a>(trace: &[&'a Value], function_id: &str) -> impl Iterator<Item = 
         .filter(move |span| span["name"] == name.as_str())
 }
 
-/// Those `caller` made itself: what the function calls in its turn is not.
-fn under<'a>(
-    trace: &[&'a Value],
-    caller: &'a Value,
-    function_id: &str,
-) -> impl Iterator<Item = &'a Value> {
-    executed(trace, function_id).filter(|span| span["parent_span_id"] == caller["span_id"])
+/// The calls of `function_id` that `caller` made itself: what the function
+/// calls in its turn is not. The worker that ran it says how a call ended; of
+/// one that the engine runs itself, or whose worker's span is not there, the
+/// engine's own span does.
+fn under<'a>(trace: &[&'a Value], caller: &Value, function_id: &str) -> Vec<&'a Value> {
+    let through = format!("call {function_id}");
+    let made = |span: &&Value| made_by(trace, span, caller, &through);
+    let ran: Vec<_> = executed(trace, function_id).filter(made).collect();
+    if !ran.is_empty() {
+        return ran;
+    }
+    let calls = trace.iter().copied();
+    calls
+        .filter(|span| span["name"] == through.as_str())
+        .filter(made)
+        .collect()
+}
+
+/// Whether `span` is of a call that `caller` made itself: between the two
+/// there is no other function, at most what the call went `through`.
+fn made_by(trace: &[&Value], span: &Value, caller: &Value, through: &str) -> bool {
+    let mut span = span;
+    // At most once each: what a trace says of itself may go around.
+    for _ in trace {
+        let parent = &span["parent_span_id"];
+        if *parent == caller["span_id"] {
+            return true;
+        }
+        let Some(above) = trace.iter().find(|one| one["span_id"] == *parent) else {
+            // The engine does not have it. A function of the platform still says for whom it ran,
+            // and nobody else ran as the caller here.
+            let runs = caller["name"].as_str().unwrap_or_default();
+            let alone = trace.iter().filter(|one| one["name"] == runs).count() == 1;
+            return alone
+                && attribute(span, RAN_BY).is_some_and(|by| runs == format!("execute {by}"));
+        };
+        let name = above["name"].as_str().unwrap_or_default();
+        if name.starts_with("execute ") || (name.starts_with("call ") && name != through) {
+            return false;
+        }
+        span = above;
+    }
+    false
 }
 
 fn only<'a>(mut spans: impl Iterator<Item = &'a Value>) -> Option<&'a Value> {
@@ -159,7 +203,7 @@ fn ended(run: &mut Run, trace: &[&Value], call: &Value, calls: &Calls<'_>) {
     let says = match calls {
         // The harness ends well whatever came of the call it made, which says it.
         Calls::ForChat(function_id) if ended_well(call) == Some(true) => {
-            only(under(trace, call, function_id))
+            only(under(trace, call, function_id).into_iter())
         }
         _ => Some(call),
     };
@@ -322,6 +366,133 @@ mod tests {
                 run.id
             );
         }
+    }
+
+    /// A span of `function_id`'s call as the engine and State write it, which
+    /// ran for `by`: State's hangs from the engine's.
+    fn platform(trace: &str, id: &str, under: &str, name: &str, by: &str) -> Value {
+        let mut span = bare(trace, id, under, "", "ok");
+        span["name"] = json!(name);
+        span["attributes"] = json!([[RAN_BY, by]]);
+        span
+    }
+
+    /// A chat's schedule that calls `state::set`, with its spans as the engine
+    /// has them on a machine (D-185): the engine's own span between the
+    /// harness's call and State's.
+    fn backup(trace: &str) -> Vec<Value> {
+        let deliver = HARNESS_DELIVER_FN;
+        let mut delivered = bare(trace, "95e208db", "t", deliver, "ok");
+        delivered["attributes"] = json!([[RAN_BY, deliver]]);
+        vec![
+            tick(trace),
+            delivered,
+            platform(trace, "a997717c", "95e208db", "call state::get", deliver),
+            platform(trace, "a08444f0", "a997717c", "execute state::get", deliver),
+            bare(trace, "695423d0", "95e208db", "approval::evaluate", "ok"),
+            platform(trace, "2cc1121f", "95e208db", "call state::set", deliver),
+            platform(trace, "b805947a", "2cc1121f", "execute state::set", deliver),
+            bare(trace, "7b735987", "95e208db", "session::append", "ok"),
+        ]
+    }
+
+    fn without(spans: Vec<Value>, id: &str) -> Vec<Value> {
+        spans.into_iter().filter(|s| s["span_id"] != id).collect()
+    }
+
+    async fn backed_up(spans: Vec<Value>) -> (RunStatus, Option<String>) {
+        let calls = Calls::ForChat("state::set");
+        let mut runs = told(Ok(json!({ "spans": spans })), calls, &["a"]).await;
+        (runs[0].status, runs[0].error.take())
+    }
+
+    #[tokio::test]
+    async fn a_call_of_the_platforms_function_is_found_through_the_engines_span() {
+        let (ok, sent) = ((RunStatus::Ok, None), (RunStatus::Sent, None));
+        assert_eq!(backed_up(backup("a")).await, ok);
+        let mut failed = backup("a");
+        failed[6]["status"] = json!("error");
+        failed[6]["status_description"] = json!("disk full");
+        let why = Some("disk full".to_string());
+        assert_eq!(backed_up(failed).await, (RunStatus::Failed, why));
+        // The engine does not have its own span, or State's; or neither is there yet.
+        assert_eq!(backed_up(without(backup("a"), "2cc1121f")).await, ok);
+        assert_eq!(backed_up(without(backup("a"), "b805947a")).await, ok);
+        let neither = without(without(backup("a"), "2cc1121f"), "b805947a");
+        assert_eq!(backed_up(neither).await, sent);
+    }
+
+    /// Whatever else in the trace called the same function: another schedule's
+    /// delivery, another function of this one, or the function itself.
+    #[tokio::test]
+    async fn a_call_that_is_not_the_schedules_own_is_never_taken_for_it() {
+        let deliver = HARNESS_DELIVER_FN;
+        let mine = || without(without(backup("a"), "2cc1121f"), "b805947a");
+        for (what, others) in [
+            (
+                "a chat that observes State, delivered in its turn",
+                vec![
+                    bare("a", "o1", "95e208db", "state::on-changed", "ok"),
+                    bare("a", "o2", "o1", deliver, "ok"),
+                    platform("a", "o3", "o2", "call state::set", deliver),
+                    platform("a", "o4", "o3", "execute state::set", deliver),
+                ],
+            ),
+            (
+                "the same, with no engine's span",
+                vec![
+                    bare("a", "o2", "gone", deliver, "ok"),
+                    platform("a", "o4", "gone too", "execute state::set", deliver),
+                ],
+            ),
+            (
+                "another function it called",
+                vec![
+                    platform(
+                        "a",
+                        "o3",
+                        "695423d0",
+                        "call state::set",
+                        "approval::evaluate",
+                    ),
+                    platform("a", "o4", "o3", "execute state::set", "approval::evaluate"),
+                ],
+            ),
+            (
+                "the same, with no engine's span",
+                vec![platform(
+                    "a",
+                    "o4",
+                    "gone",
+                    "execute state::set",
+                    "approval::evaluate",
+                )],
+            ),
+            (
+                "one that the engine runs",
+                vec![
+                    platform("a", "o1", "95e208db", "call iii::batch", deliver),
+                    platform("a", "o4", "o1", "execute state::set", deliver),
+                ],
+            ),
+            (
+                "spans that go around",
+                vec![
+                    platform("a", "o1", "o2", "call state::set", deliver),
+                    platform("a", "o2", "o1", "call state::set", deliver),
+                ],
+            ),
+        ] {
+            let spans = mine().into_iter().chain(others).collect();
+            assert_eq!(backed_up(spans).await, (RunStatus::Sent, None), "{what}");
+        }
+        // The function still works, and what it called in its turn is done: itself, for one.
+        let spans = json!({ "spans": [
+            tick("a"), bare("a", "h", "t", deliver, "ok"),
+            platform("a", "2", "1", "execute app::daily", "app::daily"),
+        ] });
+        let runs = told(Ok(spans), Calls::ForChat("app::daily"), &["a"]).await;
+        assert_eq!(runs[0].status, RunStatus::Sent);
     }
 
     /// Two schedules of one expression call the same function, and one call of

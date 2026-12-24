@@ -123,6 +123,11 @@ describe('the day as a lane', () => {
     expect(last(byHand)).toMatchObject({ tone: 'running', word: 'Started', at: NOW })
     expect(last({ ...byHand, status: 'ok' })).toMatchObject({ tone: 'ok', word: 'Passed' })
     expect(last({ ...byHand, status: 'failed', error: 'disk full' })).toMatchObject({ tone: 'failed', word: 'Failed', why: 'disk full' })
+    // On time it says the same, and "Not confirmed" only once no answer can come.
+    const onTime = { ...byHand, scheduled_at: NOW }
+    expect([last(onTime)?.word, last(onTime, null, NOW + 10 * 60_000)?.word]).toEqual(['Started', 'Not confirmed'])
+    expect(sentNote(readRuns({ runs: [{ id: '1', ...onTime }] }).runs, NOW)).toBeNull()
+    expect(last({ ...onTime, session_id: 's-1' })?.word).toBe('Not confirmed')
     // Nothing says how it ended, for as long as it could have.
     expect(last(byHand, null, NOW + 10 * 60_000)?.word).toBe('Not confirmed')
     expect(last({ id: '0', status: 'ok', started_at: at(0, 6) }, pressed, NOW + 10 * 60_000)?.word).toBe('Passed')
