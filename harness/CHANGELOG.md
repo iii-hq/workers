@@ -17,6 +17,12 @@
   question cards treat the message as before. A message without a `sender` is
   not proof that a person wrote it. Needs a session-manager that keeps the
   field; an older one drops it.
+- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
+  known in the same way, on `harness::status`, on
+  `harness::on-turn-completed` and on every turn of the tree that was stopped
+  with it, in iii and in other harnesses. The first stop decides. The
+  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
+  person's stop writes none.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

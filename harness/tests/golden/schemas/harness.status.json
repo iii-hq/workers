@@ -1350,6 +1350,18 @@
               "null"
             ]
           },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Sender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The chat whose agent stopped the turn, `{ kind: \"session\", session_id, title }`; also while the turn is still stopping. Absent when a person did, and when nobody knows who. Lean and verbose."
+          },
           "todo": {
             "anyOf": [
               {

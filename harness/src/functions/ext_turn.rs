@@ -112,6 +112,10 @@ pub struct ExtTurnRecord {
     pub status: TurnStatus,
     #[serde(default)]
     pub stopping: bool,
+    /// The chat whose agent stopped it, as on iii's turns: the first stop
+    /// decides. A turn that ended another way all the same drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<Sender>,
     pub started_at: i64,
     #[serde(default)]
     pub last_report_at: Option<i64>,
@@ -1127,6 +1131,7 @@ async fn launch(
         worker: target.worker.clone(),
         status: TurnStatus::Running,
         stopping: false,
+        stopped_by: None,
         started_at: AgentMessage::now_ms(),
         last_report_at: None,
         // Until this turn reports its own, the meter shows the last one.
@@ -1699,6 +1704,9 @@ async fn settle(
     if !end.undelivered || end.status != TurnStatus::Failed {
         done.undelivered_entry_id = None;
     }
+    if end.status != TurnStatus::Cancelled {
+        done.stopped_by = None;
+    }
     if !swap_record(deps, Some(&live), Some(&done)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while turn {turn_id} ended"
@@ -1724,11 +1732,12 @@ async fn settle(
             .append_custom(
                 session_id,
                 "notice",
-                json!({ "reason": "stopped", "message": "stopped by user." }),
+                crate::turn_stopped::notice(session_id, done.stopped_by.as_ref()),
                 &format!("e_{turn_id}_stopped"),
                 Some(&origin),
             )
             .await;
+        crate::turn_stopped::append(&session, session_id, turn_id, done.stopped_by.as_ref()).await;
     }
     if let Some(code) = &end.error_notice {
         let _ = session
@@ -1788,6 +1797,7 @@ async fn settle(
             foreign_snapshot(&done).as_ref(),
             open_asks,
             None,
+            done.stopped_by.as_ref(),
         )
         .await;
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
@@ -2050,8 +2060,12 @@ async fn store_context(deps: &Deps, rec: &ExtTurnRecord) {
 
 /// `harness::stop` for a foreign session; `None` when the session has no
 /// foreign turn record.
-pub async fn stop(deps: &Deps, req: &StopRequest) -> Result<Option<StopResponse>, HarnessError> {
-    stop_with_deadline(deps, req, STOP_DEADLINE_MS).await
+pub async fn stop(
+    deps: &Deps,
+    req: &StopRequest,
+    by: Option<&Sender>,
+) -> Result<Option<StopResponse>, HarnessError> {
+    stop_with_deadline(deps, req, by, STOP_DEADLINE_MS).await
 }
 
 /// Mark the running turn stopping, ask its worker to cancel, and end it as
@@ -2059,6 +2073,7 @@ pub async fn stop(deps: &Deps, req: &StopRequest) -> Result<Option<StopResponse>
 pub(crate) async fn stop_with_deadline(
     deps: &Deps,
     req: &StopRequest,
+    by: Option<&Sender>,
     deadline_ms: i64,
 ) -> Result<Option<StopResponse>, HarnessError> {
     let session_id = req.session_id.as_str();
@@ -2086,6 +2101,7 @@ pub(crate) async fn stop_with_deadline(
     }
     let mut next = record.clone();
     next.stopping = true;
+    next.stopped_by = by.cloned();
     if !swap_record(deps, Some(&record), Some(&next)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while it was being stopped"
@@ -2358,6 +2374,7 @@ pub async fn status(
         // A Claude Code turn's own sign-in words reach no agent (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.reason.as_deref()),
+        stopped_by: record.stopped_by.clone(),
         failure: record
             .failure
             .clone()

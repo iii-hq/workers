@@ -583,6 +583,11 @@ pub struct TurnRecord {
     /// taken when the stop or the message came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
+    /// The chat whose agent stopped it. The first stop decides: a later one,
+    /// a person's included, changes nothing. Absent on a turn a person
+    /// stopped, and when nobody knows who did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// When the last message of a person that this turn took in came. See
     /// [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -997,6 +1002,7 @@ pub(crate) mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             sends: Vec::new(),

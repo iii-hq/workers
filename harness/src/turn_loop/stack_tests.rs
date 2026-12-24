@@ -3231,7 +3231,7 @@ async fn a_second_stop_while_the_first_turn_ends_takes_its_promise_back() {
                     .await
                     .unwrap();
                 if let Some(asked_at) = second_stop {
-                    deps.cancels.stop("t1", asked_at);
+                    deps.cancels.stop("t1", asked_at, None);
                 }
                 answer_after_stop(&deps, &mut record, cfg.session_timeout_ms).await;
             })

@@ -2194,3 +2194,16 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         "working: read once, then served for a moment"
     );
 }
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
+}

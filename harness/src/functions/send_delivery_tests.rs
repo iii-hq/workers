@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 mod held;
 #[path = "send_sender_tests.rs"]
 mod sender;
+#[path = "stop_stopper_tests.rs"]
+mod stopper;
 
 const NO_REPLY: &str = "__no_reply__";
 
@@ -3983,6 +3985,32 @@ mod child_reports {
         assert_closed_cancelled(&stack, "p").await;
     }
 
+    /// Its turn had ended: the stop finds nothing to write on but the exchange.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parent_parked_on_its_child_knows_which_chat_stopped_it() {
+        use crate::functions::stop::{StopRequest, handle_call};
+        let stack = super::sender::stack().await;
+        let children = vec!["c".to_string()];
+        let of_p = ("p".to_string(), children);
+        stack.data.lock().unwrap().children.extend([of_p]);
+        park(&stack, "p").await;
+        stack.reset("c", TurnStatus::Running).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let req = StopRequest {
+            session_id: "p".into(),
+            ..Default::default()
+        };
+        let ctx = super::sender::call_of("other", super::sender::OWN);
+        let stopped = iii_sdk::scope(ctx, Box::pin(handle_call(&stack.deps, req)));
+        stopped.await.unwrap();
+        assert_closed_cancelled(&stack, "p").await;
+        for session in ["p", "c"] {
+            let by = stored(&stack, session).await.stopped_by;
+            let by = by.expect("the chat that stopped it");
+            assert_eq!(by.session_id(), Some("other"), "{session}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_quiet_stop_closes_a_parent_whose_child_is_parked() {
         let stack = Stack::new().await;
@@ -4920,7 +4948,7 @@ mod after_a_stop {
     }
 
     /// A message that came at `at` and took until now to get here.
-    async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
+    pub(super) async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
         let mut req = request("s", text, Some(text), None);
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
@@ -4945,7 +4973,7 @@ mod after_a_stop {
             session_id: "s".into(),
             ..Default::default()
         };
-        let outcome = stop::stop_one_at(&stack.deps, req, asked_at).await;
+        let outcome = stop::stop_one_at(&stack.deps, req, asked_at, None).await;
         outcome.unwrap().stopping
     }
 
@@ -5210,9 +5238,9 @@ mod after_a_stop {
                 let cancels = &stack.deps.cancels;
                 let at = cancels.tick(None);
                 let asked_at = cancels.tick(None);
-                cancels.note_stop("s", asked_at);
+                cancels.note_stop("s", asked_at, None);
                 if again {
-                    cancels.note_stop("s", cancels.tick(None));
+                    cancels.note_stop("s", cancels.tick(None), None);
                 }
                 let mut record = turn(&stack).await;
                 record.status = TurnStatus::Completed;
@@ -5260,8 +5288,8 @@ mod after_a_stop {
         crate::state::put_turn(&stack.deps.iii, &record, 1000)
             .await
             .unwrap();
-        cancels.note_stop("s", record.written_at.unwrap());
-        cancels.note_stop("s", cancels.tick(None));
+        cancels.note_stop("s", record.written_at.unwrap(), None);
+        cancels.note_stop("s", cancels.tick(None), None);
         let at = cancels.tick(None);
         arrives_late(&stack, "What is left?", at).await;
         let next = turn(&stack).await;
@@ -5281,7 +5309,7 @@ mod after_a_stop {
             let at = stack.deps.cancels.tick(None);
             // One before it was not refused, and still counts.
             let earlier = stack.deps.cancels.tick(None);
-            stack.deps.cancels.note_stop("s", earlier);
+            stack.deps.cancels.note_stop("s", earlier, None);
             let after = stack.deps.cancels.tick(None);
             let fails = move |data: &mut Data| data.down = Some(down);
             stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
@@ -5325,7 +5353,7 @@ mod after_a_stop {
         let stack = Stack::new().await;
         stack.reset("s", TurnStatus::Completed).await;
         let cancels = stack.deps.cancels.clone();
-        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None));
+        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None), None);
         stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(comes)));
         let sent = person_says(&stack, "What is left?").await;
         assert!(!turn(&stack).await.abort);

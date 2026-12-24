@@ -458,7 +458,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { function_resolve::handle(&d, r).await },
     );
     register_internal(iii, deps, STOP_ID, STOP_DESC, |d, r| async move {
-        stop::handle(&d, r).await
+        stop::handle_call(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
         status::handle(&d, r).await

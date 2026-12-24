@@ -98,6 +98,11 @@ pub struct StatusReport {
     /// budget from a finished task.
     #[serde(default)]
     pub stop_reason: Option<String>,
+    /// The chat whose agent stopped the turn, `{ kind: "session", session_id,
+    /// title }`; also while the turn is still stopping. Absent when a person
+    /// did, and when nobody knows who. Lean and verbose.
+    #[serde(default)]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// Why a `failed` turn failed: `code`, and `retryable` when the failure is
     /// temporary, so a later send into this session may succeed. Present in the
     /// lean report too, only on a failed turn; its `details` (a usage limit's
@@ -206,6 +211,7 @@ impl Serialize for StatusReport {
             report.serialize_entry("result_error", &self.result_error)?;
         }
         serialize_optional(&mut report, "stop_reason", &self.stop_reason)?;
+        serialize_optional(&mut report, "stopped_by", &self.stopped_by)?;
         if verbose {
             serialize_optional(&mut report, "failure", &self.failure)?;
         } else {
@@ -401,6 +407,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         // that say where Claude Code's sign-ins are managed (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
+        stopped_by: record.stopped_by.clone(),
         failure: record.failure.clone(),
         observing,
         expects_wake: observing,

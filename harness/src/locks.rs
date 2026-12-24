@@ -8,11 +8,12 @@
 //! an engine-level compare-and-set on the turn record; the fail-safe is the
 //! deterministic entry id, which keeps duplicate deliveries idempotent.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::OwnedMutexGuard;
 
+use crate::calling_chat::Sender;
 use crate::types::message::AgentMessage;
 
 type LockMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
@@ -105,24 +106,28 @@ pub struct TurnCancels {
     /// The last [`Self::tick`].
     last: Arc<Mutex<i64>>,
     /// When each session was asked to stop. See [`Self::note_stop`].
-    asked: Arc<Mutex<HashMap<String, BTreeSet<i64>>>>,
+    asked: Arc<Mutex<HashMap<String, Stops>>>,
 }
 
 /// How long [`TurnCancels::note_stop`] is kept: far longer than a send takes to
 /// start its turn.
 const STOP_KEPT_MS: i64 = 3_600_000;
 
+/// Each `harness::stop` by when it was asked for, with the chat that asked
+/// (`None`: a person, or nobody known).
+type Stops = BTreeMap<i64, Option<Sender>>;
+
 struct Cancel {
     fired: tokio::sync::watch::Sender<bool>,
     /// When each `harness::stop` of the turn was asked for.
-    stops: BTreeSet<i64>,
+    stops: Stops,
 }
 
 impl Default for Cancel {
     fn default() -> Self {
         Self {
             fired: tokio::sync::watch::channel(false).0,
-            stops: BTreeSet::new(),
+            stops: Stops::new(),
         }
     }
 }
@@ -166,14 +171,14 @@ impl TurnCancels {
     /// Note a `harness::stop` of `session_id`, before its turn is looked for.
     /// A message that came first may still be on its way to a turn: the turn it
     /// starts finds the stop in [`Self::stopped_since`].
-    pub fn note_stop(&self, session_id: &str, asked_at: i64) {
+    pub fn note_stop(&self, session_id: &str, asked_at: i64, by: Option<&Sender>) {
         let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
         asked.retain(|_, stops| {
-            stops.retain(|at| *at > asked_at - STOP_KEPT_MS);
+            stops.retain(|at, _| *at > asked_at - STOP_KEPT_MS);
             !stops.is_empty()
         });
         let stops = asked.entry(session_id.to_string()).or_default();
-        stops.insert(asked_at);
+        stops.insert(asked_at, by.cloned());
     }
 
     /// Take back the stop of `session_id` noted at `asked_at`: it was refused.
@@ -188,28 +193,43 @@ impl TurnCancels {
     /// with the stamp `written_at`.
     pub fn stopped_since(&self, session_id: &str, written_at: Option<i64>) -> Option<i64> {
         let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
-        let asked_at = asked.get(session_id)?.last().copied();
+        let asked_at = asked.get(session_id)?.last_key_value().map(|(at, _)| *at);
         asked_at.filter(|at| written_at.is_some_and(|written_at| written_at < *at))
     }
 
-    /// [`Self::fire`] for a `harness::stop` asked for at `asked_at`.
-    pub fn stop(&self, turn_id: &str, asked_at: i64) {
+    /// The chat that asked for the first of the stops [`Self::stopped_since`]
+    /// is about.
+    pub fn stopper_since(&self, session_id: &str, written_at: Option<i64>) -> Option<Sender> {
+        let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        let mut later = asked.get(session_id)?.range(written_at?.checked_add(1)?..);
+        later.next()?.1.clone()
+    }
+
+    /// [`Self::fire`] for a `harness::stop` asked for at `asked_at`, by the
+    /// chat `by` when one is known.
+    pub fn stop(&self, turn_id: &str, asked_at: i64, by: Option<&Sender>) {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
         let cancel = map.entry(turn_id.to_string()).or_default();
-        cancel.stops.insert(asked_at);
+        cancel.stops.insert(asked_at, by.cloned());
         cancel.fired.send_replace(true);
     }
 
     /// When the latest [`Self::stop`] of `turn_id` was asked for.
     pub fn stopped_at(&self, turn_id: &str) -> Option<i64> {
         let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(turn_id)?.stops.last().copied()
+        map.get(turn_id)?.stops.last_key_value().map(|(at, _)| *at)
     }
 
     /// When the first one was.
     pub fn first_stopped_at(&self, turn_id: &str) -> Option<i64> {
         let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(turn_id)?.stops.first().copied()
+        map.get(turn_id)?.stops.first_key_value().map(|(at, _)| *at)
+    }
+
+    /// The chat that asked for it. A later stop never changes the answer.
+    pub fn stopped_by(&self, turn_id: &str) -> Option<Sender> {
+        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(turn_id)?.stops.first_key_value()?.1.clone()
     }
 
     pub fn is_fired(&self, turn_id: &str) -> bool {
@@ -264,7 +284,7 @@ mod tests {
         cancels.fire("t");
         assert_eq!(cancels.first_stopped_at("t"), None);
         for asked_at in [12, 10, 11] {
-            cancels.stop("t", asked_at);
+            cancels.stop("t", asked_at, None);
         }
         assert_eq!(cancels.first_stopped_at("t"), Some(10));
         assert_eq!(cancels.stopped_at("t"), Some(12));
@@ -272,27 +292,51 @@ mod tests {
     }
 
     #[test]
+    fn the_first_stop_says_who_stopped() {
+        let by = |id: &str| Some(crate::calling_chat::Sender::session(id, None));
+        let cancels = TurnCancels::default();
+        cancels.stop("chat first", 10, by("s_1").as_ref());
+        cancels.stop("chat first", 11, None);
+        cancels.stop("chat first", 12, by("s_2").as_ref());
+        assert_eq!(cancels.stopped_by("chat first"), by("s_1"));
+        cancels.stop("person first", 10, None);
+        cancels.stop("person first", 11, by("s_1").as_ref());
+        assert_eq!(cancels.stopped_by("person first"), None);
+        cancels.fire("deleted");
+        assert_eq!(cancels.stopped_by("deleted"), None);
+
+        for (at, who) in [(10, by("s_1")), (20, None), (30, by("s_2"))] {
+            cancels.note_stop("s", at, who.as_ref());
+        }
+        assert_eq!(cancels.stopper_since("s", Some(9)), by("s_1"));
+        assert_eq!(cancels.stopper_since("s", Some(10)), None, "the person's");
+        assert_eq!(cancels.stopper_since("s", Some(25)), by("s_2"));
+        assert_eq!(cancels.stopper_since("s", Some(30)), None);
+        assert_eq!(cancels.stopper_since("s", None), None);
+    }
+
+    #[test]
     fn a_stop_is_about_what_came_before_it() {
         let cancels = TurnCancels::default();
-        cancels.note_stop("s", 10);
+        cancels.note_stop("s", 10, None);
         assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
         assert_eq!(cancels.stopped_since("s", Some(11)), None);
         assert_eq!(cancels.stopped_since("s", None), None);
         assert_eq!(cancels.stopped_since("other", Some(9)), None);
         // Two can be noted out of order.
-        cancels.note_stop("s", 8);
+        cancels.note_stop("s", 8, None);
         assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
         // One was refused: the other still counts.
         cancels.forget_stop("s", 10);
         assert_eq!(cancels.stopped_since("s", Some(9)), None);
         assert_eq!(cancels.stopped_since("s", Some(7)), Some(8));
-        cancels.note_stop("s", 10);
-        cancels.note_stop("s", 10);
-        cancels.note_stop("s", 12);
+        cancels.note_stop("s", 10, None);
+        cancels.note_stop("s", 10, None);
+        cancels.note_stop("s", 12, None);
         assert_eq!(cancels.stopped_since("s", Some(9)), Some(12));
         cancels.forget_stop("s", 12);
         // One of another session long after lets it go.
-        cancels.note_stop("other", 10 + STOP_KEPT_MS);
+        cancels.note_stop("other", 10 + STOP_KEPT_MS, None);
         assert_eq!(cancels.stopped_since("s", Some(9)), None);
     }
 
