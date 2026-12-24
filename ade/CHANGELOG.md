@@ -25,6 +25,13 @@
 
 ### Added
 
+- **How much of the agent's work a chat shows.** Settings › Chat › "Detail in chats": Show all (as
+  before), Hide successful, Hide all, or Zen, which leaves your messages and the final reply.
+  Approvals, questions and failures show at every level. One line per turn says how many steps are
+  hidden and shows them, a jump to a hidden message opens its turn, and the waiting line says when
+  the agent works on something hidden. The choice is kept per browser.
+- **A batch counts every failure.** "1 failed" now includes a command that exited nonzero, was
+  killed or timed out, and a failed call whose result the page left out.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

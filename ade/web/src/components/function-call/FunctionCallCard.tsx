@@ -21,6 +21,7 @@ import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
+import { commandFailure } from '@/components/function-call/command-outcome'
 import {
   RowTitle,
   useRowTargetOpener,
@@ -836,11 +837,16 @@ export function FunctionCallCard({
     message.functionId === OBSERVE_FUNCTION_ID
       ? observeRowTitle(message.input, description)
       : undefined
+  // A worker's page words this itself; one that does not still shows it.
+  const commandFailed = pending || running ? null : commandFailure(message)
   const status: FunctionCallStatus = pending
     ? 'pending'
     : running
       ? 'running'
-      : errored || summary?.failed || (unloaded && message.failed)
+      : errored ||
+          summary?.failed ||
+          commandFailed !== null ||
+          (unloaded && message.failed)
         ? 'error'
         : (unloaded ? !message.resultEntryId : message.output === undefined)
           ? 'unanswered'
@@ -863,7 +869,9 @@ export function FunctionCallCard({
           message.pendingApproval !== false &&
           !summary?.subtitle
         ? 'No result: the turn ended first'
-        : null
+        : summary
+          ? null
+          : commandFailed
   const summaryLine = !pending && !denied ? (summary?.subtitle ?? null) : null
   const collapsedActivityKind =
     !expandedSurface && message.functionId === OBSERVE_FUNCTION_ID
