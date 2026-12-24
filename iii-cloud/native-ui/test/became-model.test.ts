@@ -93,7 +93,9 @@ describe('what an error says of a change', () => {
   })
   it('is a no where nothing left this device, by every code the app has of its own', () => {
     const catalog = readFileSync(new URL('../../../packages/native-ui/catalog.json', import.meta.url), 'utf8')
-    const codes: string[] = JSON.parse(catalog).protocol.errorCodes
+    // Of a file that is copied, shared or saved (catalogue 7): no call has them, and so no change.
+    const files = ['not_found', 'too_big', 'bad_answer']
+    const codes = (JSON.parse(catalog).protocol.errorCodes as string[]).filter((code) => !files.includes(code))
     // What was on its way when it broke, or was let go of, may have got there.
     const left = ['connection_lost', 'timeout', 'cancelled']
     expect(codes.filter((code) => !isNo({ code }))).toEqual(left)
