@@ -2723,6 +2723,16 @@ to the store: `session::append` keeps the `sender` it is given. **A message
 without a `sender` is therefore not proof that a person wrote it**: a call from a
 shell (`iii call`) or from another worker has none.
 
+**What the model reads.** A message with a `sender` opens with one more line in
+the request: `[Sent by the agent in chat s_…, titled "Fix login bug", not
+by the user.]`. It is built with the request and never stored, so the chat and search do
+not show it, and pre-generate hooks get the messages without it. It uses the
+stored title, not the live one, so it stays the same and the prompt cache keeps
+its prefix. The title is another chat's text: one line, at most 80 characters, no
+brackets, quotes or tags. Another harness's worker gets the line in its copy of the
+message, except on one that starts with a command (`/…`) or a skill (`$…`), which
+its agent only knows at the start of the text.
+
 **Who stopped a run.** A turn an agent stopped with `harness::stop` carries
 `stopped_by`, the same shape, known in the same way: on `harness::status` (lean
 and verbose, already while it stops) and on `harness::on-turn-completed`. Every

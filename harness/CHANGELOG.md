@@ -23,6 +23,11 @@
   with it, in iii and in other harnesses. The first stop decides. The
   transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
   person's stop writes none.
+- **An agent is told that another chat wrote to it, not the user.** A message
+  with a `sender` opens with one line in the model's request that says so and
+  names the chat. The transcript and pre-generate hooks do not get it. Other
+  harnesses' workers get it in the message they are handed, except before a
+  command or skill.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

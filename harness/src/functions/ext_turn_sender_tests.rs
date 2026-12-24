@@ -80,6 +80,34 @@ async fn a_retried_message_keeps_its_sender() {
     assert_eq!(entries[0]["sender"], json!(other()));
 }
 
+/// The agent there is told, however the message reaches it; the transcript is
+/// not touched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_worker_is_told_that_another_chat_sent_it() {
+    let started = Stack::new().await.with_fake_worker().await;
+    foreign_session(&started);
+    send_as_other(&started, "do it").await;
+    let steered = super::steer::steering_harness().await;
+    start(&steered, "first").await;
+    send_as_other(&steered, "do it").await;
+    let retried = retried("do it").await;
+    for (stack, function) in [
+        (started, "acp-fake::harness::turn"),
+        (steered, "cc-steer::harness::steer"),
+        (retried, "cc-fake::harness::turn"),
+    ] {
+        let calls = stack.calls(function);
+        let told = &calls.last().unwrap()["message"]["content"];
+        let line = "[Sent by the agent in chat other, titled \"Fix login bug\", not by the user.]";
+        assert_eq!(told[0]["text"], line, "{function}");
+        assert_eq!(told[1]["text"], "do it", "{function}");
+        let entries = stack.appended("s1");
+        let sent = json!([{ "type": "text", "text": "do it" }]);
+        let as_sent = |entry: &&Value| entry["message"]["content"] == sent;
+        assert_eq!(entries.iter().filter(as_sent).count(), 1, "{function}");
+    }
+}
+
 /// Another chat's stop, then a person's: the first keeps its name, on the
 /// record, in `harness::status`, on the event and in one entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1280,6 +1280,38 @@ async fn only_a_step_calling_memory_reads_the_recall_ledger() {
     assert_eq!(turn["recall_sent"], true, "{turn}");
 }
 
+/// A whole step on a message another chat's agent sent: the request says so
+/// from assembly to the provider; a pre-generate hook, which looks for the
+/// user's words, gets the message as it was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
+    let line = "[Sent by the agent in chat s_2, titled \"Fix login bug\", not by the user.]";
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let user = |content: Value| json!({"role": "user", "timestamp": 1, "content": content});
+    let sender = json!({"kind": "session", "session_id": "s_2", "title": "Fix login bug"});
+    let stored = json!([{"entry_id": "e_u2", "sender": sender,
+        "message": user(json!([text("do it")]))}]);
+    let noted = user(json!([text(line), text("do it")]));
+    let hooks = json!({
+        "context::assemble": {"messages": [user(json!([text("hold")])), noted],
+            "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100},
+        "harness::hook::on-pre-generate": {"decision": "continue"},
+    });
+    let reply = Some(text_reply(0.25)["message"].clone());
+    let (result, calls, _) = run_on_fake_engine(json!({}), stored, reply, hooks, step_one).await;
+    result.unwrap();
+    let last = |function: &str, at: &str| {
+        let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
+        let messages = data.pointer(at).and_then(Value::as_array).unwrap();
+        messages.last().unwrap()["content"].clone()
+    };
+    let told = json!([text(line), text("do it")]);
+    assert_eq!(last("context::assemble", "/messages"), told);
+    assert_eq!(last("router::chat", "/messages"), told);
+    let seen = last("harness::hook::on-pre-generate", "/generate/messages");
+    assert_eq!(seen, json!([text("do it")]));
+}
+
 /// A compaction that summarized the `harness::todo` call away tells an open
 /// list back once; the state read happens only when the window lacks it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

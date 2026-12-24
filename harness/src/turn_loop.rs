@@ -1305,7 +1305,7 @@ async fn generate_step(
                 &record,
                 payload.step,
                 assembled.system_prompt.clone(),
-                &assembled.messages,
+                &crate::sender_note::without(&assembled.messages, &entries),
                 current_generation,
                 &decision_tools,
                 &entries,

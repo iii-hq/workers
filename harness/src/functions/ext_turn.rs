@@ -997,7 +997,7 @@ async fn steer_locked(
         "session_id": record.session_id,
         "turn_id": record.turn_id,
         "harness": record.harness,
-        "message": message,
+        "message": crate::sender_note::for_worker(message, sender),
         "user_entry_id": entry_id,
     });
     let call = deps.iii.call(CallRequest {
@@ -1044,8 +1044,14 @@ pub(crate) async fn start_turn_locked(
     marks: Marks<'_>,
 ) -> Result<String, HarnessError> {
     append_user(deps, session_id, &message, &entry_id, marks).await?;
-    let (turn_id, failed) =
-        launch(deps, target, session_id, Some((&message, &entry_id)), opts).await?;
+    let (turn_id, failed) = launch(
+        deps,
+        target,
+        session_id,
+        Some((&message, &entry_id, marks.sender)),
+        opts,
+    )
+    .await?;
     if let Some(end) = failed {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -1094,7 +1100,7 @@ async fn launch(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
-    message: Option<(&AgentMessage, &str)>,
+    message: Option<(&AgentMessage, &str, Option<&Sender>)>,
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
@@ -1108,7 +1114,7 @@ async fn launch(
         opts.parent_session_id = previous.as_ref().and_then(|p| p.parent_session_id.clone());
     }
     let user_entry_id = message
-        .map(|(_, entry_id)| entry_id.to_string())
+        .map(|(_, entry_id, _)| entry_id.to_string())
         .or_else(|| previous.as_ref().and_then(|p| p.user_entry_id.clone()));
     // Resolved when the turn starts, as its account is (D3); a turn refused
     // before its worker runs needs none.
@@ -1153,7 +1159,7 @@ async fn launch(
         skip_permissions,
         failure: None,
         // Until the worker takes the turn; its end decides whether it stays.
-        undelivered_entry_id: message.map(|(_, entry_id)| entry_id.to_string()),
+        undelivered_entry_id: message.map(|(_, entry_id, _)| entry_id.to_string()),
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
@@ -1186,7 +1192,7 @@ async fn launch(
     {
         tracing::warn!(session_id, %error, "could not mark the foreign session working");
     }
-    let preview = message.and_then(|(message, _)| super::send::message_preview(message));
+    let preview = message.and_then(|(message, ..)| super::send::message_preview(message));
     deps.events
         .emit_started(
             session_id,
@@ -1208,8 +1214,9 @@ async fn launch(
         "harness": target.harness,
     });
     match message {
-        Some((message, entry_id)) => {
-            payload["message"] = json!(message);
+        Some((message, entry_id, sender)) => {
+            // Only the worker's copy says that another chat sent it.
+            payload["message"] = json!(crate::sender_note::for_worker(message, sender));
             payload["user_entry_id"] = json!(entry_id);
         }
         None => payload["retry"] = json!(true),
@@ -1655,7 +1662,7 @@ pub(crate) async fn finalize_locked(
             deps,
             &target,
             session_id,
-            Some((&row.message, &row.entry_id)),
+            Some((&row.message, &row.entry_id, row.sender.as_ref())),
             opts,
         )
         .await?;
@@ -1874,22 +1881,26 @@ fn from_own_worker(target: &ForeignTarget) -> bool {
         .is_some_and(|name| name == target.worker)
 }
 
-/// The person's message a failed turn never handed over, with its entry id,
-/// while that entry is still in the transcript.
+/// A message a failed turn never handed over: its words, its entry id and
+/// who sent it.
+type Undelivered = (AgentMessage, String, Option<Sender>);
+
+/// The message a failed turn never handed over, while its entry is still in
+/// the transcript.
 async fn undelivered_message(
     deps: &Deps,
     session_id: &str,
     failed: &ExtTurnRecord,
-) -> Result<Option<(AgentMessage, String)>, HarnessError> {
+) -> Result<Option<Undelivered>, HarnessError> {
     let Some(entry_id) = failed.undelivered_entry_id.as_deref() else {
         return Ok(None);
     };
     Ok(deps
         .session()
         .await
-        .message(session_id, entry_id)
+        .sent_message(session_id, entry_id)
         .await?
-        .map(|message| (message, entry_id.to_string())))
+        .map(|(message, sender)| (message, entry_id.to_string(), sender)))
 }
 
 /// Start a failed turn again on its inputs and a newly resolved account:
@@ -1900,9 +1911,9 @@ async fn relaunch_locked(
     target: &ForeignTarget,
     session_id: &str,
     failed: &ExtTurnRecord,
-    message: Option<&(AgentMessage, String)>,
+    message: Option<&Undelivered>,
 ) -> Result<String, HarnessError> {
-    let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
+    let message = message.map(|(message, id, sender)| (message, id.as_str(), sender.as_ref()));
     let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
