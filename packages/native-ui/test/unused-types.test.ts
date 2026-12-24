@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import catalog from '../catalog.json'
 import { type BuildOptions, buildNativeUi } from '../src/build.mjs'
 import { createTestHost } from '../src/testing/index.mjs'
+import { tiedSources } from '../src/unused-types.mjs'
 import { pkg } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'native-ui-types-'))
@@ -43,6 +44,21 @@ const said = (logs: unknown) => JSON.stringify(logs).replace(/at \S+ \(native\.j
 const fixture = (name: string) => join(pkg, 'test/fixtures', name)
 
 describe('dropUnusedTypes', () => {
+  it('knows a component by its name in the catalogue, whatever a new catalogue makes it with', async () => {
+    const src = join(pkg, 'src')
+    const made = "make<DividerProps>('Divider')"
+    const read = async (path: string) => {
+      const source = readFileSync(path, 'utf8')
+      if (!path.endsWith('components.tsx')) return source
+      expect(source).toContain(made)
+      return source.replace(made, "another<DividerProps>('Divider', 'text')")
+    }
+    const sources = await tiedSources(src, read)
+    expect(sources.get(join(src, 'components.tsx'))).toMatch(
+      /another<DividerProps>\(\/\* @__PURE__ \*\/ tie\("Divider",\{.*\}\), 'text'\)/,
+    )
+  })
+
   it('leaves every bundle as it was unless it is asked for', async () => {
     const [usual] = await both(fixture('tree.tsx'))
     expect((await built(fixture('tree.tsx'), { dropUnusedTypes: false })).sha256).toBe(usual.sha256)

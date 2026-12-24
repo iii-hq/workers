@@ -218,6 +218,22 @@ describe('buildNativeUi', () => {
     const both = async () => [await built('parents.js'), await built('parents-short.js', { shortChildren: true })]
     const said = (host: TestHost, tag: string) => JSON.parse(String(host.find(tag).props?.text))
 
+    it('writes in only what is in a module of its own, which no other bundle reads', () => {
+      // esbuild counts the letters of all it reads for its short names: a helper nobody uses renames things elsewhere.
+      const [build, helpers, renderer] = ['build.mjs', 'getters.ts', 'renderer.ts'].map((f) =>
+        readFileSync(join(pkg, 'src', f), 'utf8'),
+      )
+      const written = [...build.matchAll(/\binstead\('(\w+)', (\w+)\)/g)]
+      expect(written.map(([, name, from]) => [name, from])).toEqual([
+        ['createParent', 'GETTERS'],
+        ['createGetters', 'GETTERS'],
+      ])
+      for (const [, name] of written) {
+        expect(helpers).toMatch(new RegExp(`^export (const|function) ${name}\\b`, 'm'))
+        expect(renderer).not.toContain(name)
+      }
+    })
+
     it('leaves the bundle as it is unless it is asked for', async () => {
       const usual = await built('parents.js')
       expect((await built('parents-off.js', { shortChildren: false })).sha256).toBe(usual.sha256)

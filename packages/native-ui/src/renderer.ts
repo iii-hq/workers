@@ -66,19 +66,4 @@ export const {
   use,
 } = renderer
 
-/**
- * `createComponent` with its children apart, which the build's
- * `shortChildren` writes instead of `{ …, get children() { return … } }`:
- * the same getter, read as often, on the same object.
- */
-export const createParent = <T extends object>(
-  component: (props: T) => AnyNode,
-  props: object,
-  children: () => unknown,
-): AnyNode =>
-  createComponent(
-    component,
-    Object.defineProperty(props, 'children', { get: children, enumerable: true, configurable: true }) as T,
-  )
-
 export { ErrorBoundary, For, Index, Match, Show, Suspense, SuspenseList, Switch } from 'solid-js'

@@ -56,9 +56,12 @@ export const tie = (name: string, spec: TypeSpec, added?: Record<number, string>
 }
 `
 
-/** The files of the SDK that make components, and how they name one: \`make('Row')\` as it loads, \`createNode('List')\` as it is made. */
+/**
+ * The files of the SDK that make components, and how they name one: `make('Row')` as it loads, `createNode('List')` as it
+ * is made. Whatever makes it, by whatever name: a new catalogue brings its own.
+ */
 const MAKERS = ['components.tsx', 'list.ts']
-const NAMED = /\b(make|makeText|dragged|placed|createNode)(<\w+>)?\('(\w+)'/g
+const NAMED = /\b(\w+)(<\w+>)?\('(\w+)'/g
 
 /** Each SDK file that changes, by its path, with what it is instead. */
 export async function tiedSources(src, read) {
@@ -71,7 +74,6 @@ export async function tiedSources(src, read) {
   }
   const tied = new Set()
   const call = (name) => {
-    if (!(name in TYPES)) throw new Error(`dropUnusedTypes: the SDK makes a ${name}, which isn't in the catalogue`)
     tied.add(name)
     return `/* @__PURE__ */ tie(${[name, TYPES[name], added[name]].map((v) => v && JSON.stringify(v)).filter(Boolean)})`
   }
@@ -79,7 +81,8 @@ export async function tiedSources(src, read) {
   for (const file of MAKERS) {
     const path = join(src, file)
     const apart = new Map()
-    const body = (await read(path)).replace(NAMED, (_, maker, types = '', name) => {
+    const body = (await read(path)).replace(NAMED, (whole, maker, types = '', name) => {
+      if (!Object.hasOwn(TYPES, name)) return whole
       if (maker !== 'createNode') return `${maker}${types}(${call(name)}`
       if (!apart.has(name)) apart.set(name, call(name))
       return `${maker}(table${name}`

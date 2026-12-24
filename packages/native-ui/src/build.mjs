@@ -139,9 +139,9 @@ const nameOf = ({ node }) => (node.computed ? null : (node.key?.name ?? node.key
 /**
  * The Babel plugin behind `shortChildren`, run on what Solid's preset made of
  * the JSX: `createComponent(C, { a, get children() { return x } })` becomes
- * `createParent(C, { a }, () => x)`, whose renderer.ts defines that getter,
- * and `createComponent(C, { a, get b() { return x } })` becomes
- * `createGetters(C, { b: () => x }, { a })` (getters.ts). Only what JSX made:
+ * `createParent(C, { a }, () => x)`, which defines that getter, and
+ * `createComponent(C, { a, get b() { return x } })` becomes
+ * `createGetters(C, { b: () => x }, { a })` (both of getters.ts). Only what JSX made:
  * a call the app wrote by itself stays. Beside a spread the props are
  * `mergeProps(…)`, whose order says which one wins, and stay; so do props of
  * which two have one name.
@@ -170,7 +170,7 @@ function shortChildrenPlugin() {
             return t.cloneNode(local)
           }
         }
-        const parent = instead('createParent', RENDERER)
+        const parent = instead('createParent', GETTERS)
         const getters = instead('createGetters', GETTERS)
         program.traverse({
           CallExpression(path) {
