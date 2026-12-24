@@ -4,6 +4,9 @@
 
 ### Added
 
+- **A harness call's row says what happened.** "Asked “Which tree?”", "Updated the to-do list" with how
+  far it is, "Checked on a chat" with the chat to click, and "Remove the Codex account work and its
+  files" before the person agrees. A chat that failed and an account that could not be read show as failed.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
