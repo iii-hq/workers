@@ -38,8 +38,9 @@ web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),
 unchanged, each under the agent's id there. The registry is under the Apache
-License, Version 2.0, the license in this repository's LICENSE file. The
-console ships them and never loads one from the registry.
+License, Version 2.0: this repository's LICENSE file, which follows these
+notices in the console's own copy (NOTICE.txt). The console ships the logos and
+never loads one from the registry.
 
 web/src/lib/logos/services.ts takes the logos of the services neither has from
 the workers in this repository. provider-command-code, provider-deepseek,

@@ -20,10 +20,13 @@ fn main() {
     );
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "web",
-        assets: &["dist/index.html"],
+        assets: &["dist/index.html", "dist/NOTICE.txt"],
         packages: &["packages/traces-ui", "packages/console-ui"],
         // `web/src/lib/logos` imports these workers' logos.
         extra: &[
+            // `web/notice.ts` puts them into the bundle.
+            "NOTICE",
+            "../LICENSE",
             "web/public",
             "web/.env.production",
             // `prebuild` runs scripts/generate-vendor-shims.mjs.
