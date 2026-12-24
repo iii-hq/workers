@@ -209,7 +209,10 @@ A watch is kept alive by the `github::pr::on-event` observers that name it with
 - Observers disposed while the worker was offline are reconciled at most every
   five minutes: a subscriber with no observer at two reconciliations in a row
   is dropped.
-- Calling `github::pr::watch` again with the same `watch_id` and pull request resumes a
-  stopped watch; completed (merged/closed) and expired watches stay terminal.
+- Has it ended, `stopped_because` says why. Tell the person what is in `untold`
+  of `github::pr::watch-status`: no event may follow for it. After `no_observer`
+  you were away too long: observe, then call `github::pr::watch` again with the
+  same `watch_id`. After any other end, such as `no_progress` (nothing but
+  comments, ten digests in a row), start it again only if the person wants it.
 - `expires_at` must be within `webhooks.max_watch_days` (1..=30, default 30):
   a watch holds a tunnel lease, and leases last at most 30 days.

@@ -22,6 +22,8 @@ fn watch(id: &str, number: u64) -> Watch {
         orphaned_at: None,
         progress: Default::default(),
         standing: Default::default(),
+        stopped_because: None,
+        limits: Default::default(),
         held: Vec::new(),
         named: false,
     }

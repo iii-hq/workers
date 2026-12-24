@@ -3,6 +3,7 @@ static LAST_SUBSCRIBER_RECONCILE: std::sync::atomic::AtomicI64 =
 /// Subscribers without an observer at the last reconciliation.
 static ABSENT_SUBSCRIBERS: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
+use super::again::Untold;
 use super::*;
 use sha2::Digest;
 
@@ -17,10 +18,11 @@ pub(super) fn consumer_id(installation: &str, watch_id: &str) -> String {
 
 pub(super) const TUNNEL_JOB_PREFIX: &str = "lifecycle:tunnel:";
 
+/// The state of a watch once its cleanup is done.
 fn terminal_state(w: &Watch) -> WatchState {
-    if w.snapshot.merged
-        || (w.spec.stop_on == StopOn::Closed && w.snapshot.state.as_deref() == Some("closed"))
-    {
+    if let Some(because) = w.stopped_because {
+        because.state()
+    } else if normalize::done(&w.snapshot, w.spec.stop_on) {
         WatchState::Completed
     } else if w.spec.expires_at <= Utc::now() {
         WatchState::Expired
@@ -49,98 +51,112 @@ fn ensure_repo(d: &mut Data, repo: &str) {
 
 impl Service {
     pub(super) async fn watch(&self, req: WatchRequest) -> Result<WatchResponse> {
-        let _guard = self.operations.lock().await;
         let spec = req.validate()?;
+        let id = spec.watch_id.clone();
+        let untold = self.start(spec).await?;
+        Ok(self.status(&id)?.naming(untold))
+    }
+    /// Starts a watch, finds it running, or starts one again that has ended,
+    /// whatever ended it. Answers what that one had found and nobody was told.
+    pub(super) async fn start(&self, spec: WatchSpec) -> Result<Untold> {
+        let _guard = self.operations.lock().await;
+        let id = spec.watch_id.as_str();
+        let before = self.store()?.read()?.watches.get(id).cloned();
+        let another = |w: &Watch| (&w.spec.repo, w.spec.number) != (&spec.repo, spec.number);
+        if before.as_ref().is_some_and(another) {
+            return Err(Failure::Conflict);
+        }
         let max_days = self.cell.read().await.webhooks.max_watch_days;
+        let now = Utc::now();
+        if spec.expires_at <= now
+            || spec.expires_at > now + chrono::Duration::days(i64::from(max_days))
+        {
+            return Err(Failure::Invalid(format!(
+                "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
+            )));
+        }
         let polls = self.polls();
-        let check_expiry = || {
-            let now = Utc::now();
-            if spec.expires_at <= now
-                || spec.expires_at > now + chrono::Duration::days(i64::from(max_days))
-            {
-                return Err(Failure::Invalid(format!(
-                    "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
-                )));
+        let ended = before.as_ref().is_some_and(|w| !w.live());
+        if let Some(w) = before.as_ref().filter(|w| !w.live()) {
+            let now = if w.snapshot.merged {
+                // A merge stays one: GitHub need not say it again.
+                Some(w.snapshot.clone())
+            } else if polls {
+                None // Its look says so.
+            } else {
+                self.done_by_now(w, spec.stop_on).await?
+            };
+            if let Some(now) = now {
+                return self.already_done(w.clone(), now).await;
             }
-            Ok(())
-        };
-        let before = self.store()?.change(|d| {
-            if let Some(w) = d.watches.get_mut(&spec.watch_id) {
-                if (&w.spec.repo, w.spec.number) != (&spec.repo, spec.number) {
-                    return Err(Failure::Conflict);
-                }
-                let before = w.clone();
-                // Re-watching resumes a stopped watch (for example one stopped
-                // after losing its listeners); completed and expired stay terminal.
-                let resumes = w.status == WatchState::Stopped;
-                if resumes || w.live() {
-                    check_expiry()?;
-                    // The last call says until when, and what of it is told.
-                    w.spec = spec.clone();
-                }
-                if resumes {
-                    w.status = WatchState::Preparing;
-                    w.error = None;
-                    w.orphaned_at = None;
-                    if !polls {
-                        ensure_repo(d, &spec.repo);
-                    }
-                }
-                return Ok(Some(before));
-            }
-            check_expiry()?;
-            if !polls {
+        }
+        self.store()?.change(|d| {
+            if !polls && (ended || before.is_none()) {
                 ensure_repo(d, &spec.repo);
             }
-            d.watches.insert(
-                spec.watch_id.clone(),
-                Watch {
-                    spec: spec.clone(),
-                    status: WatchState::Preparing,
-                    snapshot: Snapshot::default(),
-                    lease_id: None,
-                    error: None,
-                    seen: Default::default(),
-                    orphaned_at: None,
-                    progress: Default::default(),
-                    standing: Default::default(),
-                    held: Vec::new(),
-                    named: false,
-                },
-            );
-            Ok(None)
+            match &before {
+                None => {
+                    let new = Watch {
+                        spec: spec.clone(),
+                        status: WatchState::Preparing,
+                        snapshot: Snapshot::default(),
+                        lease_id: None,
+                        error: None,
+                        seen: Default::default(),
+                        orphaned_at: None,
+                        progress: Default::default(),
+                        standing: Default::default(),
+                        stopped_because: None,
+                        limits: Default::default(),
+                        held: Vec::new(),
+                        named: false,
+                    };
+                    d.watches.insert(id.to_owned(), new);
+                }
+                // Until a look has succeeded an ended one stays as it is.
+                Some(_) if ended && polls => {}
+                Some(w) if ended => again::start_again(d, w.clone(), &spec),
+                // The last call says until when, and what of it is told.
+                Some(_) => {
+                    if let Some(w) = d.watches.get_mut(id) {
+                        w.spec = spec.clone();
+                    }
+                }
+            }
+            Ok(())
         })?;
         if polls {
-            return self.start_polling(&spec.watch_id, before).await;
+            return self.start_polling(&spec, before).await;
         }
+        let untold = if ended {
+            let data = self.store()?.read()?;
+            again::untold(&data, id, &self.policy(&data).await)
+        } else {
+            Untold::default()
+        };
         // A watch that goes on longer needs a lease that does.
-        let renew = before.is_some();
-        if self
-            .store()?
-            .read()?
-            .watches
-            .get(&spec.watch_id)
-            .is_some_and(Watch::live)
-            && let Err(e) = self.prepare_watch(&spec.watch_id, renew).await
-        {
+        if let Err(e) = self.prepare_watch(id, before.is_some()).await {
             // Even an unavailable tunnel must not disguise an already-merged PR.
-            let reconciliation = self
-                .reconcile_watch(&spec.watch_id, "initial-fallback")
-                .await;
+            let reconciliation = self.reconcile_watch(id, "initial-fallback").await;
             // Run both even when publication fails; retain the original
             // preparation error in health, never disguise a failed setup.
             let publication = self.publish_pending().await;
             let cleanup = self.cleanup().await;
-            self.watch_error(&spec.watch_id, &e)?;
+            self.watch_error(id, &e)?;
             self.record_failure(&e)?;
             reconciliation?;
             publication?;
             cleanup?;
+            // The watch goes on, and tells as an event what was not told yet.
             return Err(e);
         }
-        self.status(&spec.watch_id)
+        self.store()?.change(|d| {
+            untold.withdraw(d, id);
+            Ok(())
+        })?;
+        Ok(untold)
     }
-    fn watch_error(&self, id: &str, e: &Failure) -> Result<()> {
+    pub(super) fn watch_error(&self, id: &str, e: &Failure) -> Result<()> {
         self.store()?.change(|d| {
             if let Some(w) = d.watches.get_mut(id) {
                 w.error = Some(e.to_string());
@@ -658,8 +674,10 @@ impl Service {
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
             if w.live() {
-                w.status = WatchState::Stopped;
+                w.end(ends::StoppedBecause::Unwatched);
             }
+            // Whoever stops it does not want to hear of it any more.
+            again::untold(d, id, &Default::default()).withdraw(d, id);
             Ok(())
         })?;
         if let Err(e) = self.cleanup().await {
@@ -799,8 +817,7 @@ impl Service {
             if grace == 0 {
                 for id in &orphans {
                     if let Some(w) = d.watches.get_mut(id) {
-                        w.status = WatchState::Stopped;
-                        w.orphaned_at = None;
+                        w.end(ends::StoppedBecause::NoObserver);
                     }
                 }
             }
@@ -862,24 +879,14 @@ impl Service {
     async fn maintain_locked(&self) -> Result<OperationResponse> {
         let policy = self.cell.read().await.webhooks.notifications.clone();
         self.store()?.change(|d| {
-            let mut expired = Vec::new();
-            for w in d
+            let expired: Vec<_> = d
                 .watches
-                .values_mut()
+                .values()
                 .filter(|w| w.live() && w.spec.expires_at <= Utc::now())
-            {
-                w.status = WatchState::Expired;
-                expired.push(normalize::make_event(
-                    w,
-                    Category::Pr,
-                    "expired",
-                    "lifecycle",
-                    0,
-                    true,
-                ));
-            }
-            for event in expired {
-                normalize::persist_event_with_policy(d, event, "expiry", &policy);
+                .map(|w| w.spec.watch_id.clone())
+                .collect();
+            for id in expired {
+                ends::end(d, &id, ends::StoppedBecause::Expired, &policy);
             }
             Ok(())
         })?;

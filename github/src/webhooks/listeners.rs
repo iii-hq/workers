@@ -10,7 +10,8 @@
 //! keeps the watch of a chat alive nor hears its news in its place: once an
 //! observer has named a watch, only those that name it count.
 
-use super::types::{Data, EventFilter, Subscriber, Watch, WatchState};
+use super::ends::StoppedBecause;
+use super::types::{Data, EventFilter, Subscriber, Watch};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::BTreeSet;
 
@@ -129,8 +130,7 @@ pub fn expire_orphans(data: &mut Data, now: DateTime<Utc>, grace: Duration) -> V
         if listened {
             w.orphaned_at = None;
         } else if since.is_some_and(|t| now - t >= grace) {
-            w.status = WatchState::Stopped;
-            w.orphaned_at = None;
+            w.end(StoppedBecause::NoObserver);
             stopped.push(id);
         }
     }

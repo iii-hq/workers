@@ -3,8 +3,8 @@ use super::*;
 use std::path::PathBuf;
 
 /// A worker without webhooks, a fake GitHub, and one observer of `w1`.
-struct Fake {
-    s: Service,
+pub(super) struct Fake {
+    pub(super) s: Service,
     state: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -19,24 +19,24 @@ fn pr(number: u64) -> Value {
         "comments": { "nodes": [] }, "reviews": { "nodes": [] },
     })
 }
-fn comment(id: u64, at: &str, body: &str) -> Value {
+pub(super) fn comment(id: u64, at: &str, body: &str) -> Value {
     json!({ "fullDatabaseId": id.to_string(), "url": format!("https://github.com/owner/repo/pull/1#issuecomment-{id}"),
         "body": body, "createdAt": at, "lastEditedAt": null, "author": { "__typename": "User", "login": "reviewer" } })
 }
-fn check(id: u64, name: &str, conclusion: Option<&str>) -> Value {
+pub(super) fn check(id: u64, name: &str, conclusion: Option<&str>) -> Value {
     json!({ "__typename": "CheckRun", "databaseId": id, "name": name,
         "status": if conclusion.is_some() { "COMPLETED" } else { "IN_PROGRESS" }, "conclusion": conclusion,
         "startedAt": "2026-01-01T00:00:00Z", "completedAt": conclusion.map(|_| "2026-01-01T00:05:00Z"),
         "url": format!("https://github.com/owner/repo/runs/{id}") })
 }
-fn set_checks(pr: &mut Value, checks: Value) {
+pub(super) fn set_checks(pr: &mut Value, checks: Value) {
     let head = pr["headRefOid"].clone();
     pr["commits"]["nodes"][0]["commit"] = json!({ "oid": head, "statusCheckRollup": { "contexts": {
         "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": checks } } });
 }
 
 impl Fake {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut s = crate::webhooks::tests::service(dir.path()).await;
         let state = dir.path().join("github.json");
@@ -66,7 +66,7 @@ impl Fake {
         fake.observe("w1");
         fake
     }
-    fn observe(&self, watch: &str) {
+    pub(super) fn observe(&self, watch: &str) {
         let id = format!("observer-of-{watch}");
         let filter = EventFilter {
             watch_id: Some(watch.into()),
@@ -74,7 +74,7 @@ impl Fake {
         };
         self.change(|d| d.subscribers.insert(id.clone(), Subscriber { id, filter }));
     }
-    fn change(&self, f: impl FnOnce(&mut Data)) {
+    pub(super) fn change(&self, f: impl FnOnce(&mut Data)) {
         let change = |d: &mut Data| {
             f(d);
             Ok(())
@@ -84,27 +84,27 @@ impl Fake {
     fn github(&self) -> Value {
         serde_json::from_slice(&std::fs::read(&self.state).unwrap()).unwrap()
     }
-    fn edit(&self, f: impl FnOnce(&mut Value)) {
+    pub(super) fn edit(&self, f: impl FnOnce(&mut Value)) {
         let mut state = self.github();
         f(&mut state);
         std::fs::write(&self.state, state.to_string()).unwrap();
     }
-    fn pr(&self, f: impl FnOnce(&mut Value)) {
+    pub(super) fn pr(&self, f: impl FnOnce(&mut Value)) {
         self.edit(|state| f(&mut state["nodes"]["owner/repo#1"]));
     }
-    fn calls(&self) -> Vec<Value> {
+    pub(super) fn calls(&self) -> Vec<Value> {
         self.github()["calls"]
             .as_array()
             .cloned()
             .unwrap_or_default()
     }
-    async fn watch(&self, id: &str, number: u64) -> Result<WatchResponse> {
+    pub(super) async fn watch(&self, id: &str, number: u64) -> Result<WatchResponse> {
         let request = json!({ "watch_id": id, "repo": "Owner/Repo", "number": number,
             "expires_at": Utc::now() + chrono::Duration::days(1) });
         self.s.watch(serde_json::from_value(request).unwrap()).await
     }
     /// What there is to tell since the last call, acknowledged.
-    fn told(&self) -> Vec<PrEvent> {
+    pub(super) fn told(&self) -> Vec<PrEvent> {
         let jobs = self.s.store().unwrap().read().unwrap().jobs;
         let events = jobs.values().filter_map(|job| match job {
             Job::Notify { event, .. } => Some((**event).clone()),
@@ -114,12 +114,42 @@ impl Fake {
         self.change(|d| d.jobs.clear());
         events
     }
-    fn kinds(&self) -> Vec<String> {
+    pub(super) fn kinds(&self) -> Vec<String> {
         let mut kinds: Vec<_> = self.told().into_iter().map(|e| e.kind).collect();
         kinds.sort();
         kinds
     }
-    async fn started() -> Self {
+    /// Runs `call` until it has asked GitHub and stops it there, as a worker that
+    /// ends does.
+    pub(super) async fn stopped_while_asking<T>(&self, call: impl Future<Output = T>) {
+        self.edit(|state| state["pause"] = json!(true));
+        let asked = self.state.with_extension("asked");
+        let has_asked = async {
+            while !asked.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = call => panic!("GitHub has not answered yet"),
+            () = has_asked => {}
+        }
+        std::fs::write(self.state.with_extension("answer"), "").unwrap();
+        self.edit(|state| state["pause"] = json!(false));
+    }
+    /// Looks at everything so often, each a minute after the one before.
+    pub(super) async fn look_each_minute(&self, looks: usize) {
+        for _ in 0..looks {
+            self.change(|d| {
+                let ids: Vec<_> = d.watches.keys().cloned().collect();
+                for id in ids {
+                    let limits = &mut d.watches.get_mut(&id).unwrap().limits;
+                    limits.failed_at = limits.failed_at.map(|at| at - chrono::Duration::minutes(1));
+                }
+            });
+            self.s.poll(true).await.unwrap();
+        }
+    }
+    pub(super) async fn started() -> Self {
         let fake = Self::new().await;
         fake.watch("w1", 1).await.unwrap();
         assert_eq!(fake.kinds(), ["snapshot"]);
@@ -271,7 +301,9 @@ async fn a_merge_is_the_last_event_and_ends_the_looks() {
     let told = fake.told();
     assert_eq!(told.len(), 1);
     assert!(told[0].final_event && told[0].kind == "merged");
-    assert_eq!(fake.s.status("w1").unwrap().status, WatchState::Completed);
+    let status = fake.s.status("w1").unwrap();
+    assert_eq!(status.status, WatchState::Completed);
+    assert_eq!(status.stopped_because, Some(ends::StoppedBecause::Done));
     let asked = fake.calls().len();
     fake.s.poll(true).await.unwrap();
     assert_eq!(fake.calls().len(), asked);
@@ -303,7 +335,7 @@ async fn the_same_thing_again_is_the_running_watch_and_another_is_refused() {
 }
 
 /// Asks for `w1` again, with these fields instead of the usual ones.
-async fn again(fake: &Fake, fields: Value) -> Result<WatchResponse> {
+pub(super) async fn again(fake: &Fake, fields: Value) -> Result<WatchResponse> {
     let mut request = json!({ "watch_id": "w1", "repo": "owner/repo", "number": 1,
         "expires_at": Utc::now() + chrono::Duration::days(1) });
     for (key, value) in fields.as_object().unwrap() {
@@ -686,4 +718,110 @@ async fn a_restarted_worker_tells_nothing_twice_and_loses_nothing() {
     let told = fake.told();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].detail.body.as_deref(), Some("while it was down"));
+}
+
+#[tokio::test]
+async fn eight_failed_looks_in_a_row_end_it_and_a_passing_trouble_never_does() {
+    let fake = Fake::started().await;
+    let because = || fake.s.status("w1").unwrap().stopped_because;
+    fake.edit(|state| state["fail"] = json!("error connecting to api.github.com"));
+    for _ in 0..12 {
+        assert!(fake.s.poll(true).await.is_err());
+    }
+    assert_eq!(because(), None, "a lost connection comes back");
+    let gone = |state: &mut Value| state["nodes"].as_object_mut().unwrap().clear();
+    fake.edit(|state| {
+        state["fail"] = Value::Null;
+        gone(state);
+    });
+    fake.look_each_minute(7).await;
+    assert_eq!(because(), None);
+    fake.edit(|state| state["nodes"]["owner/repo#1"] = pr(1));
+    fake.s.poll(true).await.unwrap();
+    fake.edit(gone);
+    fake.look_each_minute(7).await;
+    assert_eq!(because(), None, "one good look starts over");
+    assert_eq!(fake.kinds(), [""; 0]);
+    fake.look_each_minute(1).await;
+    assert_eq!(because(), Some(ends::StoppedBecause::Unreadable));
+    let told = fake.told();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].final_event && told[0].kind == "unreadable");
+    // A call that cannot read it either leaves it as it ended.
+    assert!(fake.watch("w1", 1).await.is_err());
+    fake.look_each_minute(8).await;
+    assert_eq!(because(), Some(ends::StoppedBecause::Unreadable));
+    assert_eq!(fake.kinds(), [""; 0], "it ends once");
+    let past = Utc::now() - chrono::Duration::days(1);
+    let refused = again(&fake, json!({ "expires_at": past })).await;
+    assert!(matches!(refused, Err(Failure::Invalid(_))));
+    // It can be read again: the same call lets it go on.
+    fake.edit(|state| state["nodes"]["owner/repo#1"] = pr(1));
+    let again = fake.watch("w1", 1).await.unwrap();
+    assert_eq!(
+        (again.status, again.stopped_because),
+        (WatchState::Active, None)
+    );
+}
+
+#[tokio::test]
+async fn failed_looks_within_a_minute_count_as_one() {
+    let fake = Fake::started().await;
+    fake.edit(|state| state["nodes"].as_object_mut().unwrap().clear());
+    let because = || fake.s.status("w1").unwrap().stopped_because;
+    fake.look_each_minute(6).await;
+    // As many as observers that come back, or a recovery, bring at once.
+    for _ in 0..12 {
+        fake.s.poll(true).await.unwrap();
+    }
+    fake.look_each_minute(1).await;
+    assert_eq!(because(), None, "that was the seventh");
+    fake.look_each_minute(1).await;
+    assert_eq!(because(), Some(ends::StoppedBecause::Unreadable));
+}
+
+#[tokio::test]
+async fn a_watch_that_goes_on_does_not_tell_its_end_any_more() {
+    // While the end is on its way, and once it is held for the next observer.
+    for leaves in [false, true] {
+        let fake = Fake::started().await;
+        let nodes = fake.github()["nodes"].clone();
+        fake.edit(|state| state["nodes"].as_object_mut().unwrap().clear());
+        fake.look_each_minute(8).await;
+        let because = fake.s.status("w1").unwrap().stopped_because;
+        assert_eq!(because, Some(ends::StoppedBecause::Unreadable));
+        if leaves {
+            let gone = ["observer-of-w1".to_string()];
+            fake.s.drop_subscribers(&gone).await.unwrap();
+            assert_eq!(fake.s.status("w1").unwrap().health.held_events, 1);
+            fake.observe("w1");
+        }
+        fake.edit(|state| state["nodes"] = nodes);
+        let again = fake.watch("w1", 1).await.unwrap();
+        assert_eq!(again.status, WatchState::Active);
+        fake.s.maintain().await.unwrap();
+        assert_eq!(fake.kinds(), [""; 0], "{leaves}");
+    }
+}
+
+#[tokio::test]
+async fn a_watch_nobody_ever_observes_ends_after_the_grace() {
+    let fake = Fake::started().await;
+    fake.edit(|state| state["nodes"]["owner/repo#2"] = pr(2));
+    fake.watch("w2", 2).await.unwrap();
+    let marked = |id: &str| fake.s.store().unwrap().read().unwrap().watches[id].orphaned_at;
+    assert!(marked("w1").is_none() && marked("w2").is_some());
+    let past = Some(Utc::now() - chrono::Duration::minutes(61));
+    fake.change(|d| d.watches.get_mut("w2").unwrap().orphaned_at = past);
+    fake.s.maintain().await.unwrap();
+    let status = fake.s.status("w2").unwrap();
+    assert_eq!(
+        status.stopped_because,
+        Some(ends::StoppedBecause::NoObserver)
+    );
+    assert_eq!(
+        fake.kinds(),
+        [""; 0],
+        "nobody is there to hear a last event"
+    );
 }

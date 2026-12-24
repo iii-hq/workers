@@ -8,12 +8,15 @@ GH_TOKEN names a private state file, not a token:
   kept   {"owner/repo#1": <why GitHub keeps its first check back>}
   fail   what gh prints on stderr instead of answering
   login  who is signed in
+  pause  whether gh says that it was asked (<state>.asked) and waits for <state>.answer
 Each request is appended to `calls`. No network.
 """
 import fcntl
 import json
 import os
 import sys
+import time
+from pathlib import Path
 
 with open(os.environ['GH_TOKEN'], 'r+', encoding='utf-8') as stream:
     fcntl.flock(stream, fcntl.LOCK_EX)
@@ -28,6 +31,12 @@ with open(os.environ['GH_TOKEN'], 'r+', encoding='utf-8') as stream:
     json.dump(state, stream, ensure_ascii=False)
     stream.truncate()
 
+if state.get('pause'):
+    here = Path(os.environ['GH_TOKEN'])
+    here.with_suffix('.asked').touch()
+    deadline = time.monotonic() + 4
+    while not here.with_suffix('.answer').exists() and time.monotonic() < deadline:
+        time.sleep(0.005)
 if state.get('fail'):
     print(state['fail'], file=sys.stderr)
     sys.exit(1)

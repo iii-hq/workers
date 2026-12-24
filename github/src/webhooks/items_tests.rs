@@ -101,6 +101,32 @@ async fn an_event_about_one_change_lists_it_beside_the_fields_it_had() {
 }
 
 #[tokio::test]
+async fn the_last_event_says_why_whatever_the_policy() {
+    use NotificationProfile::{AgentActionable, All, ReviewAssistant};
+    for profile in [All, ReviewAssistant, AgentActionable] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = watched(dir.path(), MockBus::agreeing(), profile).await;
+        comment(&s, "7");
+        deliver(&s).await.unwrap();
+        change(&s, |d| {
+            let w = d.watches.get_mut("w1").unwrap();
+            w.snapshot.merged = true;
+            let merged = normalize::state_event(w);
+            let policy = NotificationPolicy::default();
+            normalize::persist_event_with_policy(d, merged, "over", &policy);
+        });
+        deliver(&s).await.unwrap();
+        let told = told(&s);
+        assert_eq!(told.len(), 2, "{profile:?}");
+        assert!(told[0].get("stopped_because").is_none());
+        assert_eq!(told[1]["final_event"], true);
+        assert_eq!(told[1]["stopped_because"], "done");
+        assert_eq!(told[1]["items"][0]["kind"], "merged");
+        s.iii.shutdown_async().await;
+    }
+}
+
+#[tokio::test]
 async fn failures_told_together_are_an_item_each() {
     let dir = tempfile::tempdir().unwrap();
     let profile = NotificationProfile::ReviewAssistant;

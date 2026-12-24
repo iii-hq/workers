@@ -5,9 +5,14 @@
 //! the watch, and told once when somebody listens again. So is what the
 //! observer that left had not been told yet.
 
+use std::collections::BTreeSet;
+
 use super::actionable::{forget_told, state_key};
+use super::ends::StoppedBecause;
 use super::listeners::{counts, observed, remember_named};
-use super::notifications::{self, NotificationPolicy, NotificationProfile, StoredEvent};
+use super::notifications::{
+    self, CompactEvent, NotificationPolicy, NotificationProfile, StoredEvent,
+};
 use super::store::rows::Rows;
 use super::types::{Category, Data, Job, Subscriber, Watch};
 
@@ -16,7 +21,7 @@ use super::types::{Category, Data, Job, Subscriber, Watch};
 const HELD: usize = 1000;
 
 /// Under which a watch keeps what the observer that left was told.
-fn left_key(watch_id: &str) -> String {
+pub(super) fn left_key(watch_id: &str) -> String {
     format!("left:{watch_id}")
 }
 
@@ -142,12 +147,73 @@ pub(crate) fn leave(d: &mut Data, gone: &[String], default: &NotificationPolicy)
     }
 }
 
+/// A watch goes on: where its last event has not been told yet, it is no longer
+/// the last one, nor is it news.
+pub(crate) fn take_back_end(d: &mut Data, watch_id: &str) {
+    let events = d.event_history.iter();
+    let last: BTreeSet<String> = events
+        .filter(|(_, e)| e.event.watch_id == watch_id && e.event.final_event)
+        .map(|(id, _)| id.clone())
+        .collect();
+    withdraw(d, watch_id, &last, |_| true);
+}
+
+/// Takes the events `gone` out of what is held, and of what waits to be
+/// delivered to those that `from` names.
+pub(crate) fn withdraw(
+    d: &mut Data,
+    watch_id: &str,
+    gone: &BTreeSet<String>,
+    from: impl Fn(&Subscriber) -> bool,
+) {
+    if let Some(w) = d.watches.get_mut(watch_id) {
+        w.held.retain(|id| !gone.contains(id));
+    }
+    let waiting = d.jobs.iter().filter(|(_, job)| match job {
+        Job::Notify { event, target } | Job::ReviewNotify { event, target, .. } => {
+            event.watch_id == watch_id && from(target)
+        }
+        Job::Inbox(_) => false,
+    });
+    let waiting: Vec<String> = waiting.map(|(id, _)| id.clone()).collect();
+    for id in waiting {
+        let left = match d.jobs.get_mut(&id) {
+            Some(Job::Notify { event, .. }) => !gone.contains(&event.event_id),
+            Some(Job::ReviewNotify { payload, .. }) => tells_without(payload, gone),
+            _ => true,
+        };
+        if !left {
+            d.jobs.remove(&id);
+            d.publications.remove(&id);
+        }
+    }
+}
+
+/// Takes the events `gone` out of a notification: whether it still tells any.
+fn tells_without(payload: &mut CompactEvent, gone: &BTreeSet<String>) -> bool {
+    if payload.items.is_empty() && payload.failures.is_empty() {
+        return !gone.contains(&payload.event_id);
+    }
+    payload.items.retain(|i| !gone.contains(&i.event_id));
+    payload.failures.retain(|f| !gone.contains(&f.event_id));
+    let mut kinds = payload.items.iter().map(|i| i.kind.as_str());
+    payload.final_event = kinds.any(|kind| StoppedBecause::told_as(kind).is_some());
+    let items = payload.items.iter().map(|i| &i.event_id);
+    let mut left = items.chain(payload.failures.iter().map(|f| &f.event_id));
+    let Some(first) = left.next().cloned() else {
+        return false;
+    };
+    payload.event_id = first;
+    true
+}
+
 /// Watches that are observed again and that have something for who does.
 pub(crate) fn heard_again(d: &Data) -> Vec<String> {
     d.watches
         .iter()
         .filter(|(id, w)| {
             (!w.held.is_empty() || d.notification_state.contains_key(&left_key(id)))
+                && !w.unwanted()
                 && observed(d, id, w)
         })
         .map(|(id, _)| id.clone())

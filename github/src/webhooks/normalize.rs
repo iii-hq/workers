@@ -91,11 +91,15 @@ pub fn relevant(watch: &Watch, inbox: &Inbox) -> bool {
     }
 }
 
+/// Whether what `stop_on` waits for has happened. One that is closed without a
+/// merge can be opened again.
+pub(super) fn done(now: &Snapshot, stop_on: StopOn) -> bool {
+    now.merged || (stop_on == StopOn::Closed && now.state.as_deref() == Some("closed"))
+}
 pub fn finish_if_needed(w: &mut Watch) -> bool {
-    let done = w.snapshot.merged
-        || (w.spec.stop_on == StopOn::Closed && w.snapshot.state.as_deref() == Some("closed"));
+    let done = done(&w.snapshot, w.spec.stop_on);
     if done {
-        w.status = WatchState::Completed;
+        w.end(super::ends::StoppedBecause::Done);
     }
     done
 }

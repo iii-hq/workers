@@ -141,10 +141,10 @@ public address and no admin rights on the repository.
    asks GitHub. `github::pr::unwatch { watch_id }` ends the watch.
 
 Call `github::pr::watch` again with the same `watch_id` and pull request to get
-the state now, to let a stopped watch go on, or to change `expires_at`,
-`events` or `stop_on`: the last call counts. Without webhooks a call that fails
-changes nothing. A `completed` or `expired` watch stays as it is, and the same
-`watch_id` for another pull request is refused.
+the state now, or to change `expires_at`, `events` or `stop_on`: the last call
+counts. Without webhooks a call that fails changes nothing. The same `watch_id`
+for another pull request is refused. A watch that has ended [starts
+again](#start-it-again).
 
 The answer's `via` says how the worker learns what happened:
 
@@ -182,7 +182,8 @@ somebody has to act on. Its `items` are:
 | `pull_request:conflicting` | It cannot be merged because of conflicts |
 | `pull_request:needs_rebase` | The repository wants the branch up to date first, and it is not |
 | `ci:all_passed` | Every check of the commit has passed, once per commit. Only for who [asks for it](#a-policy-of-your-own) |
-| `merged`, `closed`, `pull_request:closed`, `expired` | It is over, or closed without a merge |
+| `pull_request:closed` | Closed without a merge, while the watch waits for one |
+| `merged`, `closed`, `expired`, `unreadable`, `no_progress` | The last event (`final_event: true`): see [when it ends](#when-it-ends) |
 
 It leaves out what the signed-in account wrote itself, progress, single
 successes, pushes and labels, and a review bot's notice that it is running:
@@ -217,6 +218,48 @@ stand in for the observer of a chat.
   keeps it alive, and what that one heard counts as told.
 - **An event that another filter of your observer refuses counts as told.** It is
   not held for later.
+
+### When it ends
+
+`stopped_because` says why, in the answers and on the last event. There is one
+last event for each reason but two, where nobody is left to hear it.
+
+| `stopped_because` | `status` | When | Last event |
+|---|---|---|---|
+| `done` | `completed` | Merged, or closed with `stop_on: closed` | `merged` or `closed` |
+| `expired` | `expired` | `expires_at` has passed | `expired` |
+| `unreadable` | `stopped` | Eight looks in a row failed, as when the login lost access. Of several within a minute one counts. What passes by itself does not count: a lost connection, a rate limit, trouble at GitHub, a secrets worker that is down or a `gh` that did not start. Only without webhooks | `unreadable` |
+| `no_progress` | `stopped` | Ten digests in a row had nothing but comments and reviews, as when two bots answer each other. A push starts the count over, and so does a digest with anything else in it: a failed check, a run that waits for an approval, a conflict or a needed rebase. Checks that pass do not, unless `notify_all_passed` tells them | `no_progress`, with the tenth |
+| `no_observer` | `stopped` | No observer that names it was there for `webhooks.orphan_grace_minutes`. With webhooks a watch that never had an observer does not end this way | none |
+| `unwatched` | `stopped` | `github::pr::unwatch` was called | none |
+
+`no_progress` is for observers of digests. One observer whose policy is `all` or
+`review_assistant` keeps the watch going, however many comments come. Each
+digest counts for itself: two observers of one watch with different quiet times
+get digests that start at different events, and the watch can then end after
+fewer than ten rounds of comments.
+
+### Start it again
+
+The same `github::pr::watch` call starts a watch again, whatever ended it, with
+the values of that call. An ended watch is kept for a week.
+
+- What it had found and nobody was told is in the answer as `untold`, with the
+  same entries an event has in `items`, and no event follows for it.
+  `omitted_untold` counts what a full list left out, checks before anything else.
+  `watch-status` of an ended watch names the same, as often as you ask. After
+  `unwatch` nothing is untold.
+- Checks, a conflict and a needed rebase are named only when they are about the
+  newest commit, as in a digest.
+- A last event that nobody has heard yet is dropped, since the watch is not over.
+- Without webhooks, what was written while it was ended comes as an event, like
+  after any other pause.
+- Once the pull request is merged nothing starts: the answer is `completed` with
+  `stopped_because: "done"`, and no event follows. The same goes for a closed one
+  when the call says `stop_on: closed`. With `stop_on: merged` the watch starts
+  again there, since somebody can open it again.
+- With webhooks, a call that fails because the tunnel is not ready leaves the
+  watch running. What was untold then comes as an event.
 
 ### A policy of your own
 

@@ -115,6 +115,20 @@ Conflicts, a needed rebase and "all checks passed" have no delivery of their
 own. They are read from the stored state after each change (`standing.rs`),
 whichever way the change came in, and told once per commit.
 
+A watch ends in one place (`ends.rs`), which records why. Besides the end of
+the pull request, its expiry and `unwatch`, a watch that is looked at gives up
+after eight failed looks, and any watch after ten digests in a row that held
+nothing but comments and reviews. The end and its last event are committed
+together, so a restart neither repeats nor loses it.
+
+`watch` with the id of an ended watch (`again.rs`) looks at the pull request
+first, unless it is known to be merged. Is it done by the `stop_on` of the call,
+nothing starts. Otherwise the watch goes on from its last look. Either way what
+was held or still waited for its observers is taken out of the outbox and named
+in the answer, except what was about an older commit, such as its failed checks.
+That happens only once the call has succeeded, so that one that fails costs no
+news. Without webhooks the watch stays ended until the look has succeeded.
+
 The provider manages one hook per installation/repository, shared by all
 interested watches. It must not adopt or remove hooks belonging to other tools. The one exception
 is a hook that targets this worker's own `/webhooks/github/` route on its

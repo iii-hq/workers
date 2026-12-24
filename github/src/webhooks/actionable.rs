@@ -41,7 +41,8 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
     };
     let mut supersedes_workflow = false;
     let semantic = if event.final_event {
-        hash(("final", &event.kind))
+        // A watch that was started again can end the same way again.
+        hash(("final", &event.event_id))
     } else if is_standing(&event.kind) {
         if event.kind == ALL_PASSED && !policy.notify_all_passed {
             return None;
@@ -255,6 +256,7 @@ pub(super) fn route(
         body_truncated: false,
         items: vec![],
         omitted_items: 0,
+        stopped_because: None,
     };
     push_item(&mut payload, item, policy.max_items, true);
     data.jobs.insert(

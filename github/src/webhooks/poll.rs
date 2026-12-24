@@ -9,9 +9,12 @@
 
 use tokio::time::Instant;
 
+use super::again::Untold;
 use super::*;
 use crate::reads::gh::Problem;
 
+#[cfg(test)]
+mod again_tests;
 mod clock;
 pub(crate) mod read;
 mod remarks;
@@ -62,6 +65,7 @@ fn take_in(w: &mut Watch, look: &Look) -> Result<News> {
     let unseen = look.too_many_checks && w.spec.events.contains(&Category::Ci);
     let too_many = unseen.then(|| read::TOO_MANY_CHECKS.to_owned());
     w.error = too_many.or_else(|| look.kept_back.clone());
+    w.limits.read();
     look.remember(w);
     let standing = standing::news(w, !look.unread_checks);
     if first {
@@ -194,14 +198,14 @@ impl Service {
                     continue;
                 }
                 Err(e) => {
-                    let asked = self.unread(&things, &e)?;
+                    let failing = self.unread(&things, &e, whole).await?;
                     if !e.may_be_one_of_them() {
                         clock.refused(now);
                         return Err(e);
                     }
                     // Its turn comes again like that of any other. Due at every
                     // tick, it would bring a look at the others each time.
-                    for id in asked {
+                    for id in failing {
                         clock.saw(&id, now, whole);
                     }
                     failed = Some(e);
@@ -212,7 +216,7 @@ impl Service {
             clock.answered(looks.rate);
             let looks: Vec<_> = things.into_iter().zip(looks.found).collect();
             let _guard = self.operations.lock().await;
-            for id in self.absorb(&looks, None).await? {
+            for id in self.absorb(&looks, whole, None).await? {
                 clock.saw(&id, now, whole);
             }
             // It keeps the error in health, and maintenance publishes again.
@@ -229,18 +233,15 @@ impl Service {
 
     /// The look inside `github::pr::watch`. `before`: the watch as it was,
     /// `None` for a new one. When the look fails nothing has changed: no new
-    /// watch, no stopped one that goes on, and no other expiry.
+    /// watch, no ended one that starts again, and no other expiry. Answers what
+    /// an ended one had found and nobody was told.
     pub(super) async fn start_polling(
         &self,
-        id: &str,
+        spec: &WatchSpec,
         before: Option<Watch>,
-    ) -> Result<WatchResponse> {
-        let data = self.store()?.read()?;
-        let w = data.watches.get(id).ok_or(Failure::NotFound)?;
-        if !w.live() {
-            return self.status(id);
-        }
-        let thing = (w.spec.repo.clone(), w.spec.number);
+    ) -> Result<Untold> {
+        let id = spec.watch_id.as_str();
+        let thing = (spec.repo.clone(), spec.number);
         let cfg = self.cell.read().await.clone();
         let look = read::look(&cfg, std::slice::from_ref(&thing), true)
             .await
@@ -257,11 +258,7 @@ impl Service {
                         return Ok(());
                     };
                     if let Some(w) = d.watches.get_mut(id) {
-                        if before.live() {
-                            w.spec = before.spec;
-                        } else {
-                            *w = before;
-                        }
+                        w.spec = before.spec;
                         w.error = Some(e.to_string());
                     }
                     Ok(())
@@ -269,13 +266,37 @@ impl Service {
                 return Err(e);
             }
         };
-        self.absorb(&[(thing, Ok(look))], Some(id)).await?;
+        let mut untold = Untold::default();
+        if let Some(before) = before.filter(|w| !w.live()) {
+            let now = normalize::snapshot(&look.pr, &before.snapshot)?;
+            if normalize::done(&now, spec.stop_on) {
+                return self.already_done(before, now).await;
+            }
+            let policy = self.policy(&self.store()?.read()?).await;
+            untold = self.store()?.change(|d| {
+                again::start_again(d, before, spec);
+                let untold = again::untold(d, id, &policy);
+                untold.withdraw(d, id);
+                Ok(untold)
+            })?;
+        }
+        self.absorb(&[(thing, Ok(look))], true, Some(id)).await?;
+        self.store()?.change(|d| {
+            // It ends like one whose observer left, unless somebody comes.
+            let unheard = |w: &Watch| w.live() && !listeners::observed(d, id, w);
+            if d.watches.get(id).is_some_and(unheard)
+                && let Some(w) = d.watches.get_mut(id)
+            {
+                w.orphaned_at.get_or_insert(Utc::now());
+            }
+            Ok(())
+        })?;
         // The look that is running took its list before this watch was there.
         if let Ok(mut clock) = self.clock.try_lock() {
             clock.saw(id, Instant::now(), true);
         }
         let _ = self.publish_pending().await;
-        self.status(id)
+        Ok(untold)
     }
 
     /// Brings `looks` into the watches they are for and commits what they
@@ -284,6 +305,7 @@ impl Service {
     async fn absorb(
         &self,
         looks: &[(Thing, std::result::Result<Look, Problem>)],
+        whole: bool,
         asked: Option<&str>,
     ) -> Result<Vec<String>> {
         let policy = self.policy(&self.store()?.read()?).await;
@@ -299,7 +321,7 @@ impl Service {
                     let (events, standing) = match look {
                         Ok(look) => take_in(w, look)?,
                         Err(problem) => {
-                            w.error = Some(Failure::from(problem.clone()).to_string());
+                            unread(d, &id, &problem.clone().into(), whole, &policy);
                             Default::default()
                         }
                     };
@@ -321,16 +343,34 @@ impl Service {
 
     /// GitHub gave no answer at all: every watch asked about says why. The ids
     /// of those watches.
-    fn unread(&self, things: &[Thing], e: &Failure) -> Result<Vec<String>> {
+    async fn unread(&self, things: &[Thing], e: &Failure, whole: bool) -> Result<Vec<String>> {
+        let policy = self.cell.read().await.webhooks.notifications.clone();
         self.store()?.change(|d| {
             let ids: Vec<_> = things.iter().flat_map(|t| watches_of(d, t, None)).collect();
             for id in &ids {
-                if let Some(w) = d.watches.get_mut(id) {
-                    w.error = Some(e.to_string());
-                }
+                unread(d, id, e, whole, &policy);
             }
             Ok(ids)
         })
+    }
+}
+
+/// A look at a watch failed. Only whole looks count towards giving up: the ones
+/// at running checks come four times as often.
+fn unread(
+    d: &mut Data,
+    id: &str,
+    e: &Failure,
+    whole: bool,
+    policy: &notifications::NotificationPolicy,
+) {
+    let Some(w) = d.watches.get_mut(id) else {
+        return;
+    };
+    if !whole {
+        w.error = Some(e.to_string());
+    } else if w.unread(e) {
+        ends::end(d, id, ends::StoppedBecause::Unreadable, policy);
     }
 }
 

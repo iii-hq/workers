@@ -164,6 +164,9 @@ pub struct CompactEvent {
     /// Changes left out of `items`, as when the digest reached max_items; consult watch-status.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_items: usize,
+    /// On the last event: why the watch ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_because: Option<super::ends::StoppedBecause>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DigestItem {
@@ -182,7 +185,7 @@ pub struct DigestItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub body_truncated: bool,
 }
-fn is_zero(n: &usize) -> bool {
+pub(super) fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
@@ -316,6 +319,7 @@ pub(super) fn compact(event: &PrEvent, policy: &NotificationPolicy) -> CompactEv
         body_truncated,
         items: vec![],
         omitted_items: 0,
+        stopped_because: None,
     }
 }
 pub(super) fn bot_noise(event: &PrEvent) -> bool {
@@ -392,6 +396,8 @@ pub(super) fn review_notice(event: &PrEvent, policy: &NotificationPolicy, noise:
             | "merged"
             | "closed"
             | "expired"
+            | "unreadable"
+            | "no_progress"
     )
 }
 
@@ -489,12 +495,17 @@ pub fn route(
         if !review_notice(event, policy, bot_noise(event)) {
             return;
         }
-        semantic = hash((
-            &event.category,
-            event.kind.split(':').next(),
-            &event.entity,
-            &event.detail,
-        ));
+        semantic = if event.final_event {
+            // A watch that was started again can end the same way again.
+            hash(("final", &event.event_id))
+        } else {
+            hash((
+                &event.category,
+                event.kind.split(':').next(),
+                &event.entity,
+                &event.detail,
+            ))
+        };
     }
     let state_key = hash((
         &sub.id,
@@ -616,12 +627,15 @@ pub(super) fn push_item(
     payload.items.push(item);
 }
 
-/// At delivery: what was about a superseded head is dropped (its checks, its
-/// conflict), while comments and reviews stay relevant after a push. Returns false when nothing is left.
+/// Whether an item still counts when `head` is the newest commit: the checks and
+/// the conflict of an older one do not, comments and reviews do.
+pub(super) fn is_current(item: &DigestItem, head: Option<&str>) -> bool {
+    let of_a_commit = item.category == Category::Ci || is_standing(&item.kind);
+    !of_a_commit || item.head_sha.as_deref() == head
+}
+/// At delivery: drops what no longer counts. Returns false when nothing is left.
 pub fn prune_digest(payload: &mut CompactEvent, head: Option<&str>) -> bool {
-    payload.items.retain(|i| {
-        (i.failure.is_none() && !is_standing(&i.kind)) || i.head_sha.as_deref() == head
-    });
+    payload.items.retain(|i| is_current(i, head));
     if head.is_some() {
         payload.head_sha = head.map(str::to_owned);
     }

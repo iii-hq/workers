@@ -189,6 +189,17 @@
           "format": "uint",
           "minimum": 0.0
         },
+        "stopped_because": {
+          "description": "On the last event: why the watch ended.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StoppedBecause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "watch_id": {
           "type": "string"
         }
@@ -373,6 +384,17 @@
         "snapshot": {
           "$ref": "#/definitions/Snapshot"
         },
+        "stopped_because": {
+          "description": "On the last event: why the watch ended.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StoppedBecause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "watch_id": {
           "type": "string"
         }
@@ -428,6 +450,53 @@
           ]
         }
       }
+    },
+    "StoppedBecause": {
+      "description": "Why a watch ended.",
+      "oneOf": [
+        {
+          "description": "Merged, or closed where that ends it.",
+          "type": "string",
+          "enum": [
+            "done"
+          ]
+        },
+        {
+          "description": "`expires_at` has passed.",
+          "type": "string",
+          "enum": [
+            "expired"
+          ]
+        },
+        {
+          "description": "Somebody called unwatch. No last event.",
+          "type": "string",
+          "enum": [
+            "unwatched"
+          ]
+        },
+        {
+          "description": "Nobody observed it for `orphan_grace_minutes`. No last event.",
+          "type": "string",
+          "enum": [
+            "no_observer"
+          ]
+        },
+        {
+          "description": "It could not be read eight times in a row.",
+          "type": "string",
+          "enum": [
+            "unreadable"
+          ]
+        },
+        {
+          "description": "Ten notifications in a row had nothing but comments and reviews.",
+          "type": "string",
+          "enum": [
+            "no_progress"
+          ]
+        }
+      ]
     }
   }
 }

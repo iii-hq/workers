@@ -191,7 +191,7 @@ pub const INVALID_ARGS: &str = "INVALID_ARGS";
 /// Rejection code of an observer the webhook store could not persist.
 pub const STORAGE_FAILURE: &str = "STORAGE_FAILURE";
 
-pub(crate) const WATCH_DESCRIPTION: &str = "Watch a pull request until it is merged, or with stop_on: closed also until it is closed. Observe github::pr::on-event with the same watch_id first, then call this; it returns the state now. Works without any setup: the worker looks at GitHub every two minutes, and every 30 seconds while checks run. With webhooks.enabled GitHub calls it instead, and a missing prerequisite is refused with the fix list (github::setup::webhooks-status). expires_at must be in the future, within webhooks.max_watch_days (default 30). Calling it again for the same pull request answers the state now, lets a stopped watch go on, and applies another expires_at, events or stop_on; a completed or expired watch stays as it is.";
+pub(crate) const WATCH_DESCRIPTION: &str = "Watch a pull request until it is merged, or with stop_on: closed also until it is closed. Observe github::pr::on-event with the same watch_id first, then call this; it returns the state now. Works without any setup: the worker looks at GitHub every two minutes, and every 30 seconds while checks run. With webhooks.enabled GitHub calls it instead, and a missing prerequisite is refused with the fix list (github::setup::webhooks-status). expires_at must be in the future, within webhooks.max_watch_days (default 30). Calling it again for the same pull request answers the state now and applies another expires_at, events or stop_on. A watch that has ended starts again this way, whatever ended it: `untold` in the answer names what it had found and nobody was told, and no event follows for that. Once the pull request is merged, or closed and the call says stop_on: closed, it does not start again: the answer is completed.";
 
 /// `onObservationDeliver` of `github::pr::on-event`. Each call carries one
 /// subscriber's notification (its id in `metadata.subscriber`, matched by
@@ -369,12 +369,12 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<WatchId>| {
             let s = s.clone();
             async move {
-                storage_task(async move { s.status(&req.watch_id) })
+                storage_task(async move { s.watch_status(&req.watch_id).await })
                     .await
                     .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Read persisted snapshot and health without secrets or polling GitHub.")
+        .description("Read persisted snapshot and health without secrets or polling GitHub. Of a watch that has ended it also says why, and in `untold` what was found and nobody was told.")
         .metadata(titles::metadata("github::pr::watch-status")),
     );
     let s = service.clone();

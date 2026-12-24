@@ -916,7 +916,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
             "github::pr::watch-status",
-            "Read persisted snapshot and health without secrets or polling GitHub.",
+            "Read persisted snapshot and health without secrets or polling GitHub. Of a watch that has ended it also says why, and in `untold` what was found and nobody was told.",
         ),
         spec::<crate::webhooks::notifications::EventDetailRequest, crate::webhooks::PrEvent>(
             "github::pr::event-detail",
