@@ -826,8 +826,9 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
-  # egress::use, routes::set and routes::remove change where traffic leaves, so
-  # they fall through to needs_approval.
+  # egress::use, routes::set and routes::remove change where traffic leaves, and
+  # a route with a tag has the worker make auth keys, so they fall through to
+  # needs_approval.
   - tailscale::egress::status
   - tailscale::egress::verify
   - tailscale::egress::routes::list

@@ -227,7 +227,7 @@
             ]
           },
           "joined": {
-            "description": "Its node has signed in to the tailnet before; it keeps its identity, and needs the key again only once Tailscale expires its own.",
+            "description": "Its node has signed in to the tailnet before; it keeps its identity, and needs a key again only once Tailscale expires its own.",
             "type": "boolean"
           },
           "on_down": {
@@ -257,6 +257,10 @@
             ],
             "description": "The route's state; none until the worker has read it once."
           },
+          "tag": {
+            "description": "The tag of the keys the worker makes for its node; empty when it makes none.",
+            "type": "string"
+          },
           "wireguard_port": {
             "description": "The UDP port its node takes for WireGuard; 0: one the system picks.",
             "format": "uint16",
@@ -271,6 +275,7 @@
           "on_down",
           "proxy",
           "route",
+          "tag",
           "wireguard_port"
         ],
         "type": "object"

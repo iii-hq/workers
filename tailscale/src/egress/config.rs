@@ -75,6 +75,10 @@ pub struct RouteConfig {
     /// Auth key for the route's node, as `secret://NAME`: used when the node has to sign in, at
     /// first and again once Tailscale expires its own key.
     pub auth_key: String,
+    /// Instead of `auth_key`: a tag, such as `tag:egress`. Whenever the node has to sign in, the
+    /// worker makes a key for it through the admin API, for one device and with this tag alone.
+    /// The worker's OAuth client must carry exactly this tag, or a tag that owns it.
+    pub tag: String,
     /// Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.
     pub hostname: String,
     /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
@@ -94,6 +98,7 @@ impl Default for RouteConfig {
             probe_seconds: 0,
             probe_failures: 2,
             auth_key: String::new(),
+            tag: String::new(),
             hostname: String::new(),
             expect_addresses: Vec::new(),
         }
@@ -107,6 +112,14 @@ pub fn valid_route_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// `tag:` and a name of letters, digits and `-`, starting with a letter.
+fn valid_tag(tag: &str) -> bool {
+    tag.strip_prefix("tag:").is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
 }
 
 impl EgressConfig {
@@ -163,6 +176,15 @@ impl EgressConfig {
                 return Err(format!(
                     "{at}.auth_key must be a reference (secret://NAME or env://NAME), never the key"
                 ));
+            }
+            if !route.tag.is_empty() {
+                // Not repeated: a key pasted here would be.
+                if !valid_tag(&route.tag) {
+                    return Err(format!("{at}.tag must be one tag, such as tag:egress"));
+                }
+                if !route.auth_key.is_empty() {
+                    return Err(format!("{at} takes auth_key or tag, not both"));
+                }
             }
             if !route.hostname.is_empty() && !valid_hostname(&route.hostname) {
                 return Err(format!("{at}.hostname must be a DNS label"));
@@ -242,6 +264,33 @@ mod tests {
 
         config.routes.get_mut("home").unwrap().exit_nodes.clear();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn a_route_has_one_tag_or_a_key() {
+        let mut config = EgressConfig::default();
+        config.routes.insert("home".into(), route(1055));
+        let mut with = |tag: &str, auth_key: &str| {
+            let route = config.routes.get_mut("home").unwrap();
+            route.tag = tag.into();
+            route.auth_key = auth_key.into();
+            config.validate()
+        };
+        with("tag:home-egress", "").unwrap();
+        for bad in [
+            "egress",
+            "tag:",
+            "tag:a b",
+            "tag:a,tag:b",
+            "tag:-x",
+            "tag:1",
+        ] {
+            assert!(with(bad, "").unwrap_err().contains(".tag must be"), "{bad}");
+        }
+        let error = with("tskey-auth-SECRET", "").unwrap_err();
+        assert!(!error.contains("SECRET"), "{error}");
+        let error = with("tag:egress", "secret://HOME_KEY").unwrap_err();
+        assert!(error.contains("not both"), "{error}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
-  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. A new route gets the ports you leave out; an existing one keeps everything you leave out.",
+  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. With `tag` instead (such as `tag:egress`), the worker makes a one-time key with that tag through the admin API whenever the node has to sign in, for which its OAuth client must carry exactly this tag, or a tag that owns it. A new route gets the ports you leave out; an existing one keeps everything you leave out.",
   "function_id": "tailscale::egress::routes::set",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -26,7 +26,7 @@
     "properties": {
       "auth_key": {
         "default": null,
-        "description": "Where the node's auth key is kept, as `secret://NAME`, readable by `tailscale`; left out: the route's own.",
+        "description": "Where the node's auth key is kept, as `secret://NAME`, readable by `tailscale`; replaces `tag`. Left out: the route's own.",
         "type": [
           "string",
           "null"
@@ -80,6 +80,14 @@
         "minimum": 0.0,
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "tag": {
+        "default": null,
+        "description": "The tag of the keys the worker makes for the node; replaces `auth_key`. Left out: the route's own.",
+        "type": [
+          "string",
           "null"
         ]
       },
@@ -322,7 +330,7 @@
         ]
       },
       "joined": {
-        "description": "Its node has signed in to the tailnet before; it keeps its identity, and needs the key again only once Tailscale expires its own.",
+        "description": "Its node has signed in to the tailnet before; it keeps its identity, and needs a key again only once Tailscale expires its own.",
         "type": "boolean"
       },
       "on_down": {
@@ -352,6 +360,10 @@
         ],
         "description": "The route's state; none until the worker has read it once."
       },
+      "tag": {
+        "description": "The tag of the keys the worker makes for its node; empty when it makes none.",
+        "type": "string"
+      },
       "wireguard_port": {
         "description": "The UDP port its node takes for WireGuard; 0: one the system picks.",
         "format": "uint16",
@@ -366,6 +378,7 @@
       "on_down",
       "proxy",
       "route",
+      "tag",
       "wireguard_port"
     ],
     "title": "RouteSummary",

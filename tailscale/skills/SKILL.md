@@ -127,7 +127,7 @@ Tailnet (admin API):
 
 Egress routes:
 
-- `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — the routes out through a chosen exit node, each with a proxy on loopback; create, change or remove one.
+- `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — the routes out through a chosen exit node, each with a proxy on loopback; create, change or remove one. Its node signs in with `auth_key` (`secret://NAME`), or with a one-time key the worker makes when `tag` is given.
 - `tailscale::egress::status` / `tailscale::egress::verify` — whether a route is up and its proxy; which public address its traffic leaves from.
 - `tailscale::egress::use` — send a route through another of its exit nodes for a while.
 - `tailscale::egress::on-changed` — observe it to hear when a route goes up or down or changes exit node.

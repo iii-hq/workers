@@ -154,6 +154,14 @@ iii call tailscale::egress::status route=home
 curl --proxy socks5h://127.0.0.1:1055 https://example.com
 ```
 
+Or let the worker make the key. Its [admin API](#tailnet-admin-api) credential needs the `auth_keys` scope, and an OAuth client must carry exactly the tag the route's node gets, or a tag that owns it in the policy's `tagOwners`. Name that tag instead of `auth_key`:
+
+```bash
+iii call tailscale::egress::routes::set --json '{"route":"home","exit_nodes":["home-router"],"tag":"tag:egress"}'
+```
+
+Whenever the route's node has to sign in, the worker makes a key for it: for one device, preauthorized, with that tag alone, valid for ten minutes. The node reads it from a file only the worker's user can read, which is removed right after; it is stored nowhere else. If Tailscale makes a key with other tags or of another kind (reusable, ephemeral or not preauthorized), or refuses the sign-in, the route stays down, `reason` says why and the worker deletes the key. A sign-in that takes too long may still go through, so its key is left to expire. The worker makes the route's next key about ten minutes later, or at once when the route's settings, `egress.state_dir` or `egress.tailscaled_binary` change or the worker restarts.
+
 `status` returns the route's `proxy`. The proxy forwards only while the route is up: its node is running, and its exit node is online and in use. Otherwise it refuses connections, and it cuts open ones when the route goes down. Two things can still leave directly from this machine: name lookups, when the exit node offers no DNS, and what is sent in the brief moment between the route's node stopping, its exit node withdrawing its offer, or someone else changing its exit node, and the daemon reporting it. After such a moment, a route with an HTTP port starts its daemon again, since its HTTP proxy may have kept a direct connection. The worker holds the port from the moment the route is defined. When `up` is false, `reason` says why.
 
 A route is a setting, so it can also be written in the configuration:
@@ -175,6 +183,7 @@ egress:
       probe_seconds: 0                # fetch check_url through the route this often; 0: off
       probe_failures: 2               # failed probes in a row before the exit node counts as down
       auth_key: secret://HOME_EGRESS_KEY  # used when the node has to sign in
+      tag: ""                         # instead of auth_key: make a one-time key with this tag
       hostname: ""                    # empty: iii-egress-<route>
       expect_addresses: []            # addresses egress::verify must see
 ```
@@ -209,7 +218,7 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 
 - Read-only functions (status, peers, netcheck, ping, whois, DNS, preferences, route list, Taildrop targets, lock status, accounts, metrics) are allowed for agents by default. Connect, login, logout, publishing, route removal, preference changes, exit node, Taildrop, Taildrive, certificates, account switch, and update need approval.
 - Serve routes are reachable only by devices your tailnet policy admits and carry `Tailscale-User-Login` / `Tailscale-User-Name` headers. Funnel routes are public and carry no identity headers; both locks (`allow_funnel` and `confirm_public`) are required and the page confirms before publishing.
-- `egress::status`, `verify` and `routes::list` are allowed for agents by default; `use`, `routes::set` and `routes::remove` need approval. An egress proxy listens on loopback without a password, so any program on the machine can use it.
+- `egress::status`, `verify` and `routes::list` are allowed for agents by default; `use`, `routes::set` and `routes::remove` need approval. `routes::set` with a `tag` also has the worker make auth keys with that tag. An egress proxy listens on loopback without a password, so any program on the machine can use it.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
 - A `whois` that names a `capability` needs approval for agents, since it reads what the tailnet policy grants a machine. A worker that calls it directly does not go through these rules.
 - Responses never include node keys, private keys, or login secrets, nor capability maps beyond the grants of the one capability `whois` is asked for; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.

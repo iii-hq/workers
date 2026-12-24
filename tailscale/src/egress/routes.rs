@@ -3,7 +3,8 @@
 //! A route is a setting of this worker (`egress.routes`), changed while it runs: `set` creates
 //! or changes one, `remove` takes one out, and `list` shows every route with its state. The
 //! worker writes its own settings entry through `configuration`, and picks the change up as it
-//! picks up any other. A route's auth key is named by reference, never passed.
+//! picks up any other. A route's auth key is named by reference, never passed, or made by the
+//! worker with the route's tag.
 
 use std::collections::HashSet;
 
@@ -22,7 +23,7 @@ pub const SET_ID: &str = "tailscale::egress::routes::set";
 pub const REMOVE_ID: &str = "tailscale::egress::routes::remove";
 
 pub const LIST_DESC: &str = "Every egress route this worker has, with its exit nodes, its proxies on loopback, whether its node has signed in, and its state (up, why not, the exit node in use).";
-pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. A new route gets the ports you leave out; an existing one keeps everything you leave out.";
+pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. With `tag` instead (such as `tag:egress`), the worker makes a one-time key with that tag through the admin API whenever the node has to sign in, for which its OAuth client must carry exactly this tag, or a tag that owns it. A new route gets the ports you leave out; an existing one keeps everything you leave out.";
 pub const REMOVE_DESC: &str = "Take an egress route out: its node stops and its proxies close. Its node stays in the tailnet and its state folder on disk, so the same route set again keeps its identity.";
 
 /// The first loopback port a route's proxies are given, and the first WireGuard port.
@@ -54,7 +55,9 @@ pub struct RouteSummary {
     pub wireguard_port: u16,
     /// The reference its auth key is read from; empty when it names none.
     pub auth_key: String,
-    /// Its node has signed in to the tailnet before; it keeps its identity, and needs the key
+    /// The tag of the keys the worker makes for its node; empty when it makes none.
+    pub tag: String,
+    /// Its node has signed in to the tailnet before; it keeps its identity, and needs a key
     /// again only once Tailscale expires its own.
     pub joined: bool,
     /// The route's state; none until the worker has read it once.
@@ -82,10 +85,14 @@ pub struct SetInput {
     /// Host name of its node; left out: the route's own (empty: `iii-egress-<route>`).
     #[serde(default)]
     pub hostname: Option<String>,
-    /// Where the node's auth key is kept, as `secret://NAME`, readable by `tailscale`; left out:
-    /// the route's own.
+    /// Where the node's auth key is kept, as `secret://NAME`, readable by `tailscale`; replaces
+    /// `tag`. Left out: the route's own.
     #[serde(default)]
     pub auth_key: Option<String>,
+    /// The tag of the keys the worker makes for the node; replaces `auth_key`. Left out: the
+    /// route's own.
+    #[serde(default)]
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -112,6 +119,7 @@ fn summary(egress: &Egress, name: &str, route: &RouteConfig) -> RouteSummary {
         http_proxy: (route.http_port != 0).then(|| format!("http://127.0.0.1:{}", route.http_port)),
         wireguard_port: route.wireguard_port,
         auth_key: route.auth_key.clone(),
+        tag: route.tag.clone(),
         joined: settings
             .egress
             .state_root()
@@ -222,6 +230,19 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
             "invalid_request: auth_key names where the key is kept (secret://NAME), never the key itself; nothing was changed",
         )?;
         changed.push("auth_key");
+    }
+    if let Some(tag) = &input.tag {
+        route.tag = tag.trim().to_string();
+        changed.push("tag");
+    }
+    // A route has one or the other. The one this call does not name is written empty even when it
+    // reads as empty now: a template stored there may not later.
+    if input.auth_key.is_none() && input.tag.is_some() && !route.tag.is_empty() {
+        route.auth_key.clear();
+        changed.push("auth_key");
+    } else if input.auth_key.is_some() && input.tag.is_none() {
+        route.tag.clear();
+        changed.push("tag");
     }
     if let Some(on_down) = input.on_down {
         route.on_down = on_down;

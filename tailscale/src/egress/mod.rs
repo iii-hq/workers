@@ -21,6 +21,7 @@ pub mod exit_address;
 pub mod functions;
 mod gate;
 pub mod listeners;
+mod node_key;
 pub mod routes;
 
 use std::collections::{BTreeMap, HashMap};
@@ -39,7 +40,7 @@ use self::config::RouteConfig;
 use self::decide::{OnlineSince, Status, choose, parse_status};
 use self::gate::{Gate, Upstream};
 use self::listeners::{Kind, Listeners, Listening};
-use crate::api::EngineCall;
+use crate::api::{Api, EngineCall};
 use crate::config::{SharedConfig, WorkerConfig};
 
 /// Where a route stands, as `tailscale::egress::status` reports it.
@@ -153,6 +154,8 @@ struct Runtime {
     failures: u32,
     /// When the node last began to sign in, and how that went.
     last_login: Option<(Instant, Result<(), String>)>,
+    /// How long after that it may try again.
+    login_again: Duration,
     /// The node has been seen signed in ([`JOINED`] is written).
     joined: bool,
     online_since: OnlineSince,
@@ -190,6 +193,7 @@ struct Waiting {
     /// When the key was last looked for, and where.
     since: Instant,
     auth_key: String,
+    tag: String,
     reason: String,
 }
 
@@ -205,6 +209,8 @@ struct Behind {
 pub struct Egress {
     config: SharedConfig,
     engine: EngineCall,
+    /// The admin API, for the keys of routes with a `tag`.
+    api: Arc<Api>,
     emit: Emit,
     runtimes: tokio::sync::Mutex<HashMap<String, Runtime>>,
     states: Arc<RwLock<BTreeMap<String, RouteState>>>,
@@ -268,6 +274,12 @@ const JOINED: &str = "joined";
 /// How often a route that cannot start yet looks for its auth key again.
 const KEY_RECHECK: Duration = Duration::from_secs(60);
 
+/// How long after a sign-in began the route's node may try again; [`KEY_AGAIN`] once a key was,
+/// or may have been, made for it, so a node that cannot sign in does not have the worker make
+/// one every minute.
+const SIGN_IN_AGAIN: Duration = Duration::from_secs(60);
+const KEY_AGAIN: Duration = Duration::from_secs(10 * 60);
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -282,6 +294,7 @@ fn proxy_url(port: u16) -> String {
 impl Egress {
     pub fn new(config: SharedConfig, engine: EngineCall, emit: Emit) -> Self {
         Self {
+            api: Arc::new(Api::new(config.clone(), engine.clone())),
             config,
             engine,
             emit,
@@ -579,22 +592,29 @@ impl Egress {
     /// The auth key the route's node signs in with.
     async fn auth_key(&self, route: &RouteConfig) -> Result<String, String> {
         if route.auth_key.is_empty() {
-            return Err("the route has no auth_key".to_string());
+            return Err("the route has no auth_key and no tag".to_string());
         }
         crate::api::secrets::resolve(&self.engine, &route.auth_key).await
     }
 
-    /// Whether the route's auth key resolves, asked at most once a minute and logged only when
-    /// the answer changes.
+    /// Whether the route's auth key resolves, or the worker has a credential to make one with,
+    /// asked at most once a minute and logged only when the answer changes.
     async fn key_ready(&self, name: &str, route: &RouteConfig) -> Result<(), String> {
         let previous = self.waiting.lock().unwrap().get(name).cloned();
         if let Some(waiting) = &previous
             && waiting.auth_key == route.auth_key
+            && waiting.tag == route.tag
             && waiting.since.elapsed() < KEY_RECHECK
         {
             return Err(waiting.reason.clone());
         }
-        let outcome = self.auth_key(route).await.map(drop).map_err(|reason| {
+        // A route with a tag has its key made as its node signs in.
+        let ready = if route.tag.is_empty() {
+            self.auth_key(route).await.map(drop)
+        } else {
+            self.can_make_keys().await
+        };
+        let outcome = ready.map_err(|reason| {
             format!("the route's node has not signed in yet, so nothing is started: {reason}")
         });
         match outcome {
@@ -611,6 +631,7 @@ impl Egress {
                     Waiting {
                         since: Instant::now(),
                         auth_key: route.auth_key.clone(),
+                        tag: route.tag.clone(),
                         reason: reason.clone(),
                     },
                 );
@@ -657,6 +678,7 @@ impl Egress {
             next_start: Instant::now(),
             failures: 0,
             last_login: None,
+            login_again: SIGN_IN_AGAIN,
             joined: false,
             online_since: OnlineSince::new(),
         })
@@ -1039,8 +1061,8 @@ impl Egress {
         Ok(())
     }
 
-    /// Signs the route's node in with its auth key, at most once a minute; in between it answers
-    /// how the last attempt went.
+    /// Signs the route's node in with its auth key, at most once a minute (every ten when a key
+    /// is made for it); in between it answers how the last attempt went.
     async fn sign_in(
         &self,
         settings: &WorkerConfig,
@@ -1050,14 +1072,16 @@ impl Egress {
         runtime: &mut Runtime,
     ) -> Result<(), String> {
         if let Some((at, outcome)) = &runtime.last_login
-            && at.elapsed() < Duration::from_secs(60)
+            && at.elapsed() < runtime.login_again
         {
             return outcome.clone();
         }
         let at = Instant::now();
+        let mut again = SIGN_IN_AGAIN;
         let outcome = self
-            .sign_in_now(settings, dir, socket, name, &runtime.config)
+            .sign_in_now(settings, dir, socket, name, &runtime.config, &mut again)
             .await;
+        runtime.login_again = again;
         if outcome.is_ok() {
             // `up --reset` cleared the exit node; the next pass sets and probes it again.
             runtime.last_set = None;
@@ -1067,8 +1091,17 @@ impl Egress {
         outcome
     }
 
-    /// The key reaches the CLI as a file readable by this user only, removed as this ends, cut
-    /// short or not.
+    /// Moves every route's last sign-in `by` into the past, as if that time had gone by.
+    #[doc(hidden)]
+    pub async fn backdate_sign_ins(&self, by: Duration) {
+        for runtime in self.runtimes.lock().await.values_mut() {
+            if let Some((at, _)) = &mut runtime.last_login {
+                *at -= by;
+            }
+        }
+    }
+
+    /// Signs in with the route's auth key, or with one made for this sign-in alone.
     async fn sign_in_now(
         &self,
         settings: &WorkerConfig,
@@ -1076,8 +1109,43 @@ impl Egress {
         socket: &Path,
         name: &str,
         route: &RouteConfig,
+        again: &mut Duration,
     ) -> Result<(), String> {
-        let key = self.auth_key(route).await?;
+        if route.tag.is_empty() {
+            let key = self.auth_key(route).await?;
+            return self
+                .sign_in_with(settings, dir, socket, name, route, key)
+                .await;
+        }
+        let made = self.make_key(name, &route.tag, again).await?;
+        let outcome = match made.check(&route.tag) {
+            Ok(()) => {
+                let key = made.value.expose().to_string();
+                self.sign_in_with(settings, dir, socket, name, route, key)
+                    .await
+            }
+            Err(reason) => Err(reason),
+        };
+        // Past the CLI's time, the node may still be signing in with the key.
+        if let Err(reason) = &outcome
+            && !reason.ends_with(CLI_TIMED_OUT)
+        {
+            self.discard_key(name, made.id());
+        }
+        outcome
+    }
+
+    /// The key reaches the CLI as a file readable by this user only, removed as this ends, cut
+    /// short or not.
+    async fn sign_in_with(
+        &self,
+        settings: &WorkerConfig,
+        dir: &Path,
+        socket: &Path,
+        name: &str,
+        route: &RouteConfig,
+        key: String,
+    ) -> Result<(), String> {
         let path = dir.join(KEY_FILE);
         // The write owns the file's removal: cut short here, it may still finish.
         let key_file = blocking(move || {
@@ -1253,6 +1321,9 @@ impl Egress {
     }
 }
 
+/// Ends the error of a CLI call that `command_timeout_ms` cut short.
+const CLI_TIMED_OUT: &str = "the Tailscale CLI timed out";
+
 /// Runs the CLI against one route's daemon. `Err` carries what it printed.
 async fn cli(settings: &WorkerConfig, socket: &Path, args: &[&str]) -> Result<String, String> {
     let output = tokio::time::timeout(
@@ -1265,7 +1336,7 @@ async fn cli(settings: &WorkerConfig, socket: &Path, args: &[&str]) -> Result<St
             .output(),
     )
     .await
-    .map_err(|_| "the Tailscale CLI timed out".to_string())?
+    .map_err(|_| CLI_TIMED_OUT.to_string())?
     .map_err(|error| format!("could not run the Tailscale CLI: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     if output.status.success() {
