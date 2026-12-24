@@ -1063,6 +1063,17 @@ fn keys(text: &str) -> Vec<Span> {
 /// What in `text` may be Base64, no longer than a line of a key.
 pub fn runs(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii() || !base64(c as u8))
+        .flat_map(|run| {
+            // Only its end has a `=`: what comes after one is another (`msg=MIIE…`).
+            let mut rest = run;
+            std::iter::from_fn(move || {
+                let sign = rest.find('=').unwrap_or(rest.len());
+                let end = rest[sign..].find(|c| c != '=');
+                let (one, more) = rest.split_at(end.map_or(rest.len(), |end| sign + end));
+                rest = more;
+                (!one.is_empty()).then_some(one)
+            })
+        })
         .filter(|run| (4..=76).contains(&run.len()))
 }
 
@@ -1108,6 +1119,18 @@ fn between<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     found
 }
 
+/// Where the first and the last line of a private key are in a text, the last of each.
+fn edges(text: &str) -> (Option<usize>, Option<usize>) {
+    let edge = |word: &str| {
+        let own = |at: &usize| private(&text[at + word.len()..]).is_some();
+        dashed(text, word).filter(own).last()
+    };
+    match text.contains("PRIVATE") {
+        true => (edge("BEGIN"), edge("END")),
+        false => (None, None),
+    }
+}
+
 /// The lines of the private keys that were logged one by one, each in a record of its own with something before it.
 /// `of` tells who wrote a record, and what. Only between the first and the last line of a key are they told from what
 /// else looks like that, such as the long ids of some clouds.
@@ -1116,14 +1139,7 @@ pub fn logged_keys<'a, T>(
     of: impl Fn(&'a T) -> (Option<&'a str>, &'a str),
 ) -> Vec<&'a str> {
     const NEAR: usize = 5_000;
-    let edge = |text: &str, word: &str| {
-        let own = |at: &usize| private(&text[at + word.len()..]).is_some();
-        dashed(text, word).filter(own).last()
-    };
-    let edges = |record| match of(record).1 {
-        text if text.contains("PRIVATE") => (edge(text, "BEGIN"), edge(text, "END")),
-        _ => (None, None),
-    };
+    let edges = |record| edges(of(record).1);
     let mut found = Vec::new();
     // What `who` wrote from a record on, up to another edge, and whether a key ends there.
     let walk = |who: Option<&str>, records: &mut dyn Iterator<Item = &'a T>| {
@@ -1150,6 +1166,109 @@ pub fn logged_keys<'a, T>(
         }
     }
     found
+}
+
+/// `logged_keys` of a part of a log, oldest first: what of a key is in it when its first or its last line is not. For who
+/// may not read one: here an id can be taken for a line of a key. One is when it is as long as those are and is the first
+/// that somebody wrote here, or others as long come with the same words around them, before any first or last line.
+pub fn cut_keys<'a, T>(
+    records: &'a [T],
+    of: impl Fn(&'a T) -> (Option<&'a str>, &'a str),
+) -> Vec<&'a str> {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    // The one of a line that is as long as PEM's, OpenSSH's and MIME's are, and where it is.
+    let alone = |text: &'a str| {
+        let mut all = key_lines(text).filter(|run| matches!(run.len(), 64 | 70 | 76));
+        all.next().filter(|_| all.next().is_none())
+    };
+    let mut found = logged_keys(records, &of);
+    let mut own: BTreeMap<Option<&str>, Vec<&'a str>> = BTreeMap::new();
+    for record in records {
+        let (who, text) = of(record);
+        own.entry(who).or_default().push(text);
+    }
+    for lines in own.values() {
+        let first = lines.iter().take(KEY_LINES);
+        let first = first.take_while(|text| edges(text) == (None, None));
+        let first = first.enumerate();
+        let first: Vec<(usize, &str, &str)> = first
+            .filter_map(|(n, text)| Some((n, *text, alone(text)?)))
+            .collect();
+        // No line of a key comes twice.
+        let mut times: HashMap<&str, usize> = first.iter().map(|(.., run)| (*run, 0)).collect();
+        if !times.is_empty() {
+            for run in lines.iter().flat_map(|text| runs(text)) {
+                times.entry(run).and_modify(|n| *n += 1);
+            }
+        }
+        let once = first.into_iter().filter(|(.., run)| times[run] == 1);
+        let mut alike: HashMap<(String, usize), Vec<(usize, &str)>> = HashMap::new();
+        for (n, text, run) in once {
+            let (start, end) = span(text, run);
+            let words = [&text[..start], &text[end..]].map(without_numbers);
+            let words = (words.join("\n"), run.len());
+            alike.entry(words).or_default().push((n, run));
+        }
+        let cut = alike.values().filter(|all| all.len() > 1 || all[0].0 == 0);
+        found.extend(cut.flatten().map(|(_, run)| *run));
+        // The last one is short: it comes right after another, or right before the end.
+        let known: HashSet<&str> = found.iter().copied().collect();
+        for two in lines.windows(2) {
+            let (above, below) = (two[0], two[1]);
+            if !known.is_empty()
+                && let Some(run) = runs(above).find(|run| known.contains(run))
+            {
+                found.extend(short(below, above, span(above, run)));
+            }
+            if let (_, Some(end)) = edges(below) {
+                let start = below[..end].trim_end_matches('-').len();
+                let name = below[end..].find("KEY").map_or(end, |at| end + at + 3);
+                let rest = below[name..].trim_start_matches(" BLOCK");
+                let rest = rest.trim_start_matches('-');
+                found.extend(short(above, below, (start, below.len() - rest.len())));
+            }
+        }
+    }
+    found
+}
+
+/// What `text` has in the place of `part` of another line, when it is the short last line of a key: the words around both
+/// are the same.
+fn short<'a>(text: &'a str, line: &str, part: Span) -> Option<&'a str> {
+    let rest = after(text, &line[..part.0])?;
+    let other = |c: char| !c.is_ascii() || !base64(c as u8);
+    let (run, rest) = rest.split_at(rest.find(other).unwrap_or(rest.len()));
+    let same = after(rest, &line[part.1..]).is_some_and(str::is_empty);
+    let word = run.bytes().all(|c| c.is_ascii_lowercase());
+    (same && !word && run.len() >= 4 && run.len().is_multiple_of(4)).then_some(run)
+}
+
+/// What comes in `text` after `words`, whatever the numbers in both are: a time, a count.
+fn after<'a>(mut text: &'a str, mut words: &str) -> Option<&'a str> {
+    let number = |c: char| c.is_ascii_digit();
+    while let Some(next) = words.chars().next() {
+        if number(next) {
+            words = words.trim_start_matches(number);
+            text = text.strip_prefix(number)?.trim_start_matches(number);
+        } else {
+            words = &words[next.len_utf8()..];
+            text = text.strip_prefix(next)?;
+        }
+    }
+    Some(text)
+}
+
+/// A text with a 0 for each number in it.
+fn without_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c.is_ascii_digit() {
+            true if out.ends_with('0') => {}
+            true => out.push('0'),
+            false => out.push(c),
+        }
+    }
+    out
 }
 
 /// What there is of a key from `start` to `end`: without the quotes, breaks and signs around it.
@@ -2718,6 +2837,70 @@ mod tests {
             let link = format!("https://acme.example/{rest}");
             assert_eq!(told(&link), link);
         }
+    }
+
+    /// Two lines of a key that is cut at both ends, with other lines of the same worker between them, and one id alone.
+    #[test]
+    fn a_cut_key_is_told_with_its_own_words_between() {
+        const ONE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        const TWO: &str = "MzEfYyjiWA4R4/M2bS1GB4t7NXp98C3supV7wE9qZ0hT5bRkYtGfDsAqLmNoPcVx";
+        const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+        let lines = [
+            "took order 57".to_string(),
+            format!("10:05:03 shop: {ONE}"),
+            "took order 58".into(),
+            format!("10:05:04 shop: {TWO}"),
+            "took order 59".into(),
+            format!("the store said {ID}"),
+        ];
+        let mut found = cut_keys(&lines, |line| (Some("orders"), line));
+        found.sort_unstable();
+        assert_eq!(found, [ONE, TWO]);
+    }
+
+    /// Whoever writes to a log may write what looks like keys, as much as a page holds: it is read once, not once for each.
+    #[test]
+    fn the_keys_of_a_page_cost_what_the_page_is_long() {
+        let _alone = crate::bounded::alone();
+        let run = |n: usize| {
+            let all = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut n = n as u64 + 1;
+            let signs = (0..64).map(|_| {
+                n = n
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                char::from(all[(n >> 58) as usize])
+            });
+            signs.collect::<String>()
+        };
+        let page = |size: usize, each: usize| -> Vec<String> {
+            let line = |n: usize| {
+                (0..each)
+                    .map(|k| format!("id {} ", run(n * each + k)))
+                    .collect()
+            };
+            (0..size).map(line).collect()
+        };
+        let cost = |page: &[String]| {
+            let started = crate::bounded::worked();
+            let found = cut_keys(page, |line| (Some("orders"), line));
+            let found: std::collections::HashSet<_> = found.into_iter().collect();
+            (crate::bounded::worked() - started, found.len())
+        };
+        // The same signs in all, in lines of one and of many.
+        let (one, found) = cost(&page(1_000, 1));
+        assert_eq!(
+            found,
+            KEY_LINES + 1,
+            "the first ones, and the one after them"
+        );
+        let (many, found) = cost(&page(1_000, 50));
+        assert_eq!(found, 0, "no line of a key has two");
+        println!("1,000 lines of one: {one} s, of 50: {many} s");
+        assert!(
+            many < 200.0 * one.max(0.001),
+            "{many} s, and {one} s for lines of one"
+        );
     }
 
     /// A text made to be slow takes no longer than its length, and is never cut in a character.

@@ -2615,6 +2615,54 @@ async fn the_lines_of_a_deployment_hide_what_the_env_file_holds() {
     }
 }
 
+/// Anybody hears the events, and an agent reads a deployment: its last lines hide there what the log hides. The person's
+/// page has them as they are.
+#[tokio::test]
+async fn the_lines_of_a_deployment_hide_from_an_agent_what_the_log_hides() {
+    use support::keys::{BODY, TAIL, shown};
+    use support::live::{as_agent, as_person};
+    const VALUE: &str = "q8Z/7tR+x2Lm9Kd3v==";
+    let s = setup(plan(false)).await;
+    let ctx = &s.h.ctx;
+    std::fs::write(s.ws.join(".env.local"), format!("PAY_KEY={VALUE}\n")).unwrap();
+    let key = [
+        format!("shop: {BODY}"),
+        format!("shop: {TAIL}"),
+        "shop: -----END PRIVATE KEY-----".into(),
+    ];
+    let mut lines = vec![
+        "migrating 12 tables",
+        "password=tide-lamp-9431",
+        "asked with sk-proj-aB3xK9mQ2vL7aB3xK9mQ2vL7",
+        r"paid with q8Z\/7tR+x2Lm9Kd3v\u003d\u003d",
+        "shop: -----BEGIN PRIVATE KEY-----",
+    ];
+    lines.extend(key.iter().map(String::as_str));
+    lines.push("error: ELIFECYCLE Command exited 1");
+    failed_release(&s, &lines, Some("pnpm migrate")).await;
+    let ask = || WatchRequest {
+        handoff_id: None,
+        deployment_id: Some(DEP_ID.into()),
+    };
+    let page = as_person(watch(ctx, ask())).await.unwrap();
+    let whole = json!(page).to_string();
+    for said in ["tide-lamp-9431", "sk-proj-aB3x", BODY] {
+        assert!(whole.contains(said), "{said}: {whole}");
+    }
+    let agents = json!(as_agent("a-chat", watch(ctx, ask())).await.unwrap()).to_string();
+    let status = iii_cloud::status::status(ctx, StatusRequest::default());
+    let status = json!(as_agent("a-chat", status).await.unwrap()).to_string();
+    let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+    for (to, told) in [("watch", agents), ("status", status), ("events", events)] {
+        assert!(told.contains("migrating 12 tables"), "{to}: {told}");
+        assert!(told.contains("Command exited 1"), "{to}: {told}");
+        for hidden in ["tide-lamp", "sk-proj-aB3x", "7tR", "Lm9Kd3v"] {
+            assert!(!told.contains(hidden), "{to} {hidden}: {told}");
+        }
+        assert_eq!(shown(&told), None, "{to}: {told}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_release_says_what_failed_with_the_release_logs_redacted() {
     let s = setup(plan(false)).await;
