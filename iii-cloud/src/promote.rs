@@ -50,6 +50,7 @@ async fn ends(ctx: &Ctx, request: &PromoteRequest) -> Res<Ends> {
             });
         }
     }
+    crate::generate::only_the_person("promotes in a project that isn't in use")?;
     let (from, to) = tokio::join!(asked(ctx, ids[0]), asked(ctx, ids[1]));
     let ((from, of), (to, other)) = (from?, to?);
     if of != other {

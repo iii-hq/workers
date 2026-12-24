@@ -307,6 +307,12 @@ async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) ->
     let mut out = vec![];
     let named = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(Some(env)))).await;
     out.push(told(named.map(|_| ())));
+    // By its id alone.
+    w.h.ctx
+        .store
+        .update(|s| s.secrets[0].state = SecretState::Waiting);
+    let alone = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(None))).await;
+    out.push(told(alone.map(|_| ())));
     // As it is kept when nothing here ran its environment.
     w.h.ctx.store.update(|s| {
         s.secrets[0].state = SecretState::Waiting;
@@ -329,7 +335,7 @@ async fn only_the_person_sets_a_value_in_an_environment_that_isnt_in_use() {
         let who = format!("{:?}", call.caller);
         assert_eq!(
             each_way(&w, PROD, Some(call)).await,
-            ["PERSON_ONLY"; 4],
+            ["PERSON_ONLY"; 5],
             "{who}"
         );
     }
@@ -337,9 +343,9 @@ async fn only_the_person_sets_a_value_in_an_environment_that_isnt_in_use() {
     assert_eq!(w.asked("/variables").await, 0);
     for call in the_person() {
         let who = format!("{call:?}");
-        assert_eq!(each_way(&w, PROD, call).await, ["ok"; 4], "{who}");
+        assert_eq!(each_way(&w, PROD, call).await, ["ok"; 5], "{who}");
     }
-    assert_eq!(w.writes().len(), 4 * the_person().len());
+    assert_eq!(w.writes().len(), 5 * the_person().len());
 }
 
 /// What a queue, a schedule and the code of an agent could do in the one in use, they still can.
@@ -349,7 +355,7 @@ async fn whoever_set_a_value_in_the_environment_in_use_still_does() {
     let calls = not_the_person().into_iter().map(Some);
     for call in calls.chain(the_person()) {
         let who = format!("{call:?}");
-        assert_eq!(each_way(&w, ENV, call.clone()).await, ["ok"; 4], "{who}");
+        assert_eq!(each_way(&w, ENV, call.clone()).await, ["ok"; 5], "{who}");
         // Naming no environment is naming that one.
         let request = ProvideRequest {
             name: Some("PLAIN".into()),
@@ -363,7 +369,7 @@ async fn whoever_set_a_value_in_the_environment_in_use_still_does() {
     // With none in use, each one that is named isn't it.
     w.h.ctx.store.update(|s| s.project = None);
     let queue = Some(called_by("queue", false));
-    assert_eq!(each_way(&w, ENV, queue).await, ["PERSON_ONLY"; 4]);
+    assert_eq!(each_way(&w, ENV, queue).await, ["PERSON_ONLY"; 5]);
 }
 
 /// Production's key must not take the place of the one the person develops with.

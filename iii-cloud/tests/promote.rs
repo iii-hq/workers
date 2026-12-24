@@ -626,8 +626,18 @@ async fn a_project_that_is_not_in_use_is_found_by_its_environments() {
             missing: false,
         }];
     });
-    let out = promote(&s.h.ctx, request(DEV, ENV)).await.unwrap();
-    assert_eq!((out.number, out.head.as_str()), (43, BRANCH));
+    // Before, only the project in use could be promoted: another one is the person's.
+    for call in not_the_person() {
+        let who = format!("{:?}", call.caller);
+        let out = iii_sdk::scope(Some(call), promote(&s.h.ctx, request(DEV, ENV)));
+        assert_eq!(out.await.unwrap_err().code, "PERSON_ONLY", "{who}");
+        assert_eq!(argv(&s), "", "{who}");
+    }
+    for call in the_person() {
+        let out = iii_sdk::scope(call, promote(&s.h.ctx, request(DEV, ENV)));
+        let out = out.await.unwrap();
+        assert_eq!((out.number, out.head.as_str()), (43, BRANCH));
+    }
     s.h.ctx
         .store
         .update(|st| st.recent_projects[0].missing = true);

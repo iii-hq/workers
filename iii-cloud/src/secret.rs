@@ -252,6 +252,9 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         let elsewhere = |t: &Selected| t.workspace.as_os_str().is_empty();
         if request.environment_id.is_some() || current.target.as_ref().is_some_and(elsewhere) {
             chosen = Some(place::chosen_to_write(ctx, Some(env)).await?);
+        } else {
+            // One that was asked for before another environment was taken into use.
+            place::may_write(ctx, env)?;
         }
         _one = name_lock(env, &current.name).lock_owned().await;
     }
