@@ -7,7 +7,6 @@ import {
   confirmBody,
   parseClaudeCodeSettings,
   parseProjectSkipPermissions,
-  SECTION_HELP,
   SECTION_TITLE,
   SKIP_SUBTITLE,
   SKIP_TITLE,
@@ -76,15 +75,12 @@ describe('the words (§5)', () => {
   it("are the contract's copy", () => {
     expect(SKIP_TITLE).toBe('Skip permission prompts')
     expect(SKIP_SUBTITLE).toBe(
-      "Claude Code runs with --dangerously-skip-permissions: it edits files, runs commands and uses tools without asking. Projects can override this. An agent's Claude Code sub-agents still ask.",
+      'Claude Code edits files and runs commands without asking.',
     )
     expect(CONFIRM_TITLE).toBe('Skip permission prompts?')
     expect(CONFIRM_CANCEL).toBe('Cancel')
     expect(CONFIRM_SKIP).toBe('Skip prompts')
     expect(SECTION_TITLE).toBe('Permission prompts')
-    expect(SECTION_HELP).toBe(
-      "Skip runs Claude Code with --dangerously-skip-permissions in this project's conversations.",
-    )
   })
 
   it('scopes the confirmation to the default or to the project', () => {

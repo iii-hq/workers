@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
+use crate::embed_client::Embedding;
 use crate::error::MemoryError;
 use crate::store::Bank;
 use crate::types::BankInfo;
@@ -73,6 +74,19 @@ pub struct BankListRequest {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BankListResponse {
     pub banks: Vec<BankInfo>,
+    /// The bank read under every repository's: what is about the user.
+    pub default_bank: String,
+    /// Pinned memories a chat is told first, at most.
+    pub pinned_limit: usize,
+    /// Whether recall also goes by meaning: an embedding model answered
+    /// since this worker started. False: by words and labels alone.
+    pub semantic: bool,
+    /// Which model, and where; null while `semantic` is false.
+    pub embedding: Option<Embedding>,
+    /// Whether it is set to learn from conversations (`extraction_enabled`).
+    /// False: it keeps only what is saved into it. Whether a model can do it
+    /// now, and which: `memory::providers`.
+    pub learns: bool,
 }
 
 pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse, MemoryError> {
@@ -84,7 +98,17 @@ pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse
         };
         banks.push(info(deps, &bank).await);
     }
-    Ok(BankListResponse { banks })
+    let cfg = deps.config().await;
+    let embedding = crate::embed_client::current_embedding(&cfg.embed_target())
+        .filter(|_| cfg.embeddings_enabled);
+    Ok(BankListResponse {
+        banks,
+        default_bank: cfg.default_bank.clone(),
+        pinned_limit: cfg.pinned_limit,
+        semantic: embedding.is_some(),
+        embedding,
+        learns: cfg.extraction_enabled,
+    })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

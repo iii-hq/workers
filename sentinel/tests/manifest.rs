@@ -173,7 +173,7 @@ fn the_interface_registers_before_the_durable_dependencies_are_claimed() {
     for registration in [
         "events::register_functions(&iii)",
         "functions::register_all(&iii, &deps)",
-        "configuration::observe_reload(&iii, cell.clone(), error_cell.clone())",
+        "configuration::observe_reload(",
     ] {
         let position = source
             .find(registration)

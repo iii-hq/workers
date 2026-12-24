@@ -1,5 +1,5 @@
 {
-  "description": "List a bank's memories page by page, newest first. `include_superseded` shows history too.",
+  "description": "List a bank's memories page by page, newest first. `include_superseded` shows history too, `titles` names the conversations they came from (outside a turn), and `until` says when those that run out stop being told.",
   "function_id": "memory::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -9,6 +9,17 @@
         "description": "Bank; omitted: the calling session's bank, else the configured default.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "ids": {
+        "default": null,
+        "description": "Only these memories, 500 at most, all in one page (`limit` and `offset` are ignored): what changed, read again.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
           "null"
         ]
       },
@@ -46,6 +57,16 @@
           "string",
           "null"
         ]
+      },
+      "titles": {
+        "default": false,
+        "description": "Also the titles of the conversations this page's memories came from (`titles`). Ignored from inside a turn.",
+        "type": "boolean"
+      },
+      "until": {
+        "default": false,
+        "description": "Also when this page's memories stop being told (`until`).",
+        "type": "boolean"
       }
     },
     "title": "ListRequest",
@@ -58,7 +79,7 @@
         "description": "How a memory entered the store.",
         "oneOf": [
           {
-            "description": "Stated directly in the source conversation.",
+            "description": "Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since ([`Memory::make_theirs`]).",
             "enum": [
               "extracted"
             ],
@@ -232,19 +253,49 @@
       }
     },
     "properties": {
+      "live": {
+        "description": "Live memories the bank holds, whatever the request asks for.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
       "memories": {
         "items": {
           "$ref": "#/definitions/Memory"
         },
         "type": "array"
       },
+      "titles": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "With `titles`: conversation titles by `source.session_id`. One that was deleted or has no title is left out.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "total": {
+        "description": "How many match the request, on every page.",
         "format": "uint",
         "minimum": 0.0,
         "type": "integer"
+      },
+      "until": {
+        "additionalProperties": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "description": "With `until`: by memory id, the instant (epoch ms) from which no turn is told the memory unless it is said again; past, it is told no more, and 0 when every ticket it names is closed. Only those that stop: unpinned, naming a ticket, a pull request or a commit, or tagged `transient`.",
+        "type": [
+          "object",
+          "null"
+        ]
       }
     },
     "required": [
+      "live",
       "memories",
       "total"
     ],

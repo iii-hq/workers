@@ -11,11 +11,11 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import { useSyncExternalStore } from 'react'
-import { type CaptureHandle, startCapture } from './capture'
+import type { Said } from './as-said'
+import { type CaptureHandle, MIC_DENIED, MIC_INSECURE, startCapture } from './capture'
 import { dictationStart, dictationStop } from './client'
-import { base64FromInt16 } from './format'
+import { base64FromInt16, problemOf } from './format'
 import type { TranscriptEvent } from './types'
 
 const LOCAL_FN = 'iii::voice-ui::transcript'
@@ -23,6 +23,9 @@ const MAX_INFLIGHT_PUSHES = 4
 const FLUSH_PUSHES_MS = 2000
 /** Chunks kept while the session is still opening: 30 s of audio. */
 const MAX_EARLY_CHUNKS = 300
+
+/** What keeps the microphone from working and the person can put right: `setup` is Voice's own. */
+export type MicHelpKind = 'denied' | 'insecure' | 'setup'
 
 export type DictationStatus = 'idle' | 'starting' | 'listening' | 'stopping' | 'error'
 
@@ -33,6 +36,12 @@ export interface DictationState {
   /** Segment index of each committed line, a stable key for rendering. */
   committedIds: number[]
   error?: string
+  /** What the person should know while the dictation goes on. */
+  notice?: string
+  /** Shown in a dialog until the person closes it. */
+  help?: MicHelpKind
+  /** What the last dictation came to, when the text does not say it: shown in a small bar for a while. */
+  outcome?: string
 }
 
 /** Internal reducer state: `lastSeq` guards ordering and is not exposed. */
@@ -54,12 +63,14 @@ export const initialDictationReduceState: DictationReduceState = {
 export function reduceTranscriptEvent(state: DictationReduceState, event: TranscriptEvent): DictationReduceState {
   if (event.seq <= state.lastSeq) return state
   const lastSeq = event.seq
+  const notice = event.problem?.message ?? state.notice
   switch (event.kind) {
     case 'partial':
-      return { ...state, status: state.status === 'stopping' ? 'stopping' : 'listening', partial: event.text, lastSeq }
+      return { ...state, notice, status: state.status === 'stopping' ? 'stopping' : 'listening', partial: event.text, lastSeq }
     case 'final':
       return {
         ...state,
+        notice,
         status: state.status === 'stopping' ? 'stopping' : 'listening',
         committed: [...state.committed, event.text],
         committedIds: [...state.committedIds, event.segment],
@@ -73,6 +84,15 @@ export function reduceTranscriptEvent(state: DictationReduceState, event: Transc
     default:
       return { ...state, lastSeq }
   }
+}
+
+/** The state after a call that failed, with the way forward when there is one. */
+export function failedState(state: DictationReduceState, err: unknown): DictationReduceState {
+  const { code, message } = problemOf(err)
+  const help = message === MIC_DENIED ? 'denied' : message === MIC_INSECURE ? 'insecure'
+    // A code is the worker's own refusal; a call that never came back has the bus's.
+    : code && !code.startsWith('invocation') ? 'setup' : undefined
+  return { ...state, status: 'error', partial: '', error: message, help }
 }
 
 interface PushQueueItem {
@@ -122,6 +142,7 @@ export class DictationController {
   private stopMode: { discard: boolean; opening: StartAttempt | null } | null = null
   /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
   private lastDiscard = false
+  private said: Said | null = null
   private generation = 0
   private seq = 0
   private inflight = 0
@@ -134,6 +155,19 @@ export class DictationController {
 
   /** Set before the state that ends a dictation is published, so a listener reads it with that state. */
   lastEndDiscarded = (): boolean => this.lastDiscard
+
+  /** Both texts of the last dictation, when the clean-up changed it. */
+  lastSaid = (): Said | null => this.said
+
+  explain = (help: MicHelpKind): void => this.set((s) => ({ ...s, help }))
+
+  dismissHelp = (): void => {
+    if (this.state.help) this.set((s) => ({ ...s, help: undefined }))
+  }
+
+  dismissOutcome = (): void => {
+    if (this.state.outcome) this.set((s) => ({ ...s, outcome: undefined }))
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -256,6 +290,7 @@ export class DictationController {
   start = (): Promise<void> => {
     if (this.starting || this.stopping || this.sessionId) return this.startPromise ?? Promise.resolve()
     this.starting = true
+    this.said = null
     const generation = ++this.generation
     this.seq = 0
     this.queue = []
@@ -350,7 +385,7 @@ export class DictationController {
       if (sessionId) {
         void dictationStop(this.host.iii, { session_id: sessionId, discard: true }).catch(() => undefined)
       }
-      this.set((s) => ({ ...s, status: 'error', partial: '', error: errorMessage(err) }))
+      this.set((s) => failedState(s, err))
     }
   }
 
@@ -402,14 +437,18 @@ export class DictationController {
         mode.discard ? { session_id: sessionId, discard: true } : { session_id: sessionId }) : null
       this.releaseSession()
       this.lastDiscard = mode.discard
+      const [text, raw] = [res?.text.trim() ?? '', res?.raw_text?.trim() ?? '']
+      this.said = !mode.discard && text && raw && raw !== text ? { text, raw } : null
+      // What was said while the words came is not said again.
+      const outcome = res?.error ?? (res?.problem?.message === this.state.notice ? undefined : res?.problem?.message)
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
-        : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '' })
+        : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', outcome })
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()
       this.lastDiscard = mode.discard
-      this.set((s) => ({ ...(mode.discard ? initialDictationReduceState : s), status: 'error', partial: '', error: errorMessage(err) }))
+      this.set((s) => failedState(mode.discard ? initialDictationReduceState : s, err))
       return mode.discard ? '' : this.state.committed.join(' ')
     }
   }
@@ -445,6 +484,7 @@ export function useDictation(controller: DictationController): UseDictationResul
       committed: state.committed,
       committedIds: state.committedIds,
       error: state.error,
+      notice: state.notice,
     },
     start: controller.start,
     stop: controller.stop,

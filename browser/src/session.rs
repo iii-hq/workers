@@ -46,6 +46,7 @@ use crate::events::{
 use crate::functions::frame::ViewerLease;
 use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
+use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
 
 /// Truncation caps for values that end up in ring buffers and event
@@ -2045,6 +2046,8 @@ pub struct OpenRequest {
 /// and everything a pump task needs.
 pub struct Sessions {
     pub(crate) render_slots: RenderSlots,
+    /// Draws other people's documents, in browsers apart from this one.
+    pub html_renderer: Renderer,
     /// Every tab in strip order, live or asleep.
     tabs: Mutex<Vec<Arc<Tab>>>,
     /// Tabs with a page open, by id.
@@ -2078,6 +2081,7 @@ impl Sessions {
         let data_dir = iii_worker_paths::resolve_path(&config.load().data_dir);
         let sessions = Arc::new(Self {
             render_slots: RenderSlots::new(config.load().render_pdf_max_concurrent),
+            html_renderer: Renderer::default(),
             tabs: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
@@ -2645,11 +2649,40 @@ impl Sessions {
                 .await
                 .map_err(|e| format!("installing Obscura failed: {e}"))?;
         }
+        // A `chromium_provider` is asked here, outside the browser slot too:
+        // the build it names may need a download first (see
+        // `crate::chromium::provider`). Any failure leaves `provided` empty and
+        // the launch below uses the browser's own Chromium.
+        let asked_headless = headful.map(|headful| !headful).unwrap_or(cfg.headless);
+        let provided = match (&cfg.chromium_provider, cfg.engine) {
+            (Some(provider), BrowserEngine::Chromium) => {
+                let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
+                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
+            }
+            _ => {
+                crate::chromium::provider::clear();
+                None
+            }
+        };
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());
         }
         let cfg = self.config.load_full();
+        // The setting, or the mode the provider answered for, may have changed
+        // while it was asked: this launch is then the browser's own Chromium.
+        let provided = provided.and_then(|prepared| {
+            let still = cfg.engine == BrowserEngine::Chromium
+                && cfg
+                    .chromium_provider
+                    .as_ref()
+                    .is_some_and(|provider| provider.worker == prepared.launch.worker)
+                && headful.map(|headful| !headful).unwrap_or(cfg.headless) == asked_headless;
+            if !still {
+                crate::chromium::provider::note_not_used(&prepared);
+            }
+            still.then_some(prepared)
+        });
         let frame_density = match cfg.engine {
             BrowserEngine::Chromium => cfg.frame_density(),
             BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
@@ -2676,6 +2709,7 @@ impl Sessions {
                     headless,
                     &self.profile_dir(),
                     live_extension.as_deref(),
+                    provided.as_ref(),
                 )
                 .await?;
                 (browser, handler, None, headless, live_extension)
@@ -4293,6 +4327,7 @@ impl Sessions {
     /// Worker shutdown: close every page and the browser. Regular tabs stay
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
+        self.html_renderer.close().await;
         for session in self.live_sessions() {
             self.sleep_inner(&session.id, "stopped", false).await;
         }
@@ -4323,21 +4358,98 @@ async fn discovered_pages(browser: &Browser) -> Result<Vec<Page>, String> {
     Ok(Vec::new())
 }
 
-/// Spawn the resolved Chromium on `profile_dir`, reaping an orphan from a
-/// killed worker once if it still holds the profile lock.
+/// Spawn the interactive Chromium on `profile_dir`: the provider's build when
+/// one is `provided`, else (and when that build does not start) the resolved
+/// Chromium, reaping an orphan from a killed worker once if it still holds
+/// the profile lock.
 async fn launch_chromium(
     cfg: &WorkerConfig,
     headless: bool,
     profile: &std::path::Path,
     live_extension: Option<&std::path::Path>,
+    provided: Option<&crate::chromium::provider::Prepared>,
 ) -> Result<(Browser, chromiumoxide::Handler), String> {
+    let create_profile = || {
+        std::fs::create_dir_all(profile)
+            .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))
+    };
+    if let Some(prepared) = provided {
+        create_profile()?;
+        // A download in the worker's own cache, sandboxed as the managed
+        // Chromium download is.
+        let resolved = crate::chromium::Resolved {
+            path: prepared.executable.clone(),
+            source: crate::chromium::Source::Managed,
+        };
+        match launch_resolved(
+            cfg,
+            &resolved,
+            headless,
+            profile,
+            live_extension,
+            Some(&prepared.launch),
+        )
+        .await
+        {
+            Ok(launched) => {
+                crate::chromium::provider::note_launched(prepared);
+                return Ok(launched);
+            }
+            // Only the exit status: the build's stderr may echo what its
+            // provider passed it.
+            Err(failure) => {
+                crate::chromium::provider::note_launch_failed(prepared, failure.exit_code)
+            }
+        }
+    }
     // One resolver for the launcher, browser::doctor and
     // browser::chromium::status, so what they report is what launches. A
     // miss is reported with the `chromium_missing` marker and the way out,
     // never as chromiumoxide's bare "Could not auto detect" string.
     let resolved = crate::chromium::resolve_executable(cfg)
         .ok_or_else(|| crate::chromium::missing_error(cfg))?;
-    let no_sandbox = crate::chromium::needs_no_sandbox(&resolved);
+    create_profile()?;
+    launch_resolved(cfg, &resolved, headless, profile, live_extension, None)
+        .await
+        .map_err(|failure| failure.message)
+}
+
+/// Why a launch failed: chromiumoxide's words (with Chromium's stderr), and
+/// the exit status when the process exited.
+struct LaunchFailure {
+    message: String,
+    exit_code: Option<i32>,
+}
+
+impl LaunchFailure {
+    fn of(error: &CdpError) -> Self {
+        let exit_code = match error {
+            CdpError::LaunchExit(status, _) => status.code(),
+            _ => None,
+        };
+        Self {
+            message: format!("failed to launch Chromium: {error}"),
+            exit_code,
+        }
+    }
+}
+
+/// Launch `resolved` (with a provider's switches and environment when
+/// `provided`), retrying once after reaping an orphan on the profile, or
+/// without the sandbox when a cache copy aborted for want of one.
+async fn launch_resolved(
+    cfg: &WorkerConfig,
+    resolved: &crate::chromium::Resolved,
+    headless: bool,
+    profile: &std::path::Path,
+    live_extension: Option<&std::path::Path>,
+    provided: Option<&crate::chromium::provider::Launch>,
+) -> Result<(Browser, chromiumoxide::Handler), LaunchFailure> {
+    let config_failure = |message: String| LaunchFailure {
+        message,
+        exit_code: None,
+    };
+    let no_sandbox = crate::chromium::needs_no_sandbox(resolved);
     if no_sandbox {
         tracing::warn!(
             path = %resolved.path.display(),
@@ -4346,63 +4458,69 @@ async fn launch_chromium(
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
-    std::fs::create_dir_all(profile)
-        .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))?;
-    let browser_config = build_browser_config(
-        cfg,
-        &resolved.path,
-        no_sandbox,
-        headless,
-        profile,
-        live_extension,
-    )?;
-    match Browser::launch(browser_config).await {
+    let config = |no_sandbox: bool| {
+        build_browser_config(
+            cfg,
+            &resolved.path,
+            no_sandbox,
+            headless,
+            profile,
+            live_extension,
+            provided,
+        )
+        .map_err(config_failure)
+    };
+    match Browser::launch(config(no_sandbox)?).await {
         Ok(launched) => Ok(launched),
         Err(first) if reap_orphan_chromium(profile) => {
-            tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
-            let retry_no_sandbox =
-                no_sandbox || sandbox_abort_on_cache_copy(&resolved, &first.to_string());
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                retry_no_sandbox,
-                headless,
-                profile,
-                live_extension,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
+            // A provided build's error is not logged whole: its stderr may
+            // echo what its provider passed it.
+            if provided.is_some() {
+                tracing::warn!(
+                    exit_code = LaunchFailure::of(&first).exit_code,
+                    "launch failed against an orphaned Chromium; reaped it, retrying"
+                );
+            } else {
+                tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
+            }
+            let retry_no_sandbox = no_sandbox
+                || sandbox_abort_on_cache_copy(resolved, &first.to_string(), provided.is_none());
+            Browser::launch(config(retry_no_sandbox)?)
+                .await
+                .map_err(|e| LaunchFailure::of(&e))
         }
-        Err(e) if !no_sandbox && sandbox_abort_on_cache_copy(&resolved, &e.to_string()) => {
+        Err(e)
+            if !no_sandbox
+                && sandbox_abort_on_cache_copy(resolved, &e.to_string(), provided.is_none()) =>
+        {
             // The probe and sysctls said the sandbox would work, yet Chromium
             // aborted: remember it (browser::chromium::status then reports
             // `sandboxed: false`) and relaunch once without the sandbox.
             tracing::warn!(
                 path = %resolved.path.display(),
-                error = %e,
+                error = %if provided.is_some() { String::from("<provided build>") } else { e.to_string() },
                 "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
             );
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                true,
-                headless,
-                profile,
-                live_extension,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
+            Browser::launch(config(true)?)
+                .await
+                .map_err(|e| LaunchFailure::of(&e))
         }
-        Err(e) => Err(format!("failed to launch Chromium: {e}")),
+        Err(e) => Err(LaunchFailure::of(&e)),
     }
 }
 
 /// Chromium aborted for want of a sandbox and it is a copy the worker may
-/// launch with `--no-sandbox`; remembers it for status and doctor.
-fn sandbox_abort_on_cache_copy(resolved: &crate::chromium::Resolved, error: &str) -> bool {
+/// launch with `--no-sandbox`; remembers it for status and doctor when
+/// `remember` (the browser's own Chromium: a provider's build that aborts
+/// says nothing about the machine's sandbox).
+pub(crate) fn sandbox_abort_on_cache_copy(
+    resolved: &crate::chromium::Resolved,
+    error: &str,
+    remember: bool,
+) -> bool {
     let hit = crate::chromium::is_no_usable_sandbox(error)
         && crate::chromium::runs_without_sandbox(resolved.source, true);
-    if hit {
+    if hit && remember {
         crate::chromium::mark_sandbox_failed();
     }
     hit
@@ -4587,11 +4705,28 @@ fn build_browser_config(
     headless: bool,
     profile_dir: &std::path::Path,
     live_extension: Option<&std::path::Path>,
+    provided: Option<&crate::chromium::provider::Launch>,
 ) -> Result<BrowserConfig, String> {
+    let mut builder = BrowserConfig::builder();
+    // A provider that leaves default switches out gets chromiumoxide's
+    // defaults without them; otherwise chromiumoxide adds its defaults
+    // itself, exactly as without a provider.
+    if let Some(launch) = provided.filter(|launch| !launch.drop.is_empty()) {
+        builder = builder.disable_default_args();
+        for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
+            if launch.drop.iter().any(|dropped| dropped == name) {
+                continue;
+            }
+            builder = match values {
+                [] => builder.arg(*name),
+                values => builder.arg((*name, *values)),
+            };
+        }
+    }
     // Every page opens with an explicit device scale factor of 1, so
     // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
     // when `frame_density` makes the whole browser paint at a higher one.
-    let mut builder = BrowserConfig::builder()
+    builder = builder
         .window_size(cfg.viewport_width, cfg.viewport_height)
         .viewport(chromiumoxide::handler::viewport::Viewport {
             width: cfg.viewport_width,
@@ -4631,6 +4766,23 @@ fn build_browser_config(
     };
     if no_sandbox {
         builder = builder.no_sandbox();
+    }
+    if let Some(launch) = provided {
+        // A switch the browser passes too gets the provider's values after
+        // its own (`--disable-features=TranslateUI,<theirs>`).
+        for switch in &launch.add {
+            builder = match &switch.value {
+                Some(value) => builder.arg((switch.name.as_str(), value.as_str())),
+                None => builder.arg(switch.name.as_str()),
+            };
+        }
+        // In the launched process's environment only: never its arguments.
+        builder = builder.envs(
+            launch
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.expose().to_string())),
+        );
     }
     builder.chrome_executable(executable).build()
 }
@@ -5923,7 +6075,9 @@ mod tests {
         for lost in [false, true] {
             let profile =
                 create_private_temp_dir("iii-browser-test", "render", temp_nonce()).unwrap();
-            let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None).await.unwrap();
+            let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
+                .await
+                .unwrap();
             let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
             let stale = shared.clone();
             let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
@@ -6277,5 +6431,122 @@ mod fallback_tests {
         assert!(
             http_fallback_url("http://localhost:3000/", "net::ERR_SSL_PROTOCOL_ERROR").is_none()
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod provider_launch_tests {
+    use super::*;
+    use crate::chromium::provider::{Launch, parse_reply};
+
+    /// A stand-in Chromium that writes its arguments, one per line, and the
+    /// value of `VENDOR_KEY` next to itself, then exits.
+    fn recorder(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("chrome");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf '%s' \"${VENDOR_KEY-unset}\" > \"$0.env\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    async fn launched_with(
+        script: &std::path::Path,
+        provided: Option<&Launch>,
+    ) -> (std::collections::BTreeSet<String>, String) {
+        let profile = script.with_file_name("profile");
+        let config = build_browser_config(
+            &WorkerConfig::default(),
+            script,
+            false,
+            true,
+            &profile,
+            None,
+            provided,
+        )
+        .unwrap();
+        let mut child = config.launch().unwrap();
+        child.wait().await.unwrap();
+        let args = std::fs::read_to_string(script.with_extension("args")).unwrap();
+        let env = std::fs::read_to_string(script.with_extension("env")).unwrap();
+        (args.lines().map(str::to_string).collect(), env)
+    }
+
+    fn launch(drop: &[&str]) -> Launch {
+        parse_reply(
+            "vendor",
+            &serde_json::json!({
+                "build": {
+                    "id": "vendor-1",
+                    "url": "https://downloads.example.com/1",
+                    "sha256": "a".repeat(64),
+                    "format": "tar.gz",
+                    "executable": "chrome"
+                },
+                "args": {
+                    "add": ["--fingerprint=12345", "--disable-features=Foo", "--start-maximized"],
+                    "drop": drop
+                },
+                "env": { "VENDOR_KEY": "key-value-5678" }
+            }),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_copied_defaults_are_chromiumoxides_own() {
+        let dir = std::env::temp_dir().join(format!(
+            "browser-recorder-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = recorder(&dir);
+        let (stock, stock_env) = launched_with(&script, None).await;
+        assert!(stock.contains("--enable-automation"), "{stock:?}");
+        assert_eq!(stock_env, "unset");
+        // Dropping one default rebuilds the rest from DEFAULT_ARGS: they must
+        // be exactly what chromiumoxide passes by itself.
+        let provided = launch(&["enable-automation"]);
+        let (mine, env) = launched_with(&script, Some(&provided)).await;
+        assert_eq!(env, "key-value-5678");
+        let expected: std::collections::BTreeSet<String> = stock
+            .iter()
+            .filter(|arg| *arg != "--enable-automation")
+            .map(|arg| {
+                if arg.starts_with("--disable-features=") {
+                    format!("{arg},Foo")
+                } else {
+                    arg.clone()
+                }
+            })
+            .chain([
+                "--fingerprint=12345".to_string(),
+                "--start-maximized".to_string(),
+            ])
+            .collect();
+        assert_eq!(mine, expected);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_drops_nothing_keeps_chromiumoxides_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "browser-recorder-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = recorder(&dir);
+        let (mine, _) = launched_with(&script, Some(&launch(&[]))).await;
+        assert!(mine.contains("--enable-automation"), "{mine:?}");
+        assert!(mine.contains("--fingerprint=12345"), "{mine:?}");
+        // The key never reaches the arguments.
+        assert!(
+            !mine.iter().any(|arg| arg.contains("key-value-5678")),
+            "{mine:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

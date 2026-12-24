@@ -104,6 +104,10 @@ export const DEFAULT_DENY_PATTERNS: ReadonlyArray<RegExp> = [
 export const DEFAULT_DENY_EXACT: ReadonlySet<string> = new Set([
   'agent::call',
   'iii::durable::publish',
+  // The queue worker's own names: that call, and a stored one that runs again
+  // with other values.
+  'queue::publish',
+  'queue::replace',
 ])
 
 /** Regex patterns that whitelist entire namespaces (checked before deny rules). */

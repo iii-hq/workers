@@ -318,8 +318,8 @@ only what the agent is told and which engine its shell addresses by default.
 An agent with a shell on this machine can pass `--engine` or unset
 `III_URL`, so it can reach any engine this machine can connect to; an
 `rbac-proxy` address is a policy only where the agent cannot reach the
-engine's own listener. A worker whose own engine URL carries a credential
-(userinfo or a query) sets no `III_URL` for its agents and sends no note.
+engine's own listener. A worker whose own engine URL may carry a credential
+(userinfo, a path, a query or a fragment) sets no `III_URL` for its agents and sends no note.
 
 | # | Decision | Why |
 |---|---|---|
