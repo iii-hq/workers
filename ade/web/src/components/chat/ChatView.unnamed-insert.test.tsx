@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { ChatBackend } from '@/lib/backend'
+import type { IiiClient } from '@/lib/iii-client'
+import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
+import type { Conversation } from '@/types/chat'
+import type { ConsoleApi, SetupFn, UiAssetsEvent } from '@/types/injectable-ui'
+
+/** A worker's page hands over text to send, and the chat has changed. */
+
+const drafts = vi.hoisted(() => new Map<string, string>())
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: async () => null }),
+}))
+vi.mock('@/lib/conversations-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useConversationsCtxOptional: () => ({
+    conversations: [],
+    connectionState: 'connected',
+    harnessStatus: {
+      present: true,
+      loading: false,
+      installing: false,
+      error: null,
+    },
+    getDraftText: (id: string) => drafts.get(id),
+    setDraftText: (id: string, text: string) => drafts.set(id, text),
+    getDraftAttachments: () => undefined,
+    setDraftAttachments: () => {},
+    settleUnsentMessage: () => {},
+  }),
+}))
+vi.mock('./MessageList', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  MessageList: () => null,
+}))
+
+import { ChatView } from './ChatView'
+
+const MODEL = 'openai::gpt-6-astra'
+const queueMessage = vi.fn()
+const stream = vi.fn(async function* () {})
+let root: Root
+let stop: () => void
+let page: Parameters<SetupFn>[0]
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // A desktop: a chat that opens has the caret.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: /hover|pointer/.test(query),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  drafts.clear()
+  queueMessage.mockReset().mockRejectedValue(new Error('refused'))
+  stream.mockClear()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  let emit: (event: UiAssetsEvent) => void = () => {}
+  const client = {
+    browserId: 'test',
+    call: async () => ({ disabled: false }),
+    on: (_id: string, handler: typeof emit) => {
+      emit = handler
+      return () => {}
+    },
+    observe: () => () => {},
+  } as unknown as IiiClient
+  stop = startUiLoader(
+    client,
+    { iii: client, components: {}, tokens: [] } as unknown as ConsoleApi,
+    {} as ConversationAdapter,
+    {
+      baseUrl: new URL('http://console.test/'),
+      importModule: async () => ({
+        default: (host: Parameters<SetupFn>[0]) => {
+          page = host
+        },
+      }),
+    },
+  )
+  emit({
+    op: 'sync',
+    assets: [{ path: 'sentinel/page.js', kind: 'script', hash: 'one' }],
+  })
+  await vi.waitFor(() => expect(page).toBeDefined())
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  stop()
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+const noop = () => {}
+async function open(id: string, status: Conversation['status']) {
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatView
+          key={id}
+          conversation={{
+            id,
+            title: id,
+            model: MODEL,
+            started: true,
+            hydrated: true,
+            status,
+            messages: [],
+            createdAt: 1,
+            updatedAt: 2,
+          }}
+          backend={
+            { id: 'mock', queueMessage, stream } as unknown as ChatBackend
+          }
+          modelOptions={[{ id: MODEL, label: 'Astra' }]}
+          catalogLoading={false}
+          onUpdateModel={noop}
+          onUpdateThinkingLevel={noop}
+          onUpdateWorkingDir={noop}
+          onAppendMessage={noop}
+          onPatchMessage={noop}
+          onCompactConversation={noop}
+        />
+      </TooltipProvider>,
+    ),
+  )
+  await settle()
+}
+const box = () => document.querySelector('[contenteditable="true"]')
+async function send() {
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>(
+        '[aria-label="send message"], [aria-label="queue message"]',
+      )
+      ?.click(),
+  )
+  await settle()
+}
+
+it('a message is refused, the chat changes, and a page that names no chat sends nothing there', async () => {
+  drafts.set('first', 'Refused')
+  await open('first', 'working')
+  await send()
+  expect(queueMessage).toHaveBeenCalledOnce()
+
+  await open('second', 'idle')
+  act(() => {
+    page.chat.compose({ text: 'Delete the old ones', submit: true })
+  })
+  await settle()
+  expect(stream).not.toHaveBeenCalled()
+  expect(box()?.textContent).toContain('Delete the old ones')
+})
+
+it('a page that names the chat, as a question card does, still sends', async () => {
+  await open('second', 'idle')
+  act(() => {
+    page.chat.compose({ text: 'Pear', submit: true, sessionId: 'second' })
+  })
+  await settle()
+  expect(stream).toHaveBeenCalledOnce()
+  expect(box()?.textContent).not.toContain('Pear')
+})

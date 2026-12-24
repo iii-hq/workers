@@ -706,6 +706,27 @@ describe('host.chat.compose', () => {
     vi.unstubAllGlobals()
   })
 
+  it('still knows the chat used last after its composer was replaced', async () => {
+    const { host, harness } = await loadHost('#/')
+    const offX = registerComposer('x')
+    const offY = registerComposer('y')
+    markComposerUsed('y')
+    markComposerUsed('x')
+    offX()
+    const offReplaced = registerComposer('x')
+    const seen: string[] = []
+    const offs = ['x', 'y'].map((id) =>
+      onComposerInsert((insert) => seen.push(`${id}:${insert.text}`), id),
+    )
+
+    host.chat.compose({ text: 'pick' })
+    expect(seen).toEqual(['x:pick'])
+
+    for (const off of [...offs, offReplaced, offY]) off()
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
   it('opens the chat beside the caller when the workspace shows none', async () => {
     resetPanelContextForTests()
     const opened = vi.fn()

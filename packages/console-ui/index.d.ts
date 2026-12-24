@@ -931,6 +931,8 @@ export interface Host {
        * user to send. For a surface handing over a whole prompt, where the
        * click already WAS the decision to send. Ignored by a composer that
        * cannot send right now (streaming, blocked): the text stays a draft.
+       * Ignored without `sessionId`: a chat the console picked for the
+       * caller is sent nothing the person has not seen there.
        */
       submit?: boolean
       /**
