@@ -1480,33 +1480,43 @@ or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
 
-**Titles.** When a root conversation's first turn completes (not failed or
-cancelled; not a sub-agent, a side chat or a structured-output turn; not a
-conversation a person did not start: one with an `external_source`, imported
-or from a channel, or a `kind: "automation"` session), the harness names it
-once, in the background: one `router::complete` on the
-session's model (and its Claude Code account, no reasoning knobs) reads the
-first user message and the final reply, each cut to 4,000 characters, and
-answers `{ title }`. One `session::patch-meta` writes the title (60 characters
-at most) with `title_by: "harness"`. It acts only while the title is empty or
-`title_by` is `"client"` (a client's provisional title), never over
-`title_manual`, the agent's title or its own; the stored title is read again
-before the write. The call's cost goes into the conversation's daily usage row
-([Usage over a window](#usage-over-a-window)); a call that reports no usage
-adds none. An answer with no title is logged (its stop reason and length,
-never its text, which can echo what the person pasted) and asked once more; a
-failure after that is logged and leaves the title as it was.
+**Titles.** A conversation is named once, from the person's first message,
+whichever harness runs it. After an accepted `harness::send`, in the
+background, `writing::title { kind: "chat", text }` of the
+[`writing`](https://github.com/iii-hq/workers/tree/main/writing) worker writes
+the title with its own small model; the conversation's model is never asked.
+One `session::patch-meta` stores it (60 characters at most) with
+`title_by: "harness"`, and the conversation keeps its place in the list. It
+acts only while the title is empty or `title_by` is `"client"`, a client's
+provisional title: every client marks the opening words it shows that way.
+A name the person typed (`title_manual`), or one the harness wrote, is never
+replaced. Another harness's agent may name its conversation too
+(`harness::agent-named`); that name stays only when no title could be written.
+
+Not named: sub-agents, side chats, a send with structured output, `kind:
+"automation"` sessions, and imported conversations (`external_source` without
+the client's mark). `/compact`, and a message Claude Code delivered from
+another session (`origin.peer_message`), never give the name.
+
+When nothing can write (`writing/no_model`, or no `writing` worker), the
+provisional title stays and the next message tries again. A model that answers
+without a title (`writing/bad_answer`) settles the opening words as the title.
+The cost goes into the conversation's daily usage row
+([Usage over a window](#usage-over-a-window)) when `writing` reports it.
 
 Known limitation: `session::patch-meta` takes no precondition, so a rename
-that lands between that second read and the write (one RPC) is overwritten by
-the harness's title, with `title_manual` still set.
+that lands between the harness's last read and its write (one RPC) is
+overwritten, with `title_manual` still set. An older
+client's rename, which doesn't set `title_manual`, is kept too: the harness
+notes the provisional title it leaves in place (`title_left`), and a different
+one by the next message is a person's.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
 claude_code: { skip_permissions } }`
 (`titles` is a constant, not settable: the probe that this harness names
-conversations after their first turn; `descriptions.agent_writes` is always
+conversations; `descriptions.agent_writes` is always
 `false`, for older apps that read it: agents no longer write descriptions);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `autocompact` into the `harness` entry and
@@ -2464,9 +2474,9 @@ These internal functions serve the owning worker:
   `harness/rejected` code `ask.question_id_taken`, and the same card no longer
   open with `ask.question_closed`.
 - `harness::agent-named { session_id, title? }`: the agent's own name for its
-  conversation. It replaces only an empty title, a client's provisional one
-  (`title_by: "client"`) or the last one written here
-  (`metadata.agent_title`), and is marked `title_by: "agent"`. A sub-agent's
+  conversation. It is taken once, only over an empty title or a client's
+  provisional one (`title_by: "client"`), and marked `title_by: "agent"`; a
+  title the harness is writing just then replaces it. A sub-agent's
   conversation and a side chat keep theirs. The conversation keeps its place
   in the list. Answers `{ title }`: whether it was written. A `description`
   (an older worker sends one) is ignored.

@@ -2,10 +2,10 @@
 //! conversation. Claude Code and Codex title their sessions; the worker that
 //! runs the agent passes the title on, each time it changes.
 //!
-//! The name takes the place of a client's provisional title or of the last
-//! name the agent gave here, never of one a person typed, the harness wrote
-//! or an older client left unmarked. The write keeps the conversation's place
-//! in the list (`touch: false`).
+//! Only the first one is taken, and only over an empty title or a client's
+//! provisional one: a conversation is named once, and `titles.rs`, which knows
+//! the person's rules for titles, usually does it. The write keeps the
+//! conversation's place in the list (`touch: false`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,17 +15,12 @@ use crate::clients::session::{MetaPatch, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::text::one_line;
-use crate::titles::MAX_TITLE_CHARS;
+use crate::titles::{AGENT, MAX_TITLE_CHARS, is_provisional};
 
 pub const ID: &str = "harness::agent-named";
 pub const DESC: &str = "Internal: the owning harness worker passes on the name its agent \
-gave a conversation. A name the person typed, or the harness wrote, stays; { title } says whether \
-it was written.";
-
-/// Metadata key: the last title written here. While it equals the
-/// conversation's own, nobody changed it since, and the agent's next one may
-/// replace it.
-const AGENT_TITLE: &str = "agent_title";
+gave a conversation. It is taken only while nobody has named the conversation; { title } says \
+whether it was written.";
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`, and an
 // older provider worker still sends a `description`, which is ignored.
@@ -100,22 +95,13 @@ fn patch(req: &AgentNamedRequest, current: &SessionSummary) -> MetaPatch {
     if metadata.get("title_manual").and_then(Value::as_bool) == Some(true) {
         return patch;
     }
-    let provisional =
-        metadata.get("title_by").and_then(Value::as_str) == Some(crate::titles::CLIENT);
-    // Empty, or still what the agent wrote here last.
-    let free = current.title.trim().is_empty()
-        || metadata.get(AGENT_TITLE).and_then(Value::as_str) == Some(current.title.as_str());
-    let same = title == current.title;
-    // The same words over a provisional title: the agent chose them, so they
-    // are its own now, and a client's heading does not replace them.
-    if !(provisional || free && !same) {
+    if !(is_provisional(current) || current.title.trim().is_empty()) {
         return patch;
     }
     // Without `touch` on an older session-manager (`patch_meta`'s fallback)
     // the write moves the conversation up the list, as every quiet one does.
-    patch.set.insert("title_by".into(), json!("agent"));
-    patch.set.insert(AGENT_TITLE.into(), json!(title));
-    patch.title = (!same).then_some(title);
+    patch.set.insert("title_by".into(), json!(AGENT));
+    patch.title = (title != current.title).then_some(title);
     patch
 }
 
@@ -144,22 +130,23 @@ mod tests {
     }
 
     #[test]
-    fn a_name_replaces_only_a_provisional_one_or_the_agents_last() {
+    fn a_name_is_taken_only_while_nobody_named_it() {
         let named = Some("Retry delays".to_string());
         assert_eq!(title_over("", json!({})), named);
         assert_eq!(
             title_over("Read src…", json!({"title_by": "client"})),
             named
         );
-        assert_eq!(
-            title_over("Old", json!({"title_by": "agent", "agent_title": "Old"})),
-            named
-        );
         for (title, metadata) in [
             ("Mine", json!({"title_by": "client", "title_manual": true})),
-            // Renamed after the agent named it, by a client that marks nothing.
-            ("Mine", json!({"title_by": "agent", "agent_title": "Old"})),
+            // The agent's own first name stays too.
+            ("Old", json!({"title_by": "agent"})),
             ("Theirs", json!({"title_by": "harness"})),
+            // An older client's rename, after a title that failed.
+            (
+                "Mine",
+                json!({"title_by": "client", "title_left": "Read src…"}),
+            ),
             ("An older client's", json!({})),
             ("Retry delays", json!({"title_by": "client"})),
             ("", json!({"parent_session_id": "s0"})),
@@ -181,14 +168,9 @@ mod tests {
         );
         assert_eq!(patch.title.as_deref(), Some("Retry delays"));
         assert!(!patch.touch);
-        assert_eq!(
-            Value::Object(patch.set),
-            json!({"title_by": "agent", "agent_title": "Retry delays"})
-        );
+        assert_eq!(Value::Object(patch.set), json!({"title_by": "agent"}));
     }
 
-    // Prevents: a client's own heading over a name the agent chose that
-    // equals the provisional one.
     #[test]
     fn the_same_name_becomes_the_agents_own() {
         let named = |metadata: Value| {
@@ -198,11 +180,11 @@ mod tests {
         };
         assert_eq!(
             named(json!({"title_by": "client"})),
-            json!({"title_by": "agent", "agent_title": "Retry delays"})
+            json!({"title_by": "agent"})
         );
         for metadata in [
             json!({"title_by": "client", "title_manual": true}),
-            json!({"title_by": "agent", "agent_title": "Retry delays"}),
+            json!({"title_by": "agent"}),
             json!({}),
         ] {
             assert_eq!(named(metadata), json!({}));
@@ -221,10 +203,7 @@ mod tests {
             "description": "Reading retry.ts", "_caller_worker_id": "w"}));
         assert_eq!(both.title.as_deref(), Some("Retry delays"));
         assert_eq!(both.description, None);
-        assert_eq!(
-            Value::Object(both.set),
-            json!({"title_by": "agent", "agent_title": "Retry delays"})
-        );
+        assert_eq!(Value::Object(both.set), json!({"title_by": "agent"}));
         let alone = named(json!({"session_id": "s1", "description": "Reading retry.ts"}));
         assert_eq!((alone.title, alone.description), (None, None));
         assert!(alone.set.is_empty());

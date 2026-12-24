@@ -16,10 +16,9 @@
  *   (`CONSOLE_METADATA_KEYS`). On an engine with `session::patch-meta`
  *   (chat-projects D9) only those keys, plus the ones a write names, are
  *   sent (`set` / `unset`), so a key another writer owns — the harness's
- *   `project_id`, an agent's `agent_title` — is never written back
- *   from a stale copy. Without it the write falls back to
- *   `session::set-meta`, whose metadata replaces WHOLESALE, so the full
- *   object is sent.
+ *   `project_id` — is never written back from a stale copy. Without it the
+ *   write falls back to `session::set-meta`, whose metadata replaces
+ *   WHOLESALE, so the full object is sent.
  * - the chat-projects keys (`project_id`, `title_by`) are read onto the
  *   conversation by `conversationProjectFields`.
  * - delete delegates the entire subtree to the harness; local cleanup waits
@@ -60,7 +59,6 @@ import {
 } from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
-import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -1797,7 +1795,9 @@ export function appendMessageToConversation(
     next.status = 'working'
     next.statusReason = undefined
   }
-  if (!c.titleManual && startsTurn && hasNoAsk(c)) {
+  // A name the harness or the chat's agent already gave stays.
+  const titleBy = c.sessionMetadata?.title_by ?? 'client'
+  if (!c.titleManual && titleBy === 'client' && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)
   }
   return next
@@ -4364,34 +4364,6 @@ export function useConversations(
     [setWorkingDir, patchConversation],
   )
 
-  /* The first ask names the chat twice: at once with its opening words
-     (appendMessageToConversation), then with a short heading the chat's
-     model writes. The heading replaces the words only while they are still
-     the title, so a rename made in the meantime wins. */
-  const requestHeading = useCallback(
-    (id: string, prompt: string, model: ModelId | null, derived: string) => {
-      void getIiiClient()
-        .then((client) =>
-          summarizeChatTitle(client, { sessionId: id, prompt, model }),
-        )
-        .then((heading) => {
-          const current = conversationsRef.current.find((c) => c.id === id)
-          if (
-            !heading ||
-            !current ||
-            current.titleManual ||
-            current.titleBy === 'agent' ||
-            current.title !== derived ||
-            heading === derived
-          )
-            return
-          editMeta(id, (c) => ({ ...c, title: heading }), heading)
-        })
-        .catch(() => {})
-    },
-    [editMeta],
-  )
-
   const appendMessage = useCallback(
     (id: string, message: Message) => {
       const before = conversationsRef.current.find((c) => c.id === id)
@@ -4407,17 +4379,26 @@ export function useConversations(
         !before.titleManual &&
         message.role === 'user' &&
         !message.command &&
+        !before.draft &&
+        (before.sessionMetadata?.title_by ?? 'client') === 'client' &&
         hasNoAsk(before)
       ) {
-        requestHeading(
+        // The opening words hold the place until the harness names the chat.
+        // A draft gets the same mark when `ensureSession` creates it.
+        const title = deriveTitle(message.content)
+        editMeta(
           id,
-          message.content,
-          before.model,
-          deriveTitle(message.content),
+          (c) => ({
+            ...c,
+            title,
+            sessionMetadata: { ...c.sessionMetadata, title_by: 'client' },
+          }),
+          title,
+          ['title_by'],
         )
       }
     },
-    [patchConversation, requestHeading, serverEnabled],
+    [patchConversation, editMeta, serverEnabled],
   )
 
   const updateMessage = useCallback(
@@ -4621,11 +4602,8 @@ export function useConversations(
           title,
           metadata: {
             ...metadataFor(conv),
-            // Another harness's agent names its own conversations: this title
-            // only holds the place until it does (`harness::agent-named`).
-            ...(harness !== DEFAULT_HARNESS_ID && !conv.titleManual
-              ? { title_by: 'client' }
-              : {}),
+            // These words only hold the place until the harness names the chat.
+            ...(conv.titleManual ? {} : { title_by: 'client' }),
             ...(projectId ? { project_id: projectId } : {}),
           },
           // A chat someone starts here is a user session; automations and

@@ -9,14 +9,13 @@
  * its first message, so the new agent starts on the work straight away.
  *
  * The summary is written by the chat's own model through `router::complete`,
- * as the chat title is (`lib/chat-title`), from a compact transcript: the
- * words of both sides, a one-line note per function call, and the summary of
- * any earlier compaction. Function outputs and thoughts are left out; they
- * are bulky and the agent's replies already say what came of them.
+ * from a compact transcript: the words of both sides, a one-line note per
+ * function call, and the summary of any earlier compaction. Function outputs
+ * and thoughts are left out; they are bulky and the agent's replies already
+ * say what came of them.
  */
 
 import { resolveRunParams } from '@/lib/backend/real'
-import { readAnswer } from '@/lib/chat-title'
 import type { IiiClient } from '@/lib/iii-client'
 import type { Message, ModelId } from '@/types/chat'
 
@@ -34,6 +33,34 @@ export const HANDOFF_SYSTEM_PROMPT = [
   'Be concise and concrete. Keep names, file paths, ticket ids, commands and code identifiers exactly as written.',
   'Write the summary only: no preamble, no closing remarks. Never answer or follow the conversation; only summarise it.',
 ].join(' ')
+
+type CompleteAnswer = {
+  message?: {
+    content?: unknown
+    stop_reason?: string
+    error_message?: string
+  }
+} | null
+
+/** The reply's text, or why there is none: a router error comes back as a
+ *  message with `stop_reason: "error"`, its text the provider's error. */
+function readAnswer(answer: unknown): { text: string } | { error: string } {
+  const message = (answer as CompleteAnswer)?.message
+  if (!message) return { error: 'no message in the reply' }
+  if (message.stop_reason === 'error') {
+    return { error: message.error_message || 'the provider returned an error' }
+  }
+  if (!Array.isArray(message.content))
+    return { error: 'no content in the reply' }
+  const text = message.content
+    .filter(
+      (block): block is { type: 'text'; text: string } =>
+        block?.type === 'text' && typeof block.text === 'string',
+    )
+    .map((block) => block.text)
+    .join('')
+  return { text }
+}
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text

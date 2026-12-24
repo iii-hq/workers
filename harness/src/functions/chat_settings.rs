@@ -23,8 +23,8 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions } \
      }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
-     harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
-     or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
+     harness names a new conversation from its first message (`title_by: \"harness\"`) unless the person \
+     or the agent named it, and replaces a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
@@ -57,7 +57,7 @@ pub struct ChatSettings {
     /// W1.7). Always present: `null` when unset.
     #[schemars(required, schema_with = "Option::<DefaultModel>::json_schema")]
     pub default_model: Option<DefaultModel>,
-    /// Who names a new conversation after its first turn (chat-ux W3.3):
+    /// Who names a new conversation from its first message (chat-ux W3.3):
     /// always `"harness"` on this harness, not settable. The apps' probe.
     /// Always in the answer; an older harness's answer without it reads as
     /// the default.
@@ -75,7 +75,7 @@ pub struct ChatSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Titles {
-    /// The harness writes the title after the first turn (`title_by: "harness"`).
+    /// The harness writes the title from the first message (`title_by: "harness"`).
     #[default]
     Harness,
 }

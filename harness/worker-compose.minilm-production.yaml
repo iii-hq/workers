@@ -81,6 +81,10 @@ containers:
     worker: path://../context-manager
     start_after: [llm-router]
     scripts: { run: cargo run --locked --bin context-manager }
+  writing:
+    worker: path://../writing
+    start_after: [llm-router]
+    scripts: { run: cargo run --locked --bin writing }
   cron:
     worker: path://../cron
     scripts: { run: cargo run --locked --bin cron }
@@ -224,7 +228,7 @@ containers:
     scripts: { run: cargo run --locked --bin ade }
   harness:
     worker: path://../harness
-    start_after: [state, queue, session-manager, llm-router, provider-openai-codex, provider-openai, provider-anthropic, context-manager, iii-directory, cron, ade, ide, fp, document]
+    start_after: [state, queue, session-manager, llm-router, provider-openai-codex, provider-openai, provider-anthropic, context-manager, iii-directory, cron, ade, ide, fp, document, writing]
     config_name: harness-minilm-production
     config_override: {}
     scripts: { run: cargo run --locked --bin harness }

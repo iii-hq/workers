@@ -13,8 +13,8 @@
   `other`.
 - **A conversation in another harness gets the name its agent gives it.**
   `harness::agent-named {session_id, title?}`, internal, for the worker that
-  runs the agent: the title replaces a client's provisional one or the
-  agent's last, never one the person typed, and does not move the
+  runs the agent: the first title replaces a client's provisional one, never
+  one the person typed or the harness wrote, and does not move the
   conversation in the list.
 - **Codex conversations run on their account** (harness-hub W8). A harness
   that describes `account_family` of a family another worker holds (`codex`,
@@ -48,8 +48,8 @@
 
 - **Agents no longer write a conversation's one-line description.** The tool
   `harness::set-description` is gone, and a call to it gets the ordinary answer
-  for an unknown function. The harness still names a new conversation after its
-  first turn, but writes no description with the title and refreshes none later.
+  for an unknown function. The harness still names a new conversation, but writes
+  no description with the title and refreshes none later.
   A sub-agent keeps the name its caller gave it. The setting
   `descriptions.agent_writes` is gone too: a stored one is ignored,
   `harness::chat-settings::get` always answers `false`, and `set` accepts it
@@ -57,6 +57,13 @@
 
 ### Changed
 
+- **A small model names every conversation, once.** The title comes from the
+  person's first message, through the new worker `writing`
+  (`writing::title`), as soon as the message is sent; the conversation's own,
+  often expensive, model is no longer asked. This now covers conversations in
+  Claude Code, Codex and other agents: their agent's later names no longer
+  replace the title. Without the `writing` worker a conversation keeps its
+  opening words, and the harness tries again at the next message.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

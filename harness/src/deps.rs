@@ -41,6 +41,8 @@ pub struct Deps {
     /// Bindings, by id, whose delivery runs in this process from its claim to
     /// its retirement; the binding pass leaves those records to the delivery.
     pub deliveries: crate::inflight::InflightSteps,
+    /// Conversations being named in this process ([`crate::titles`]).
+    pub titling: crate::inflight::InflightSteps,
     /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
     /// serialized across concurrent console requests while allowing its
     /// configured file path to hot-reload.
@@ -106,6 +108,7 @@ impl Deps {
             cancels: TurnCancels::new(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
+            titling: crate::inflight::InflightSteps::new(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),

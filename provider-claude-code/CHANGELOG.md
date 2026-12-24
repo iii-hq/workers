@@ -21,7 +21,8 @@
 
 - **The conversation takes Claude Code's own name.** The title Claude Code
   writes in its transcript (`ai-title`) goes to the harness
-  (`harness::agent-named`) when it changes. A name the person typed stays.
+  (`harness::agent-named`) when it changes. The harness takes the first one,
+  and only while nobody has named the conversation.
   Needs a harness with that function; with an older one nothing changes.
 - **A session knows its conversation**: Claude Code's shell has `III_SESSION_ID`
   (the iii session id) and `III_HARNESS_ID` (`claude-code`), as acp-client's

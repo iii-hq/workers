@@ -949,6 +949,26 @@ impl SessionClient {
         self.read_path(session_id, include_custom, false).await
     }
 
+    /// The first user messages of the active path, one short page.
+    pub async fn first_user_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        let payload = json!({
+            "session_id": session_id,
+            "roles": ["user"],
+            "limit": 20,
+            "include_image_data": false,
+        });
+        let response = self.call("session::messages", payload).await?;
+        Ok(response["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect())
+    }
+
     /// The whole active path for the hand-off, every page, with the custom
     /// entries of [`crate::handoff::KEPT_CUSTOM_TYPES`] and without image
     /// bytes where session-manager can leave them out.
