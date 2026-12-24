@@ -127,6 +127,11 @@
 
 ### Fixed
 
+- **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
+  think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
+  Sonnet 5, which accept it. The provider now runs them at the lowest effort
+  with a warning, as it does Opus 5.5, and their model rows say
+  `supports_thinking_off: false`.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
