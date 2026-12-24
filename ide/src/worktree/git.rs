@@ -182,12 +182,18 @@ type PathLock = Arc<tokio::sync::Mutex<()>>;
 
 /// Lets one caller at a time work on `path`; the others wait.
 pub async fn hold(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    lock_of(path).lock_owned().await
+}
+
+/// The same, but `None` when somebody else has it.
+pub fn try_hold(path: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    lock_of(path).try_lock_owned().ok()
+}
+
+fn lock_of(path: &Path) -> PathLock {
     static LOCKS: Mutex<Option<HashMap<PathBuf, PathLock>>> = Mutex::new(None);
-    let lock = {
-        let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-        let locks = locks.get_or_insert_with(HashMap::new);
-        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-        locks.entry(path.to_path_buf()).or_default().clone()
-    };
-    lock.lock_owned().await
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let locks = locks.get_or_insert_with(HashMap::new);
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(path.to_path_buf()).or_default().clone()
 }

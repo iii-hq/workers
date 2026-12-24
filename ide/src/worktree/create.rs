@@ -7,6 +7,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::aside::all_back;
 use super::base::{self, Start};
 use super::fast_checkout::{CheckoutCache, Filled};
 use super::git::{At, QUICK, git, hold};
@@ -120,7 +121,10 @@ pub async fn create(
     let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
     let cwd = PathBuf::from(cwd.path);
     let at = |dir| At { dir, cfg: &cfg };
-    let worktrees = listed(at(&cwd)).await?;
+    let mut worktrees = listed(at(&cwd)).await?;
+    if all_back(at(&cwd), &worktrees).await? {
+        worktrees = listed(at(&cwd)).await?;
+    }
     let main = worktrees
         .first()
         .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;

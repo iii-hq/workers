@@ -755,7 +755,7 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              lost: S224 names uncommitted or untracked files, commits that neither a remote \
              (fetched first when it matters) nor the default branch has, a stash made on its \
              branch, a lock, a worktree or submodule inside, an unfinished rebase, merge or \
-             bisect, a job or terminal still running in it, or ignored files that are nowhere \
+             bisect, a program still running in it, or ignored files that are nowhere \
              else. `node_modules`, folders tagged as a cache and copies of the main checkout's \
              ignored files go. There is no force. `dry_run: true` gives the same answer and \
              removes nothing. Returns { path, branch? }; `branch` is the one that went too.",

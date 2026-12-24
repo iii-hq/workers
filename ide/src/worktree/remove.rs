@@ -2,18 +2,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::aside::{Aside, bring_back};
 use super::base::default_branch;
 use super::create::allowed;
 use super::elsewhere::Remotes;
-use super::git::{At, git, hold};
-use super::ignored::ignored;
+use super::git::{At, QUICK, git, hold};
 use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
-use super::losses::losses;
+use super::losses::{last_look, losses};
 use super::mark::{self, Marked};
 use super::running::running;
 use crate::config::ShellConfig;
@@ -22,9 +21,6 @@ use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
 use crate::pty::PtyManager;
 
 pub const REMOVE_FN_ID: &str = "shell::worktree::remove";
-
-/// Deleting a large checkout with its build folders.
-const REMOVE_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RemoveRequest {
@@ -51,9 +47,11 @@ pub(super) enum Fate {
 }
 
 /// What a removal goes by, besides the worktree itself.
-pub(super) struct Order<'a> {
+pub struct Order<'a> {
     pub remotes: &'a Remotes,
     pub terminals: Option<&'a PtyManager>,
+    /// Somebody asked for this very worktree, and no rule.
+    pub asked: bool,
     pub dry_run: bool,
 }
 
@@ -90,9 +88,11 @@ pub async fn remove(
             "{shown} was not made by this worker's shell::worktree::create; remove it with git worktree remove"
         )));
     };
+    set_right(&folder, &marked)?;
     let order = Order {
         remotes: &Remotes::default(),
         terminals: terminals.as_ref(),
+        asked: true,
         dry_run: req.dry_run,
     };
     match take_away(repo, &all, wt, &marked, &order).await? {
@@ -127,8 +127,19 @@ async fn main_beside(folder: &Path, cfg: &Arc<ShellConfig>) -> Option<PathBuf> {
     None
 }
 
+/// A worker that died while it removed this one left it aside.
+pub(super) fn set_right(folder: &Path, marked: &Marked) -> Result<(), FsError> {
+    match bring_back(folder, &marked.admin) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(FsError::new(
+            "S216",
+            format!("it was being removed and could not go back: {e}"),
+        )),
+    }
+}
+
 /// Removes a worktree when nothing gets lost with it. The caller holds its
-/// folder and read `all` and `marked` after that.
+/// folder, set it right and read `all` and `marked` after that.
 pub(super) async fn take_away(
     repo: At<'_>,
     all: &[Listed],
@@ -139,7 +150,12 @@ pub(super) async fn take_away(
     allowed(&wt.path, repo.cfg)?;
     let folder = real(&wt.path);
     let mut lost = losses(repo, all, wt, &marked.admin, order.remotes).await?;
-    lost.extend(running(&folder, order.terminals).await);
+    lost.extend(running(&folder, &folder, order).await);
+    let path = wt.path.to_string_lossy().into_owned();
+    let mut branch = own_branch(repo, wt, marked).await?;
+    if lost.is_empty() && !order.dry_run && !gone(&folder) {
+        lost = delete(repo, wt, marked, order).await?;
+    }
     if let Some((last, others)) = lost.split_last() {
         let why = match others {
             [] => last.clone(),
@@ -147,32 +163,9 @@ pub(super) async fn take_away(
         };
         return Ok(Fate::Stays(format!("it {why}")));
     }
-    let path = wt.path.to_string_lossy().into_owned();
-    let mut branch = own_branch(repo, wt, marked).await?;
     if !order.dry_run {
-        // Once more, as the checks above can take a while. Without --force git
-        // does the same for all but these two.
-        let worktree = At {
-            dir: &wt.path,
-            ..repo
-        };
-        let mut late = running(&folder, order.terminals).await;
-        if late.is_none() && !gone(&wt.path) {
-            late = ignored(worktree, repo.dir).await?;
-        }
-        if let Some(why) = late {
-            return Ok(Fate::Stays(format!("it {why}")));
-        }
-        let args = [
-            "--no-optional-locks",
-            "-c",
-            "status.showUntrackedFiles=normal",
-            "worktree",
-            "remove",
-            "--",
-            &path,
-        ];
-        let out = git(repo, &args, REMOVE_LIMIT).await?;
+        // The folder is gone by now: this takes git's entry away.
+        let out = git(repo, &["worktree", "remove", "--", &path], QUICK).await?;
         if !out.ok() {
             let detail = out.stderr.trim();
             return Err(FsError::new(
@@ -190,6 +183,45 @@ pub(super) async fn take_away(
         }
     }
     Ok(Fate::Goes(Removed { path, branch }))
+}
+
+/// Deletes the worktree's folder, unless something came into it since it was
+/// looked at: then it stays, and this says what.
+pub(super) async fn delete(
+    repo: At<'_>,
+    wt: &Listed,
+    marked: &Marked,
+    order: &Order<'_>,
+) -> Result<Vec<String>, FsError> {
+    let folder = real(&wt.path);
+    let aside = match Aside::put(&folder, &marked.admin) {
+        Ok(aside) => aside,
+        Err(why) => return Ok(vec![why]),
+    };
+    let found = delete_unless(repo, wt, marked, order, &aside).await;
+    if matches!(&found, Ok(lost) if lost.is_empty()) {
+        aside
+            .unlock()
+            .map_err(|e| FsError::new("S216", format!("git's lock could not be taken off: {e}")))?;
+    } else {
+        aside.back()?;
+    }
+    found
+}
+
+async fn delete_unless(
+    repo: At<'_>,
+    wt: &Listed,
+    marked: &Marked,
+    order: &Order<'_>,
+    aside: &Aside,
+) -> Result<Vec<String>, FsError> {
+    let mut lost = last_look(repo, wt, &marked.admin, &aside.place).await?;
+    lost.extend(running(&real(&wt.path), &aside.place, order).await);
+    if lost.is_empty() {
+        aside.delete().await?;
+    }
+    Ok(lost)
 }
 
 /// The branch the worker made for this worktree, while it still is the one

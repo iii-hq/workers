@@ -1,6 +1,7 @@
 //! What git deletes, or leaves without its folder, and does not mention.
 
 use std::fs;
+use std::time::Duration;
 
 use super::super::testing::*;
 use super::*;
@@ -194,7 +195,7 @@ async fn an_open_terminal_keeps_it_and_one_that_ended_does_not() {
     assert!(!folder.exists());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn any_other_process_in_it_keeps_it() {
     let r = repos();

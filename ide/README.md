@@ -394,13 +394,15 @@ It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` 
 - commits that neither a remote nor the default branch has. A squash-merged branch counts as merged once the default branch, here or on a remote, has all its changes. When the default branch as it is known here does not have the commits, every remote is fetched first, once per call and with `--prune`, also for a dry run: a branch that was deleted there no longer holds them. A remote that cannot be reached, or that is set up to fetch only some branches, does not count;
 - a commit made while no branch was checked out and then left (`git switch` to a branch), if no branch and no remote has it: only the worktree's own log knows it. Amended and rebased commits do not count;
 - a stash made on its branch. Stashes belong to the repository and would stay, but the branch they name would be gone. For a worktree on no branch: a stash made on a commit that no branch has;
-- something that still runs in it: a background job this worker started there, or a terminal it opened there. On Linux also any other process of the same user that works in the folder. macOS does not tell this here, so there a program started in another way does not keep the worktree;
+- something that still runs in it: a background job this worker started there, or a terminal it opened there. On Linux and macOS also any other process of the same user that has its working folder in there; one that cannot be read does not count. Other systems do not tell this: there `sweep` keeps every worktree and says so, and `remove` goes on, because somebody asked for this very worktree;
 - a lock (`git worktree lock`), or another git at work there;
 - another worktree inside it, or one that has the same branch checked out (`git worktree add --force`);
 - a submodule that is checked out in it, or was;
 - an unfinished rebase, merge, cherry-pick, revert or bisect.
 
-Build output in an ignored folder without a `CACHEDIR.TAG`, such as `dist`, keeps the worktree too: nobody can tell it from data. Ignored files and running programs are looked at once more right before the folder is deleted.
+Build output in an ignored folder without a `CACHEDIR.TAG`, such as `dist`, keeps the worktree too: nobody can tell it from data.
+
+**Right before it is deleted**, the folder gets another name beside its old one, `.iii-removing-<id>`, so that nothing new starts in it, and is looked at once more: changes, untracked and ignored files, another commit, running programs. If anything came up it gets its name back and stays. If it cannot be renamed, for example because a file in it is in use, it stays too. Meanwhile git's own lock is on the worktree, so `git worktree prune` does not forget it. When the worker dies in between, the next `sweep` or `create` in that repository, or `remove` of this worktree, gives the folder its old name back, once that is free. If it died while deleting, tracked files can be missing then: `git restore .` brings them back. No folder is ever deleted for having such a name.
 
 An edit deep inside an ignored folder that may go (a `node_modules`, a `target` with its tag) leaves no trace that is looked at, and goes with the folder. That includes a git clone in there with commits of its own.
 

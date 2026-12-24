@@ -52,15 +52,11 @@ pub async fn losses(
 ) -> Result<Vec<String>, FsError> {
     let folder = real(&wt.path);
     let mut lost = Vec::new();
-    if wt.locked {
+    // Not as it was when `all` was read.
+    if !gone(&admin.join("locked")) {
         lost.push("is locked".to_string());
     }
-    if let Some((_, what)) = UNFINISHED.iter().find(|(file, _)| !gone(&admin.join(file))) {
-        lost.push(format!("has a {what} in progress"));
-    }
-    if !gone(&admin.join("index.lock")) {
-        lost.push("is being changed by another git".into());
-    }
+    lost.extend(at_work(admin));
     let inside = |other: &&Listed| real(&other.path).starts_with(&folder) && !gone(&other.path);
     if let Some(other) = all.iter().filter(|o| o.path != wt.path).find(inside) {
         lost.push(format!(
@@ -98,6 +94,36 @@ pub async fn losses(
     lost.extend(left_behind(repo, admin, remotes).await?);
     lost.extend(stash(repo, wt.branch.as_deref(), remotes).await?);
     Ok(lost)
+}
+
+/// What can have changed since [`losses`] looked, now that the folder is at
+/// `place` and nobody finds it any more.
+pub async fn last_look(
+    repo: At<'_>,
+    wt: &Listed,
+    admin: &Path,
+    place: &Path,
+) -> Result<Vec<String>, FsError> {
+    let worktree = At { dir: place, ..repo };
+    let mut lost = at_work(admin);
+    lost.extend(in_folder(worktree, repo.dir, admin).await?);
+    let head = git(worktree, &["rev-parse", "--verify", "HEAD"], QUICK).await?;
+    if head.line() != wt.head.as_deref() {
+        lost.push("has another commit checked out than a moment ago".into());
+    }
+    Ok(lost)
+}
+
+/// What git has begun there and not ended.
+fn at_work(admin: &Path) -> Vec<String> {
+    let mut lost = Vec::new();
+    if let Some((_, what)) = UNFINISHED.iter().find(|(file, _)| !gone(&admin.join(file))) {
+        lost.push(format!("has a {what} in progress"));
+    }
+    if !gone(&admin.join("index.lock")) {
+        lost.push("is being changed by another git".into());
+    }
+    lost
 }
 
 /// The folder was deleted by hand, but git still has what was staged there.

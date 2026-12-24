@@ -5,6 +5,7 @@
 //! checkout, as the IDE page has always made them. What is made here is
 //! marked, and only what is marked is ever removed here.
 
+mod aside;
 mod base;
 mod clone_dir;
 mod create;
@@ -16,6 +17,7 @@ mod index_stat;
 mod list;
 mod losses;
 mod mark;
+mod processes;
 mod remove;
 mod running;
 mod sweep;

@@ -12,7 +12,7 @@ use super::elsewhere::Remotes;
 use super::git::{At, hold};
 use super::list::{cannot, listed, real, refuse};
 use super::mark;
-use super::remove::{Fate, Order, Removed, take_away};
+use super::remove::{Fate, Order, Removed, set_right, take_away};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -138,6 +138,7 @@ async fn look_at(
     let (Some(wt), Some(marked)) = (found, mark::of(common, folder)) else {
         return Ok(None);
     };
+    set_right(folder, &marked)?;
     let here = comparable(folder);
     // Not the other way round: one chat in the home folder would keep them all.
     // What it did in a worktree left its traces there, or changes.
@@ -158,6 +159,7 @@ async fn look_at(
     let order = Order {
         remotes: &rule.remotes,
         terminals: rule.terminals.as_ref(),
+        asked: false,
         dry_run: rule.dry_run,
     };
     let fate = take_away(repo, &all, wt, &marked, &order).await?;
