@@ -19,7 +19,8 @@ use serde_json::Value;
 
 use crate::app::connect::{Dialog as ConnectDialog, Status as ModelStatus};
 use crate::app::{
-    App, ApprovalKey, AskState, ComposerOwner, Focus, Mode, Popup, Suggest, SuggestKind, View,
+    App, ApprovalKey, AskState, ComposerOwner, Decision, Focus, Mode, Popup, Suggest, SuggestKind,
+    View, approval_key, card_choices,
 };
 use crate::markdown;
 use crate::model::{Approval, CallStatus, CallView, Item, Tone};
@@ -303,6 +304,8 @@ fn draw_divider_light(frame: &mut Frame<'_>, side: Rect, vertical: bool, elapsed
 
 fn draw_view(frame: &mut Frame<'_>, body: Rect, app: &mut App, focused: bool) {
     app.cache.activity_shown = false;
+    // Until the card or the list, drawn over it, shows one.
+    app.approval_seen = None;
     match app.view {
         View::Traces => traces::draw(frame, body, &mut app.traces, now_ms()),
         View::Chat => draw_chat(frame, body, app, focused),
@@ -1418,7 +1421,7 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 // ------------------------------------------------------------ approval
 
-fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App, lines: Vec<Line<'static>>) {
+fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &mut App, lines: Vec<Line<'static>>) {
     let pending = app.current_approvals();
     let Some(approval) = pending.first() else {
         return;
@@ -1441,19 +1444,27 @@ fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App, lines: Vec<Line<'
             .right_aligned(),
         );
     }
+    // The summary's line, then the target's.
+    let inner = block.inner(area);
+    let target = target_lines(approval, inner.width as usize, "   ");
+    let seen = target.len() < inner.height as usize && fits(&target, inner.width);
+    let seen = seen.then(|| (approval_key(approval), approval.target()));
+    app.approval_seen = seen;
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-/// Where a call held for another namespace runs, on lines of its own and
-/// never cut: a decision made here tells the gate that the person saw it.
-fn namespace_lines(approval: &Approval, width: usize, indent: &'static str) -> Vec<Line<'static>> {
-    approval
-        .other_namespace()
-        .map_or_else(Vec::new, |namespace| {
-            let text = format!("runs in the namespace {namespace}");
-            let warn = Style::new().fg(theme::WARN);
-            wrap_hard(&text, width, warn, &[Span::raw(indent)])
-        })
+/// `Approval::target` on lines of its own and never cut: an allow made here
+/// says that the person saw it.
+fn target_lines(approval: &Approval, width: usize, indent: &'static str) -> Vec<Line<'static>> {
+    let warn = Style::new().fg(theme::WARN);
+    let lines = approval.target().into_iter();
+    lines
+        .flat_map(|text| wrap_hard(&text, width, warn, &[Span::raw(indent)]))
+        .collect()
+}
+
+fn fits(lines: &[Line<'_>], width: u16) -> bool {
+    lines.iter().all(|line| line.width() <= width as usize)
 }
 
 /// The approval card's lines at `width`: a one-line summary, the arguments
@@ -1487,7 +1498,7 @@ fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'sta
         vec![Span::styled(origin, theme::faint())],
         width,
     )];
-    lines.extend(namespace_lines(approval, width, "   "));
+    lines.extend(target_lines(approval, width, "   "));
     if !approval.arguments.is_null() {
         let compact = serde_json::to_string(&approval.arguments).unwrap_or_default();
         let arguments = wrap_hard(&compact, width, theme::muted(), &[Span::raw("   ")]);
@@ -1507,18 +1518,21 @@ fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'sta
         }
     }
     lines.push(Line::default());
-    let options = [
-        ("Yes".to_string(), "y"),
-        (
+    let options = card_choices(approval).iter().map(|choice| match choice {
+        Decision::Allow if approval.asks_for_access() => {
+            ("Yes, for this call only".to_string(), "y")
+        }
+        Decision::Allow => ("Yes".to_string(), "y"),
+        Decision::AllowForSession => (
             format!(
                 "Yes, and don't ask again for {} in this session",
                 approval.function_id
             ),
             "a",
         ),
-        ("No, and tell the agent what to do instead".to_string(), "n"),
-    ];
-    for (i, (label, key)) in options.iter().enumerate() {
+        Decision::Deny => ("No, and tell the agent what to do instead".to_string(), "n"),
+    });
+    for (i, (label, key)) in options.enumerate() {
         let selected = i == app.approval_sel;
         let style = if selected {
             theme::accent().add_modifier(Modifier::BOLD)
@@ -1956,6 +1970,7 @@ fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &mut App, key: Optio
     let selected = key.and_then(|k| app.approval_index(k));
     let mut lines = Vec::new();
     let mut range = None;
+    let mut target = Vec::new();
     for (i, approval) in app.approvals.iter().enumerate() {
         let is_selected = selected == Some(i);
         let start = lines.len();
@@ -1976,7 +1991,8 @@ fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &mut App, key: Optio
             inner_width,
         ));
         if is_selected {
-            lines.extend(namespace_lines(approval, inner_width, "    "));
+            target = target_lines(approval, inner_width, "    ");
+            lines.extend(target.iter().cloned());
             let pretty = serde_json::to_string_pretty(&approval.arguments).unwrap_or_default();
             lines.extend(wrap_hard(
                 &pretty,
@@ -1998,6 +2014,14 @@ fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &mut App, key: Optio
     let view = list.height as usize;
     let (scroll, detail) = approvals_scroll(range, view, app.approval_detail_scroll);
     app.approval_detail_scroll = detail;
+    let approval = selected.and_then(|i| app.approvals.get(i));
+    let seen = range.zip(approval).filter(|((start, _), _)| {
+        // The target's lines come right after the request's first.
+        let first = start + 1;
+        first >= scroll && first + target.len() <= scroll + view && fits(&target, list.width)
+    });
+    let seen = seen.map(|(_, approval)| (approval_key(approval), approval.target()));
+    app.approval_seen = seen;
     let scrollable = range.is_some_and(|(start, end)| end - start > view);
     let hint = if key.is_some() && selected.is_none() {
         "the selected request was answered · j/k chooses · Esc closes"
@@ -2530,7 +2554,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_namespace_of_a_held_call_is_whole_at_any_width() {
+    fn the_target_of_a_held_call_is_whole_at_any_width() {
         let held = |namespace: &str| -> Approval {
             serde_json::from_value(json!({
                 "session_id": "s", "function_call_id": "c", "function_id": "shell::exec",
@@ -2540,12 +2564,12 @@ mod tests {
         };
         let name = "customer-laptop-berlin";
         for width in [12, 38, 88] {
-            let lines = namespace_lines(&held(name), width, "   ");
+            let lines = target_lines(&held(name), width, "   ");
             let shown: String = lines.iter().map(|l| &*l.spans[1].content).collect();
             assert_eq!(shown, format!("runs in the namespace {name}"), "{width}");
             assert!(lines.iter().all(|line| line.width() <= width), "{width}");
         }
-        assert!(namespace_lines(&held("default"), 88, "   ").is_empty());
+        assert!(target_lines(&held("default"), 88, "   ").is_empty());
     }
 
     #[test]

@@ -101,7 +101,7 @@ name with `:commands` or `:palette`.
 | Transcript | `j k` blocks · `{ }` previous/next message · `gg G` · `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y` scroll · `Enter`/`za`/`l`/`h` toggle, open, close a call or thought · `zR zM` all · `o`/`gd` open the sub-agent of a `harness::spawn` · `t` traces of the conversation · `s` side chat from the selected message · `:changes` edits of the selected turn · `i`/`Esc` back to the message |
 | Conversation list | `j k gg G` · `Enter`/`l` open · `o`/`n` new · `r`/`cw` rename · `dd` delete · `R` reload |
 | Traces | `j k gg G Ctrl-D Ctrl-U` · `/` filter by name · `e` errors only · `Enter` open a trace, then span details · `h l Tab` list and span tree · `r` reload · `q` back |
-| Approval card | `1`/`y` allow once · `2`/`a` allow the function for this session · `3`/`n` deny, then tell the agent what to do · `j k Enter` |
+| Approval card | `1`/`y` allow once · `2`/`a` allow the function for this session · `3`/`n` deny, then tell the agent what to do · `j k Enter`. A call held for a folder names it, and can be allowed for that call only (`y`) or denied (`2`/`n`). Allowing a folder, or a call in another namespace, works only while the card shows all of it |
 | Pickers | type to filter · `Ctrl-J`/`Ctrl-K` or arrows · `Enter` · `Esc` |
 
 The cursor is a block in NORMAL mode and a bar while typing.
