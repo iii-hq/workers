@@ -1303,11 +1303,49 @@ fn append_journal(shared: &SharedStore, revision: u64, mutation: &Mutation) -> a
     Ok(())
 }
 
+/// Well above [`crate::functions::MAX_DATA_DEPTH`]: a file written before that
+/// limit can hold deeper jobs. The bound keeps the recursion within a thread's
+/// stack.
+const MAX_STORED_DEPTH: usize = 512;
+
+fn read_stored<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
+    let mut reader = serde_json::Deserializer::from_slice(bytes);
+    if nesting(bytes) <= MAX_STORED_DEPTH {
+        reader.disable_recursion_limit();
+    }
+    let value = T::deserialize(&mut reader)?;
+    reader.end()?;
+    Ok(value)
+}
+
+/// The most arrays and objects open at once in `json`.
+fn nesting(json: &[u8]) -> usize {
+    let (mut open, mut most) = (0_usize, 0);
+    let (mut in_string, mut escaped) = (false, false);
+    for &byte in json {
+        if in_string {
+            in_string = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                open += 1;
+                most = most.max(open);
+            }
+            b']' | b'}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    most
+}
+
 fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
     let snapshot = dir.join(STORE_FILE_NAME);
     let has_snapshot = snapshot.exists();
     let mut data: StoreData = if has_snapshot {
-        serde_json::from_slice(&std::fs::read(snapshot)?)?
+        read_stored(&std::fs::read(snapshot)?)?
     } else {
         StoreData::default()
     };
@@ -1370,7 +1408,7 @@ fn replay_journal(data: &mut StoreData, path: &Path) -> anyhow::Result<()> {
         if line.is_empty() {
             continue;
         }
-        let entry: JournalEntry<Mutation> = match serde_json::from_slice(line) {
+        let entry: JournalEntry<Mutation> = match read_stored(line) {
             Ok(entry) => entry,
             Err(error) if error.is_eof() => {
                 tracing::warn!(path = %path.display(), "ignoring a queue journal line cut short by a failed write or a crash");
@@ -2213,7 +2251,7 @@ mod tests {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let mut beyond_the_parser_limit = json!(1);
-        for _ in 0..128 {
+        for _ in 0..MAX_STORED_DEPTH {
             beyond_the_parser_limit = json!([beyond_the_parser_limit]);
         }
         store.enqueue("demo", json!("before")).await.unwrap();
@@ -2612,5 +2650,10 @@ mod tests {
         written["written_by"] = json!("publisher");
         assert_eq!(serde_json::to_value(read).unwrap(), written);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nesting_counts_no_bracket_inside_a_string() {
+        assert_eq!(nesting(br#"{"a\"[[":["]{\\",{}]}"#), 3);
     }
 }

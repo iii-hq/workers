@@ -10,7 +10,7 @@ async fn legacy_run(
     policy: &Policy,
     session: &str,
     params: &Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, tools::Refusal> {
     tools::run(bus, policy, &Grant::Legacy, session, params).await
 }
 
@@ -103,6 +103,58 @@ async fn a_missing_hook_deny_hold_or_unknown_verdict_never_dispatches() {
 }
 
 #[tokio::test]
+async fn the_guards_reason_reaches_the_client_and_nothing_else_it_says_does() {
+    let ask = |answer: Value| {
+        let bus = base().on("policy::guard", move |q| {
+            Ok(if q["call"]["function_id"] == "books::list" {
+                answer.clone()
+            } else {
+                json!({"decision":"continue"})
+            })
+        });
+        async move {
+            let error = legacy_run(&bus, &policy(), "session", &request())
+                .await
+                .unwrap_err();
+            assert!(!bus.calls().iter().any(|(id, _)| id == "books::list"));
+            error.into_owned()
+        }
+    };
+    let why = "books::list reached its limit of 50 calls a day; it resets at 00:00 UTC.";
+    assert_eq!(
+        ask(json!({"decision":"deny","reason":why})).await,
+        format!("Refused by this server's policy. {why}")
+    );
+    assert_eq!(
+        ask(json!({"decision":"deny","reason":"Limit\u{1b}[31m reached.\r\n\tTry later.\n"})).await,
+        "Refused by this server's policy. Limit[31m reached. Try later."
+    );
+    for answer in [
+        json!({"decision":"deny"}),
+        json!({"decision":"deny","reason":""}),
+        json!({"decision":"deny","reason":" \n\u{0}"}),
+        json!({"decision":"deny","reason":{"text":why}}),
+        json!({"decision":"deny","reason":"use secret://books/key"}),
+        json!({"decision":"deny","reason":"use secret:\u{1}//books/key"}),
+        json!({"decision":"deny","reason":"send Bea\u{1}rer abc"}),
+        json!({"decision":"deny","reason":"Authorization: Bearer\nabc"}),
+        json!({"decision":"deny","reason":"-----BEGIN PRIVATE\u{0} KEY-----"}),
+        json!({"decision":"deny","reason":"-----BEGIN PGP PRIVATE KEY BLOCK-----"}),
+        json!({"decision":"deny","reason":"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"}),
+        json!({"decision":"deny","reason":"PuTTY-User-Key-File-3: ssh-ed25519"}),
+        json!({"decision":"hold","reason":why}),
+        json!({"decision":"continue","mutations":{},"reason":why}),
+        json!({"reason":why}),
+    ] {
+        assert_eq!(
+            ask(answer.clone()).await,
+            "Not an available read. This client cannot perform writes or approve calls.",
+            "{answer}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn stale_grants_and_unsafe_metadata_refuse() {
     for change in [
         json!({"worker_name":"other"}),
@@ -157,6 +209,101 @@ async fn discovery_intersects_ranked_ids_and_hints_with_live_grants() {
         assert!(legacy_run(&b, &policy(), "s", &bad).await.is_err());
         assert!(b.calls().is_empty());
     }
+}
+
+async fn found(bus: &FakeBus, args: Value) -> Result<Value, tools::Refusal> {
+    let query = json!({"name":"search","arguments":args});
+    legacy_run(bus, &policy(), "s", &query).await
+}
+
+#[tokio::test]
+async fn a_search_that_ranks_nothing_readable_says_so_without_saying_what_exists() {
+    let answers = |workers: Value| {
+        base().on("directory::search_functions", move |_| {
+            Ok(json!({"workers":workers,"guidance":"Not loaded yet: 7 of the engine's functions."}))
+        })
+    };
+    let query = || json!({"query":"mail"});
+    let nothing = found(&answers(json!([])), query()).await.unwrap();
+    assert_eq!(nothing["items"], json!([]));
+    let note = nothing["note"].as_str().unwrap();
+    assert!(note.starts_with("Nothing you can call was found"), "{note}");
+    assert!(!note.contains('7'), "{note}");
+    // A function outside the grant was found: word for word the same answer.
+    let outside = json!([{"functions":[{"function_id":"secrets::read"}]}]);
+    assert_eq!(found(&answers(outside), query()).await.unwrap(), nothing);
+    // One that is matched by name as well counts as found.
+    let both = json!([{"functions":[{"function_id":"books::list"}]}]);
+    let answer = found(&answers(both), json!({"query":"books"}))
+        .await
+        .unwrap();
+    assert!(answer.get("note").is_none(), "{answer}");
+}
+
+#[tokio::test]
+async fn a_failed_search_is_an_error_unless_a_name_matched() {
+    let failing = || {
+        base().on("directory::search_functions", |_| {
+            Err(BusError::new("TIMEOUT", "private words"))
+        })
+    };
+    let refused = found(&failing(), json!({"query":"mail"}))
+        .await
+        .unwrap_err();
+    assert!(refused.starts_with("The search failed"), "{refused}");
+    let answer = found(&failing(), json!({"query":"books"})).await.unwrap();
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    let note = answer["note"].as_str().unwrap();
+    assert!(note.contains("Search again"), "{note}");
+    assert!(!note.contains("private"), "{note}");
+    // An answer that is none of the directory's counts as failed too.
+    let odd = base().on("directory::search_functions", |_| Ok(json!("soon")));
+    assert!(found(&odd, json!({"query":"mail"})).await.is_err());
+}
+
+#[tokio::test]
+async fn a_namespace_lists_everything_so_the_ranking_leaves_no_note_and_no_error() {
+    let nothing = base().on("directory::search_functions", |_| Ok(json!({"workers":[]})));
+    let failing = base().on("directory::search_functions", |_| {
+        Err(BusError::new("TIMEOUT", "private words"))
+    });
+    for bus in [&nothing, &failing] {
+        let listed = found(bus, json!({"query":"mail","namespace":"books"}))
+            .await
+            .unwrap();
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert!(listed.get("note").is_none(), "{listed}");
+        let empty = found(bus, json!({"query":"mail","namespace":"other"}))
+            .await
+            .unwrap();
+        assert_eq!(empty, json!({"items":[],"next_offset":null}));
+    }
+}
+
+#[tokio::test]
+async fn a_match_that_cannot_be_described_is_counted_and_a_whole_answer_has_no_note() {
+    let whole = base().on("directory::search_functions", |_| {
+        Ok(json!({"workers":[{"functions":[{"function_id":"books::list"}]}],"guidance":"Rules."}))
+    });
+    let answer = found(&whole, json!({"query":"library"})).await.unwrap();
+    assert!(answer.get("note").is_none(), "{answer}");
+    assert!(
+        found(&whole, json!({}))
+            .await
+            .unwrap()
+            .get("note")
+            .is_none()
+    );
+    let gone = base().on("engine::functions::info", |_| Ok(json!({"functions":[]})));
+    let answer = found(&gone, json!({"namespace":"books"})).await.unwrap();
+    assert_eq!(answer["items"], json!([]));
+    assert!(
+        answer["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("1 more matched"),
+        "{answer}"
+    );
 }
 
 fn msg(method: &str, params: Value) -> Value {
@@ -251,6 +398,48 @@ async fn credentials_stop_at_transport_and_sessions_require_the_same_active_acco
     );
     active.store(false, Ordering::SeqCst);
     assert_eq!(post(&s, &a, Some(id), call).await.status(), 401);
+}
+
+#[tokio::test]
+async fn a_guards_reason_is_cut_and_never_holds_the_bearer() {
+    let key = "a1".repeat(32);
+    let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+    for (reason, expected) in [
+        (
+            format!("{}{key}", "b".repeat(440)),
+            "Not an available read. This client cannot perform writes or approve calls.".into(),
+        ),
+        (
+            "b".repeat(900),
+            format!("Refused by this server's policy. {}", "b".repeat(467)),
+        ),
+    ] {
+        let digest = digest.clone();
+        let bus = base()
+            .on("accounts::clients", move |_| {
+                Ok(json!({"clients":[{"id":"a","digest":digest}]}))
+            })
+            .on("policy::guard", move |_| {
+                Ok(json!({"decision":"deny","reason":reason}))
+            });
+        let s = Arc::new(Server {
+            bus: Arc::new(bus),
+            policy: policy(),
+            sessions: Mutex::default(),
+            authentication: Mutex::default(),
+            accounts: Mutex::default(),
+            requests: tokio::sync::Semaphore::new(4),
+            idle: Duration::from_secs(30),
+            limit: 5,
+        });
+        let init = post(&s, &key, None, msg("initialize", json!({}))).await;
+        let id = one(init.headers(), SESSION_HEADER).unwrap();
+        let answer = post(&s, &key, Some(id), msg("tools/call", request())).await;
+        let body = to_bytes(answer.into_body(), 4096).await.unwrap();
+        let result = &serde_json::from_slice::<Value>(&body).unwrap()["result"];
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], expected);
+    }
 }
 
 #[tokio::test]

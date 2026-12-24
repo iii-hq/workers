@@ -103,6 +103,7 @@ impl SharedState {
 /// `configuration::set`) is preserved without a client-side
 /// read-then-register race.
 pub async fn register_config(iii: &IIIClient, seed: Option<&SkillsConfig>) -> Result<(), String> {
+    iii_console_ui::register_configuration_identity(iii, "directory", config_id());
     let mut payload = json!({
         "id": config_id(),
         "name": "iii-directory",

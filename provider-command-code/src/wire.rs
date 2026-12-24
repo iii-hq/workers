@@ -244,6 +244,11 @@ fn anthropic_content(block: &ContentBlock) -> Option<Value> {
             Some(json!({ "type": "redacted_thinking", "data": data }))
         }
         ContentBlock::FunctionResult { .. } | ContentBlock::File { .. } => None,
+        // Refused before mapping (`provider_scaffold::inputs::undeclared_media`):
+        // this build declares none of these, so none reaches the wire.
+        ContentBlock::Audio { .. } | ContentBlock::Video { .. } | ContentBlock::Document { .. } => {
+            None
+        }
     }
 }
 

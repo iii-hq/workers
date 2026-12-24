@@ -16,8 +16,8 @@ import { problemOf } from './format'
 export type Side = 'listening' | 'reading'
 
 export type Need =
-  | { kind: 'worker'; worker: string; name: string; brings: string[]; installed?: true; says: string }
-  | { kind: 'key'; provider: string; key_name?: string; says: string }
+  | { kind: 'worker'; worker: string; name: string; brings: string[]; installed?: true; stopped?: true; says: string }
+  | { kind: 'key'; provider: string; key_name?: string; url?: string; allow?: string[]; says: string }
   | { kind: 'address'; says: string }
   | { kind: 'download'; size_bytes: number; parts: { id: string; name: string; size_bytes: number }[]; says: string }
   | { kind: 'program'; program: string; says: string }
@@ -255,7 +255,7 @@ export function takes(option: Choice): string | null {
   const need = option.needs[0]
   switch (need?.kind) {
     case 'worker':
-      return need.installed ? 'Starting' : 'Not installed'
+      return need.installed ? 'Starting' : need.stopped ? 'Stopped' : 'Not installed'
     case 'key':
       return 'Needs a key'
     case 'download':

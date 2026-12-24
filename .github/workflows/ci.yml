@@ -297,20 +297,11 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer; canvas: the page, the cards and the scenes. Installed by the
-      # pre-build.
+      # renderer. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'canvas'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
-
-      # What a canvas holds asks no other server until the person taps: the
-      # built page in a real browser. Playwright is ade/web's.
-      - name: UI browser test (canvas)
-        if: matrix.worker == 'canvas'
-        run: |
-          (cd ../ade/web && pnpm exec playwright install --with-deps chromium)
-          (cd ui && pnpm test:browser)
 
       - name: UI lint (iii-cloud)
         if: matrix.worker == 'iii-cloud'
@@ -418,6 +409,15 @@ jobs:
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
+
+      # canvas: what canvas::check measures in a page is measured in a real
+      # browser (tests/measure.rs), and skipped where there is none. The one
+      # without a window is enough. Node is there for the native-ui bundle.
+      - name: Install Chromium for the canvas tests
+        if: matrix.worker == 'canvas'
+        run: |
+          npx --yes playwright@1.61.1 install --with-deps --only-shell chromium
+          echo "CANVAS_TEST_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
 
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
@@ -546,6 +546,24 @@ jobs:
       - name: Test Web page reader on a dedicated engine
         if: github.event_name == 'pull_request' && matrix.worker == 'web'
         run: bash tests/run-page-reader-engine.sh
+
+      # Opens the console the smoke just booted, with 129 worker page files, and
+      # fails when a visit asks for more files or bytes than the limits in
+      # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
+      - name: Cold start limits (ade)
+        if: github.event_name == 'pull_request' && matrix.worker == 'ade'
+        working-directory: ade/web
+        env:
+          COLD_START_ADE_BIN: ${{ github.workspace }}/ade/target/debug/ade
+        run: |
+          set -euo pipefail
+          III_ENGINE_BIN="$(command -v iii)"
+          export III_ENGINE_BIN
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:cold-start || {
+            tail -n 100 "$GITHUB_WORKSPACE"/target/console-stress/cold-start-logs/*/*.log
+            exit 1
+          }
 
       # The next push to this pull request skips the worker if nothing it is
       # built or tested from changed (discover). main never skips.

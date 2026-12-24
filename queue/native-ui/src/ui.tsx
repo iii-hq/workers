@@ -59,6 +59,8 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 }
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
+/** A computer (`web` is one with Linux or Windows). A phone or a tablet may have a keyboard too, and doesn't tell. */
+export const hasKeyboard = (): boolean => iii.env.platform === 'macos' || iii.env.platform === 'web'
 /** The width of the pages, or a computer's where the iii app doesn't tell. */
 export const pageWidth = (): number => iii.env.width || 1100
 /** A panel beside a table: `most` on a computer, less where the table would be left without room (an unfolded phone). */

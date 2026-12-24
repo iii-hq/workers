@@ -334,6 +334,14 @@
           "null"
         ]
       },
+      "held_message": {
+        "additionalProperties": true,
+        "description": "Held message card: `{v: 1, sender, body, complete, lines_total, chars_total, reason, reason_text, expires_ms, choices, asked_ms, truncated?}`, for a message another session sent that the agent holds until the person delivers or declines it. The question's option labels are its choices' labels.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
       },

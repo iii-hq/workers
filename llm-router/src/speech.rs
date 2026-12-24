@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use crate::audio_duration::measure as measure_audio_duration;
 use crate::catalog::queries::effective_model_ref;
 use crate::catalog::store::CatalogStore;
 use crate::registry::store::RegistryStore;
@@ -603,7 +604,7 @@ fn measured_duration(audio_base64: &str, mime: &str) -> Option<f64> {
     );
     let compact: String = audio_base64.split_ascii_whitespace().collect();
     let audio = LENIENT.decode(compact).ok()?;
-    crate::audio_duration::measure(&audio, mime)
+    measure_audio_duration(&audio, mime)
 }
 
 /// The MIME type a requested `format` implies when a provider answers

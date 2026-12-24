@@ -16,7 +16,7 @@ use common::Bus;
 use iii_sdk::{InitOptions, register_worker};
 use serde::Deserialize;
 use serde_json::json;
-use voice::cleanup::polish;
+use voice::cleanup::{Leave, polish};
 use voice::config::WorkerConfig;
 
 #[derive(Deserialize)]
@@ -85,7 +85,7 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
                 "router::complete",
                 json!({ "message": { "stop_reason": "end", "content": [{ "type": "text", "text": reply }] } }),
             );
-            let text = polish(&iii, &cfg, &dictation.said, &[]).await;
+            let text = polish(&iii, &cfg, &dictation.said, &[], &Leave::default()).await;
             if text.ok().map(|polished| polished.text) != good.then(|| reply.clone()) {
                 wrong.push(format!("{} (good: {good}): {reply}", dictation.said));
             }
@@ -135,7 +135,7 @@ async fn a_real_model_writes_the_table() {
     let table = table();
     let mut wrong = 0;
     for dictation in &table {
-        let text = polish(&iii, &cfg, &dictation.said, &[]).await;
+        let text = polish(&iii, &cfg, &dictation.said, &[], &Leave::default()).await;
         let text = text.map_or_else(|error| format!("({error})"), |polished| polished.text);
         if !dictation
             .wants

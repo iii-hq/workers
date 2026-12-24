@@ -115,12 +115,13 @@
         "type": "object"
       },
       "ItemKind": {
-        "description": "What waits on the person.",
+        "description": "What waits on the person. A `message` is another session's, held until the person delivers or declines it: always high risk, read before it is answered.",
         "enum": [
           "permission",
           "question",
           "trust",
           "terminal",
+          "message",
           "relay_failed",
           "approval"
         ],

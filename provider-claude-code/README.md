@@ -208,6 +208,11 @@ iii call harness::harnesses::list
 `state` is `install` when the `claude` binary is missing or too old to have
 background sessions; `detail` says which.
 
+The conversation takes the name Claude Code gives its session, and Claude
+Code's one-line summary of the work as its description
+(`harness::agent-named`), as they change. A name or a description the person
+typed stays, and so does a sub-agent's name.
+
 ```bash
 # A conversation in a project folder.
 iii call harness::send --json '{"harness":"claude-code","message":"What does this project do? Two lines.","options":{"metadata":{"fs_scope":{"root":"/home/me/projects/app"}}}}'
@@ -303,7 +308,7 @@ conversation in the Chat stops and removes its background session.
 ### iii functions in a session
 
 A session can call iii functions from its shell with the `iii` command line
-tool. The worker gives it two things:
+tool. The worker gives it three things:
 
 - **The engine address.** `III_URL` holds the address of the engine this
   worker is connected to, so `iii call` reaches that engine by default. When
@@ -314,6 +319,12 @@ tool. The worker gives it two things:
   default engine. The
   worker logs one warning at startup that does not show the URL. A secret in
   the host name cannot be recognised: set `iii_cli: false` there.
+- **Which conversation it is.** `III_SESSION_ID` holds the iii session id of
+  its conversation and `III_HARNESS_ID` its harness, `claude-code`, as
+  [`acp-client`](../acp-client/) gives its agents. A function that asks for a
+  conversation takes the first: `iii call harness::observe
+  session_id=$III_SESSION_ID …`. A session that already ran when you updated
+  the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, and what not to run. It is sent only
   when `iii` is on the PATH the worker gives `claude`. Your own
@@ -330,9 +341,34 @@ and local ones. To reach another engine for one call, use
 `env -u III_URL iii compose --up`: with `III_URL` set, `iii compose --up`
 joins the engine it names and starts none.
 
-Set `iii_cli: false` in the `harness` block to turn both off. The worker stops
-setting `III_URL` as soon as it restarts with the key off. A conversation that
-already has the note keeps it until it is compacted or you start a new one.
+Set `iii_cli: false` in the `harness` block to turn the address and the note
+off; the ids stay. The worker stops setting `III_URL` as soon as it restarts
+with the key off. A conversation that already has the note keeps it until it is
+compacted or you start a new one.
+
+The ids belong to the conversation. They are the same after Claude Code stops
+and starts again, after a change of model, which goes on in a copy with a new
+Claude session id, and after a move to another account. Claude Code's own
+sub-agents run in the same process and have the same ids; a conversation an iii
+agent started with `harness::spawn` has its own. Each conversation starts on a
+settings file of its own, because Claude Code's daemon hands its own
+environment to every session, and that may be another conversation's shell. It
+is `claude-settings/<session id>.json` in the worker's state folder, named by a
+hash of the id when that is empty, over 100 characters, or has anything but
+lowercase letters, digits, `_` and `-`. It is deleted with the conversation, or,
+while Claude Code still lists a session of it (one in a git worktree of its own,
+say), when the worker next starts after that session is gone.
+
+A conversation that already runs when you update the worker gets its ids the
+next time Claude Code starts for it. Until then it has none, or, when Claude
+Code's daemon was started from another conversation's shell, may have that
+conversation's: a function called with them would act on the other one. Its note
+doesn't mention them. One that works in a git worktree of its own gets its ids
+with its next change of model, effort or account.
+
+Unless permission questions are off, Claude Code asks before every command with
+a variable in it, even one that a rule allows. So the note tells the session to
+read the id once, with `printenv III_SESSION_ID`, and to write it out.
 
 This is not an access policy. A session has a shell on this computer, so it
 can reach any engine this computer can connect to and call any function there.
@@ -381,14 +417,21 @@ The worker reports how the answer reached Claude Code with
 the terminal (`claude-code::permissions::retry-relay` tries again, on that
 same dialog only). The terminal answer goes only to the dialog that raised
 the card (shown when the answer came), compared whole (an option row's
-selection marker aside); with none seen then, the relay fails. When it is an
+selection marker aside); with none seen then (as after a restart of the worker),
+the relay says what the terminal shows, and a dialog still on the screen gets a
+card of its own. The dialog of a command, a file or a fetch is known by what it shows, so
+one of another call's (a sub-agent's) is never taken for the card's. A failed
+relay that an earlier worker left is closed when the worker starts. When it is an
 Always for the project, the worker writes the rule into
 `.claude/settings.local.json` itself (the terminal's "Yes" allows once). A
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
 failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
 answer given in Claude Code's terminal instead withdraws the card
-(`answered_in_terminal`). A dialog Claude Code waits on with no card gets one
-after 3 s. When it is a plain list of up to six options (the question about
+(`answered_in_terminal`). So does the call's result in the transcript: a call
+Claude Code refused by itself (its safety check waits two minutes, also with
+permissions skipped) is `hook_gone`. A dialog Claude Code waits on with no card gets one
+after 3 s, also while other calls' cards wait, when it is surely about none of
+them. A card that opens while another waits goes to that one's Chat turn. When it is a plain list of up to six options (the question about
 resuming an old session, a project's MCP server, a permission with no hook), the card is a question
 (`cc_q_term_`) with those options, and the worker chooses the person's in the
 terminal. The turn that asked ends when the card opens, as for any card (the
@@ -628,8 +671,8 @@ permission than the person's own conversations:
   `.claude/settings.json`, then the account's), become
   `--permission-mode default`; any other mode stays. The Chat's Skip
   permission prompts never applies to it, whatever its turns say.
-- It starts on its own settings file (`claude-settings-delegated.json` in
-  `state_dir`), the hooks' file plus `permissions.disableBypassPermissionsMode:
+- Its settings file (`claude-settings/<session id>.json` in `state_dir`) is the
+  one of any conversation plus `permissions.disableBypassPermissionsMode:
   "disable"`, and the rules screen never shows it in bypass. `--settings` and
   `--setting-sources` in `claude_args` are dropped for it.
 - Its permission questions are the same Chat cards, answered by the person
@@ -650,6 +693,102 @@ permission than the person's own conversations:
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
+
+### Messages from other sessions
+
+Claude Code sessions of the same computer can write to each other
+(`SendMessage`). When the two have different permission modes, Claude Code
+holds the message and asks in the receiver's terminal, "Held message from
+another session". The worker asks in the Chat instead, on a `cc_msg_` card
+whose request carries `held_message` (held-messages contract §1): who sent
+it, the text, and Deliver, Always deliver in this conversation, Always deliver
+in every conversation, Decline.
+
+- **The sender** is the session whose `sessions/<pid>.json`, in any Claude
+  Code folder the worker knows, names the process Claude Code verified, its
+  socket and its start time. It gets its iii conversation's title and link
+  when the daemon's own list (`daemon/roster.json`) names that process for
+  the conversation (`replPid`): any process of the same user can write a
+  session file, and `claude agents` repeats what it says. When the list names
+  another live process, the sender is `where: unknown`. When it says neither
+  (the list is not there or cannot be read, or the session was stopped and
+  goes on in a terminal), the sender is a session of this computer, by the
+  name Claude Code gives it and with no conversation. Any other sender is
+  `where: unknown` too (its process ended, it is not of this computer, or two
+  processes say they are the same session), and "in this conversation" is not
+  offered for it.
+- **The text** is whole (`complete`) when the dialog draws all of it, or when
+  exactly one text the sender sent within 2 seconds of the hold has the
+  dialog's characters, lines and start of each line. Else the card has the
+  dialog's own lines.
+- **Hidden characters** (zero-width, bidi controls, tags, control characters)
+  are marked where they are, `⟦3 hidden characters⟧`, on the card and in the
+  conversation, and counted in `hidden_chars`: Claude reads them and nobody
+  sees them. An emoji's own joiners and selectors, the tags of the three flags
+  that have them, and the joiners of the scripts that use them stay. When only
+  the dialog's own lines are known, what it left out cannot be counted.
+- **The answer** is given in the dialog, each key from a screen that shows
+  that message whole, and is `applied` once the transcript says what became
+  of it: `delivered`, `declined`, or `dropped` when Claude Code dropped a
+  message the person let through (it repeats the one before it, or too many
+  came at once). An answer that could not be given is `failed`, and Try again
+  gives it (`claude-code::permissions::retry-relay`), never pressing Enter
+  twice. How it went is kept until the harness has it, over a restart too:
+  Try again then sends that, and presses nothing. It says "Always deliver"
+  only where that stands, and "Deliver" of a message that was only delivered.
+  A dialog answered in the
+  terminal, or out of time (`expired`), withdraws the card.
+- **Claude goes on** while the card waits, and so does its turn. A Stop
+  meanwhile leaves the message: Escape would decline it. Claude is stopped at
+  its next tool call instead, by the PreToolUse gate, or as soon as the message
+  is answered. The Stop is for the turn of Claude Code's own that ran then,
+  known by the `prompt_id` its hooks carry: the next prompt it reads, the
+  delivered message included, is not stopped. It is owed until Escape is
+  pressed, over a restart too; while the worker is down nothing refuses a call.
+  A message the person sends waits until the card is answered, and the card
+  opens again below it. It answers the card only when all it says is
+  `Message: ` and a choice, as `Message: Decline`: a bare "Decline" is a
+  message for Claude.
+- **What Claude read** is in the conversation: one entry per message, held
+  first or not, with `origin.peer_message` (who sent it, and `how`: `person`,
+  `rule`, `setting` or `direct`), once across restarts. A sub-agent's report
+  to the main agent is none. An entry the Chat did not take goes again, and
+  those of later messages wait behind it: for as long as the Chat is out of
+  reach, and for 100 rounds where it answers with an error.
+- **"In this conversation"** is a rule of the conversation's ledger, of kind
+  `peer_messages`: it delivers what a session found on this computer sends,
+  with no card. `claude-code::permissions::remove` drops it at once.
+- **"In every conversation"** is Claude Code's own setting,
+  `crossSessionInbound: "accept"`, which `claude-code::inbox::get` and `::set`
+  (internal) read and write in the user settings of every Claude Code folder
+  the worker knows. When the accounts cannot be listed, or a file cannot be
+  read, both fail. On is written in every file or in none; off takes out every
+  `accept` it can, only those, and fails when a file may still have one, or
+  when the worker cannot save that no earlier answer turns it on again.
+  `always` is false and `value` is `accept` where some accept and some do not.
+  No other byte of a file changes; a link is written at its target. Open
+  sessions take the setting within about a second, and turning it on releases
+  what they hold. It is left out of a card where a stricter setting (the
+  project's, `--settings` in `harness.claude_args`) would override it, and
+  `locked` where managed settings decide.
+- **What is kept for later messages** (that rule, that setting) is written once
+  for an answer. A restart or Try again only delivers the message: what the
+  person took back since stays so.
+- **The deadline.** Claude Code drops a held message nobody answers in 5
+  minutes. The sessions the worker starts wait 24 hours: each start writes
+  `CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS` in the conversation's settings file
+  (the worker's own environment may set another value). Where the person's or
+  the managed settings choose one, it is theirs: the same value for that
+  variable in `env` (an empty one would win over it), and empty for
+  `dialogExpiry` (`60s`, `5m`, `10m`, `never`). Claude Code reads neither from
+  a project's settings. 0 or less waits for good. The card says when a message
+  expires, except for the worker's 24 hours and what waits for good. A session
+  that still starts on the settings file all shared before waits Claude Code's 5
+  minutes. The same deadline is that of Claude Code's other dialogs of this
+  kind, as the one that asks to go on with usage credits: it waits longer too.
+
+A dialog that cannot be read whole gets the terminal card of any other
+dialog.
 
 ### What only the terminal could answer
 
@@ -1143,10 +1282,11 @@ capability away, and the harness then refuses `/compact` with
 either way.
 
 The harness leaves the person's Claude Code settings untouched: each
-background session starts with `--settings <state_dir>/claude-settings.json`,
+background session starts with `--settings <state_dir>/claude-settings/<session id>.json`,
 which Claude Code merges with them, carrying the hooks for the cards and for
 a background task the person stopped (UserPromptSubmit, 10 s, never held
-through a restart), the proxy's environment and `III_URL`. On Windows the worker is the provider alone.
+through a restart), the proxy's environment, `III_URL` and the conversation's
+ids. On Windows the worker is the provider alone.
 
 ## Running
 

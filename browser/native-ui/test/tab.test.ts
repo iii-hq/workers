@@ -656,6 +656,154 @@ describe('handoff and closed tabs', () => {
     expect(exists(host, 'handoff')).toBe(false)
   })
 
+  it('a handoff requested before the tab was opened shows, with the words asked for', async () => {
+    const fake = new FakeBrowser([
+      {
+        ...TABS[0],
+        handoffs: [{ handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'I’m signed in', timestamp: 1 }],
+      },
+    ])
+    const { host } = await opened('t1', { fake })
+    expect(host.find('handoff').props).toMatchObject({ detail: 'Sign in here' })
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h1' }])
+  })
+
+  it('a handoff asked or ended while only the list was on screen is right once the tab opens', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    // Asked after the list was read: no event of it reaches the list screen.
+    fake.tabs[0].handoffs = [
+      { handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'Continue', timestamp: 1 },
+    ]
+    await host.itemPress('tabs', 't1')
+    await host.settle()
+    expect(host.find('handoff').props).toMatchObject({ detail: 'Sign in here' })
+    // Over by the time the tab opens again.
+    await host.emit('tabs-split', 'dismiss')
+    fake.tabs[0].handoffs = []
+    await host.itemPress('tabs', 't1')
+    await host.settle()
+    expect(exists(host, 'handoff')).toBe(false)
+  })
+
+  it('a double tap answers one handoff, not the next one too', async () => {
+    const { host } = await opened('t1')
+    for (const id of ['h1', 'h2'])
+      await host.emitObserved('browser::on-handoff-requested', { session_id: 't1', handoff_id: id, instructions: id })
+    await host.press('handoff-done')
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h1' }])
+    await host.tick(600)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toHaveLength(2)
+  })
+
+  it('a tap does not answer a handoff that just took the place of one that ended', async () => {
+    const { host } = await opened('t1')
+    const ask = (id: string) =>
+      host.emitObserved('browser::on-handoff-requested', { session_id: 't1', handoff_id: id, instructions: id })
+    await ask('h1')
+    await host.emitObserved('browser::on-handoff-resolved', { session_id: 't1', handoff_id: 'h1', via: 'timeout' })
+    await ask('h2')
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([])
+    await host.tick(600)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h2' }])
+  })
+
+  it('the next handoff can be answered after the first one is reported over', async () => {
+    const { host } = await opened('t1')
+    for (const id of ['h1', 'h2'])
+      await host.emitObserved('browser::on-handoff-requested', { session_id: 't1', handoff_id: id, instructions: id })
+    await host.press('handoff-done')
+    // The queue changes again while the button of h2 is still held back.
+    await host.emitObserved('browser::on-handoff-resolved', { session_id: 't1', handoff_id: 'h1', via: 'confirm_call' })
+    await host.tick(600)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([
+      { session_id: 't1', handoff_id: 'h1' },
+      { session_id: 't1', handoff_id: 'h2' },
+    ])
+  })
+
+  it('the next handoff can be answered after a list read that left it unchanged', async () => {
+    const ask = (id: string) => ({ handoff_id: id, instructions: id, confirm_label: 'Continue', timestamp: 1 })
+    const fake = new FakeBrowser([{ ...TABS[0], handoffs: [ask('h1'), ask('h2')] }])
+    const { host } = await opened('t1', { fake })
+    fake.tabs[0].handoffs = [ask('h2')]
+    await host.press('handoff-done')
+    const reads = callsOf(host, 'browser::sessions::list').length
+    await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/', timestamp: 1 })
+    await host.tick(300)
+    expect(callsOf(host, 'browser::sessions::list').length).toBeGreaterThan(reads)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toHaveLength(1)
+    await host.tick(300)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([
+      { session_id: 't1', handoff_id: 'h1' },
+      { session_id: 't1', handoff_id: 'h2' },
+    ])
+  })
+
+  it('a list read does not bring back a handoff whose answer is on its way', async () => {
+    const asked = [{ handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'Continue', timestamp: 1 }]
+    const fake = new FakeBrowser([{ ...TABS[0], handoffs: asked }])
+    const { host } = await opened('t1', { fake })
+    fake.hold('browser::handoff::confirm')
+    await host.press('handoff-done')
+    await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/', timestamp: 1 })
+    await host.tick(200)
+    expect(exists(host, 'handoff')).toBe(false)
+    // Not delivered: the worker still lists it, and it shows again.
+    fake.waiting('browser::handoff::confirm')[0].reject(new Error('offline'))
+    await host.settle()
+    expect(exists(host, 'handoff')).toBe(true)
+  })
+
+  it('a handoff whose answer was not delivered shows again, even when the list cannot be read', async () => {
+    const asked = [{ handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'Continue', timestamp: 1 }]
+    const fake = new FakeBrowser([{ ...TABS[0], handoffs: asked }])
+    const { host } = await opened('t1', { fake })
+    const offline = () => {
+      throw new Error('offline')
+    }
+    fake.overrides['browser::handoff::confirm'] = offline
+    fake.overrides['browser::sessions::list'] = offline
+    await host.press('handoff-done')
+    await host.settle()
+    expect(exists(host, 'handoff')).toBe(true)
+  })
+
+  it('a list read that began before a handoff does not take it away', async () => {
+    const { host, fake } = await opened('t1')
+    fake.tabs[0].handoffs = []
+    fake.hold('browser::sessions::list')
+    await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/', timestamp: 1 })
+    await host.tick(200)
+    const stale = { sessions: fake.tabs.map((t) => ({ ...t })) }
+    await host.emitObserved('browser::on-handoff-requested', {
+      session_id: 't1',
+      handoff_id: 'h1',
+      instructions: 'Sign in here',
+      confirm_label: 'Continue',
+      timestamp: 2,
+    })
+    fake.tabs[0].handoffs = [
+      { handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'Continue', timestamp: 2 },
+    ]
+    fake.release('browser::sessions::list', stale)
+    // The read that follows is out as well: only the stale one has answered.
+    fake.hold('browser::sessions::list')
+    await host.settle()
+    expect(exists(host, 'handoff')).toBe(true)
+    expect(fake.waiting('browser::sessions::list')).toHaveLength(1)
+    fake.release('browser::sessions::list')
+    await host.settle()
+    expect(exists(host, 'handoff')).toBe(true)
+  })
+
   it('handoffs are heard only while visible', async () => {
     const { host } = await opened('t1')
     await host.env({ visible: false })

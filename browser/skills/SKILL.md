@@ -137,6 +137,13 @@ on navigation; re-snapshot before acting after any page change.
   drawn without a session or file URL. The context blocks direct HTTP(S).
   `page` starts at 1. Past the end you get the last page again. A viewer
   load failure returns an error.
+- `browser::render-html` — a picture of an HTML document you hold as text, at
+  the width, height and scale you ask for, without a session. Its scripts run
+  but nothing loads from the network: put pictures and fonts in it as `data:`,
+  and styles in `<style>`.
+  `measure` runs your script beside the page and returns what it found, and
+  `errors` lists what the page's scripts threw and the addresses it was
+  refused. Read it before you trust the picture.
 - `browser::evaluate` — run a JavaScript expression in the page and get the
   completion value.
 - `browser::execute` — run a multi-step async script in the page: top-level
@@ -144,11 +151,12 @@ on navigation; re-snapshot before acting after any page change.
   `state` object persisted across execute calls for the session. One call
   replaces a chain of act/evaluate round-trips.
 - `browser::handoff` — pause the session for a human-only step (CAPTCHA,
-  2FA, payment): show an in-page continue banner and block until the human
-  clicks it, a `browser::handoff::confirm` call resolves it, or the timeout
+  2FA, payment, sign-in): show `instructions` beside the live view with one
+  button (`confirm_label`, by default `Continue`) and block until the human
+  presses it, a `browser::handoff::confirm` call resolves it, or the timeout
   elapses. Verify the expected page state after it returns.
 - `browser::handoff::confirm` — resolve a paused handoff from outside the
-  page (by handoff_id, or the one pending handoff for a session_id).
+  page (by handoff_id, or the oldest pending handoff of a session_id).
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast

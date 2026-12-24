@@ -9,6 +9,7 @@
 //! surface: the provider declares only speech models, so chat routing never
 //! lands here.
 
+mod alignment;
 pub(crate) mod answers;
 pub mod check;
 pub mod discovery;

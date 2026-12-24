@@ -4,6 +4,44 @@
 
 ### Added
 
+- **Messages from other Claude Code sessions** (held-messages). A message
+  Claude Code holds ("Held message from another session") is a `cc_msg_` card
+  with `held_message`: the sender, the text, and Deliver, Always deliver in
+  this conversation or in every conversation, Decline. Before, it was a
+  terminal card with the dialog's words. Every message Claude reads from
+  another session is in the conversation, with `origin.peer_message`; before,
+  Claude went on with no word of why. "In this conversation" is a rule of kind
+  `peer_messages` in `claude-code::permissions::list`; "in every conversation"
+  is Claude Code's `crossSessionInbound`, read and written by
+  `claude-code::inbox::get` and `::set` (internal). The sessions the worker
+  starts wait 24 hours for the answer instead of 5 minutes, unless Claude
+  Code's settings choose a deadline. Characters nobody sees are marked in the
+  text and counted (`hidden_chars`). The cards need the harness with
+  `held_message`; an older one shows them with their generic question.
+
+- **The conversation takes Claude Code's own name and summary.** The title
+  Claude Code writes in its transcript (`ai-title`) and the one-line summary
+  it keeps of the work (`detail` in the background session's job record) go
+  to the harness (`harness::agent-named`) when they change, and the summary
+  also after a turn ends. A name the person typed stays. Needs a harness
+  with that function; with an older one nothing changes.
+- **A session knows its conversation**: Claude Code's shell has `III_SESSION_ID`
+  (the iii session id) and `III_HARNESS_ID` (`claude-code`), as acp-client's
+  agents do, so `iii call harness::observe session_id=$III_SESSION_ID …` names
+  the conversation it runs in. Each conversation starts on a settings file of
+  its own in the state folder, `claude-settings/<session id>.json` (named by a
+  hash of the id when it is empty, over 100 characters, or has anything but
+  lowercase letters, digits, `_` and `-`), so the ids stay right through a
+  restart, a copy for another model, and a move to another account. The file
+  goes with its conversation, once Claude Code lists no session that starts on
+  it. A conversation from before gets the ids the next time Claude Code starts
+  for it, under the same Claude session id. Until then it has none, or may have
+  those of the conversation whose shell started Claude Code's daemon: one whose
+  session still runs, until that session ends and starts again (a restart after
+  a sign-in error, which has only so long to start, leaves it for the next), and
+  one in a git worktree of its own, until its next change of model, effort or
+  account. The note sessions get about iii has a line on them.
+
 - **The account a conversation runs on** (harness-hub D390): the
   conversation's metadata gets `account_in_use` (an account id, or `global`
   for `~/.claude`), written with `session::patch-meta` (`touch: false`) each
@@ -89,6 +127,36 @@
 
 ### Fixed
 
+- **Every dialog Claude Code shows gets its card, also while another card
+  waits.** Sub-agents ask for several calls at once, and Claude Code shows
+  their dialogs one at a time. The first card ends its Chat turn, so the second
+  call found no turn to open its card in, and its dialog waited in the terminal
+  alone until the first card was answered. The card now opens in the turn the
+  waiting one is in (it needs the harness with the same fix; with an older one
+  it opens once no other card waits). So does the card of a held message. A
+  dialog whose hook failed also gets its card while the others wait, when it is
+  surely about none of them.
+- **An answer Claude Code took is not said refused.** "Claude Code didn't take
+  your answer" came when another call's dialog was on the screen right after
+  the answer. The dialogs of Claude Code's own tools (a command, a file, a
+  fetch) are known by what they show now, so another call's is told from the
+  card's. An answer with no dialog known for it (as after a restart of the
+  worker) says what the terminal shows (`closed_in_terminal`), and a dialog
+  still there gets a card of its own.
+- **The answers an earlier worker left as not taken are closed.** They were
+  kept in memory only, so after a restart the conversation stayed in "Needs
+  you" for good and Try again answered `not_found`. The worker closes them when
+  it starts (`closed_in_terminal`), and on Try again.
+- **A permission card goes when Claude Code ends the call by itself.** Claude
+  Code's own safety check asks also with permissions skipped, refuses the call
+  after two minutes with no answer, and leaves the hook running. The card
+  stayed open then, "Needs you" with it, and the conversation read as done
+  while Claude Code went on. The worker now follows the card's call in
+  the transcript (a sub-agent's in the sub-agent's own). Once it has its
+  result, the card is withdrawn (`hook_gone`, or `answered_in_terminal` for a
+  call that ran or that the person refused there), the hook is let go, and a
+  Chat turn shows Claude Code at work. A hook does not name its call: with two
+  equal ones the card stays until both have ended.
 - **An answer from the Chat reaches the permission dialog of an MCP tool
   that has a title.** Claude Code 2.1.356 writes the title there, not the
   tool's name, so a tool that asks the person each time was said to be
@@ -167,6 +235,11 @@
   showed a PDF as its raw source. A name keeps up to 200 bytes now, its
   extension among them.
 
+- **An answer in a continued conversation is not missed.** While Claude Code
+  starts a session again, `claude agents` can name another session id for it,
+  for a second or so. The worker followed that one's transcript, which never
+  came: Claude Code answered, the Chat showed nothing, and the turn ran until
+  the person stopped it. The worker asks again until the session has started.
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as

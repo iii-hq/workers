@@ -13,6 +13,7 @@
 //! its boundaries allow.
 
 pub mod channels;
+pub mod claim;
 pub mod config;
 pub mod configuration;
 pub mod endpoints;

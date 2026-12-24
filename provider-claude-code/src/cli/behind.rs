@@ -221,6 +221,7 @@ impl Worker {
             let held = s.behind.is_empty()
                 || !s.asks.is_empty()
                 || s.term_card.is_some()
+                || crate::cli::message::waits(s)
                 || s.hooks_in_flight > 0
                 || s.switching > 0
                 || s.behind_failed

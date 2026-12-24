@@ -12,13 +12,22 @@
 //! an empty composer. So does a reply with a difference that
 //! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
 
+use std::time::Duration;
+
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use crate::agreed::Agreed;
+use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
+use crate::problem::{Problem, Service};
 use crate::rewrite::accept;
+use crate::router::{self, RouterProvider};
+use crate::steps::Steps;
 
 /// What the model is asked to do. The rules are the ones a human editor
 /// applies to a dictation: keep the speaker's words and meaning, fix what
@@ -61,6 +70,196 @@ pub const MAX_HINTS: usize = 40;
 /// Longest name or term, in characters; a longer one is a sentence.
 pub const MAX_HINT_CHARS: usize = 80;
 
+/// The chat model that tidies a dictation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tidier {
+    /// Its provider; empty when nobody can tell whose the model is.
+    pub id: String,
+    pub name: String,
+    /// The model as its provider knows it.
+    pub model: String,
+    /// It runs on the engine's own machine, so nothing leaves.
+    pub local: bool,
+}
+
+impl Tidier {
+    /// `pinned`, else the default model of the first provider that is
+    /// configured and available. `owner` has the model of a `pinned` without a
+    /// provider.
+    fn of(listed: &[RouterProvider], pinned: &str, owner: Option<&str>) -> Option<Self> {
+        let (id, model) = match pinned.trim() {
+            "" => listed
+                .iter()
+                .filter(|it| it.configured && it.available)
+                .find_map(|it| Some((it.id.as_str(), it.default_model.as_deref()?)))?,
+            pinned => pinned
+                .split_once("::")
+                .unwrap_or((owner.unwrap_or_default(), pinned)),
+        };
+        let known = listed.iter().find(|it| it.id == id);
+        let name = known
+            .map(|it| it.display_name.clone())
+            .filter(|name| !name.is_empty());
+        Some(Self {
+            id: id.to_string(),
+            name: name.unwrap_or_else(|| Service::of(id).name),
+            model: bare(id, model).to_string(),
+            local: known.is_some_and(RouterProvider::is_local),
+        })
+    }
+
+    /// The same, asking the router whose a `pinned` without a provider is.
+    pub async fn among(iii: &IIIClient, listed: &[RouterProvider], pinned: &str) -> Option<Self> {
+        let pinned = pinned.trim();
+        if pinned.is_empty() || pinned.contains("::") {
+            return Self::of(listed, pinned, None);
+        }
+        let models = router::models(iii, "chat").await.unwrap_or_default();
+        let owner = owner_of(pinned, &models).map(|model| model.provider.as_str());
+        Self::of(listed, pinned, owner)
+    }
+
+    /// As the router takes it.
+    fn model(&self) -> String {
+        match self.id.is_empty() {
+            true => self.model.clone(),
+            false => format!("{}::{}", self.id, self.model),
+        }
+    }
+}
+
+/// Whether a call came from a step, or from somebody the engine can't tell from
+/// one. It is asked while the caller is there to be told. Who needs the answer
+/// waits for it where it changes something: a connection without a name takes 5 s.
+pub type ByAStep = Shared<BoxFuture<'static, bool>>;
+
+/// Asks `steps` about the call that is being answered.
+pub fn by_a_step(steps: &Steps) -> ByAStep {
+    let step = tokio::spawn(steps.is_step());
+    async move { step.await.ok().flatten() != Some(false) }
+        .boxed()
+        .shared()
+}
+
+/// How long an answer waits for a caller without a name. One that called before
+/// its name was sent says it within a few ms, and is told some 60 ms later; one
+/// that has none would take 5 s.
+const NAMED_SOON: Duration = Duration::from_millis(250);
+
+/// Waits for `step`, about the call that is being answered, before an answer its
+/// caller may leave with, as every `iii call` does: one that left can't be told
+/// any more.
+pub async fn told_before_it_leaves(step: ByAStep) {
+    let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
+    if caller.is_some_and(|caller| caller.worker_name.is_some()) {
+        step.await;
+    } else {
+        let _ = tokio::time::timeout(NAMED_SOON, step).await;
+    }
+}
+
+/// Who may get the text of a dictation.
+#[derive(Debug, Clone, Default)]
+pub struct Leave {
+    /// Who its person said yes to.
+    pub agreed: Agreed,
+    /// Of the calls that opened and end it. For a step the yes was to the pipe,
+    /// and a model on the engine is all it covers.
+    pub by_a_step: Vec<ByAStep>,
+}
+
+/// Who tidies, as `router::complete` takes it.
+struct Asked {
+    model: String,
+    /// Beside the model: without it the router gives a model whose provider it
+    /// does not know to its default one.
+    provider: Option<String>,
+    /// Allowed only because it runs on the engine's own machine: the router
+    /// looks again when it calls.
+    local_only: bool,
+}
+
+impl Asked {
+    fn put_in(&self, payload: &mut Value) {
+        if let Some(provider) = &self.provider {
+            payload["provider"] = json!(provider);
+        }
+        if self.local_only {
+            payload["local_only"] = json!(true);
+        }
+    }
+}
+
+impl Leave {
+    async fn is_by_a_step(&self) -> bool {
+        for step in &self.by_a_step {
+            if step.clone().await {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The same, without waiting for an answer.
+    fn is_known_to_be_no_step(&self) -> bool {
+        let known = |step: &ByAStep| step.clone().now_or_never();
+        self.by_a_step.iter().all(|step| known(step) == Some(false))
+    }
+
+    /// The model that may tidy, and nobody else in its place.
+    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<Asked, String> {
+        let as_it_was = async || {
+            Ok(Asked {
+                model: resolve_model(iii, pinned).await?,
+                provider: None,
+                local_only: false,
+            })
+        };
+        if !self.agreed.is_told() && self.is_known_to_be_no_step() {
+            return as_it_was().await;
+        }
+        let listed = router::providers(iii).await.unwrap_or_default();
+        let Some(tidier) = Tidier::among(iii, &listed, pinned).await else {
+            // Nobody gets it, whoever calls. What the router says tells why.
+            let why = resolve_model(iii, pinned).await.err();
+            return Err(why.unwrap_or_else(|| NOBODY_TIDIES.into()));
+        };
+        // Nothing leaves, whoever calls.
+        if tidier.local {
+            return Ok(Asked {
+                model: tidier.model(),
+                provider: Some(tidier.id),
+                local_only: true,
+            });
+        }
+        // Before the yes: none would change it.
+        if self.is_by_a_step().await {
+            return Err(Problem::stays_on_the_engine().into());
+        }
+        if !self.agreed.is_told() {
+            return as_it_was().await;
+        }
+        if tidier.id.is_empty() {
+            return Err(format!(
+                "nobody can tell whose model {} is; set stt.cleanup.model to provider::model",
+                tidier.model
+            ));
+        }
+        if !self.agreed.to(&tidier.id) {
+            let service = Service {
+                name: tidier.name,
+                ..Service::of(&tidier.id)
+            };
+            return Err(Problem::not_agreed_to_tidy(service).into());
+        }
+        Ok(Asked {
+            model: tidier.model(),
+            provider: Some(tidier.id),
+            local_only: false,
+        })
+    }
+}
+
 /// The cleaned text and the model that produced it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polished {
@@ -69,37 +268,41 @@ pub struct Polished {
 }
 
 /// Clean `raw` up with the configured model, within `cfg.stt.cleanup.timeout_ms`.
-/// `hints` are names and terms the speaker may have said ([`hints`]).
+/// `hints` are names and terms the speaker may have said ([`hints`]); `leave`
+/// says who may get the text.
 pub async fn polish(
     iii: &IIIClient,
     cfg: &WorkerConfig,
     raw: &str,
     hints: &[String],
+    leave: &Leave,
 ) -> Result<Polished, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("nothing to clean up".into());
     }
-    let budget = std::time::Duration::from_millis(cfg.stt.cleanup.timeout_ms);
+    let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let model = resolve_model(iii, &cfg.stt.cleanup.model).await?;
+    let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
+    let mut payload = json!({
+        "model": asked.model,
+        "system_prompt": with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
+        "messages": [{
+            "role": "user",
+            "content": [{ "type": "text", "text": raw }],
+            "timestamp": crate::session::now_ms(),
+        }],
+        "thinking_level": "off",
+        "max_output_tokens": max_output_tokens(raw),
+    });
+    asked.put_in(&mut payload);
     let reply = iii
         .call(CallRequest {
             function_id: "router::complete".into(),
-            payload: json!({
-                "model": model,
-                "system_prompt": with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
-                "messages": [{
-                    "role": "user",
-                    "content": [{ "type": "text", "text": raw }],
-                    "timestamp": crate::session::now_ms(),
-                }],
-                "thinking_level": "off",
-                "max_output_tokens": max_output_tokens(raw),
-            }),
+            payload,
             action: None,
             timeout_ms: Some(remaining.as_millis() as u64),
         })
@@ -115,7 +318,7 @@ pub async fn polish(
     })?;
     let model = match (message["provider"].as_str(), message["model"].as_str()) {
         (Some(provider), Some(model)) if !provider.is_empty() => format!("{provider}::{model}"),
-        _ => model,
+        _ => asked.model,
     };
     Ok(Polished { text, model })
 }
@@ -220,12 +423,11 @@ async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, Stri
         })
         .await
         .map_err(|e| describe(&e))?;
-    default_model_from(&reply).ok_or_else(|| {
-        "no llm-router provider is configured; add a provider key in Settings or set \
-         stt.cleanup.model"
-            .to_string()
-    })
+    default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())
 }
+
+const NOBODY_TIDIES: &str = "no llm-router provider is configured; add a provider key in Settings \
+                             or set stt.cleanup.model";
 
 /// Pick the clean-up model from a `router::provider::list` reply.
 pub fn default_model_from(reply: &Value) -> Option<String> {

@@ -90,6 +90,9 @@ mod tests {
             "BEGIN ISOLATION LEVEL SERIALIZABLE"
         ));
         assert!(is_transaction_control_sql("end;"));
+        // The Postgres spelling of ROLLBACK.
+        assert!(is_transaction_control_sql("ABORT"));
+        assert!(is_transaction_control_sql("abort/**/work"));
         assert!(is_transaction_control_sql("SAVEPOINT s1"));
         assert!(is_transaction_control_sql("RELEASE SAVEPOINT s1"));
         assert!(is_transaction_control_sql("SET TRANSACTION READ ONLY"));
@@ -196,6 +199,38 @@ mod tests {
         assert!(!is_transaction_control_sql(
             "/* a */ /* b */ UPDATE t SET n=1"
         ));
+    }
+
+    #[test]
+    fn flags_comments_as_each_backend_reads_them() {
+        for sql in [
+            // After the keyword.
+            "COMMIT/**/",
+            "COMMIT-- x",
+            "START/**/TRANSACTION",
+            "SET /* x */ TRANSACTION READ ONLY",
+            // Postgres ends a line comment at `\r` too, and nests.
+            "-- x\rCOMMIT",
+            "/* a /* b */ c */ COMMIT",
+            // MySQL and SQLite do not nest; `#` is MySQL's.
+            "/* /* */ COMMIT -- */",
+            "# x\nCOMMIT",
+            // SQLite reads a byte order mark as a blank.
+            "\u{feff}COMMIT",
+            // MySQL runs these as code.
+            "/*!COMMIT */",
+            "/*!50000 COMMIT*/",
+            "/*M!100000 COMMIT */",
+            "/* x */ /*! /* y */ COMMIT */",
+            "/*!50000 START */ TRANSACTION",
+            "START /*!50000 TRANSACTION */",
+            // Or skips them.
+            "/*!99999 SELECT 1 */ COMMIT",
+            "/*!99999 a /* b */ c */ COMMIT",
+            "/*!99999 x */ /*!50000 COMMIT */",
+        ] {
+            assert!(is_transaction_control_sql(sql), "{sql:?}");
+        }
     }
 
     #[test]

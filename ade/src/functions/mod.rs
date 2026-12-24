@@ -42,7 +42,8 @@ pub fn register_all(
     workspace: Arc<WorkspaceStore>,
 ) {
     register_status(iii, port, engine_url);
-    register_ui_manifest(iii, ui);
+    register_ui_manifest(iii, ui.clone());
+    register_ui_serve(iii, ui);
     working_directory::register(iii);
     working_directory::observe_hooks(iii);
     crate::onboarding::register(iii, workspace.clone());
@@ -53,7 +54,7 @@ pub fn register_all(
     crate::compose::register(iii);
     mentions::register(iii);
     tracing::info!(
-        "registered ade::status, ade::ui-manifest, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
     );
 }
 
@@ -106,6 +107,50 @@ fn register_ui_manifest(iii: &Arc<IIIClient>, ui: Option<Arc<UiRegistry>>) {
     );
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UiServeInput {
+    /// The asset's path, as `ade::ui::on-assets-changed` names it.
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UiServeOutput {
+    pub content: String,
+    pub content_type: String,
+    /// The content hash: the `hash` the asset feed announced.
+    pub hash: String,
+}
+
+/// The asset bytes `GET /ui/<path>` serves, over the engine instead of HTTP.
+/// A tab connected straight to this engine (the ADE's engine switcher) is
+/// served by another engine's ADE worker, whose `/ui` holds that engine's
+/// assets, not these; it reads them here.
+fn ui_serve(ui: Option<&UiRegistry>, path: &str) -> Result<UiServeOutput, Error> {
+    let (content, content_type, hash) = ui
+        .and_then(|registry| registry.serve(path))
+        .ok_or_else(|| Error::Handler(format!("no loadable injected UI asset at '{path}'")))?;
+    Ok(UiServeOutput {
+        content,
+        content_type,
+        hash,
+    })
+}
+
+fn register_ui_serve(iii: &Arc<IIIClient>, ui: Option<Arc<UiRegistry>>) {
+    iii.register_function(
+        "ade::ui::serve",
+        RegisterFunction::new_async(move |input: UiServeInput| {
+            let ui = ui.clone();
+            async move { ui_serve(ui.as_deref(), &input.path) }
+        })
+        .description(
+            "Read one loadable injected console UI asset by path: \
+             { content, content_type, hash }, what GET /ui/<path> serves.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+}
+
 fn register_status(iii: &Arc<IIIClient>, port: PortCell, engine_url: &str) {
     let engine_url = engine_url.to_string();
     iii.register_function(
@@ -135,4 +180,25 @@ fn register_status(iii: &Arc<IIIClient>, port: PortCell, engine_url: &str) {
              http_port, engine_url, and version. Read-only; use it instead of assuming port 3113.",
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_serve_reads_what_the_http_route_serves() {
+        let ui = Arc::new(UiRegistry::default());
+        crate::ui_assets::test_support::insert_script(&ui, "state/page.js", "export {}", "t1");
+        let served = ui_serve(Some(&ui), "state/page.js").expect("served");
+        assert_eq!(served.content, "export {}");
+        assert!(served.content_type.starts_with("text/javascript"));
+        assert_eq!(served.hash, crate::ui_assets::content_hash("export {}"));
+    }
+
+    #[test]
+    fn ui_serve_refuses_an_unknown_path_and_a_disabled_ui() {
+        assert!(ui_serve(Some(&UiRegistry::default()), "nope.js").is_err());
+        assert!(ui_serve(None, "state/page.js").is_err());
+    }
 }

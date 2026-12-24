@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "iii-cron"
-version = "0.23.3"
+version = "0.23.4"
 dependencies = [
  "anyhow",
  "chrono",

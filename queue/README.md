@@ -155,6 +155,12 @@ iii.observe_with(
 | `engine::queue::dlq_messages` | `{ "topic" \| "queue", "offset", "limit" }` | DLQ messages |
 | `queue::on-message` | the message (private: only this worker calls it; observe it, see above) | the same message |
 
+A job's `data` can be nested at most 122 levels deep (arrays and objects, one
+inside another). `engine::queue::enqueue`, both publish calls and
+`queue::replace` answer an error for more. A message that an older version
+stored deeper is still delivered or dead-lettered; where a reply could not
+carry its data, the data is left out (`null` in `engine::queue::dlq_messages`).
+
 ### Under the worker's own name
 
 The older ids stay as they are. The same work also answers under `queue::`,
@@ -175,7 +181,7 @@ tell. New ids are kebab-case.
 | `queue::replace` | `{ "topic" \| "queue", "message_id", "changes": [{ "path", "value" }] }` | `{ queue, message_id, replaced }`: puts one that gave up back in line with these values in its data, in one step: the same id, its tries counted again, no old copy left. `path` is the fields and positions that lead to the value (`["to"]`, `["items", 0, "sku"]`); what no change names stays as it is stored |
 | `queue::discard` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`; for good, 0 when it was not there |
 | `queue::discard-messages` | `{ "topic" \| "queue", "message_ids", "max_ms"? }` (1 to 300) | `{ queue, discarded, gone, not_found_yet? }`; for good |
-| `queue::publish` | `{ "topic", "data" }` | `null`; the name of a named queue is refused (below). Wait for the answer: a message whose sender leaves before it isn't stored. Who can't wait uses `iii::durable::publish` |
+| `queue::publish` | `{ "topic", "data" }` | `null`; the name of a named queue is refused (below). Wait for the answer: a message whose sender leaves before it may not be stored. Who can't wait uses `iii::durable::publish` |
 
 `queue::options` and `queue::native-ui` are the iii app's own (internal).
 
@@ -377,10 +383,13 @@ these calls on it waits for 60 ms. How long that takes depends on the engine:
   with it: 0.2 s when an answer takes 10 ms, 2.3 s when it takes 250 ms.
 - Connections that make their first call at the same moment are looked up sixteen
   at a time. With 300 it takes about 0.7 s, and 2 s for the last. With 600 it takes
-  about 1.4 s, 3 s for the last, and up to 11 of them were refused.
+  about 1.4 s, up to 4 s for the last, and 2 or 3 in 100 are refused, 81 in the
+  worst of 84 runs.
 - A page can make a call before it has said its name, as often happens when ten or
   so connect together. It is answered once the engine tells that it has: in about
-  0.2 s, and nearly always within a second.
+  0.2 s, and nearly always within a second. It takes longer than one that has said
+  its name on an engine that is slow to answer: when an answer takes 10 ms, 0.8 s,
+  and 1.6 s when an fp runs there.
 
 When the engine can't say who calls, because the caller is gone, an answer fails
 or takes more than 5 s, or the caller doesn't say its name within 5 s, the call
@@ -388,10 +397,14 @@ does nothing and answers an error that says to try again. A step that comes over
 the mesh from another machine comes as the mesh, so there only that machine's fp
 can refuse it.
 
+Who has left the worker hears from the engine, up to about 1,100 that leave at the
+same instant; of more, the engine drops some. Of the calls that steps of an older
+fp made on 1,500 connections that left together, 4 in 100 were answered.
+
 - A worker that publishes and leaves without waiting for the answer uses
   `iii::durable::publish`: `queue::publish` looks its caller up first, and when
-  that one is gone the message isn't stored. The log has a line for each that was
-  refused so.
+  that one is gone the message may not be stored. The log has a line for each that
+  was refused so.
 - For two kinds of client trying again doesn't help, as the engine has no way to
   tell them from an fp that is coming back. One never says a name to the engine
   (`engine::workers::register`), which every SDK does. The other is a page or a

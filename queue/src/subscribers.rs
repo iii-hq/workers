@@ -47,6 +47,8 @@ const FUNCTIONS_CHANGED_FN: &str = "engine::on-functions-changed";
 /// metadata (`engine::workers::register`) — the latter only after that
 /// worker's buffered function registrations and observers have been applied.
 const WORKERS_CHANGED_FN: &str = "engine::on-workers-changed";
+/// Its event for a connection that has left.
+const WORKER_LEFT: &str = "worker_disconnected";
 /// Starts a group's subscription key; escaped inside a group name.
 const GROUP_KEY_PREFIX: char = '@';
 const SUBSCRIPTION_KEY_ESCAPE: char = '\\';
@@ -204,7 +206,7 @@ impl EngineChangeEvent {
     fn tell(&self, came: impl FnOnce(&str), left: impl FnOnce(&str)) {
         match (self.event(), self.connection()) {
             (Some("worker_metadata_updated"), Some(connection)) => came(connection),
-            (Some("worker_disconnected"), Some(connection)) => left(connection),
+            (Some(WORKER_LEFT), Some(connection)) => left(connection),
             _ => {}
         }
     }
@@ -214,6 +216,21 @@ impl EngineChangeEvent {
 /// envelope's output.
 pub fn engine_change_source(source: &str) -> Source {
     Source::function(source).capture([Capture::Output])
+}
+
+/// What the worker observes of the engine. Who left comes through an observer of
+/// its own: the engine drops what one can't hold, and when many connections come
+/// and go at once their names would leave no room for it. [`Steps`] can ask for a
+/// name it didn't hear, and not for who left.
+fn engine_changes() -> [Source; 3] {
+    let workers = |event: Value| {
+        engine_change_source(WORKERS_CHANGED_FN).filters(json!({ "input.event": event }))
+    };
+    [
+        engine_change_source(FUNCTIONS_CHANGED_FN),
+        workers(json!({ "$ne": WORKER_LEFT })),
+        workers(json!({ "$eq": WORKER_LEFT })),
+    ]
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -246,10 +263,10 @@ pub fn observe_engine_events(iii: &IIIClient, steps: Steps) -> EngineEvents {
         )
         .metadata(json!({ "internal": true })),
     );
-    for source in [FUNCTIONS_CHANGED_FN, WORKERS_CHANGED_FN] {
+    for source in engine_changes() {
         // The observers live as long as the worker's connection; dropping
         // the handles does not dispose them.
-        iii.observe(engine_change_source(source), ENGINE_CHANGE_FN_ID);
+        iii.observe(source, ENGINE_CHANGE_FN_ID);
     }
     events
 }
@@ -833,6 +850,50 @@ mod tests {
                 Source::function(source).capture([iii_sdk::Capture::Output])
             );
         }
+    }
+
+    /// Every change is heard once, and who left apart from the rest: what the
+    /// engine is asked for.
+    #[tokio::test]
+    async fn who_left_has_an_observer_of_its_own() {
+        use futures::{SinkExt, StreamExt};
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", engine.local_addr().unwrap());
+        let iii = Arc::new(iii_sdk::register_worker(&url, Default::default()));
+        let _events = observe_engine_events(&iii, Steps::new(iii.clone()));
+
+        let mut asked = Vec::new();
+        let hear = async {
+            let (tcp, _) = engine.accept().await.unwrap();
+            let mut worker = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let hello = json!({
+                "type": "workerregistered",
+                "worker_id": "queue-test",
+                "features": ["observe.v1", "observe.v2"],
+            });
+            worker.send(hello.to_string().into()).await.unwrap();
+            while let Some(Ok(frame)) = worker.next().await {
+                let frame: Value =
+                    serde_json::from_str(&frame.into_text().unwrap()).unwrap_or_default();
+                if frame["type"] == "observe" {
+                    assert_eq!(frame["target"]["function_id"], ENGINE_CHANGE_FN_ID);
+                    let (source, only) =
+                        (&frame["source"]["function_id"], &frame["source"]["filters"]);
+                    asked.push(format!("{source} {only}"));
+                }
+            }
+        };
+        // It is connected for good: this is long enough to hear them all.
+        let _ = tokio::time::timeout(Duration::from_secs(1), hear).await;
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                r#""engine::on-functions-changed" null"#,
+                r#""engine::on-workers-changed" {"input.event":{"$eq":"worker_disconnected"}}"#,
+                r#""engine::on-workers-changed" {"input.event":{"$ne":"worker_disconnected"}}"#,
+            ]
+        );
     }
 
     /// The target receives the activation envelope; the change's tag is
