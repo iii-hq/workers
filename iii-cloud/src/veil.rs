@@ -517,7 +517,7 @@ fn signed(link: &str) -> Vec<Span> {
             let start = from + 1;
             let end = link[start..].find(['&', '#', ')']);
             from = end.map_or(link.len(), |n| start + n);
-            if from > start && !stands_for_one(&link[start..from], false) {
+            if !stands_for_one(&link[start..from], false) {
                 found.push((start, from));
             }
         }
@@ -1641,18 +1641,20 @@ impl Veil {
 
     /// `https://57ab…@o1.test/2`, `https://hooks.test/T0/57ab…`.
     fn addresses(&mut self, at: usize, line: &str) {
-        let mut from = 0;
+        let (mut from, mut end) = (0, 0);
         while let Some(n) = line[from..].find("://") {
             let start = from + n + 3;
-            let end = line[start..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
-                .map_or(line.len(), |n| start + n);
-            from = end;
-            let address = &line[start..end];
-            for (from, to) in signed(address) {
-                self.hide(at + start + from, at + start + to);
+            // Up to where no address goes on: `a(1).png?sig=…` has a `)` in it.
+            if start >= end {
+                end = line[start..]
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
+                    .map_or(line.len(), |n| start + n);
+                for (from, to) in signed(&line[start..end]) {
+                    self.hide(at + start + from, at + start + to);
+                }
             }
-            let address = address.split(')').next().unwrap_or(address);
+            let address = line[start..end].split(')').next().unwrap_or("");
+            from = start + address.len();
             let host = address.find(['/', '?']).unwrap_or(address.len());
             // One with a password is hidden with the project's own.
             if let Some(n) = address[..host].rfind('@')
@@ -2648,6 +2650,7 @@ mod tests {
             "://",
             "://hook/",
             "://?sig=a;",
+            "://)",
             "a@",
             "-----BEGIN ",
             "-----BEGIN PRIVATE KEY-----",

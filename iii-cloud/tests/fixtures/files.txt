@@ -954,4 +954,6 @@
  image: https://acme.example/a?sig=${SIG}
 @ docs/links.md
 -See [the van](https://acme.example/a.png?sig=plainwords), and call (it) later.
+-See [it](https://acme.example/#sig=plainwords)|[a hook](https://hooks.example/T0/57ab99c2d1e8)(or:7ab99c2d/1e8f57ab99c2).
 +See [the van](https://acme.example/a.png?sig=X), and call (it) later.
++See [it](https://acme.example/#sig=X)|[a hook](https://hooks.example/T0/X)(or:7ab99c2d/1e8f57ab99c2).
