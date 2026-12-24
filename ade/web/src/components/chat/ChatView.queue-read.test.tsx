@@ -13,7 +13,7 @@ import type { PageCommand } from '@/types/injectable-ui'
  * presses Stop. The tests answer or refuse each read themselves.
  */
 
-const mocks = vi.hoisted(() => ({ draft: '' }))
+const mocks = vi.hoisted(() => ({ draft: '', connection: 'connected' }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
 }))
@@ -21,7 +21,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => ({
     conversations: [],
-    connectionState: 'connected',
+    connectionState: mocks.connection,
     harnessStatus: {
       present: true,
       loading: false,
@@ -57,6 +57,8 @@ let said: Message[]
 let reads: { answer: (rows: Rows) => void; fail: () => void }[]
 let ring: () => void
 let commands: readonly PageCommand[]
+let connected: (() => Promise<void>) | undefined
+const stream = vi.fn(async function* () {})
 const listQueued = vi.fn()
 const queueMessage = vi.fn()
 const removeQueued = vi.fn()
@@ -70,6 +72,8 @@ beforeEach(() => {
   mocks.draft = ''
   PLUMS = { id: `e_idem_${++count}`, text: 'And the plums' }
   said = []
+  mocks.connection = 'connected'
+  connected = undefined
   reads = []
   listQueued.mockReset().mockImplementation(
     () =>
@@ -88,6 +92,10 @@ beforeEach(() => {
 })
 
 const noop = () => {}
+const onQueuedMessage = (_id: string, listener: () => void) => {
+  ring = listener
+  return noop
+}
 /** The chat, once per view on screen. */
 async function open(draft = '', views = ['a']) {
   mocks.draft = draft
@@ -113,13 +121,12 @@ async function open(draft = '', views = ['a']) {
                 id: 'mock',
                 queueMessage,
                 hasMessage: async () => undefined,
+                connected,
+                stream,
                 listQueued,
                 removeQueued,
                 abortRun,
-                onQueuedMessage: (_id: string, listener: () => void) => {
-                  ring = listener
-                  return noop
-                },
+                onQueuedMessage,
               } as unknown as ChatBackend
             }
             modelOptions={[{ id: 'openai::gpt-6-astra', label: 'Astra' }]}
@@ -238,6 +245,59 @@ it('Stop takes back what it knows at once, and what it finds then', async () => 
   expect(abortRun).toHaveBeenCalledOnce()
 })
 
+it('an Enter waits in the box until the Stop is out', async () => {
+  await open('No, the pears')
+  await read('fail')
+  const enter = () =>
+    act(async () => {
+      host.querySelector('[contenteditable="true"]')?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+  await act(async () => {
+    for (const command of commands) if (command.id === 'stop') command.run?.()
+  })
+  await enter()
+  await pass()
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(mocks.draft).toBe('No, the pears')
+  await read([])
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(queueMessage).toHaveBeenCalledOnce()
+  expect(abortRun.mock.invocationCallOrder[0]).toBeLessThan(
+    queueMessage.mock.invocationCallOrder[0],
+  )
+})
+
+it('a Stop pressed while the connection is down waits for the queue until it is back', async () => {
+  await open()
+  await read([])
+  // Known, but from before the break.
+  mocks.connection = 'reconnecting'
+  await open()
+  let back: () => void = () => {}
+  connected = () =>
+    new Promise<void>((resolve) => {
+      back = resolve
+    })
+  await open()
+  expect(reads).toEqual([])
+  await stop()
+  await pass(60_000)
+  // Nothing is asked of an engine that is not there.
+  expect(reads).toEqual([])
+  expect(abortRun).not.toHaveBeenCalled()
+  await act(async () => back())
+  await read([PLUMS])
+  cameBack()
+})
+
 it('Stop does not wait for a queue that never answers', async () => {
   await open()
   await read('fail')
@@ -302,30 +362,39 @@ it('after a click on Stop the caret goes back to the box', async () => {
   )
 })
 
-it('a message Stop takes back leaves the caret where somebody is writing', async () => {
-  // A desktop, where a new composer takes the caret.
-  vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: /hover|pointer/.test(query),
-    addEventListener: noop,
-    removeEventListener: noop,
-  }))
-  await open()
-  await read([PLUMS])
-  let taken: (removed: boolean) => void = () => {}
-  removeQueued.mockReturnValue(
-    new Promise<boolean>((resolve) => {
-      taken = resolve
-    }),
-  )
-  await stop()
-  const elsewhere = document.body.appendChild(document.createElement('input'))
-  elsewhere.focus()
-  await act(async () => taken(true))
-  await pass()
-  expect(host.textContent).toContain(PLUMS.text)
-  expect(document.activeElement).toBe(elsewhere)
-  elsewhere.remove()
-})
+it.each(['another box', 'a button of the chat'])(
+  'a message Stop takes back leaves the caret on %s',
+  async (where) => {
+    // A desktop, where a new composer takes the caret.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: /hover|pointer/.test(query),
+      addEventListener: noop,
+      removeEventListener: noop,
+    }))
+    await open()
+    await read([PLUMS])
+    let taken: (removed: boolean) => void = () => {}
+    removeQueued.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        taken = resolve
+      }),
+    )
+    await stop()
+    const elsewhere =
+      where === 'another box'
+        ? document.body.appendChild(document.createElement('input'))
+        : [...host.querySelectorAll('button')].find(
+            (button) => !button.closest('.composer-shell'),
+          )
+    if (!elsewhere) throw new Error('the chat has no button of its own')
+    elsewhere.focus()
+    await act(async () => taken(true))
+    await pass()
+    expect(host.textContent).toContain(PLUMS.text)
+    expect(document.activeElement).toBe(elsewhere)
+    if (where === 'another box') elsewhere.remove()
+  },
+)
 
 it.each([
   ['its copy deleted, it comes back once', ''],

@@ -594,6 +594,17 @@ async function realListQueued(
   }))
 }
 
+async function realConnected(): Promise<void> {
+  const client = await getIiiClient()
+  let off = () => {}
+  await new Promise<void>((resolve) => {
+    off = client.addConnectionStateListener((state) => {
+      if (state === 'connected') resolve()
+    })
+  })
+  off()
+}
+
 /**
  * The queue first, then the transcript: a message only ever moves that way,
  * so one that moves in between is still found.
@@ -1242,6 +1253,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,

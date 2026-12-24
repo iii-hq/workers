@@ -1163,6 +1163,9 @@ export function ChatView({
   // a while). The override lifts once the server reports idle, or when the
   // stop RPC itself fails and the turn is genuinely still running.
   const [stopRequested, setStopRequested] = useState(false)
+  // A Stop is taking messages out of the queue and has not gone out itself:
+  // an Enter waits in the composer until it has.
+  const [stopTakesBack, setStopTakesBack] = useState(false)
   useEffect(() => {
     if (!serverWorking && !isStreaming) setStopRequested(false)
   }, [serverWorking, isStreaming])
@@ -1249,22 +1252,25 @@ export function ChatView({
   const composerGenerationRef = useRef(composerGeneration)
   composerGenerationRef.current = composerGeneration
   // The composer a returned message came back in takes the caret from the one
-  // it replaces, or from this chat's own buttons (Stop): whoever writes
-  // elsewhere goes on writing there.
+  // it replaces, and otherwise as a chat that opens does, but never from
+  // somebody who is elsewhere by then.
   const [refilled, setRefilled] = useState({
     generation: 0,
-    fromBox: false,
-    fromButton: false,
+    caret: 'free' as 'box' | 'free' | 'elsewhere',
   })
   useEffect(() => {
     const refill = () => {
-      const held = viewRef.current?.contains(document.activeElement)
-        ? document.activeElement
-        : null
+      const { activeElement: at, body } = document
+      const shell = at?.closest('.composer-shell')
+      const free =
+        !at || at === body || viewRef.current?.contains(shell ?? null)
       setRefilled({
         generation: composerGenerationRef.current + 1,
-        fromBox: Boolean(held?.closest('.composer-editor')),
-        fromButton: Boolean(held?.closest('button')),
+        caret: !free
+          ? 'elsewhere'
+          : at?.closest('.composer-editor')
+            ? 'box'
+            : 'free',
       })
       setComposerGeneration((generation) => generation + 1)
     }
@@ -1282,8 +1288,10 @@ export function ChatView({
   const sendQueuedEditRef = useRef<
     (payload: QueuedEditPayload, reason: KeptReason) => void
   >(() => {})
-  const conversationIdRef = useRef(conversation.id)
-  conversationIdRef.current = conversation.id
+  const caret =
+    composerGeneration > 0 && refilled.generation === composerGeneration
+      ? refilled.caret
+      : 'free'
   // Messages that were not sent, back in the chat's draft with their files,
   // ahead of what is there by now.
   const putBack = useCallback(
@@ -1315,9 +1323,7 @@ export function ChatView({
     ) => {
       if (!conversationsCtx) return
       putBack(conversationId, [{ id: 'queued-edit', ...payload }])
-      if (conversationIdRef.current === conversationId) {
-        setComposerGeneration((generation) => generation + 1)
-      }
+      refillComposers(conversationId)
       onAppendMessage(
         conversationId,
         makeSystemNotice(
@@ -1387,6 +1393,11 @@ export function ChatView({
   // Whether `serverQueued` is what the last fetch found: not while one is
   // out, nor after one that failed. A Stop then asks for itself.
   const queueKnownRef = useRef(true)
+  useEffect(() => {
+    if (connectionState !== undefined && connectionState !== 'connected') {
+      queueKnownRef.current = false
+    }
+  }, [connectionState])
   useEffect(() => {
     const listQueued = backend.listQueued
     if (!streamingIndicator || !listQueued) {
@@ -1957,7 +1968,10 @@ export function ChatView({
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
   // only (see `executionBlocked`), plus a model or harness switch in flight.
   submitBlockedRef.current =
-    executionBlocked || modelSwitch.pending || harnessSwitch.pending
+    executionBlocked ||
+    modelSwitch.pending ||
+    harnessSwitch.pending ||
+    stopTakesBack
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -3782,9 +3796,11 @@ export function ChatView({
     const takeBack = (rows: typeof queued) =>
       pullBackQueued(rows, (id) => removeQueued(conversationId, id))
     // What the console does not know of, after an outage: read now, but Stop
-    // does not wait long for it. A message being edited is the composer's.
+    // does not wait long for it once it can go out itself. A message being
+    // edited is the composer's.
     const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
     const takeBackUnknown = async () => {
+      await backend.connected?.()
       const rows = await Promise.race([
         listQueued?.(conversationId).catch(() => []),
         new Promise<undefined>((resolve) =>
@@ -3802,6 +3818,8 @@ export function ChatView({
     // flush would show them in the chat as sent.
     const pulling = new Set(queued.map((row) => row.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
+    // A message sent before the stop is out would be stopped with the rest.
+    setStopTakesBack(true)
     void Promise.all([
       takeBack(queued),
       ...(listQueued ? [takeBackUnknown()] : []),
@@ -3852,7 +3870,10 @@ export function ChatView({
           makeSystemNotice(pulledBackNotice(back.length)),
         )
       })
-      .finally(stopServer)
+      .finally(() => {
+        stopServer()
+        setStopTakesBack(false)
+      })
   }, [
     backend,
     sessionId,
@@ -5457,20 +5478,22 @@ export function ChatView({
                 queueWhileStreaming={!!backend.queueMessage}
                 blocked={harnessBlocked}
                 submitBlocked={
-                  submitBlocked || modelSwitch.pending || harnessSwitch.pending
+                  submitBlocked ||
+                  modelSwitch.pending ||
+                  harnessSwitch.pending ||
+                  stopTakesBack
                 }
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating}
+                holdSubmit={sessionHydrating || stopTakesBack}
                 claimDraftSend={claimComposerSend}
                 autoFocus={
-                  (composerGeneration > 0 &&
-                  refilled.generation === composerGeneration
-                    ? refilled.fromBox ||
-                      (refilled.fromButton && focusComposerOnOpen)
-                    : side
-                      ? side.autoFocus === true
-                      : focusComposerOnOpen) && !harnessBlocked
+                  (caret === 'box' ||
+                    (caret === 'free' &&
+                      (side
+                        ? side.autoFocus === true
+                        : focusComposerOnOpen))) &&
+                  !harnessBlocked
                 }
                 externalInput={!side}
                 composerId={composerId}
