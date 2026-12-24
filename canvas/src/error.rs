@@ -19,6 +19,9 @@ pub mod codes {
     pub const BAD_REQUEST: &str = "bad_request";
     /// Past a limit, in bytes, characters or pieces.
     pub const TOO_BIG: &str = "too_big";
+    /// The canvases of one sender take all the room they may here. Once one of
+    /// them is deleted, the same package can be taken in.
+    pub const NO_ROOM: &str = "no_room";
     /// Bytes that are no page and no picture this worker keeps.
     pub const UNSUPPORTED: &str = "unsupported";
     /// Not for this caller.

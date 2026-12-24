@@ -345,9 +345,11 @@ instead, and `CANVAS_TEST_CHROMIUM=<path>` says which to use. `UPDATE_GOLDENS=1 
 [`crates/sealed-package`](../crates/sealed-package), and takes one in. **No
 function calls it yet**: nothing leaves an engine or arrives at one. What goes is
 a list of fields, in `src/share/wire.rs`; pages, pictures and words go as they
-are, with whatever is written in them. What the functions to come have to keep
-to is at the top of `src/share/mod.rs`. `cargo test --release --test share_large
--- --ignored --nocapture` measures it with 200 MB.
+are, with whatever is written in them. A package takes 200 MB at most, and all the
+canvases of one sender 5 GB of the disk they arrive on, unless who calls it says
+other numbers. What the functions to come have to keep to is at the top of
+`src/share/mod.rs`. `cargo test --release --test share_large -- --ignored
+--nocapture` measures it with 200 MB.
 
 The screens are in [`native-ui/`](native-ui): `pnpm --dir canvas/native-ui
 watch`, and the worker with `III_CANVAS_NATIVE_UI_WATCH=1`.

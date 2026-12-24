@@ -4,7 +4,7 @@ mod engines;
 
 use engines::*;
 use iii_canvas::error::codes;
-use iii_canvas::share::{Arrived, Ask, Why, pack};
+use iii_canvas::share::{Arrived, Ask, MOST, Why, pack};
 use iii_sealed_package::Kind;
 use serde_json::{Value, json};
 
@@ -159,7 +159,8 @@ fn a_canvas_goes_to_another_engine() {
     let there = checkout(&a);
     let mut package = Vec::new();
     let keys = (&a.key, a.key.public());
-    let look = |canvas: &mut iii_canvas::folder::Canvas| pack(canvas, keys, None, &mut package);
+    let look =
+        |canvas: &mut iii_canvas::folder::Canvas| pack(canvas, keys, None, MOST, &mut package);
     let refused = a.store.look(&there, look).unwrap_err();
     assert_eq!(refused.code, codes::BAD_REQUEST);
     assert!(package.is_empty());

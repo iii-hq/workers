@@ -13,7 +13,7 @@ use crate::folder::model::Note;
 use crate::folder::moments::{Trouble, with_trouble};
 use crate::folder::{Canvas, What, objects};
 use crate::page::kind::tests::png;
-use crate::share::{Sent, pack, pack_rounds};
+use crate::share::{MOST, Sent, pack, pack_rounds};
 
 const THREADS: usize = 8;
 
@@ -170,7 +170,7 @@ impl Trip {
 
         let keys = (&from, to.public());
         let mut first = Vec::new();
-        let packed = store.look(&id, |canvas| pack(canvas, keys, None, &mut first));
+        let packed = store.look(&id, |canvas| pack(canvas, keys, None, MOST, &mut first));
         let sent = packed.unwrap().sent;
 
         // Something else of everything.
@@ -190,9 +190,9 @@ impl Trip {
         round("Three", &[("done", "<img src=assets/new.png>")]);
         round("Four", &[("cart", "<img src=assets/mug.png><p>4")]);
         let (mut second, mut whole) = (Vec::new(), Vec::new());
-        let news = |canvas: &mut Canvas| pack_rounds(canvas, keys, &sent, &mut second);
+        let news = |canvas: &mut Canvas| pack_rounds(canvas, keys, &sent, MOST, &mut second);
         let sent: Sent = store.look(&id, news).unwrap().unwrap().sent;
-        let all = |canvas: &mut Canvas| pack(canvas, keys, Some(&sent), &mut whole);
+        let all = |canvas: &mut Canvas| pack(canvas, keys, Some(&sent), MOST, &mut whole);
         store.look(&id, all).unwrap();
         Self {
             from,
@@ -210,6 +210,7 @@ impl Trip {
             &here.store,
             unseal(package, &self.to, &from).unwrap(),
             "Ana",
+            Limits::default(),
         )
     }
 

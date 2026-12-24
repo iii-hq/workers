@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::bundle::{Entry, index};
 use super::wire::{Parcel, Round, Scene, now};
-use super::{MOST, Packed, Sent, check, located, said};
+use super::{Packed, Sent, check, located, said};
 use crate::error::{Refusal, Res, bad, codes, disk, refuse};
 use crate::folder::model::{Round as StoredRound, Scene as StoredScene, Status};
 use crate::folder::objects::sha256;
@@ -25,12 +25,13 @@ const LISTED: u64 = 100;
 /// what this one is.
 ///
 /// While a round is drawn, the screens are as that round found them. When all
-/// of it is over [`MOST`], how the oldest rounds looked stays: see
+/// of it is over `most` bytes ([`super::MOST`]), how the oldest rounds looked stays: see
 /// [`Packed::without_look`].
 pub fn pack(
     canvas: &Canvas,
     keys: (&SecretKey, &PublicKey),
     sent: Option<&Sent>,
+    most: u64,
     package: impl Write,
 ) -> Res<Packed> {
     let sent = sent.cloned().unwrap_or_else(|| Sent {
@@ -46,7 +47,7 @@ pub fn pack(
         objects: BTreeSet::new(),
         ..sent
     };
-    send(canvas, keys, Kind::Canvas, sent, package)
+    send(canvas, keys, Kind::Canvas, sent, most, package)
 }
 
 /// Seals the rounds that ended since `sent`, or that say something else since,
@@ -56,11 +57,12 @@ pub fn pack_rounds(
     canvas: &Canvas,
     keys: (&SecretKey, &PublicKey),
     sent: &Sent,
+    most: u64,
     package: impl Write,
 ) -> Res<Option<Packed>> {
     for n in canvas.round_numbers()? {
         if news(canvas, n, sent)?.is_some() {
-            return send(canvas, keys, Kind::Round, sent.clone(), package).map(Some);
+            return send(canvas, keys, Kind::Round, sent.clone(), most, package).map(Some);
         }
     }
     Ok(None)
@@ -83,6 +85,7 @@ fn send(
     keys: (&SecretKey, &PublicKey),
     kind: Kind,
     sent: Sent,
+    most: u64,
     package: impl Write,
 ) -> Res<Packed> {
     if keys.0.public() == keys.1 {
@@ -125,7 +128,7 @@ fn send(
     let words = files.iter().map(|(_, size)| LISTED + size).sum::<u64>();
     let words = words + (json(&parcel).len() + agreed.len()) as u64 + 3 * LISTED;
     let always = words + needs.take(&sent.objects);
-    let room = MOST.saturating_sub(always);
+    let room = most.saturating_sub(always);
     let without_look = needs.looks(canvas, &looks, &sent.objects, room)?;
 
     let had = |sha: &String| sent.objects.contains(sha);
@@ -148,13 +151,13 @@ fn send(
     }
     let index = index(&files);
     let size = index.len() as u64 + files.iter().map(|(_, size)| size).sum::<u64>();
-    if size > MOST {
+    if size > most {
         return Err(refuse(
             codes::TOO_BIG,
             format!(
                 "this canvas takes {} MB without how its earlier rounds looked, and a package takes {} MB at most",
                 size.div_ceil(1_000_000),
-                MOST / 1_000_000
+                most / 1_000_000
             ),
         ));
     }

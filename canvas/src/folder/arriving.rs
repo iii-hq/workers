@@ -107,11 +107,18 @@ impl Store {
     /// The canvas here that came from this key under this name, and how far it
     /// is. The one that went on, when an earlier copy stayed as it was.
     pub(crate) fn came_from(&self, key: &str, canvas: &str) -> Res<Option<(String, Came)>> {
+        let all = self.all_from(key)?.into_iter();
+        let same = all.filter(|(_, came)| came.canvas == canvas);
+        Ok(same.max_by_key(|(_, came)| came.nth))
+    }
+
+    /// Every canvas here that came from this key.
+    pub(super) fn all_from(&self, key: &str) -> Res<Vec<(String, Came)>> {
         #[derive(Deserialize)]
         struct Only {
             came: Option<Came>,
         }
-        let mut found: Option<(String, Came)> = None;
+        let mut found = Vec::new();
         for id in self.ids()? {
             let Some(dir) = self.root.folder(&id) else {
                 continue;
@@ -120,12 +127,8 @@ impl Store {
             let came = read
                 .and_then(|(bytes, _)| serde_json::from_slice::<Only>(&bytes).ok())
                 .and_then(|only| only.came)
-                .filter(|came| came.key == key && came.canvas == canvas);
-            if let Some(came) = came
-                && found.as_ref().is_none_or(|(_, last)| last.nth < came.nth)
-            {
-                found = Some((id, came));
-            }
+                .filter(|came| came.key == key);
+            found.extend(came.map(|came| (id, came)));
         }
         Ok(found)
     }

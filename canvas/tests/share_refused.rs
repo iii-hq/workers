@@ -316,7 +316,7 @@ fn a_package_of_something_else_is_refused() {
     // Nor without a name for who sent it.
     let package = sealed(Kind::Canvas, &lie.files, &lie.a, &lie.b);
     let incoming = unseal(&package[..], &lie.b.key, lie.a.key.public()).unwrap();
-    let refused = receive(&lie.b.store, incoming, " \n").unwrap_err();
+    let refused = receive(&lie.b.store, incoming, " \n", lie.b.limits).unwrap_err();
     assert_eq!(refused.code, codes::BAD_REQUEST);
 }
 

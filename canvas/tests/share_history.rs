@@ -6,7 +6,7 @@ mod engines;
 use engines::*;
 use iii_canvas::error::{Res, codes};
 use iii_canvas::folder::{Canvas, objects};
-use iii_canvas::share::{Arrived, Packed, Sent, pack, pack_rounds};
+use iii_canvas::share::{Arrived, MOST, Packed, Sent, pack, pack_rounds};
 
 /// A page with these pictures, and no other like it.
 fn page(words: &str, pictures: std::ops::RangeInclusive<u32>) -> String {
@@ -26,8 +26,8 @@ fn packs(
     let packed = a.store.look(id, |canvas: &mut Canvas| {
         large.for_each(|n| grow(canvas, &png(n, 1)));
         match sent {
-            None => pack(canvas, keys, None, &mut package),
-            Some(sent) => Ok(pack_rounds(canvas, keys, sent, &mut package)?.unwrap()),
+            None => pack(canvas, keys, None, MOST, &mut package),
+            Some(sent) => Ok(pack_rounds(canvas, keys, sent, MOST, &mut package)?.unwrap()),
         }
     })?;
     Ok((package, packed))
@@ -141,6 +141,26 @@ fn as_much_of_the_history_goes_as_there_is_room_for() {
     assert!(there == picture);
 }
 
+/// The bytes themselves, all the way, between engines whose packages take 2 MB.
+#[test]
+fn the_first_rounds_of_a_long_history_go_as_they_were_told() {
+    let (mut a, mut b) = (Engine::new(), Engine::new());
+    let there = long_history(&a, 80_000);
+    a.limits.package = 2_000_000;
+    let (package, packed) = a.pack(&there, &b, None);
+    assert!(
+        (1_900_000..=2_000_000).contains(&packed.header.size),
+        "{}",
+        packed.header.size
+    );
+    // Who takes less says so before anything is opened.
+    b.limits.package = packed.header.size - 1;
+    let refused = b.receive(&package).unwrap_err();
+    assert_eq!(refused.code, codes::TOO_BIG, "{refused}");
+    b.limits.package += 1;
+    is_long_history(&b, &b.takes(&package), &packed);
+}
+
 /// What always goes has to fit.
 #[test]
 fn the_screens_there_are_now_dont_stay() {
@@ -173,7 +193,7 @@ fn a_damaged_file_is_named() {
     let sends = || {
         let mut package = Vec::new();
         let keys = (&a.key, b.key.public());
-        let look = |canvas: &mut Canvas| pack(canvas, keys, None, &mut package);
+        let look = |canvas: &mut Canvas| pack(canvas, keys, None, MOST, &mut package);
         a.store.look(&there, look).map(|_| package)
     };
     let told = |words: &str, how: &str| {

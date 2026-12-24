@@ -8,14 +8,14 @@ use serde::de::DeserializeOwned;
 
 use super::bundle::{Bundle, Entry};
 use super::wire::{Parcel, Round};
-use super::{Arrived, Ask, MOST, Why, check, refused, wrong};
+use super::{Arrived, Ask, Limits, Why, check, ours, refused, wrong};
 use crate::error::{Res, bad, codes, refuse};
 use crate::folder::arriving::Staged;
 use crate::folder::dir::Dir;
 use crate::folder::model::{Came, Scene, Shown};
 use crate::folder::names::Rel;
 use crate::folder::objects::{self, sha256};
-use crate::folder::taken::Taken;
+use crate::folder::taken::{Taken, takes, takes_more};
 use crate::folder::{MAX_FILE, Store, json, line, rounds};
 use crate::page::kind;
 use crate::page::version::{Source, Version};
@@ -31,7 +31,21 @@ use crate::page::whole::dropped;
 /// project, the tags and the title somebody gave it here. If something was
 /// drawn on that one here, it stays as it is, and a whole canvas arrives
 /// beside it.
-pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> Res<Arrived> {
+pub fn receive<R: Read>(
+    store: &Store,
+    incoming: Incoming<R>,
+    sender: &str,
+    limits: Limits,
+) -> Res<Arrived> {
+    take_in(store, incoming, sender, limits).map_err(ours)
+}
+
+fn take_in<R: Read>(
+    store: &Store,
+    incoming: Incoming<R>,
+    sender: &str,
+    limits: Limits,
+) -> Res<Arrived> {
     let kind = incoming.kind();
     if !matches!(kind, Kind::Canvas | Kind::Round) {
         return Err(refuse(
@@ -48,7 +62,9 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
         return Err(wrong("it is this engine's own"));
     }
     let (package, key) = (incoming.header().id(), from.to_string());
-    let opened = incoming.open(MOST, store.folder()).map_err(refused)?;
+    let opened = incoming
+        .open(limits.package, store.folder())
+        .map_err(refused)?;
     let size = opened.header().size;
     let mut bundle = Bundle::read(opened, size)?;
     let parcel: Parcel = read(&mut bundle, &Entry::Canvas)?;
@@ -121,7 +137,11 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
     if let Some((id, _)) = &here {
         let brought = store.with(id, |canvas| match canvas.went_its_own_way()? {
             true => Ok(None),
-            false => canvas.follow(&mut staged).map(Some),
+            false => {
+                let more = takes_more(&canvas.dir, &staged.canvas.dir);
+                store.has_room(&came.key, more, limits.sender)?;
+                canvas.follow(&mut staged).map(Some)
+            }
         })?;
         match brought {
             Some(rounds) => {
@@ -133,6 +153,7 @@ pub fn receive<R: Read>(store: &Store, incoming: Incoming<R>, sender: &str) -> R
             None => {}
         }
     }
+    store.has_room(&came.key, takes(&staged.canvas.dir), limits.sender)?;
     let canvas_id = store.move_in(staged)?;
     store.remember(&alone, &came)?;
     Ok(Arrived::New { canvas_id })

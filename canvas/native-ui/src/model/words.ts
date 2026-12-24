@@ -209,6 +209,7 @@ export const CODES: Record<string, string> = {
   dropped: 'Its pictures aren’t here any more. Newer rounds can still come back',
   forbidden: 'This isn’t allowed here. See what the canvas worker may do, then try again',
   function_not_found: 'The canvas worker on this engine is older than this app. Update it, then try again',
+  no_room: 'Whoever sent it has no room left here. Delete one of their canvases, then try again',
   not_connected: 'The engine is not connected. Try again when it is',
   not_found: 'It isn’t there any more. Go back and open it again',
   notes_wait: 'The agent has notes to read first. Try again once it has',

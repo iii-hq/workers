@@ -8,18 +8,19 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;
 
-use iii_canvas::error::Res;
+use iii_canvas::error::{Res, codes};
 use iii_canvas::folder::boards::{Draw, Outline};
 use iii_canvas::folder::model::Note;
 use iii_canvas::folder::{Canvas, Store, objects};
-use iii_canvas::share::{Arrived, MOST, Packed, Sent, pack, pack_rounds, receive};
+use iii_canvas::share::{Arrived, Limits, MOST, Packed, Sent, pack, pack_rounds, receive};
 use iii_sealed_package::{Header, Kind, SecretKey, seal, unseal};
 use serde_json::{Value, json};
 
-/// One engine: its canvases and its key.
+/// One engine: its canvases, its key, and how much it sends and takes in.
 pub struct Engine {
     pub store: Store,
     pub key: SecretKey,
+    pub limits: Limits,
     pub folder: tempfile::TempDir,
 }
 
@@ -33,6 +34,7 @@ impl Engine {
         Self {
             store,
             key: SecretKey::generate(),
+            limits: Limits::default(),
             folder,
         }
     }
@@ -87,16 +89,16 @@ impl Engine {
 
     pub fn pack(&self, id: &str, to: &Self, sent: Option<&Sent>) -> (Vec<u8>, Packed) {
         let mut package = Vec::new();
-        let keys = (&self.key, to.key.public());
-        let look = |canvas: &mut Canvas| pack(canvas, keys, sent, &mut package);
+        let (keys, most) = ((&self.key, to.key.public()), self.limits.package);
+        let look = |canvas: &mut Canvas| pack(canvas, keys, sent, most, &mut package);
         let packed = self.store.look(id, look).unwrap();
         (package, packed)
     }
 
     pub fn pack_rounds(&self, id: &str, to: &Self, sent: &Sent) -> Option<(Vec<u8>, Packed)> {
         let mut package = Vec::new();
-        let keys = (&self.key, to.key.public());
-        let look = |canvas: &mut Canvas| pack_rounds(canvas, keys, sent, &mut package);
+        let (keys, most) = ((&self.key, to.key.public()), self.limits.package);
+        let look = |canvas: &mut Canvas| pack_rounds(canvas, keys, sent, most, &mut package);
         let packed = self.store.look(id, look).unwrap();
         packed.map(|packed| (package, packed))
     }
@@ -104,7 +106,7 @@ impl Engine {
     pub fn receive(&self, package: &[u8]) -> Res<Arrived> {
         let from = Header::read(&mut &*package).unwrap().from;
         let incoming = unseal(package, &self.key, &from).unwrap();
-        receive(&self.store, incoming, "Ana")
+        receive(&self.store, incoming, "Ana", self.limits)
     }
 
     pub fn takes(&self, package: &[u8]) -> String {
@@ -268,4 +270,48 @@ pub fn checkout(a: &Engine) -> String {
     );
     a.with(&id, |canvas| canvas.finish(None, None));
     id
+}
+
+/// Bytes that no other file has.
+pub fn bytes(file: usize, size: usize) -> Vec<u8> {
+    let (mut bytes, mut n) = (Vec::with_capacity(size + 8), file as u64 + 1);
+    while bytes.len() < size {
+        n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        bytes.extend((n >> 7).to_le_bytes());
+    }
+    bytes.truncate(size);
+    bytes
+}
+
+/// Thirty rounds with a new picture of `size` bytes each.
+pub fn long_history(a: &Engine, size: usize) -> String {
+    let id = a.create("Long");
+    for n in 1..=30 {
+        let page = format!("<p>{n}<img src=assets/photo.bin>");
+        a.with(&id, |canvas| canvas.start_round("Draw", None, None));
+        let draw = Draw {
+            id: "cart".into(),
+            bytes: page.into(),
+            assets: vec![("photo.bin".into(), bytes(10_000 + n, size))],
+            ..Draw::default()
+        };
+        a.with(&id, |canvas| canvas.draw(draw));
+        let done = format!("Round {n} is done");
+        a.with(&id, |canvas| canvas.finish(None, Some(done)));
+    }
+    id
+}
+
+/// What became of it in a package with room for twenty-four of the pictures:
+/// the round that began with the first of them has only how it ended.
+pub fn is_long_history(b: &Engine, here: &str, packed: &Packed) {
+    assert_eq!(packed.without_look, 7);
+    let back = |n| {
+        b.store
+            .with(here, |canvas| canvas.bring_back(n, None, None))
+    };
+    assert_eq!(back(6).unwrap_err().code, codes::DROPPED);
+    assert!(back(7).is_ok());
+    let said = b.with(here, |canvas| Ok(canvas.round(1)?.summary.clone()));
+    assert_eq!(said.as_deref(), Some("Round 1 is done"));
 }

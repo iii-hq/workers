@@ -6,7 +6,7 @@ mod support;
 use engines::Engine;
 use iii_canvas::error::codes;
 use iii_canvas::folder::{Canvas, objects};
-use iii_canvas::share::{Arrived, receive};
+use iii_canvas::share::{Arrived, Limits, receive};
 use iii_sealed_package::unseal;
 use serde_json::{Value, json};
 use support::desk;
@@ -36,7 +36,7 @@ async fn a_round_that_came_without_its_look_says_so() {
     let (package, _) = a.pack(&there, &b, None);
     let package = unseal(&package[..], &b.key, a.key.public()).unwrap();
     let store = &desk.worker.store;
-    let Ok(Arrived::New { canvas_id }) = receive(store, package, "Ana") else {
+    let Ok(Arrived::New { canvas_id }) = receive(store, package, "Ana", Limits::default()) else {
         panic!("it is good");
     };
 

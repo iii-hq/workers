@@ -27,7 +27,9 @@
 //!   that is deleted while such an answer is on its way does come back, for
 //!   nothing in a package says yet that no person sent it.
 //! - **An error isn't an answer.** Until one of [`Arrived`] comes back, the same
-//!   bytes are delivered again: a new package would have the same number.
+//!   bytes are delivered again: a new package would have the same number. One of
+//!   them waits for the person here: with `no_room`, who sent it has taken all
+//!   of [`Limits::sender`], and it goes in once one of their canvases is deleted.
 //! - **Who sends is told, before it goes**, what [`Packed`] says: the pictures
 //!   that carry the place they were taken in, and how many of the oldest rounds
 //!   go without how they looked. What becomes of those places isn't decided.
@@ -52,9 +54,29 @@ pub use located::says_where;
 pub use pack::{pack, pack_rounds};
 pub use receive::receive;
 
-/// Bytes in one package, before it is sealed. More is neither sent nor taken: of
-/// a longer history, how the oldest rounds looked stays.
+/// Bytes in one package, before it is sealed, unless whoever calls says another
+/// number. More is neither sent nor taken: of a longer history, how the oldest
+/// rounds looked stays.
 pub const MOST: u64 = 200_000_000;
+
+/// How much of what others send is taken in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Bytes in one package, before it is sealed.
+    pub package: u64,
+    /// Bytes that all the canvases from one key take on the disk here, with what
+    /// was done on them since. What is deleted takes nothing.
+    pub sender: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            package: MOST,
+            sender: 5_000_000_000,
+        }
+    }
+}
 
 /// What an engine remembers of a canvas it sent to another one. It is made by
 /// [`pack`], and what the next package is made of: who keeps it replaces it
@@ -141,10 +163,29 @@ pub enum Why {
 pub fn refused(refused: Refused) -> Refusal {
     let code = match refused {
         Refused::TooBig { .. } => codes::TOO_BIG,
-        Refused::Io(_) => codes::DISK,
+        // It may name a folder of this machine.
+        Refused::Io(error) => {
+            tracing::warn!("a package couldn't be opened: {error}");
+            let what = "the package couldn't be kept while it was opened";
+            return refuse(codes::DISK, format!("{what}: {}", error.kind()));
+        }
         _ => codes::PACKAGE,
     };
     refuse(code, refused.to_string())
+}
+
+/// What is damaged on this side is told in this side's log, with its place. The
+/// refusal may go back to who sent the package.
+fn ours(refusal: Refusal) -> Refusal {
+    if refusal.code != codes::BROKEN {
+        return refusal;
+    }
+    tracing::warn!("a package can't be taken in: {refusal}");
+    refuse(
+        codes::BROKEN,
+        "what there is of this canvas on the engine it goes to is damaged. The log of the canvas worker there says which \
+         file to correct, and then the same package can be taken in",
+    )
 }
 
 const WRONG: &str = "this package can't be taken in: ";

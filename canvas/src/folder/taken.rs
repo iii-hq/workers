@@ -7,9 +7,13 @@
 //! something else: of one canvas the last number is enough, since no older one
 //! is taken in, and who sends too many canvases is refused the next.
 
+use std::fs;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use super::arriving::{Alone, PACKAGES};
+use super::dir::Dir;
 use super::model::Came;
 use super::names::Rel;
 use super::{MAX_JSON, Store, json, objects};
@@ -39,7 +43,67 @@ fn place(key: &str, canvas: &str) -> Rel {
     super::rel(&format!("{}/{name}.json", folder(key)))
 }
 
+/// Every file of a folder, however deep, with its size. No link is followed,
+/// and what can't be read isn't there.
+fn walk(folder: &Path, each: &mut impl FnMut(&Path, u64)) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        match entry.metadata() {
+            Ok(look) if look.is_dir() => walk(&entry.path(), each),
+            Ok(look) => each(&entry.path(), look.len()),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Bytes that a folder takes.
+pub(crate) fn takes(folder: &Dir) -> u64 {
+    let mut all = 0;
+    walk(folder.root(), &mut |_, size| all += size);
+    all
+}
+
+/// Bytes that `folder` takes more once every file of `news` is in the same
+/// place there.
+pub(crate) fn takes_more(folder: &Dir, news: &Dir) -> u64 {
+    let (mut comes, mut goes) = (0, 0);
+    walk(news.root(), &mut |path, size| {
+        comes += size;
+        let place = path
+            .strip_prefix(news.root())
+            .map(|at| folder.root().join(at));
+        let was = place.ok().and_then(|at| fs::symlink_metadata(at).ok());
+        goes += was.map_or(0, |was| was.len());
+    });
+    comes.saturating_sub(goes)
+}
+
 impl Store {
+    /// Whether the canvases that came from this key may take `more` bytes than
+    /// they do now, with all that was done on them here, when `most` is what
+    /// they may take.
+    pub(crate) fn has_room(&self, key: &str, more: u64, most: u64) -> Res<()> {
+        if more == 0 {
+            return Ok(());
+        }
+        let all = self.all_from(key)?.into_iter();
+        let folders = all.filter_map(|(id, _)| self.root.folder(&id));
+        let now: u64 = folders.map(|folder| takes(&folder)).sum();
+        if now.saturating_add(more) <= most {
+            return Ok(());
+        }
+        let mb = |bytes: u64| bytes.div_ceil(1_000_000);
+        Err(refuse(
+            codes::NO_ROOM,
+            format!(
+                "the canvases that came from this key take {} MB here, this package {} MB more, and {} MB is the most. \
+                 Deleting one of them makes room",
+                mb(now),
+                mb(more),
+                mb(most)
+            ),
+        ))
+    }
+
     /// What was taken in of a canvas from this key. One that can't be read is
     /// no permission to take it all in again.
     pub(crate) fn taken(&self, key: &str, canvas: &str) -> Res<Option<Taken>> {

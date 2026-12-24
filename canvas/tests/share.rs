@@ -8,7 +8,7 @@ use iii_canvas::error::{Refusal, Res, codes};
 use iii_canvas::folder::model::{Agent, By, Status, Who};
 use iii_canvas::folder::once::Answered;
 use iii_canvas::folder::{Store, What, objects};
-use iii_canvas::share::{Arrived, Ask, Why, pack};
+use iii_canvas::share::{Arrived, Ask, MOST, Why, pack};
 use iii_sealed_package::Kind;
 use serde_json::{Value, json};
 
@@ -521,7 +521,7 @@ fn files_that_were_dropped_are_missing_and_no_more() {
     let keys = (&a.key, b.key.public());
     let refused = a.store.look(&there, |canvas| {
         objects::remove(&canvas.dir, &objects::sha256(b"<p>2"))?;
-        pack(canvas, keys, None, std::io::sink())
+        pack(canvas, keys, None, MOST, std::io::sink())
     });
     assert_eq!(refused.unwrap_err().code, codes::BROKEN);
 }
@@ -559,9 +559,9 @@ fn what_the_other_engine_would_refuse_isnt_packed() {
     let refused = || {
         let mut package = Vec::new();
         let keys = (&a.key, b.key.public());
-        let refused = a
-            .store
-            .look(&there, |canvas| pack(canvas, keys, None, &mut package));
+        let refused = a.store.look(&there, |canvas| {
+            pack(canvas, keys, None, MOST, &mut package)
+        });
         assert!(package.is_empty());
         let refused = refused.unwrap_err();
         assert!(
@@ -597,7 +597,7 @@ fn a_canvas_over_the_limit_isnt_packed() {
     let mut package = Vec::new();
     let refused = a.store.look(&there, |canvas| {
         (1..=26).for_each(|n| grow(canvas, &png(n, 1)));
-        pack(canvas, keys, None, &mut package)
+        pack(canvas, keys, None, MOST, &mut package)
     });
     let refused: Refusal = refused.unwrap_err();
     assert_eq!(refused.code, codes::TOO_BIG);

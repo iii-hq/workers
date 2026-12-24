@@ -13,7 +13,6 @@ use std::time::Instant;
 
 use engines::*;
 use iii_canvas::folder::Canvas;
-use iii_canvas::folder::boards::Draw;
 use iii_canvas::share::{Arrived, Sent, pack, receive};
 use iii_sealed_package::unseal;
 
@@ -50,17 +49,6 @@ fn timed<T>(what: &str, work: impl FnOnce() -> T) -> (T, usize) {
     (done, most)
 }
 
-/// Bytes that no other file has.
-fn bytes(file: usize, size: usize) -> Vec<u8> {
-    let (mut bytes, mut n) = (Vec::with_capacity(size + 8), file as u64 + 1);
-    while bytes.len() < size {
-        n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        bytes.extend((n >> 7).to_le_bytes());
-    }
-    bytes.truncate(size);
-    bytes
-}
-
 fn goes(files: usize, size: usize) {
     let (a, b) = (Engine::new(), Engine::new());
     let there = a.create("Large");
@@ -81,7 +69,7 @@ fn goes(files: usize, size: usize) {
     let whole = |sent: Option<&Sent>| {
         let mut package = tempfile::tempfile().unwrap();
         let keys = (&a.key, b.key.public());
-        let look = |canvas: &mut Canvas| pack(canvas, keys, sent, &mut package);
+        let look = |canvas: &mut Canvas| pack(canvas, keys, sent, a.limits.package, &mut package);
         let packed = a.store.look(&there, look).unwrap();
         println!("    {} bytes", package.metadata().unwrap().len());
         package.rewind().unwrap();
@@ -89,7 +77,7 @@ fn goes(files: usize, size: usize) {
     };
     let take = |package: &mut std::fs::File| {
         let incoming = unseal(package, &b.key, a.key.public()).unwrap();
-        receive(&b.store, incoming, "Ana").unwrap()
+        receive(&b.store, incoming, "Ana", b.limits).unwrap()
     };
     let ((mut package, first), packing) = timed("packed", || whole(None));
     let (arrived, taking) = timed("taken in", || take(&mut package));
@@ -114,24 +102,11 @@ fn goes(files: usize, size: usize) {
     }
 }
 
-/// Thirty rounds with a new picture of 8 MB each: the last ones go as they
-/// looked, and the first ones as they were told.
+/// As `the_first_rounds_of_a_long_history_go_as_they_were_told`, as large as it
+/// gets.
 fn a_history_goes() {
     let (a, b) = (Engine::new(), Engine::new());
-    let there = a.create("Long");
-    for n in 1..=30 {
-        let photo = bytes(10_000 + n, 8_000_000);
-        let draw = Draw {
-            id: "cart".into(),
-            bytes: format!("<p>{n}<img src=assets/photo.bin>").into(),
-            assets: vec![("photo.bin".into(), photo)],
-            ..Draw::default()
-        };
-        a.with(&there, |canvas| canvas.start_round("Draw", None, None));
-        a.with(&there, |canvas| canvas.draw(draw));
-        let done = format!("Round {n} is done");
-        a.with(&there, |canvas| canvas.finish(None, Some(done)));
-    }
+    let there = long_history(&a, 8_000_000);
     println!("30 rounds of 8 MB:");
     let ((package, packed), packing) = timed("packed", || a.pack(&there, &b, None));
     println!(
@@ -139,18 +114,8 @@ fn a_history_goes() {
         package.len(),
         packed.without_look
     );
-    // Twenty-four pictures fit: the round that began with the first of them
-    // has only how it ended.
-    assert_eq!(packed.without_look, 7);
     let (here, _) = timed("taken in", || b.takes(&package));
-    let back = |n| {
-        b.store
-            .with(&here, |canvas| canvas.bring_back(n, None, None))
-    };
-    assert!(back(6).is_err());
-    assert!(back(7).is_ok());
-    let said = b.with(&here, |canvas| Ok(canvas.round(1)?.summary.clone()));
-    assert_eq!(said.as_deref(), Some("Round 1 is done"));
+    is_long_history(&b, &here, &packed);
     // The package itself is in memory here.
     assert!(packing < 460_000_000, "{packing}");
 }
