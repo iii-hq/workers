@@ -4,7 +4,7 @@
 
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -74,7 +74,7 @@ impl RealEngine {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let mut engine = Self {
+        let engine = Self {
             child: Self::run(&root, &env),
             url: format!("ws://127.0.0.1:{port}"),
             root,
@@ -85,7 +85,6 @@ impl RealEngine {
     }
 
     fn run(root: &tempfile::TempDir, env: &[(String, String)]) -> Child {
-        let log = std::fs::File::create(root.path().join("engine.log")).unwrap();
         Command::new(Self::binary().unwrap())
             .args(["--no-update-check", "--config"])
             .arg(root.path().join("engine.yaml"))
@@ -93,8 +92,8 @@ impl RealEngine {
             .env("III_TELEMETRY_ENABLED", "false")
             .env("OTEL_ENABLED", "false")
             .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap()
     }
@@ -107,19 +106,7 @@ impl RealEngine {
         self.answers().await;
     }
 
-    async fn answers(&mut self) {
-        // One that ended as it started is started once more.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        for _ in 0..50 {
-            if std::net::TcpStream::connect(&self.url["ws://".len()..]).is_ok() {
-                break;
-            }
-            if self.child.try_wait().unwrap().is_some() {
-                eprintln!("the engine ended: {}", self.log());
-                self.child = Self::run(&self.root, &self.env);
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+    async fn answers(&self) {
         let probe = self.client("engine-probe").await;
         tokio::time::timeout(Duration::from_secs(120), async {
             while call(&probe, "engine::functions::list", json!({}))
@@ -132,12 +119,6 @@ impl RealEngine {
         .await
         .expect("the engine answers");
         probe.shutdown_async().await;
-    }
-
-    /// The end of what the engine wrote.
-    fn log(&self) -> String {
-        let all = std::fs::read(self.root.path().join("engine.log")).unwrap_or_default();
-        String::from_utf8_lossy(&all[all.len().saturating_sub(2_000)..]).into_owned()
     }
 
     /// A worker connection named `name`, once it is connected.
@@ -160,12 +141,16 @@ impl RealEngine {
         );
         // The SDK gives up on a connection that hangs after 10 s, and tries again 2 s later.
         tokio::time::timeout(Duration::from_secs(120), async {
-            while iii.get_connection_state() != IIIConnectionState::Connected {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+            loop {
+                match iii.get_connection_state() {
+                    IIIConnectionState::Connected => break,
+                    IIIConnectionState::Failed => panic!("the engine refuses {name}"),
+                    _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("connected to the engine: {}", self.log()));
+        .expect("connected to the engine");
         Arc::new(iii)
     }
 

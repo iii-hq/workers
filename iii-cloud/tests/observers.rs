@@ -153,6 +153,19 @@ async fn worker(engine: &RealEngine, s: &Setup) -> Arc<IIIClient> {
     iii
 }
 
+/// The worker goes. The engine has its name for a moment longer, and refuses another worker of that name until then.
+async fn goes(worker: &IIIClient, other: &IIIClient) {
+    worker.shutdown_async().await;
+    for _ in 0..400 {
+        let all = call(other, "engine::workers::list", json!({})).await;
+        if !all.unwrap().to_string().contains(r#""iii-cloud""#) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the engine still has the worker");
+}
+
 fn skipped() {
     eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
 }
@@ -252,7 +265,7 @@ async fn an_observer_from_before_the_worker_is_looked_at_when_it_starts() {
     for of in [&let_in, &mine] {
         assert_eq!(answer(of).await, Ok(()));
     }
-    older.shutdown_async().await;
+    goes(&older, &harness).await;
 
     let (s, iii) = courier(&engine).await;
     assert_eq!(answer(&before).await.unwrap_err().0, "PERSON_ONLY");
@@ -260,7 +273,7 @@ async fn an_observer_from_before_the_worker_is_looked_at_when_it_starts() {
     assert!(page.hears("f1", VALUE).await, "{:?}", page.lines);
 
     // This worker starts again, and then the engine does.
-    iii.shutdown_async().await;
+    goes(&iii, &harness).await;
     let iii = worker(&engine, &s).await;
     page.follows("f2").await;
     assert!(page.hears("f2", VALUE).await, "{:?}", page.lines);

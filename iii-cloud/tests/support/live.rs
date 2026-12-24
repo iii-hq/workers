@@ -267,10 +267,13 @@ impl Cloud {
             let line = json!({"time": text_of(l.at), "source": "worker", "worker": l.worker, "level": l.level, "message": l.message});
             format!("event: {event}\ndata: {}\n\n", json!({"type": event, key: line}))
         });
-        // The stream ends with them and is asked for again at once: not hundreds of times a second.
-        ResponseTemplate::new(200)
-            .set_body_raw(lines.collect::<String>(), "text/event-stream")
-            .set_delay(std::time::Duration::from_millis(200))
+        let told =
+            ResponseTemplate::new(200).set_body_raw(lines.collect::<String>(), "text/event-stream");
+        match self.live {
+            // The stream ends with them and is asked for again at once: not hundreds of times a second.
+            true => told.set_delay(std::time::Duration::from_millis(200)),
+            false => told,
+        }
     }
 
     /// It read this just now, unless `of` says when.
