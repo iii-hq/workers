@@ -407,7 +407,7 @@ async fn delegate(ctx: &Arc<Ctx>, ticket: &str, input: &Value) -> Result<WorkSta
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
-            idempotency_key: format!("work:{}", uuid::Uuid::new_v4().simple()),
+            idempotency_key: Some(format!("work:{}", uuid::Uuid::new_v4().simple())),
         },
     )
     .await?;

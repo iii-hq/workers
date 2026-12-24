@@ -171,6 +171,17 @@ async fn a_person_previews_executes_and_the_audit_remembers() {
         "nothing ran"
     );
 
+    // An agent sends the preview alone, and it is still one command (D-220).
+    let alone = json!({ "preview_id": stale["preview"]["preview_id"] });
+    let first = call(&caller, "control-plane::commands::execute", alone.clone())
+        .await
+        .unwrap();
+    let again = call(&caller, "control-plane::commands::execute", alone)
+        .await
+        .unwrap();
+    assert!(first["command_id"].is_string(), "{first}");
+    assert_eq!(again["command_id"], first["command_id"]);
+
     // Another person's preview and an unknown one are refused.
     let missing = call(
         &caller,

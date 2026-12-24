@@ -397,8 +397,9 @@ function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMes
       </Card>
     )
   }
-  // The agent says the list, and asks (D-189).
-  if (command.status === 'SHOW_FIRST') return <Card caption={caption} title="Nothing ran yet" />
+  // The agent says the list, and asks (D-189). A call that was refused ran nothing either: the agent reads why, and
+  // the next card says what it did.
+  if (command.status === 'SHOW_FIRST' || command.error?.message) return <Card caption={caption} title="Nothing ran yet" />
   if (outcome === 'failed' || done.length === 0) {
     return (
       <Card caption={caption} title="Not done">

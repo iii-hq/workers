@@ -402,6 +402,8 @@ export interface Command {
   action?: string | null
   results: CommandResult[] | null
   attention_id?: string
+  /** In place of all the others: the call was refused, and nothing ran. */
+  error?: { message?: string }
 }
 
 export interface PreviewTarget {

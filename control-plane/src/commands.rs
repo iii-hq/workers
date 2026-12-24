@@ -751,13 +751,17 @@ pub async fn execute_as(
     scope: Option<Scope>,
 ) -> Result<Value, Error> {
     let origin = origin_str(authority.origin);
+    let key = request
+        .idempotency_key
+        .as_ref()
+        .unwrap_or(&request.preview_id);
     // Idempotency: the same (origin, key) is the same command.
     let existing = ctx
         .store
         .with_conn(|conn| {
             conn.query_row(
                 "SELECT id FROM commands WHERE origin = ?1 AND idempotency_key = ?2",
-                params![origin, request.idempotency_key],
+                params![origin, key],
                 |r| r.get::<_, String>(0),
             )
             .optional()
@@ -827,7 +831,7 @@ pub async fn execute_as(
                                        results, created_at, updated_at)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'[]',?9,?9)",
                 params![
-                    command_id, request.idempotency_key, origin, json!(authority).to_string(), fresh.action,
+                    command_id, key, origin, json!(authority).to_string(), fresh.action,
                     fresh.target.to_string(), json!({ "preview_id": request.preview_id, "plan_hash": fresh.plan_hash }).to_string(),
                     status, now
                 ],

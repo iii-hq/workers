@@ -110,7 +110,8 @@ activity carries it out.
   deletes one, answers `status: SHOW_FIRST` and runs nothing until the person writes something after the
   list was first previewed: `message` has the list by name. An answer to a question of the agent's counts,
   and the same `plan_hash` is asked about once. The Console, iii cloud and callers with no conversation
-  never get it. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
+  never get it. `(origin, idempotency_key)` is unique: a repeat returns the same command, and a call without
+  the key takes the preview's id as it. Processes are
   checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
   dispatch goes leaves first with `keep_external_ids` and the caller's authority. A stop tells `close` to what
   only closes (a browser session). Each result has the activity's `name`, and `effect: deleted` when the stop deletes it. A process whose

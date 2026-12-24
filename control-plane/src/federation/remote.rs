@@ -581,7 +581,7 @@ async fn run(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
     let by = authority(command, Control::RespondAndControl);
     let request = ExecuteRequest {
         preview_id: preview_id.to_owned(),
-        idempotency_key: format!("remote:{}", command.id),
+        idempotency_key: Some(format!("remote:{}", command.id)),
     };
     match crate::commands::execute_as(ctx, request, by, None).await {
         // It would no longer do what the person saw: nothing ran, and iii cloud asks for another preview.

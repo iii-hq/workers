@@ -266,7 +266,8 @@ pub struct PreviewRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExecuteRequest {
     pub preview_id: String,
-    pub idempotency_key: String,
+    /// Absent, the preview's own id: a preview runs once.
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
