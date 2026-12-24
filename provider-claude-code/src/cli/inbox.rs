@@ -120,7 +120,8 @@ pub fn expires_ms(waits: Option<u64>, own: Option<Own>, held_ms: u64) -> Option<
         (None, Some(Own::Setting(ms))) => ms,
         (None, None) => Some(DEFAULT_MS),
     }?;
-    (1..WAIT_MS).contains(&ms).then(|| held_ms + ms)
+    // 0 waits for good, and the worker's own is too far to say.
+    (ms != 0 && ms != WAIT_MS).then(|| held_ms.saturating_add(ms))
 }
 
 /// Whether the settings of the Claude Code folder `dir` take every message.
@@ -140,10 +141,11 @@ pub fn overridden(cwd: &Path, args: &[String]) -> bool {
             Some(rest) => rest.strip_prefix('=')?,
             None => return None,
         };
-        // A file, or the settings themselves.
+        // A file, for `claude` where the conversation runs, or the settings
+        // themselves.
         Some(match serde_json::from_str::<Value>(settings) {
             Ok(settings) => settings,
-            Err(_) => read(Path::new(settings)),
+            Err(_) => read(&cwd.join(settings)),
         })
     });
     managed_value(&managed_files()).is_some()

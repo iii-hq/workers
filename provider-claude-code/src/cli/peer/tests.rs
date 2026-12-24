@@ -67,7 +67,8 @@ fn a_session_file_counts_only_for_its_own_process() {
         json!({ "cwd": "acme" }),
     ] {
         session_file(&studio, pid, wrong.clone());
-        assert_eq!(session_at(&folders, at), None, "{wrong}");
+        let known = wrong.get("procStart").is_some() && !tells_starts();
+        assert_eq!(session_at(&folders, at).is_some(), known, "{wrong}");
     }
     session_file(&studio, pid, Value::Null);
     for address in [
@@ -539,7 +540,7 @@ async fn a_session_cannot_pass_for_another() {
     assert_eq!(w.session_at(at).await, None);
     // One of another time does not count.
     session_file(&folder, other.id(), json!({ "procStart": "1" }));
-    assert!(w.session_at(at).await.is_some());
+    assert_eq!(w.session_at(at).await.is_some(), tells_starts());
     std::fs::remove_file(&theirs).unwrap();
 
     // The id of a conversation here, from a process that is not the one that
@@ -559,6 +560,12 @@ async fn a_session_cannot_pass_for_another() {
     assert_eq!(sender.session_id.as_deref(), Some("c1"));
     let _ = other.kill();
     let _ = other.wait();
+}
+
+/// Whether this computer says when a process started: macOS does not, and a
+/// process is known by its number alone there.
+fn tells_starts() -> bool {
+    started(std::process::id()).is_some()
 }
 
 /// `folder/daemon/roster.json` as Claude Code writes it, where the background
@@ -638,8 +645,10 @@ async fn an_ordinary_message_is_never_from_nobody() {
     };
     roster(&folder, "00000000", pid, started(pid).as_deref());
     unsure("not in the list").await;
-    roster(&folder, "ab12cd34", pid, Some("1"));
-    unsure("a process number used again").await;
+    if tells_starts() {
+        roster(&folder, "ab12cd34", pid, Some("1"));
+        unsure("a process number used again").await;
+    }
     roster(&folder, "ab12cd34", 4_194_999, Some("1"));
     unsure("a process that ended").await;
     for text in ["", "{", "[]", r#"{"workers":{"ab12cd34":{"replPid":"1"}}}"#] {

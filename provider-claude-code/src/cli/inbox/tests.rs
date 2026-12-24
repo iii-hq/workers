@@ -158,6 +158,18 @@ fn a_stricter_setting_decides_over_the_persons() {
         cwd,
         &args(&["--settings", "{\"theme\":\"dark\"}", "--verbose"])
     ));
+    // A file, for `claude` where the conversation runs.
+    std::fs::write(
+        cwd.join("own.json"),
+        "{ \"crossSessionInbound\": \"hold\" }",
+    )
+    .unwrap();
+    assert!(overridden(cwd, &args(&["--settings", "own.json"])));
+    let whole = cwd.join("own.json").to_string_lossy().into_owned();
+    assert!(overridden(
+        Path::new("/w/acme-web"),
+        &args(&["--settings", &whole])
+    ));
 }
 
 // Prevents: the 24 hours given over a deadline the person or their
@@ -210,6 +222,8 @@ fn a_card_says_when_its_message_expires() {
     assert_eq!(expires_ms(Some(WAIT_MS), None, 5), None);
     assert_eq!(expires_ms(Some(0), None, 5), None);
     assert_eq!(expires_ms(Some(40_000), None, 5), Some(40_005));
+    let two_days = 2 * WAIT_MS;
+    assert_eq!(expires_ms(Some(two_days), None, 5), Some(two_days + 5));
     // Started before, or with the person's own: theirs, else Claude Code's.
     let setting = |ms| Some(Own::Setting(ms));
     assert_eq!(expires_ms(None, setting(Some(600_000)), 5), Some(600_005));

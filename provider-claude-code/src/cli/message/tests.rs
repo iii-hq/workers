@@ -152,7 +152,8 @@ async fn only_the_persons_exact_choice_answers() {
 /// transcript; one declined just goes. `<root>/stuck`: Enter does nothing,
 /// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait, and it
 /// draws all the same. `<root>/busy`: Claude works behind the dialog.
-/// The setting that accepts all releases them.
+/// The setting that accepts all releases them, but for `<root>/strict`: one
+/// of the project's holds them all the same.
 fn worker(root: &Path) -> Arc<Worker> {
     let screen = include_str!("../../../tests/fixtures/held/claude-2.1.357-short.txt");
     let frame = &screen[screen.find("────").unwrap()..];
@@ -172,16 +173,19 @@ fn worker(root: &Path) -> Arc<Worker> {
 case "$1" in
 agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"waiting","waitingFor":"dialog open","state":"blocked"}}]' ;;
 attach)
-  stty raw -echo 2>/dev/null
+  # What macOS has too: its bash and its tools are old ones. A read waits a
+  # tenth of a second.
+  stty raw -echo min 0 time 1 2>/dev/null
+  key() {{ k=$(dd bs=1 count=1 2>/dev/null; echo "$?."); case "$k" in *0.) k=${{k%0.}};; *) exit 0;; esac; }}
   sel=0
   first() {{ ls '{root}/msgs' | head -1; }}
-  tell() {{ sed "s/@TS@/$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)/" '{root}/lines/'"$1" >> '{root}/t.jsonl'; }}
+  tell() {{ sed "s/@TS@/$(date -u +%Y-%m-%dT%H:%M:%S.999Z)/" '{root}/lines/'"$1" >> '{root}/t.jsonl'; }}
   drawn() {{
     m=$1
     printf '\033[2J\033[H'
     if [ -z "$m" ] && [ -e '{root}/busy' ]; then printf '⏺ done\r\n\r\n✻ Working… (12s · esc to interrupt)\r\n\r\n────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n'; return; fi
     if [ -z "$m" ]; then printf '⏺ done\r\n────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; return; fi
-    printf '⏺ done\r\n'; cat '{root}/top'; sed 's/$/\r/' '{root}/msgs/'"$m"; cat '{root}/rule'
+    printf '⏺ done\r\n'; cat '{root}/top'; awk '{{ printf "%s\r\n", $0 }}' '{root}/msgs/'"$m"; cat '{root}/rule'
     a=' '; b=' '; [ $sel = 0 ] && a='❯' || b='❯'
     printf ' %s Deny — drop it and tell the sender it was declined\r\n %s Deliver this message to Claude\r\n\r\n ctrl+x a to always deliver › · esc to cancel\r\n' "$a" "$b"
   }}
@@ -190,12 +194,13 @@ attach)
   draw
   while true; do
     while [ -e '{root}/frozen' ]; do printf '\0337\0338'; sleep 0.05; done
-    if IFS= read -rsn1 -t 0.1 k; then
+    key
+    if [ -n "$k" ]; then
       if [ "$k" = $'\033' ]; then
-        rest=''; read -rsn2 -t 0.3 rest
+        key; rest=$k; key; rest=$rest$k
         if [ -e '{root}/deaf' ]; then echo arrow >> '{root}/calls'; continue; fi
         case "$rest" in '[B') sel=1;; '[A') sel=0;; '') echo escape >> '{root}/calls'; rm -f '{root}/msgs/'"$(first)";; esac
-      elif [ -z "$k" ] || [ "$k" = $'\r' ]; then
+      elif [ "$k" = $'\r' ]; then
         m=$(first)
         if [ -z "$m" ]; then echo 'enter at the prompt' >> '{root}/calls'
         elif [ -e '{root}/stuck' ]; then echo ignored >> '{root}/calls'
@@ -207,10 +212,11 @@ attach)
       fi
       draw
     else
-      [ $? -gt 128 ] || exit 0
-      if grep -q '"accept"' '{root}/slot/settings.json' 2>/dev/null; then
-        sed -i 's/you approved it/crossSessionInbound now accepts/' '{root}'/lines/*
-        for m in $(ls '{root}/msgs'); do tell "$m"; rm -f '{root}/msgs/'"$m"; done
+      if [ ! -e '{root}/strict' ] && grep -q '"accept"' '{root}/slot/settings.json' 2>/dev/null; then
+        for m in $(ls '{root}/msgs'); do
+          line=$(sed 's/you approved it/crossSessionInbound now accepts/' '{root}/lines/'"$m")
+          echo "$line" > '{root}/lines/'"$m"; tell "$m"; rm -f '{root}/msgs/'"$m"
+        done
       fi
       [ "$(first)" = "$shown" ] || {{ sel=0; draw; }}
     fi
@@ -270,11 +276,19 @@ fn hold(root: &Path, n: u32, text: &str) {
 }
 
 fn chrono_now() -> String {
-    let out = std::process::Command::new("date")
-        .args(["-u", "+%Y-%m-%dT%H:%M:%S.%NZ"])
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
+    stamp(now_ms())
+}
+
+/// `ms` since 1970, as Claude Code writes a time.
+fn stamp(ms: u64) -> String {
+    let t = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).unwrap();
+    let (month, day) = (u8::from(t.month()), t.day());
+    let (h, m, s) = t.to_hms();
+    format!(
+        "{}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}.{:03}Z",
+        t.year(),
+        t.millisecond()
+    )
 }
 
 /// Looks at the terminal, as the worker's tick does, until `done`.
@@ -546,11 +560,7 @@ fn from_process(root: &Path, pid: u32) {
 /// A session of this computer sends them: this very process.
 fn known_sender(root: &Path) {
     let pid = std::process::id();
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let started = stat[stat.rfind(')').unwrap() + 1..]
-        .split_whitespace()
-        .nth(19)
-        .unwrap();
+    let started = crate::cli::peer::started(pid);
     std::fs::create_dir_all(root.join("slot/sessions")).unwrap();
     std::fs::write(
         root.join(format!("slot/sessions/{pid}.json")),
@@ -958,18 +968,7 @@ fn hold_cut(root: &Path, n: u32, text: &str, rows: &[&str]) {
 /// its answer.
 fn sent(root: &Path, id: &str, text: &str, ago: u64) {
     use std::io::Write;
-    let at = |ago: u64| {
-        let out = std::process::Command::new("date")
-            .args([
-                "-u",
-                "-d",
-                &format!("@{:.3}", (now_ms() - ago) as f64 / 1_000.0),
-                "+%Y-%m-%dT%H:%M:%S.%NZ",
-            ])
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
+    let at = |ago: u64| stamp(now_ms() - ago);
     let dir = root.join("slot/projects/-w-acme-api");
     std::fs::create_dir_all(&dir).unwrap();
     let mut file = std::fs::OpenOptions::new()

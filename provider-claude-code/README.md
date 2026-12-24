@@ -762,8 +762,8 @@ in every conversation, Decline.
   variable in `env` (an empty one would win over it), and empty for
   `dialogExpiry` (`60s`, `5m`, `10m`, `never`). Claude Code reads neither from
   a project's settings. 0 or less waits for good. The card says when a message
-  expires, except for the 24 hours and what waits for good. A session that
-  still starts on the settings file all shared before waits Claude Code's 5
+  expires, except for the worker's 24 hours and what waits for good. A session
+  that still starts on the settings file all shared before waits Claude Code's 5
   minutes. The same deadline is that of Claude Code's other dialogs of this
   kind, as the one that asks to go on with usage credits: it waits longer too.
 

@@ -105,7 +105,7 @@ pub fn keep_given(list: &mut Vec<Given>, given: Given) {
 
 /// When the process `pid` started, as Claude Code writes it: the 22nd field
 /// of `/proc/<pid>/stat`. None where there is no `/proc`, or no such process.
-fn started(pid: u32) -> Option<String> {
+pub(crate) fn started(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat[stat.rfind(')')? + 1..]
         .split_whitespace()
