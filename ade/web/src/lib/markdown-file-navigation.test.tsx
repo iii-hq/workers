@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   composeFile: undefined as string | undefined,
   namespace: undefined as string | undefined,
   started: Promise.resolve(),
+  composeChanged: async () => {},
 }))
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<typeof import('@/lib/iii-client')>()),
@@ -40,7 +41,17 @@ vi.mock('@/lib/onboarding/api', async (original) => ({
   ...(await original<typeof import('@/lib/onboarding/api')>()),
   installedWorkerNames: async () => mocks.connected,
   addWorkersWithProgress: mocks.add,
-  waitForWorkers: () => mocks.started,
+  waitForWorkers: (
+    ...[, , giveUp]: Parameters<
+      typeof import('@/lib/onboarding/api')['waitForWorkers']
+    >
+  ) =>
+    Promise.race([
+      mocks.started,
+      new Promise((_, reject) => {
+        mocks.composeChanged = async () => giveUp?.check().catch(reject)
+      }),
+    ]),
 }))
 
 const registerIde = () =>
@@ -437,21 +448,35 @@ describe('chat file navigation', () => {
       expect(dialog()?.textContent).toContain('Add the IDE to open files?')
     })
 
-    it('tells projects apart by namespace where no file is known', async () => {
-      mocks.namespace = 'mine'
-      mocks.call.mockResolvedValue({
-        projects: [
-          {
-            file: '/p.yaml',
-            namespace: 'other',
-            containers: [{ container: 'ide', state: 'stopped' }],
-          },
-        ],
-      })
-      await render(link)
-      await click()
-      expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+    it('says that the worker brings more than a viewer', async () => {
+      for (const containers of [[], [{ container: 'ide', state: 'stopped' }]]) {
+        mocks.containers = containers
+        await render(link)
+        await click()
+        expect(dialog()?.textContent).toContain('functions to run commands')
+        await act(() => root.unmount())
+        root = createRoot(container)
+      }
     })
+
+    it.each(['mine', undefined])(
+      'tells projects apart by namespace where no file is known (own: %s)',
+      async (own) => {
+        mocks.namespace = own
+        mocks.call.mockResolvedValue({
+          projects: [
+            {
+              file: '/p.yaml',
+              namespace: 'other',
+              containers: [{ container: 'ide', state: 'stopped' }],
+            },
+          ],
+        })
+        await render(link)
+        await click()
+        expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+      },
+    )
 
     it('says what it does while it looks', async () => {
       mocks.call.mockReturnValue(new Promise(() => {}))
@@ -470,20 +495,15 @@ describe('chat file navigation', () => {
     })
 
     it('stops waiting for an IDE that went down while it started', async () => {
-      vi.useFakeTimers()
-      try {
-        mocks.containers = [{ container: 'ide', state: 'starting' }]
-        mocks.started = new Promise(() => {})
-        await render(link)
-        await click()
-        mocks.containers = [{ container: 'ide', state: 'failed' }]
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(5_000)
-        })
-        expect(dialog()?.textContent).toContain('stopped while it was starting')
-      } finally {
-        vi.useRealTimers()
-      }
+      mocks.containers = [{ container: 'ide', state: 'starting' }]
+      mocks.started = new Promise(() => {})
+      await render(link)
+      await click()
+      await act(() => mocks.composeChanged())
+      expect(dialog()).toBeNull()
+      mocks.containers = [{ container: 'ide', state: 'failed' }]
+      await act(() => mocks.composeChanged())
+      expect(dialog()?.textContent).toContain('stopped while it was starting')
     })
 
     it('shows the status beside the file that will open, not the earlier one', async () => {

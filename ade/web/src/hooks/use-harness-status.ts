@@ -100,7 +100,7 @@ interface ComposeProjectList {
  * The harness's (or another worker's) compose declaration in a
  * `compose::list` answer, or null when no loaded project declares it (or the
  * daemon did not answer). With `own`, only that project counts, by its file
- * or else its namespace: one daemon can run several.
+ * or else its namespace (unset: `default`): one daemon can run several.
  */
 export function harnessDeclaration(
   list: unknown,
@@ -112,8 +112,8 @@ export function harnessDeclaration(
   for (const project of projects) {
     if (own?.composeFile) {
       if (project?.file !== own.composeFile) continue
-    } else if (own?.namespace && project?.namespace) {
-      if (project.namespace !== own.namespace) continue
+    } else if (own && project?.namespace) {
+      if (project.namespace !== (own.namespace ?? 'default')) continue
     }
     const container = project?.containers?.find(
       (entry) => entry?.container === worker,

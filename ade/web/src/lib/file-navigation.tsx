@@ -133,18 +133,19 @@ export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
   })
 }
 
+/** The worker is more than a viewer: `shell::*` and `coder::*` come with it. */
+const IDE_BRINGS =
+  "With it, this project's agents also get functions to run commands and to read and change files."
 /** Asked before the IDE is added or started for a clicked file. */
 const IDE_OFFER = {
   absent: {
     title: 'Add the IDE to open files?',
-    description:
-      'Files open in the IDE beside the chat. Its worker is not in this project yet. It is added to the project and stays there.',
+    description: `Files open in the IDE beside the chat. Its worker is not in this project yet. It is added to the project and stays there. ${IDE_BRINGS}`,
     confirmLabel: 'Add the IDE',
   },
   stopped: {
     title: 'Start the IDE to open files?',
-    description:
-      'Files open in the IDE beside the chat. Its worker is in this project, but it is not running.',
+    description: `Files open in the IDE beside the chat. Its worker is in this project, but it is not running. ${IDE_BRINGS}`,
     confirmLabel: 'Start the IDE',
   },
 }

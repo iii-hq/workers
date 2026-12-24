@@ -21,8 +21,6 @@ import { getExtPage, whenExtPage } from '@/lib/ui-slots'
 const IDE = 'ide'
 /** How long the IDE's page may take to load once its worker runs. */
 const PAGE_TIMEOUT_MS = 60_000
-/** How often Compose is asked whether a starting IDE is still up. */
-const WATCH_MS = 5_000
 
 /** `coming`: it runs or is starting, only its page is not here yet. */
 export type IdeState = 'ready' | 'coming' | 'stopped' | 'absent'
@@ -84,33 +82,24 @@ export async function readIdeState(): Promise<IdeState> {
 
 /** Wait for the worker to connect, unless Compose says it went down again. */
 async function started(): Promise<void> {
-  const signal = { cancelled: false }
-  let timer: ReturnType<typeof setInterval> | undefined
-  const wentDown = new Promise<never>((_, reject) => {
-    timer = setInterval(() => {
-      declaration().then(
-        ({ declared }) => {
-          if (declared && !RUNNING_STATES.has(declared.state)) {
-            reject(
-              new Error(
-                'The IDE stopped while it was starting. The Workers page has its log.',
-              ),
-            )
-          }
-        },
-        () => {},
-      )
-    }, WATCH_MS)
-  })
-  try {
-    await Promise.race([
-      waitForWorkers([IDE], { report: () => {}, signal }),
-      wentDown,
-    ])
-  } finally {
-    clearInterval(timer)
-    signal.cancelled = true
-  }
+  await waitForWorkers(
+    [IDE],
+    { report: () => {}, signal: { cancelled: false } },
+    {
+      source: { function_id: 'ade::compose::on-changed' },
+      check: async () => {
+        // Compose not answering says nothing about the IDE.
+        const { declared } = await declaration().catch(() => ({
+          declared: null,
+        }))
+        if (declared && !RUNNING_STATES.has(declared.state)) {
+          throw new Error(
+            'The IDE stopped while it was starting. The Workers page has its log.',
+          )
+        }
+      },
+    },
+  )
 }
 
 async function bring(state: IdeState): Promise<void> {
