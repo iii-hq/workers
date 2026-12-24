@@ -132,11 +132,11 @@ mod tests {
     // whether the directory is there.
     #[test]
     fn a_loaded_registry_says_whether_the_directory_is_there() {
-        let registry = |generation, id: &str| FunctionsSnapshot {
-            functions: Vec::new(),
-            generation,
-            fingerprint: 0,
-            internal_ids: [id.to_string()].into(),
+        let registry = |generation, id: &str| {
+            let mut registry = crate::discovery::snapshot_of(Vec::new());
+            registry.generation = generation;
+            registry.internal_ids = [id.to_string()].into();
+            registry
         };
         assert_eq!(is_registered(&registry(1, GET_ID)), Some(true));
         assert_eq!(is_registered(&registry(1, "other::function")), Some(false));
