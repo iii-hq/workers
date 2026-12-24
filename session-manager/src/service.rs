@@ -2314,9 +2314,11 @@ impl SessionService {
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived.
+            // is a new conversation, so it never starts archived, and what
+            // started its source did not start it.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(STARTED_BY_KEY);
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),
@@ -2369,6 +2371,10 @@ impl SessionService {
         ))
     }
 }
+
+/// The harness's record of the worker, schedule or workflow that started a
+/// conversation.
+const STARTED_BY_KEY: &str = "started_by";
 
 /// How many times a transcript reader chooses its page again when a delete
 /// races the read of its entries.
@@ -4652,13 +4658,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fork_of_an_archived_conversation_starts_active() {
+    async fn a_fork_starts_active_and_was_started_by_nobody_else() {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let id = session_with(
             &service,
             "c",
-            serde_json::json!({ "owner": "u_1" }),
+            serde_json::json!({ "owner": "u_1", "started_by": { "worker": "cron" } }),
             &["hi"],
         )
         .await;
@@ -4678,7 +4684,10 @@ mod tests {
             .await
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
-        assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+        assert_eq!(
+            serde_json::json!(forked.meta.metadata),
+            serde_json::json!({ "owner": "u_1" })
+        );
     }
 
     #[tokio::test]
