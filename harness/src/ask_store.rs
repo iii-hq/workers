@@ -181,6 +181,10 @@ pub struct Entry {
     pub by: Option<AnswerBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// When its answer was given (epoch ms): before it is delivered, which a
+    /// failure can delay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<i64>,
     /// The namespace of the harness worker that opened the card: its
@@ -498,6 +502,7 @@ pub async fn accept_card(
         answer_text: None,
         by: None,
         outcome: None,
+        answered_at: None,
         settled_at: None,
         deliver_to,
         card: card.clone(),
@@ -710,6 +715,8 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
 }
 
 pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessError> {
+    // Before anything is awaited: a Stop pressed from here on came later.
+    let answered_at = Some(deps.cancels.tick(None));
     loop {
         let stored = find(deps, &req.session_id, &req.question_id).await?;
         // A settlement is written under this lock. Held from the look for one
@@ -730,7 +737,10 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
                 }
             },
         };
-        let next = reserve(&before, req.clone())?;
+        let next = Entry {
+            answered_at,
+            ..reserve(&before, req.clone())?
+        };
         let reserved = cas(deps, stored.as_ref(), &next).await?;
         drop(guard);
         if reserved {
@@ -872,6 +882,7 @@ fn entry_in(message: &AgentMessage) -> Option<Entry> {
         answer_text: None,
         by: None,
         outcome: None,
+        answered_at: None,
         settled_at: None,
         deliver_to: None,
         card: CardObjects::default(),
@@ -1005,14 +1016,16 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
                 "options": { "require_existing_session": true } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
-        // The person's own answer comes after a Stop pressed before it, as a
-        // message they type does.
+        // The person's own answer comes after a Stop pressed before it, and
+        // before one pressed later, as a message they type does: a delivery
+        // tried again keeps the time it was given.
         let by_person = !block
             && entry
                 .by
                 .as_ref()
                 .is_some_and(|by| by.channel != Channel::Expiry);
-        let written_at = by_person.then(|| deps.cancels.tick(None));
+        let written_at =
+            by_person.then(|| entry.answered_at.unwrap_or_else(|| deps.cancels.tick(None)));
         let sent = crate::functions::send::handle_ask(deps, request, written_at).await;
         if let Err(error) = sent {
             exists = deps.session().await.exists(&entry.session_id).await?;

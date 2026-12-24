@@ -5874,6 +5874,35 @@ mod keep_working_answers {
         assert_eq!(queued(&stack).await, 0);
     }
 
+    /// Its first delivery fails and is tried again: a stop is about it only
+    /// when it came after the answer was given, as for a message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_delivery_keeps_the_time_it_was_given() {
+        for stopped_after in [true, false] {
+            let stack = asked(TurnStatus::Completed).await;
+            let cancels = stack.deps.cancels.clone();
+            let stop = || cancels.note_stop("s", cancels.tick(None));
+            if !stopped_after {
+                stop();
+            }
+            stack.data.lock().unwrap().fail_appends = 1;
+            let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+                "answers":[{"header":"Builds","choice":"Isolate"}]});
+            let req = serde_json::from_value(req).unwrap();
+            let given = crate::ask_store::answer(&stack.deps, req);
+            assert!(Box::pin(given).await.is_err());
+            if stopped_after {
+                stop();
+            }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+            while transcript(&stack).is_empty() || turn(&stack).await.turn_id == "t-s" {
+                assert!(tokio::time::Instant::now() < deadline, "never tried again");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(turn(&stack).await.abort, stopped_after);
+        }
+    }
+
     /// The turn reads its queue for the last time and ends while the answer,
     /// meant for it, is being queued.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

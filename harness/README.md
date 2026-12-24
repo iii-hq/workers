@@ -1143,11 +1143,12 @@ reserves the entry, delivers the same text as the chat card with idempotency
 key `ask:<session_id>/<question_id>`, and closes it. Concurrent or later
 answers fail with `already answered by <channel>`. The delivery reservation
 survives a restart and is retried with the same key, so the message is
-delivered at most once. Ask deliveries set `options.require_existing_session: true`
-on `harness::send`: that send refuses a missing session and skips session
-creation, including when deletion races the delivery. A missing session closes
-the ask with outcome `not_delivered`. Failed delivery/expiry attempts get five
-bounded retries with backoff;
+delivered at most once. A Stop pressed after the answer was given
+(`answered_at`) covers a late delivery too, for an hour and until the harness
+restarts. Ask deliveries set `options.require_existing_session: true` on
+`harness::send`: that send refuses a missing session and skips session creation,
+including when deletion races the delivery. A missing session closes the ask with outcome `not_delivered`. Failed
+delivery/expiry attempts are retried with backoff, at most 60 s apart;
 there is no periodic sweep. `dismissed: true` is available only for `scope`,
 `routine`, and `run_health` questions.
 
@@ -1248,9 +1249,10 @@ entries, including closed ones. Pages sort by `session_id/question_id`; `limit`
 defaults to 100 (1–200), and `cursor` is the previous page's last key, exclusive.
 Entries carry `session_id`, `question_id`, `turn_id`, `questions`, `about`,
 `asked_at` (epoch ms), `state`, `on_expiry`, optional `expires_in_min` and
-`expires_at` (epoch ms), plus `answers`, `answer_text`, `by`, `outcome`, and
-`settled_at` (epoch ms) when present. Optional `asked_by` identifies the asking
-agent profile, captured from the session's `metadata.agent_profile.id`.
+`expires_at` (epoch ms), plus `answers`, `answer_text`, `by`, `outcome`,
+`answered_at` and `settled_at` (epoch ms) when present. Optional `asked_by`
+identifies the asking agent profile, captured from the session's
+`metadata.agent_profile.id`.
 Outcomes are `answered`, `dismissed`,
 `withdrawn`, `expired_default`, and `not_delivered`. A harness worker's card
 also carries `deliver_to`, its v2 object (`permission`, `trust`, `terminal` or
