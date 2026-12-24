@@ -99,13 +99,14 @@ pub(super) fn register(iii: &IIIClient, manager: PtyManager) {
         .description("Internal: let go of the terminals of a browser that is gone.")
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
-    let observer = iii.observe(
-        Source::function(EngineSources::WORKERS_CHANGED)
-            .filters(json!({ "input.event": { "$eq": "worker_disconnected" } }))
-            .capture([Capture::Output]),
-        ON_WORKERS_CHANGED_FN,
-    );
+    let observer = iii.observe(ended_connections(), ON_WORKERS_CHANGED_FN);
     let _ = observer_id.set(observer.id().to_string());
+}
+
+fn ended_connections() -> Source {
+    Source::function(EngineSources::WORKERS_CHANGED)
+        .filters(json!({ "input.event": { "$eq": "worker_disconnected" } }))
+        .capture([Capture::Output])
 }
 
 /// The connection that ended, when the engine says so through this worker's
@@ -214,6 +215,16 @@ mod tests {
             event: event.to_string(),
             worker_id: "browser".to_string(),
         })
+    }
+
+    #[test]
+    fn the_engine_is_asked_for_ended_connections_only() {
+        assert_eq!(
+            ended_connections(),
+            Source::function("engine::on-workers-changed")
+                .filters(json!({ "input.event": { "$eq": "worker_disconnected" } }))
+                .capture([Capture::Output])
+        );
     }
 
     #[test]
