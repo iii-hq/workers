@@ -61,9 +61,11 @@ const LIMITS: Limits = Limits {
     // goes on for as long as they take to begin.
     kept_secs: 20,
 };
-/// An engine closes a stream that nobody came to read when it is five minutes
-/// old: from then on, closed does not mean that its reader left.
-const NOBODY_CAME: Duration = Duration::from_secs(4 * 60);
+/// An engine also closes a stream that nobody ever came to read, once it is
+/// five minutes old, and to its writer both look the same. Made for its call it
+/// is as old as that, so in the first minute only a reader that left closes it.
+/// Later there is nothing to take back: they have begun, and what waited went.
+const SURELY_ITS_READER: Duration = Duration::from_secs(60);
 /// A message of theirs holds the text of one stretch of speech.
 const MOST_MESSAGE_BYTES: usize = 1024 * 1024;
 /// More than anybody says in a call.
@@ -90,8 +92,9 @@ pub struct TranscribeLiveRequest {
     #[serde(default)]
     pub sample_rate: Option<u32>,
     /// Gets `{text}` messages: the text so far, each in place of the one
-    /// before. Read it until the reply: once `audio` ended, a reader that left
-    /// says that nobody waits, and what was not sent yet is not.
+    /// before. Keep it open until the reply: once `audio` ended, a reader that
+    /// closes it in the first minute, with sound still to go, ends the call with
+    /// `provider/cancelled`. One that is slow, or never opened it, does not.
     pub partials: OutputStream,
     /// Language code; detected when omitted.
     #[serde(default)]
@@ -574,15 +577,15 @@ struct Reader {
 }
 
 impl Reader {
-    /// It was there and went away. The engine closes the stream then; one that
-    /// never came leaves it open, for a while.
+    /// It was there and closed the stream, for good. One that is slow only
+    /// makes a write wait, and one that never came leaves the stream open.
     fn left(&self) -> bool {
         let Some(since) = self.since.get() else {
             return false;
         };
         // An empty write sends nothing, and fails on a closed stream. One that
         // has to wait is behind a text on its way.
-        since.elapsed() < NOBODY_CAME
+        since.elapsed() < SURELY_ITS_READER
             && matches!(self.partials.write(&[]).now_or_never(), Some(Err(_)))
     }
 }
@@ -1387,6 +1390,18 @@ mod tests {
         partials.write(&[]).await.unwrap();
         reader.since.set(Instant::now()).unwrap();
         assert!(!reader.left());
+        // Slow: more than the way there holds waits for it, and then goes.
+        let slow = bus.reads.lock().await;
+        let much = partials.clone();
+        let much = tokio::spawn(async move { much.write(&vec![0; 64 << 20]).await });
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(!reader.left(), "it is slow");
+        }
+        assert!(!much.is_finished(), "the write waits for its reader");
+        drop(slow);
+        much.await.unwrap().unwrap();
+        assert!(!reader.left());
         bus.reader_leaves.notify_one();
         for _ in 0..200 {
             if reader.left() {
@@ -1396,7 +1411,7 @@ mod tests {
         }
         assert!(reader.left());
         // The engine may have closed it by itself.
-        let long_ago = Instant::now() - NOBODY_CAME;
+        let long_ago = Instant::now() - SURELY_ITS_READER;
         let since = Arc::new(OnceLock::from(long_ago));
         assert!(!Reader { partials, since }.left());
         assert!(bus.words.lock().unwrap().is_empty(), "it wrote nothing");

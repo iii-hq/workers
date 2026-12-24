@@ -25,6 +25,8 @@ pub struct Bus {
     pub words_ended: tokio::sync::Notify,
     /// Whoever reads that stream is told to go away.
     pub reader_leaves: tokio::sync::Notify,
+    /// Held, whoever reads that stream takes nothing: it is slow.
+    pub reads: tokio::sync::Mutex<()>,
 }
 
 impl Bus {
@@ -37,6 +39,7 @@ impl Bus {
             words: Mutex::default(),
             words_ended: tokio::sync::Notify::new(),
             reader_leaves: tokio::sync::Notify::new(),
+            reads: tokio::sync::Mutex::new(()),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -75,8 +78,11 @@ impl Bus {
                             break;
                         }
                     };
-                    let Some(Ok(Message::Text(text))) = message else {
-                        break;
+                    drop(self.reads.lock().await);
+                    let text = match message {
+                        Some(Ok(Message::Text(text))) => text,
+                        Some(Ok(Message::Binary(_))) => continue,
+                        _ => break,
                     };
                     let message = serde_json::from_str(&text).unwrap();
                     self.words.lock().unwrap().push(message);
