@@ -576,6 +576,31 @@ download is a plain request for that file, with no key and no model names in
 it; `settings.model_manifest_url` points it elsewhere or, empty, turns it off
 (the last copy stays in use).
 
+### Options for a picker
+
+A row of `router::models::list` also carries `option_descriptors`: everything a
+person can choose for the model, as one list a picker draws without knowing any
+of it. Each entry is a choice or a switch:
+
+```json
+[
+  { "id": "effort", "label": "Reasoning", "type": "select", "role": "reasoning",
+    "options": [{ "id": "low", "label": "Low" },
+                { "id": "medium", "label": "Medium", "isDefault": true }] },
+  { "id": "fastMode", "label": "Fast Mode", "type": "boolean" }
+]
+```
+
+The router builds it from what the row says: `effort` from `reasoning_efforts`,
+with `off` where the model has that switch, and `fastMode` or, with several,
+`serviceTier` from `speeds`. Exactly one choice is the default: the level the
+model runs at by itself, or `default` where nobody says. What a person picks
+goes to `harness::send` as `options.model_options`. Another harness can
+answer the same list for its own models. The older fields stay on the row.
+
+`legacy: true` marks an older model, by the model file, so that a picker can fold
+it away. The one before the newest can still be unmarked.
+
 ### Pricing tiers
 
 A model's `pricing` is its card in USD per million tokens (`input`,

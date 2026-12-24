@@ -12,6 +12,7 @@ use crate::catalog::model_manifest::ModelManifest;
 use crate::state::{state_get, state_set};
 use crate::types::errors::is_function_not_found;
 use crate::types::model::Model;
+use crate::types::router::ListedModel;
 use iii_sdk::{IIIClient, errors::Error};
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -110,7 +111,8 @@ impl CatalogStore {
         Some(model)
     }
 
-    fn manifest(&self) -> Arc<ModelManifest> {
+    /// The model file in use.
+    pub fn manifest(&self) -> Arc<ModelManifest> {
         let manifest = self.manifest.read();
         manifest.unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -120,9 +122,14 @@ impl CatalogStore {
     pub async fn adopt_manifest(&self, next: ModelManifest) -> Vec<(String, usize)> {
         let slices = self.slices.lock().await;
         let current = self.manifest();
+        // As a picker reads them: its options and what is an older model count.
+        let listed = |rows: &[Model], manifest: &ModelManifest| -> Vec<ListedModel> {
+            let models = filled(rows, manifest).into_iter();
+            models.map(|model| manifest.listed(model)).collect()
+        };
         let changed = slices
             .iter()
-            .filter(|(_, rows)| filled(rows, &current) != filled(rows, &next))
+            .filter(|(_, rows)| listed(rows, &current) != listed(rows, &next))
             .map(|(provider, rows)| (provider.clone(), rows.len()))
             .collect();
         *self
@@ -249,15 +256,17 @@ mod tests {
 
     #[tokio::test]
     async fn an_adopted_file_is_read_at_once_and_names_who_changed() {
-        let file = |effort: &str| {
+        let marked = |effort: &str, legacy: bool| {
             let json = serde_json::json!({
                 "version": 1, "updated_at": "2999-01-01T00:00:00Z",
                 "providers": { "anthropic": { "models": [
-                    { "id": "claude-new-1", "efforts": [effort], "thinking": true }
+                    { "id": "claude-new-1", "efforts": [effort], "thinking": true,
+                      "legacy": legacy }
                 ] } }
             });
             ModelManifest::parse(&json.to_string()).unwrap()
         };
+        let file = |effort: &str| marked(effort, false);
         let store = store_with_persistence(Ok(()));
         for (provider, id) in [("anthropic", "claude-new-1"), ("openai", "gpt-new-1")] {
             let mut row = model(id);
@@ -279,6 +288,8 @@ mod tests {
             assert_eq!(efforts().await, [effort]);
         }
         assert!(store.adopt_manifest(file("high")).await.is_empty());
+        // Nothing on the row itself, but a picker shows it elsewhere.
+        assert_eq!(store.adopt_manifest(marked("high", true)).await.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
