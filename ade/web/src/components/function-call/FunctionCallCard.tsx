@@ -428,19 +428,20 @@ interface FunctionCallRowTextProps {
   /** Replaces the title for a call iii names itself (`harness::observe`). */
   title?: ObserveRowTitle | null
   functionId: string
-  preview: string | null
   status: FunctionCallStatus
-  /** Why the row needs attention or failed; wins over the args digest. */
-  subtitle: string | null
+  /** The second line, and whether it is drawn mono. */
+  line: string | null
+  mono: boolean
   /** A claiming renderer's `rowSummary` title; it wins over the description. */
   summaryTitle?: string
   /** The thing that title names, when this row can open it. */
   link?: FunctionCallRowSummary['link']
   onOpenLink?: (() => void | Promise<void>) | null
+  /** The link could not be opened, and `line` says why. */
+  linkFailed: boolean
+  onLinkError: (message: string | null) => void
   /** Names the row's toggle where the text is not inside it. */
   textId?: string
-  /** Its line, drawn mono like the args digest; `subtitle` still wins. */
-  summaryLine?: string | null
   unresolvedTarget: boolean
 }
 
@@ -455,36 +456,18 @@ function FunctionCallRowText({
   description,
   title,
   functionId,
-  preview,
   status,
-  subtitle,
+  line,
+  mono,
   summaryTitle,
-  summaryLine,
   link,
   onOpenLink = null,
+  linkFailed,
+  onLinkError,
   textId,
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
-  const [linkError, setLinkError] = useState<string | null>(null)
-  const settled =
-    status === 'done' || status === 'error' || status === 'unanswered'
   const worded = !title && functionId !== OBSERVE_FUNCTION_ID && !!summaryTitle
-  const intent = worded && description !== summaryTitle ? description : null
-  // An observe row's title already says what it watches; the args digest
-  // under it would only repeat the function id.
-  const line =
-    linkError ??
-    (status === 'pending' && subtitle && intent
-      ? `${subtitle} · ${intent}`
-      : subtitle) ??
-    summaryLine ??
-    intent ??
-    (!description && !title && settled ? preview : null)
-  const mono =
-    linkError === null &&
-    subtitle === null &&
-    line !== null &&
-    (!!summaryLine || !intent)
   // The row cuts a long summary title (often a whole command): hover shows it.
   const summaryShown = worded ? summaryTitle : undefined
   return (
@@ -517,7 +500,7 @@ function FunctionCallRowText({
               title={summaryTitle}
               link={link}
               onOpen={onOpenLink}
-              onError={setLinkError}
+              onError={onLinkError}
             />
           ) : summaryTitle ? (
             summaryTitle
@@ -538,7 +521,7 @@ function FunctionCallRowText({
         <span
           data-mono={mono || undefined}
           title={line ?? undefined}
-          role={linkError === null ? undefined : 'alert'}
+          role={linkFailed ? 'alert' : undefined}
         >
           {line}
         </span>
@@ -884,19 +867,48 @@ export function FunctionCallCard({
     (openLink || 'url' in summary.link.to)
       ? summary.link
       : undefined
+  // The second line lives here, not in the row's text: the toggle that covers
+  // a linked row shows the whole of it on hover.
+  const [linkFailure, setLinkFailure] = useState<string | null>(null)
+  const linkError = link ? linkFailure : null
+  // Under a worker's words the agent's description is the second line.
+  const intent =
+    message.functionId !== OBSERVE_FUNCTION_ID &&
+    summary?.title &&
+    description !== summary.title
+      ? (description ?? null)
+      : null
+  // An observe row's title already says what it watches; the args digest
+  // under it would only repeat the function id.
+  const digest =
+    !summary && !description && !observeTitle && !pending && !running
+      ? preview
+      : null
+  const line =
+    linkError ??
+    (pending && subtitle && intent ? `${subtitle} · ${intent}` : subtitle) ??
+    summaryLine ??
+    intent ??
+    digest
+  const mono =
+    linkError === null &&
+    subtitle === null &&
+    line !== null &&
+    (summaryLine !== null || intent === null)
   const textId = useId()
   const rowText = (
     <FunctionCallRowText
       description={description}
       title={observeTitle}
       functionId={message.functionId}
-      preview={summary ? null : preview}
       status={status}
-      subtitle={subtitle}
+      line={line}
+      mono={mono}
       summaryTitle={summary?.title}
-      summaryLine={summaryLine}
       link={link}
       onOpenLink={openLink}
+      linkFailed={linkError !== null}
+      onLinkError={setLinkFailure}
       textId={link ? textId : undefined}
       unresolvedTarget={!!message.unresolvedTarget}
     />
@@ -1001,9 +1013,7 @@ export function FunctionCallCard({
               aria-expanded={open}
               aria-labelledby={textId}
               // It covers the text, so the whole of it shows from here.
-              title={[summary?.title, subtitle ?? summaryLine]
-                .filter(Boolean)
-                .join('\n')}
+              title={[summary?.title, line].filter(Boolean).join('\n')}
               className="chat-tool-row__toggle"
             />
             <TimelineActivityTrail kind={collapsedActivityKind} />

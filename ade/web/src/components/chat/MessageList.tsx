@@ -2216,8 +2216,9 @@ function FunctionCallGroup({
       item.kind === 'function-call' &&
       !item.message.running &&
       !item.message.pendingApproval &&
-      // The same two signs the row's own status reads.
-      (isErrorOutput(item.message.output) ||
+      // The same signs the row's own status reads.
+      ((item.message.unloaded && item.message.failed) ||
+        isErrorOutput(item.message.output) ||
         rowSummaryOf(renderers, item.message)?.failed === true),
   ).length
   // Mounting settled means the window brought it back or history landed:

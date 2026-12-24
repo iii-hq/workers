@@ -149,6 +149,26 @@ describe('the link on a row', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(
       'The IDE is not available.',
     )
+    // The toggle covers the line, so its tooltip has to be the same one.
+    expect(toggle()?.title).toBe('Read a.ts\nThe IDE is not available.')
+  })
+
+  it("has the agent's description in the tooltip of the toggle", () => {
+    slots.openFile = vi.fn(async () => {})
+    const summary = {
+      title: 'Read a.ts',
+      link: { text: 'a.ts', to: { file: '/repo/a.ts' } },
+    }
+    show(summary, { description: 'See how it retries' })
+    expect(toggle()?.title).toBe('Read a.ts\nSee how it retries')
+    show(summary, {
+      description: 'See how it retries',
+      output: undefined,
+      pendingApproval: true,
+    })
+    expect(toggle()?.title).toBe(
+      'Read a.ts\nWaiting for your approval · See how it retries',
+    )
   })
 
   it("does not open another machine's file here", () => {
