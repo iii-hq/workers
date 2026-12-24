@@ -4,6 +4,24 @@
 
 ### Added
 
+- **Terminals belong to their chat.** A terminal remembers the chat it was
+  opened from: the one the harness made the call for, else `conversation_id` on
+  `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's
+  shell). Close the IDE pane, and when the terminal dock of that chat opens
+  again with no terminals of its own, in any pane or browser, those no pane
+  shows come back with their output instead of a new shell starting, ended ones
+  with their exit. One on screen in another pane or another browser stays there.
+  `shell::pty::sessions` returns `conversation_id`, `opened_at_ms` and
+  `exited`, and lists one chat's terminals with `{ conversation_id }`; a call
+  from a chat gets no other chat's id. The chat decides what is shown, never
+  what is allowed. At the limit of 16, the oldest ended terminal nobody shows
+  makes room; without one, the message says how many terminals there are in
+  this chat, in others and in none.
+- **A terminal whose browser crashed can be taken back.** It read as attached
+  for ever. The worker now lets go of it a minute after the engine sees the
+  browser's connection end, unless the page is back by then.
+  `shell::pty::adopt` takes a `request_id`, and a refused adoption no longer
+  resizes the terminal of whoever has it on screen.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

@@ -7,6 +7,7 @@ import {
 } from '@iii-dev/console-ui'
 import { ChevronDown, ChevronRight, PanelBottom, PanelRight, SquareTerminal } from '@iii-workers/icons'
 import { type Dispatch, memo } from 'react'
+import type { ChatRef } from './chat-terminals'
 import { DockPanel } from './DockPanel'
 import type { TerminalDock } from './persist'
 import { TerminalWorkspace } from './TerminalWorkspace'
@@ -42,6 +43,7 @@ interface TerminalPanelProps extends TerminalPanelSharedProps {
   leaseStore: Storage | null
   storageKey: string
   connectionCoordinators: Map<string, TerminalConnectionCoordinator>
+  chatRef: ChatRef
 }
 
 /** The panel's rows at the end of the terminal menu: where it docks, and hiding it. */
@@ -92,6 +94,7 @@ function TerminalPanelView(props: TerminalPanelProps) {
         leaseStore={props.leaseStore}
         storageKey={props.storageKey}
         connectionCoordinators={props.connectionCoordinators}
+        chatRef={props.chatRef}
       />
     </DockPanel>
   )

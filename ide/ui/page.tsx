@@ -38,6 +38,7 @@ export default function setup(host: Host) {
 
   host.pages.register({
     id: 'ide',
+    belongsTo: 'chat',
     title: 'IDE',
     configurationId: 'ide',
     render: (props: PageRenderProps) => <ShellExplorerPage host={host} terminalRouter={terminalRouter} {...props} />,

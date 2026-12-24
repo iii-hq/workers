@@ -28,6 +28,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { ChatRef } from './chat-terminals'
 import { TerminalPane } from './TerminalPane'
 import {
   clampSplitRatio,
@@ -79,6 +80,7 @@ export interface TerminalWorkspaceProps {
   leaseStore: Storage | null
   storageKey: string
   connectionCoordinators: Map<string, TerminalConnectionCoordinator>
+  chatRef?: ChatRef
   /** Rows the panel adds to the end of the terminal menu (position, hide). */
   menuItems?: ReactNode
 }
@@ -97,6 +99,7 @@ interface PaneContext {
   router: TerminalOutputRouter | null
   leaseStore: Storage | null
   storageKey: string
+  chatRef?: ChatRef
   registerSession: (paneId: string, session: TerminalSession | null) => void
   closePane: (paneId: string) => Promise<void>
   removePane: (paneId: string) => void
@@ -226,6 +229,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
     leaseStore: context.leaseStore,
     storageKey: context.storageKey,
     connectionCoordinator: context.connectionCoordinator(paneId),
+    chatRef: context.chatRef,
   })
 
   useEffect(() => {
@@ -491,6 +495,7 @@ export const TerminalWorkspace = forwardRef<
     leaseStore,
     storageKey,
     connectionCoordinators,
+    chatRef,
     menuItems,
   },
   ref,
@@ -540,13 +545,18 @@ export const TerminalWorkspace = forwardRef<
         (entry) => entry.paneId === paneId,
       )
       if (!lease) return null
-      return reclaimTerminalLease(terminalOutputRouterHost(router), router, {
-        ...lease,
-        update: (updated) =>
-          saveRecoverableTerminalLease(leaseStore, storageKey, updated),
-        remove: () =>
-          removeRecoverableTerminalLease(leaseStore, storageKey, paneId),
-      })
+      return reclaimTerminalLease(
+        terminalOutputRouterHost(router),
+        router,
+        {
+          ...lease,
+          update: (updated) =>
+            saveRecoverableTerminalLease(leaseStore, storageKey, updated),
+          remove: () =>
+            removeRecoverableTerminalLease(leaseStore, storageKey, paneId),
+        },
+        { byHand: true },
+      )
     },
     [leaseStore, router, storageKey],
   )
@@ -554,7 +564,9 @@ export const TerminalWorkspace = forwardRef<
   useEffect(() => {
     const paneIds = new Set(Object.keys(state.panes))
     pruneTerminalConnectionCoordinators(connectionCoordinators, paneIds)
-    if (!router) return
+    // A chat's shell is ended by hand only. Its leases that lost their pane
+    // get one again when the dock opens (`useChatTerminals`).
+    if (!router || !visible || chatRef?.current) return
     let cancelled = false
     const host = terminalOutputRouterHost(router)
     const leases = loadRecoverableTerminalLeases(leaseStore, storageKey)
@@ -583,11 +595,13 @@ export const TerminalWorkspace = forwardRef<
       cancelled = true
     }
   }, [
+    chatRef,
     connectionCoordinators,
     leaseStore,
     router,
     state.panes,
     storageKey,
+    visible,
   ])
 
   // The closed panes leave in one render: React batches these dispatches.
@@ -658,12 +672,14 @@ export const TerminalWorkspace = forwardRef<
       router,
       leaseStore,
       storageKey,
+      chatRef,
       registerSession,
       closePane,
       removePane,
       connectionCoordinator,
     }),
     [
+      chatRef,
       closePane,
       connectionCoordinator,
       dispatch,

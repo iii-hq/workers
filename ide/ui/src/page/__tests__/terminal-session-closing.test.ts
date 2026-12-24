@@ -30,8 +30,14 @@ import { createTerminalOutputRouter } from '../terminal-output-router'
 import { useTerminalSession } from '../terminal-session'
 import { createTerminalConnectionCoordinator } from '../terminal-session-state'
 
+const pageEvents = new Map<string, (event: unknown) => void>()
+
 beforeEach(() => {
+  pageEvents.clear()
   vi.stubGlobal('window', {
+    addEventListener: (type: string, listener: (event: unknown) => void) =>
+      pageEvents.set(type, listener),
+    removeEventListener: (type: string) => pageEvents.delete(type),
     setInterval: () => 0,
     clearInterval: () => undefined,
     setTimeout: () => 0,
@@ -44,9 +50,10 @@ afterEach(() => {
 })
 
 /** The first attach waits for the test; any later one finds the shell gone. */
-function mountPane(storageKey: string, options: { closing?: boolean } = {}) {
+function mountPane(storageKey: string, options: { closing?: boolean; chat?: string } = {}) {
   const calls: string[] = []
   let failFirstAttach: (error: Error) => void = () => undefined
+  let finishFirstAttach: () => void = () => undefined
   let attaches = 0
   const host = {
     iii: {
@@ -55,10 +62,21 @@ function mountPane(storageKey: string, options: { closing?: boolean } = {}) {
       addConnectionStateListener: () => () => undefined,
       call: async (id: string) => {
         calls.push(id)
+        if (id === 'shell::pty::detach') return {}
         if (id !== 'shell::pty::attach') throw new Error(`unexpected ${id}`)
         attaches += 1
         if (attaches > 1) throw new Error('terminal session is closed')
-        return new Promise((_resolve, reject) => {
+        return new Promise((resolve, reject) => {
+          finishFirstAttach = () =>
+            resolve({
+              access_key: 'access',
+              reconnect_token: 'reconnect-2',
+              frames: [],
+              truncated: false,
+              next_sequence: 1,
+              cwd: '/repo',
+              status: 'attached',
+            })
           failFirstAttach = reject
         })
       },
@@ -82,11 +100,13 @@ function mountPane(storageKey: string, options: { closing?: boolean } = {}) {
     leaseStore: null,
     storageKey,
     connectionCoordinator: coordinator,
+    chatRef: options.chat ? { current: options.chat } : undefined,
   })
   for (const effect of hooks.effects) effect()
   return {
     calls,
     session,
+    finishFirstAttach: () => finishFirstAttach(),
     failFirstAttach: (error: Error) => failFirstAttach(error),
   }
 }
@@ -119,5 +139,30 @@ describe('a closing terminal pane', () => {
     await settle()
 
     expect(hooks.restart?.mock.calls).toHaveLength(1)
+  })
+})
+
+describe('a window that closes', () => {
+  it("lets go of the chat's terminal, so another browser can show it", async () => {
+    const { calls, finishFirstAttach } = mountPane('window-closes', { chat: 'chat-a' })
+    finishFirstAttach()
+    await settle()
+
+    pageEvents.get('pagehide')?.({})
+
+    expect(calls).toEqual(['shell::pty::attach', 'shell::pty::detach'])
+  })
+
+  it('attaches again when the browser brings the kept page back', () => {
+    mountPane('window-returns', { chat: 'chat-a' })
+    pageEvents.get('pageshow')?.({ persisted: false })
+    expect(hooks.restart?.mock.calls).toEqual([])
+    pageEvents.get('pageshow')?.({ persisted: true })
+    expect(hooks.restart?.mock.calls).toHaveLength(1)
+  })
+
+  it('changes nothing for a pane without a chat', () => {
+    mountPane('no-chat')
+    expect(pageEvents.size).toBe(0)
   })
 })
