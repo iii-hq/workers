@@ -95,9 +95,24 @@ describe('a deployment', () => {
 describe('a check', () => {
   it.each([
     ['ready', {}, 'Ready to deploy', undefined],
-    ['with problems', { ready: false, problems: [{ owner: 'agent' }, { owner: 'none' }] }, 'Not ready: 1 problem to solve', true],
-    ['not pushed', { ready: false, plan: { status: 'not_pushed' } }, "Not ready · iii cloud's plan: commit not pushed", true],
-    ['still running', { ready: false, run: { status: 'running' } }, 'The run on this machine is still going', undefined],
+    [
+      'with problems',
+      { ready: false, problems: [{ owner: 'agent' }, { owner: 'none' }] },
+      'Not ready: 1 problem to solve',
+      true,
+    ],
+    [
+      'not pushed',
+      { ready: false, plan: { status: 'not_pushed' } },
+      "Not ready · iii cloud's plan: commit not pushed",
+      true,
+    ],
+    [
+      'still running',
+      { ready: false, run: { status: 'running' } },
+      'The run on this machine is still going',
+      undefined,
+    ],
   ])('%s', (_, over, subtitle, failed) => {
     const summary = answer('check', check(over))
     expect(summary).toMatchObject({

@@ -149,7 +149,10 @@ function checkWords(out: Fields, pushed: boolean): Words {
   const commit = sha7(text(out.commit))
   const env = text(out.environment_id)
   if (!commit || !env || typeof out.ready !== 'boolean') return null
-  const words = { title: `${pushed ? 'Pushed and checked' : 'Checked'} ${commit} for iii cloud`, ...place(commit, { at: 'deploy', env }) }
+  const words = {
+    title: `${pushed ? 'Pushed and checked' : 'Checked'} ${commit} for iii cloud`,
+    ...place(commit, { at: 'deploy', env }),
+  }
   if (out.ready) return { ...words, subtitle: 'Ready to deploy' }
   const run = fields(out.run)
   if (run.status === 'running') return { ...words, subtitle: 'The run on this machine is still going' }
@@ -234,8 +237,7 @@ function fillWords(input: Fields, out: Fields | null, say: Say): Words {
   if (fake === 0) return words
   return {
     ...words,
-    subtitle:
-      items.length === 1 ? 'A placeholder, not a real value' : `${fake} of ${items.length} are placeholders`,
+    subtitle: items.length === 1 ? 'A placeholder, not a real value' : `${fake} of ${items.length} are placeholders`,
   }
 }
 
