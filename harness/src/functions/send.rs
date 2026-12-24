@@ -3301,8 +3301,11 @@ pub(crate) async fn seed_new(
     lineage: &TurnLineage,
 ) -> Result<StartOutcome, HarnessError> {
     super::delete_session_tree::ensure_live(deps, session_id).await?;
+    let mut effort_told = None;
     if let Some(prior) = prior {
         check_hold(prior, &options)?;
+        let fit = super::carried_effort::fit(deps, &mut options, &prior.options);
+        effort_told = Box::pin(fit).await;
         inherit_prior_filesystem_root(&mut options, &prior.options);
         options.stay_held_as(&prior.options);
         // A pinned language outlives every turn of its session, whichever
@@ -3406,6 +3409,12 @@ pub(crate) async fn seed_new(
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+    if let Some(told) = effort_told {
+        Box::pin(super::carried_effort::tell(
+            deps, session_id, &turn_id, &told,
+        ))
+        .await;
+    }
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
     if let Some(asked_at) = stopped_since() {

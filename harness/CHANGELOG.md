@@ -14,6 +14,10 @@
   too; a worker that does not know the fields ignores them. In a side chat the
   picks must say what its conversation runs at. A chat that moves to another
   harness leaves them behind.
+- **An effort the next model does not have.** A chat that moves to another
+  model keeps its effort only where that model lists it; else the turn runs at
+  the model's default, and a notice says so. The provider refused such a turn
+  before.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
