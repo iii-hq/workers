@@ -1,5 +1,5 @@
 //! The router default shown when the person turns Voice chat on.
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::preset_speech::engine_entries;
@@ -9,23 +9,53 @@ use iii_sdk::IIIClient;
 /// Only the latest report can authorize a default. A new catalog owner
 /// invalidates an old queue instead of receiving its remaining text.
 #[derive(Default)]
-pub(super) struct ChatRoute(Mutex<Option<(u64, String)>>);
+pub(super) struct ChatRoute(Mutex<Reports>);
+
+#[derive(Default)]
+struct Reports {
+    started: u64,
+    last: Option<(u64, Option<String>)>,
+}
 
 impl ChatRoute {
-    pub(super) fn report(&self, revision: u64, provider: Option<String>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = provider.map(|id| (revision, id));
+    pub(super) fn begin(&self) -> u64 {
+        let mut reports = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        reports.started = reports.started.wrapping_add(1);
+        reports.started
+    }
+
+    /// Called under the configuration write lock. Publish the provider and
+    /// revision together, without holding either lock during router calls.
+    pub(super) fn report(
+        &self,
+        request: u64,
+        observed: u64,
+        current: &mut Arc<WorkerConfig>,
+        provider: Option<String>,
+    ) -> u64 {
+        let mut reports = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if request != reports.started || observed != current.tts_revision {
+            return observed;
+        }
+        if let Some((revision, previous)) = &reports.last
+            && *revision == observed
+            && previous != &provider
+        {
+            Arc::make_mut(current).tts_revision = observed.wrapping_add(1);
+        }
+        reports.last = Some((current.tts_revision, provider));
+        current.tts_revision
     }
 
     pub(super) fn pinned(&self, revision: u64, expected: &str) -> Result<String, String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .filter(|(version, provider)| *version == revision && provider == expected)
-            .map(|(_, provider)| provider.clone())
-            .ok_or_else(|| {
-                "The router choice changed. Check the voice and turn Voice chat on again.".into()
-            })
+        let reports = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((version, Some(provider))) = &reports.last
+            && *version == revision
+            && provider == expected
+        {
+            return Ok(provider.clone());
+        }
+        Err("The router choice changed. Check the voice and turn Voice chat on again.".into())
     }
 }
 
@@ -137,10 +167,29 @@ mod tests {
     #[test]
     fn a_report_cannot_be_reused_for_a_different_revision_or_provider() {
         let route = ChatRoute::default();
-        route.report(1, Some("a".into()));
-        assert!(route.pinned(1, "b").is_err());
-        assert!(route.pinned(2, "a").is_err());
-        route.report(1, None);
-        assert!(route.pinned(1, "a").is_err());
+        let mut current = Arc::new(WorkerConfig::default());
+        let first = route.report(route.begin(), 0, &mut current, Some("a".into()));
+        assert!(route.pinned(first, "b").is_err());
+        assert!(route.pinned(first + 1, "a").is_err());
+        let lost = route.report(route.begin(), first, &mut current, None);
+        assert_ne!(lost, first);
+        let again = route.report(route.begin(), lost, &mut current, Some("a".into()));
+        assert!(route.pinned(first, "a").is_err());
+        assert!(route.pinned(again, "a").is_ok());
+    }
+
+    #[test]
+    fn a_late_doctor_cannot_replace_a_newer_report() {
+        let route = ChatRoute::default();
+        let mut current = Arc::new(WorkerConfig::default());
+        let older = route.begin();
+        let newer = route.begin();
+        let revision = route.report(newer, 0, &mut current, Some("b".into()));
+        route.report(older, 0, &mut current, Some("a".into()));
+        assert_eq!(current.tts_revision, revision);
+        assert!(route.pinned(revision, "b").is_ok());
+        assert!(route.pinned(revision, "a").is_err());
+        let same = route.report(route.begin(), revision, &mut current, Some("b".into()));
+        assert_eq!(same, revision);
     }
 }

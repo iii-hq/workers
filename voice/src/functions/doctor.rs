@@ -180,6 +180,7 @@ pub struct Response {
 }
 
 pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String> {
+    let request = state.settings.chat.begin();
     let cfg = state.cfg.read().await.clone();
     let dir = cfg.models_path();
     let spec = models::find(&cfg.stt.model);
@@ -376,17 +377,17 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     tts.presets = preset_routing(state, &cfg, &tts).await;
     let cleanup = cleanup_report(state, &cfg).await;
     let chat_problem = super::chat_route::problem(&cfg, chat_router_provider.as_deref());
-    if state.cfg.read().await.tts_revision == cfg.tts_revision {
-        state
-            .settings
-            .chat
-            .report(cfg.tts_revision, chat_router_provider.clone());
-    }
+    let tts_revision = state.settings.chat.report(
+        request,
+        cfg.tts_revision,
+        &mut *state.cfg.write().await,
+        chat_router_provider.clone(),
+    );
     Ok(Response {
         stt,
         tts,
         speech_version: cfg.speech.version,
-        tts_revision: cfg.tts_revision,
+        tts_revision,
         chat_router_provider,
         chat_problem,
         worker_instance: super::settings::instance().to_owned(),

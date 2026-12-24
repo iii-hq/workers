@@ -31,6 +31,8 @@ pub fn observed(function_id: &str, event: &Value) -> Value {
 /// What the engine answers, and what it was asked.
 pub struct Bus {
     pub configuration: Mutex<Value>,
+    /// Simulate a write between the startup read and observer activation.
+    pub speech_at_activation: Mutex<Option<Value>>,
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
@@ -167,6 +169,12 @@ impl Bus {
                     .as_str()
                     .is_some_and(|id| id.starts_with("voice-speech-")) =>
             {
+                let speech = self.speech_at_activation.lock().unwrap();
+                if self.observes("configuration::on-updated")
+                    && let Some(value) = speech.as_ref()
+                {
+                    return Ok(json!({"value": {"speech": value}}));
+                }
                 Ok(json!({"value": {"speech": {}}}))
             }
             "configuration::get" => Ok(json!({ "value": *configuration })),
@@ -197,6 +205,7 @@ impl Bus {
     pub async fn start(configuration: Value) -> (Arc<Self>, String) {
         let bus = Arc::new(Self {
             configuration: Mutex::new(configuration),
+            speech_at_activation: Mutex::default(),
             answers: Mutex::default(),
             asked: Mutex::default(),
             takes: Mutex::default(),
@@ -273,6 +282,7 @@ impl Bus {
                 let mut observers = self.observers.lock().unwrap();
                 let events = frame["source"]["filters"]["input.event"].to_string();
                 observers.insert((of("source"), of("target"), events));
+                return Some(json!({"type":"observeresult","id":frame["id"],"state":"active"}));
             }
             "invocationresult" => {
                 let mut answered = self.answered.lock().unwrap();

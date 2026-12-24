@@ -2054,6 +2054,11 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
             .bus
             .answer("router::models::list", json!({"models":[]}));
         assert!(report().await.chat_problem.is_some());
+        catalog("first");
+        let again = report().await;
+        assert_eq!(again.chat_router_provider, first.chat_router_provider);
+        assert_ne!(again.tts_revision, first.tts_revision);
+        assert!(speak::handle(&world.state, request()).await.is_err());
         assert_eq!(world.bus.asked("router::speak").len(), 2);
     }
 }

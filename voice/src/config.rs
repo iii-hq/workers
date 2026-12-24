@@ -760,8 +760,24 @@ impl WorkerConfig {
             }
             let mask = format!("voice_env_{}", uuid::Uuid::new_v4().simple());
             let masked = substitute_env(yaml, |_| mask.clone());
-            let seed: Seed = serde_yaml_ng::from_str(&masked)
-                .map_err(|e| yaml_problem(e, "before environment expansion"))?;
+            let seed: Seed = match serde_yaml_ng::from_str(&masked) {
+                Ok(seed) => seed,
+                Err(error) => {
+                    // A placeholder can supply the entire deployment, but
+                    // never its speech record, even if it equals the defaults.
+                    let whole = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&masked);
+                    if whole.as_ref().ok().and_then(|v| v.as_str()) != Some(mask.as_str()) {
+                        return Err(yaml_problem(error, "before environment expansion"));
+                    }
+                    let expanded = expand_env(yaml);
+                    let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(&expanded)
+                        .map_err(|e| yaml_problem(e, "after environment expansion"))?;
+                    if document.get("speech").is_some() {
+                        return Err("speech settings cannot reference environment variables".into());
+                    }
+                    return Self::parse_expanded(&expanded, Some(Default::default()));
+                }
+            };
             let speech = serde_json::to_string(&seed.speech)
                 .map_err(|_| "cannot check speech settings before environment expansion")?;
             if speech.contains(mask.as_str()) {
@@ -771,8 +787,14 @@ impl WorkerConfig {
         } else {
             None
         };
-        let expanded = expand_env(yaml);
-        let parsed: Self = serde_yaml_ng::from_str(&expanded)
+        Self::parse_expanded(&expand_env(yaml), speech_seed)
+    }
+
+    fn parse_expanded(
+        expanded: &str,
+        speech_seed: Option<crate::speech_settings::SpeechSettings>,
+    ) -> Result<Self, String> {
+        let parsed: Self = serde_yaml_ng::from_str(expanded)
             .map_err(|e| yaml_problem(e, "after environment expansion"))?;
         if speech_seed.is_some_and(|seed| seed != parsed.speech) {
             return Err("speech settings cannot reference environment variables".into());
@@ -1013,6 +1035,16 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_whole_deployment_can_come_from_one_variable_but_speech_cannot() {
+        let cfg = WorkerConfig::from_yaml("# deployment\n${VOICE_TEST_DOCUMENT:max_sessions: 7}\n")
+            .unwrap();
+        assert_eq!(cfg.max_sessions, 7);
+        assert!(WorkerConfig::from_yaml("${VOICE_TEST_DOCUMENT:speech:\n  speed: 1.25}").is_err());
+        assert!(WorkerConfig::from_yaml("${VOICE_TEST_DOCUMENT:speech:\n  speed: 1.0}").is_err());
+        assert!(WorkerConfig::from_yaml("speech: { speed: ${VOICE_TEST_SPEED:1.0} }").is_err());
     }
 
     #[test]

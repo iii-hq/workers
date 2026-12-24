@@ -714,7 +714,9 @@ speech:
   `chat_router_provider` as `if_router_provider`. Voice checks it against
   the last reported choice for that route and sends the provider explicitly
   without looking it up again. A report that changes or loses the choice
-  stops the old queue. If Voice cannot identify a provider, the button is
+  advances `tts_revision` and stops the old queue even if the provider
+  returns later. An older overlapping check cannot replace a newer report.
+  If Voice cannot identify a provider, the button is
   disabled and `chat_problem` explains why. Choose `provider::model` to
   specify the destination. Each automatic preset needs a worker voice and
   qualified IDs for all reachable attempts, including fallbacks.
@@ -764,7 +766,8 @@ speech:
   `voice::doctor` also returns the instance and a separate `tts_revision`.
   For routes that can send text to a provider, the console passes
   `if_tts_revision` to reject queued text after a change to the reading
-  engine, language settings or presets. Local-only playback can switch
+  engine, reported router default, language settings or presets.
+  Local-only playback can switch
   between local engines. The instance changes on every restart
   and never goes in the stored settings. Older clients that omit this
   check should close stale editors and stop playback before restoring.
@@ -798,7 +801,11 @@ speech:
   `<deployment id>-speech` entry named `Voice speech settings` if present,
   then checks for inline `speech`, then uses a YAML seed or defaults.
   Only the first available record is imported. A broken import stops
-  startup. A missing or invalid `--config` file warns and allows a restart
+  startup. If a preview value exists but its name cannot be verified,
+  restore its ownership metadata before retrying. A different deployment
+  with its own name keeps its entry. Once the configuration observer is
+  active, Voice checks storage again for a speech edit missed during startup.
+  A missing or invalid `--config` file warns and allows a restart
   only when the engine already has both the deployment and separate speech
   record. Voice will not seed either entry from defaults in this case.
   For a first installation or import, fix the file or omit the option.
