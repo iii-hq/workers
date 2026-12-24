@@ -55,6 +55,9 @@ export const backTo = (all: readonly Deployment[]): Deployment[] => {
   return serving ? all.filter((d) => d.status === 'ready' && !d.current && d.number < serving.number) : []
 }
 
+/** Whether it brought an older one back: a way back that failed and was tried again is a `retry`; a `redeploy` moves what serves. */
+export const isBackAgain = (d: Deployment | null | undefined): boolean => !!d?.rollbackOf && d.type !== 'redeploy'
+
 /** What a version runs, by its id: one that is back runs what an older one did. */
 function runs(all: readonly Deployment[], d: Deployment): string {
   const of = all.find((x) => x.id === d.rollbackOf && x.number < d.number)
@@ -69,7 +72,7 @@ export function leftOf(all: readonly Deployment[], d: Deployment): string | null
   const serving = all.find((x) => x.current)
   if (serving && same(serving)) return `#${serving.number} is #${d.number} again.`
   const i = live.findIndex(same)
-  return live[i - 1]?.type === 'rollback' ? `Somebody went back from #${live[i].number}.` : null
+  return isBackAgain(live[i - 1]) ? `Somebody went back from #${live[i].number}.` : null
 }
 
 /** The way back to a version; when none is named to the newest one that nobody left, or the newest where there is none. */

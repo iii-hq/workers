@@ -150,7 +150,7 @@ describe('what it is at', () => {
       to: { state: 'text', text: 'a\nc\n', cut: false, hidden: 0 },
     })
     await open('agent', { id: ID }, w, { env: DESK })
-    expect(called(host, 'iii-cloud::handoff::changes')).toEqual([{ handoff_id: ID }])
+    expect(called(host, 'iii-cloud::handoff::changes')).toEqual([{ handoff_id: ID, unasked: true }])
     expect(called(host, 'iii-cloud::handoff::file')).toEqual([{ handoff_id: ID, path: file.path }])
     expect(read(host, 'still')).toEqual(['It is still at 2 files'])
     expect(there(`patch:${file.path}`)).toBe(true)

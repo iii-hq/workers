@@ -357,7 +357,7 @@ export function headline(of: Heard): Head {
         ? `${and(fresh)} just changed.`
         : `Whether ${fresh.length > 1 ? 'they work' : 'it works'} isn’t known yet.`
       : null,
-    quiet.length ? `No request came to ${and(quiet)} since ${quiet.length > 1 ? 'they' : 'it'} changed.` : null,
+    quiet.length ? `No request was counted in ${and(quiet)} since ${quiet.length > 1 ? 'they' : 'it'} changed.` : null,
     areIs(are('part'), 'partly up'),
     areIs(are('starting'), 'starting'),
     areIs(rest.filter((e) => e.production && state(e) === 'stopped').map(called), 'stopped'),

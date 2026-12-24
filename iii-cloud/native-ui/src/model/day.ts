@@ -1,6 +1,7 @@
 /** Requests over time: what a stretch of a day says, when something began, and what a moment held. */
 
 import type { Bars, Env, Vitals } from './api'
+import { isBackAgain } from './versions'
 import { grouped, HOUR, MINUTE, many } from './words'
 
 /** A stretch where the requests failed. */
@@ -144,6 +145,8 @@ export const failingNow = ofEach((b): Bad | null => {
   return most || endOf(b) - last.to <= Math.max(2 * b.every, 30 * MINUTE) ? last : null
 })
 
+/** iii cloud reads the counters every five minutes, and spreads evenly what came between two readings. */
+const READING = 5 * MINUTE
 /** iii cloud counts by the quarter of an hour: the finest there is. */
 const QUARTER = 15 * MINUTE
 /** What the counts say of the version that serves, apart from what came before it. */
@@ -170,7 +173,8 @@ export function ownOf(b: Bars, live: number | null, wentBack = false): Now {
   const told = (bad: Bad | null, guess = false): Now => ({ bad, was: null, due: null, quiet: null, guess })
   if (live === null || live <= b.from) return told(now)
   const start = (at: number, step: number, round = Math.floor) => b.from + round((at - b.from) / step) * step
-  const [came, first, asOf] = [start(live, b.every), start(live, b.every, Math.ceil), b.asOf ?? 0]
+  // Its own begin with the first stretch that no reading reaches into which has some from before it.
+  const [came, first, asOf] = [start(live, b.every), start(live + READING, b.every, Math.ceil), b.asOf ?? 0]
   if (now && now.from >= first) return told(now)
   const failed = (from: number): Bad | null => {
     if (!now) return null
@@ -187,20 +191,26 @@ export function ownOf(b: Bars, live: number | null, wentBack = false): Now {
   const none = !has(Number.POSITIVE_INFINITY)
   const step = Math.min(b.every, QUARTER)
   const all = none && asOf < first + step ? failed(came) : null
-  if (all && all.errors >= all.requests && (all.requests * (Math.min(asOf, first) - live)) / b.every >= 20)
+  if (
+    all &&
+    all.errors >= all.requests &&
+    (all.requests * (Math.min(asOf, first) - live)) / (Math.min(asOf, first) - came) >= 20
+  )
     return told(all, true)
   const until = (to: number): Bad | null => failingNow(slice(b, b.from, to))
   const was =
-    now && (now.from < came || asOf <= live || wentBack) ? now : (until(came) ?? (wentBack ? until(first) : null))
+    now && (now.from < came || asOf <= live || wentBack)
+      ? now
+      : (until(came) ?? (wentBack ? until(came + b.every) : null))
   if (!was) return told(now)
   if (none && asOf >= first + b.every) return { ...told(null), was, quiet: first }
-  const quarter = start(live, step, Math.ceil)
+  const quarter = start(live + READING, step, Math.ceil)
   // Of an hour that has both, nobody can say more than that once a quarter of it is its own.
   if (b.every > step && asOf >= quarter + step) return told(now)
   return { ...told(null), was, due: Math.max(quarter, start(asOf, step)) + step }
 }
 /** The same of an environment: its version came when it did, and may be an older one again. */
-export const ownIn = (e: Env, bars: Bars = e.bars): Now => ownOf(bars, liveOf(e), e.current?.type === 'rollback')
+export const ownIn = (e: Env, bars: Bars = e.bars): Now => ownOf(bars, liveOf(e), isBackAgain(e.current))
 
 /**
  * When it began: the first restart around the first failing stretch says it
@@ -348,7 +358,7 @@ export const yetText = (f: Fresh | null): string =>
 export function freshOf(e: Env, bars: Bars = e.bars, { due, quiet } = ownIn(e, bars)): Fresh | null {
   const live = liveOf(e)
   if (quiet !== null && !e.uncounted)
-    return { says: 'No request came since. Whether it works isn’t known.', due: null, late: false, quiet }
+    return { says: 'No request was counted since. Whether it works isn’t known.', due: null, late: false, quiet }
   if (live !== null && due !== null && !e.uncounted) {
     const says = (bars.asOf ?? 0) <= live ? 'What is counted is from before it.' : 'No whole count is its own yet.'
     return { says, due, late: (e.health?.at ?? 0) >= due, quiet: null }
@@ -377,7 +387,8 @@ export function servesOf(e: Env, bars: Bars = e.bars): Serves {
   const is = freshOf(e, bars, own)
   const fresh = is && (is.quiet ? 'quiet' : 'changed')
   if (h?.status !== 'healthy' && (e.starting || isYoung(e))) return fresh ?? 'starting'
-  if (!h || h.old) return fresh ?? 'unread'
+  // Quiet is said of one that is up: of one that nobody looked at it would hide that it may be down.
+  if (!h || h.old) return fresh === 'changed' ? fresh : 'unread'
   if (h.status === 'degraded') return 'part'
   if (h.status !== 'healthy') return 'failing'
   if (fresh) return fresh

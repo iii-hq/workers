@@ -45,8 +45,11 @@ const CELLS = {
   M: { size: 'M', w: 352, h: 118 },
   L: { size: 'L', w: 352, h: 300 },
 } as const
-/** #58 came at 15:11, in the quarter that ends at 15:15: the first one of its own is over at 15:30. */
-const [LIVE, DUE] = [at(0, 15, 11), at(0, 15, 30)]
+/**
+ * #58 came at 15:09. iii cloud reads its counters every five minutes, so by 15:14 none of what is counted is from
+ * before it any more: the first quarter of its own is the one that begins at 15:15, and is over at 15:30.
+ */
+const [LIVE, DUE] = [at(0, 15, 9), at(0, 15, 30)]
 const ENV = 'cour-prod'
 const spec = (w: World) => w.projects[0].envs[0]
 /** courier fails since 14:10, and #56 is back at `live`. `more`: something else than a way back came. */
@@ -57,6 +60,8 @@ function back(cloud = world(), live = LIVE, more: Json = { type: 'rollback', rol
   all.unshift(deployment({ n: 58, env: ENV, asked: live - 41_000, took: 41, ...photo, current: true, more }))
   Object.assign(spec(cloud), { looping: [], health: 'healthy' })
   cloud.calm = live
+  // The last reading is from before it.
+  cloud.day = { asOf: Math.min(live, NOW) - MINUTE, moved: 0 }
   return cloud
 }
 /** iii cloud counts on up to then: each quarter that began since 15:15, as [requests, failed]. */
@@ -97,7 +102,7 @@ const until = (to: number) => host.tick(to - host.clock)
 describe('a version that came where it failed', () => {
   it.each(ROOMS)('is said to be live, and nothing of how it does, on %s', async (_, room) => {
     await env(able(back()), room)
-    expect(read(host, 'how')).toEqual(['production', 'Just changed at', '1 min ago'])
+    expect(read(host, 'how')).toEqual(['production', 'Just changed at', '3 min ago'])
     expect(times('how')).toEqual([LIVE])
     expect(read(host, 'trouble')).toEqual(['#56 is back, as #58'])
     expect(read(host, 'fresh')).toEqual(['What is counted is from before it.', 'Its first count comes after'])
@@ -294,7 +299,7 @@ describe('on Home', () => {
     expect(large).toContain('2 need you')
   })
   it('what serves and the day say nothing against it', async () => {
-    expect((await widget('serving', 'M')).slice(-1)).toEqual(['serving for 1 minute, not counted yet'])
+    expect((await widget('serving', 'M')).slice(-1)).toEqual(['serving for 3 minutes, not counted yet'])
     host.dispose()
     await widget('day', 'M', able(allDay()))
     expect(read(host, 'day-text')).toEqual([expect.stringMatching(/^[\d,]+ of [\d,]+ failed, #58 just came$/)])
@@ -384,7 +389,7 @@ describe('as the clock goes over its first count', () => {
     expect(read(host, 'how').slice(1)).toEqual(['Quiet since', 'for 18 min'])
     expect(times('how')).toEqual([at(0, 15, 15)])
     expect(read(host, 'trouble')).toEqual(['#56 is back, as #58'])
-    expect(read(host, 'fresh')).toEqual(['No request came since. Whether it works isn’t known.'])
+    expect(read(host, 'fresh')).toEqual(['No request was counted since. Whether it works isn’t known.'])
     // The first ones aren't a whole count yet, nor is it quiet with them.
     await until(at(0, 15, 40))
     count(w.cloud, at(0, 15, 39), [30, 0])
@@ -414,50 +419,75 @@ describe('as the clock goes over its first count', () => {
   })
 })
 
-/** #57 comes at 15:01 and half of them fail, #56 is back at 15:11 and every request gets through: 60 a minute. */
-const quick = () => {
-  const cloud = back()
+/** #57 comes and half of them fail, eight minutes later #56 is back and every request gets through: 60 a minute. */
+const quick = (live = LIVE) => {
+  const cloud = back(world(), live)
   const bad = cloud.deployments[ENV].find((d) => d.number === 57) as Json
-  Object.assign(bad, { created_at: iso(at(0, 14, 58)), started_at: iso(at(0, 14, 58)), finished_at: iso(at(0, 15, 1)) })
-  counts(cloud, at(0, 15, 12) - MINUTE)
+  const [asked, came] = [iso(live - 11 * MINUTE), iso(live - 8 * MINUTE)]
+  Object.assign(bad, { created_at: asked, started_at: asked, finished_at: came })
+  counts(cloud, at(0, 15, 12), live)
   return cloud
 }
-/** What iii cloud has counted of it up to then. */
-function counts(cloud: World, asOf: number, a = 60) {
-  const [from, moved] = [at(0, 15), Math.floor((asOf - at(0, 15)) / (15 * MINUTE))]
-  const between = (x: number, y: number) => Math.max(0, Math.min(y, asOf) - x) / MINUTE
-  const since = Array.from({ length: moved + 1 }, (_, i) => {
-    const start = from + i * 15 * MINUTE
-    const failed = i ? 0 : Math.round((between(at(0, 15, 1), LIVE) * a) / 2)
-    return { requests: Math.round(between(start, start + 15 * MINUTE) * a), errors: failed }
+/**
+ * What iii cloud has counted of it by then. It reads its counters every five minutes, at 15:01 and so on, and spreads
+ * evenly what came between two readings: some of what failed before `live` stands after it.
+ */
+function counts(cloud: World, now: number, live = LIVE, a = 60) {
+  const EVERY = 5 * MINUTE
+  const reading = (t: number, round = Math.floor) => at(0, 15, 1) + round((t - at(0, 15, 1)) / EVERY) * EVERY
+  const asOf = reading(now)
+  const failed = (t: number) => (Math.max(0, Math.min(t, live) - (live - 8 * MINUTE)) / MINUTE) * (a / 2)
+  const spread = (t: number) => {
+    const [x, y] = [reading(Math.min(t, asOf)), reading(Math.min(t, asOf), Math.ceil)]
+    return x === y ? failed(x) : failed(x) + ((failed(y) - failed(x)) * (Math.min(t, asOf) - x)) / EVERY
+  }
+  const [from, moved] = [at(0, 14, 45), Math.floor((asOf - at(0, 15)) / (15 * MINUTE))]
+  const since = Array.from({ length: moved + 2 }, (_, i) => {
+    const [start, end] = [from + i * 15 * MINUTE, from + (i + 1) * 15 * MINUTE]
+    const requests = Math.round((Math.max(0, Math.min(end, asOf) - start) / MINUTE) * a)
+    return { requests, errors: Math.round(spread(end) - spread(start)) }
   })
   const fine = world().days[ENV].map((q) => ({ ...q, errors: 0 }))
-  cloud.days[ENV] = [...fine.slice(moved + 1), ...since]
+  cloud.days[ENV] = [...fine.slice(moved + 2), ...since]
   cloud.day = { asOf, moved }
 }
 
 describe('who goes back in the very quarter in which it began', () => {
   /** Every minute from 15:12 to 15:50, as it is told there. */
-  async function minutes<T>(told: () => T, a = 60): Promise<T[]> {
+  async function minutes<T>(told: () => T, live = LIVE, a = 60): Promise<T[]> {
     const out: T[] = []
     for (let m = 12; m <= 50; m++) {
       await until(at(0, 15, m, 30))
       out.push(told())
-      counts(cloud, at(0, 15, m), a)
+      counts(cloud, at(0, 15, m), live, a)
     }
     return out
   }
   let cloud: World
   /** What follows what, each once. */
   const course = (all: unknown[]) => all.filter((x, i) => x !== all[i - 1])
-  it.each([60, 5])('reads on its page that it just changed, and then that it is well, with %s a minute', async (a) => {
-    cloud = quick()
-    counts(cloud, at(0, 15, 11), a)
+  /** One of each minute of a quarter, from 14:58 to 15:12: what came before it is counted up to five minutes after it. */
+  it.each([
+    ...Array.from({ length: 15 }, (_, i) => [at(0, 14, 58) + i * MINUTE, 60]),
+    [LIVE, 5],
+  ])('reads on its page that it just changed, and then that it is well: at %s, with %s a minute', async (live, a) => {
+    cloud = quick(live)
+    counts(cloud, NOW, live, a)
     await env(able(cloud))
-    const all = await minutes(() => read(host, 'how')[1], a)
+    const all = await minutes(() => read(host, 'how')[1], live, a)
     expect(course(all)).toEqual(['Just changed at', 'Well'])
-    // Not by the first minutes of its own: by a whole count.
-    expect(all.lastIndexOf('Just changed at')).toBeGreaterThanOrEqual(30 - 12)
+    // By a whole count that is all its own, and not by its first minutes.
+    const own = Math.ceil((live + 5 * MINUTE) / (15 * MINUTE)) * 15 * MINUTE
+    const last = at(0, 15, 12) + all.lastIndexOf('Just changed at') * MINUTE
+    expect(last).toBeGreaterThanOrEqual(own + 15 * MINUTE)
+    expect(last).toBeLessThanOrEqual(own + 22 * MINUTE)
+  })
+  it('is the same for a way back that failed to deploy and was tried again: iii cloud calls it a retry', async () => {
+    cloud = quick()
+    Object.assign(cloud.deployments[ENV][0], { type: 'retry', rollback_of: 'dep-cour-prod-56' })
+    counts(cloud, at(0, 15, 14))
+    await env(able(cloud))
+    expect(read(host, 'how')[1]).toBe('Just changed at')
   })
   it('reads the same on the first page, and on Home never the way back to what failed', async () => {
     cloud = quick()
@@ -487,8 +517,8 @@ describe('who goes back in the very quarter in which it began', () => {
     cloud = quick()
     await env(able(cloud))
     await until(at(0, 15, 21))
-    counts(cloud, at(0, 15, 20))
-    cloud.days[ENV][95].errors = 60
+    counts(cloud, at(0, 15, 21))
+    cloud.days[ENV][95].errors = 72
     await host.tick(2 * MINUTE)
     expect(read(host, 'trouble')).toEqual(['1 request in 5 fails'])
     // It says so, and names none to go back to: somebody left #57, #58 is #56 again, and of #54 nothing is known.
@@ -584,6 +614,12 @@ describe('the way back is never to what somebody left', () => {
   ])('goes %s', (_, all, to) => {
     expect(wayBack(versions(...all))?.target.number).toBe(to)
   })
+  it('goes past it too where the way back was tried again, and not for a version that was only deployed anew', () => {
+    const all = (type: string) =>
+      versions('58<56', '57', '56', '55').map((d, i) => (i ? d : { ...d, type }) as Deployment)
+    expect(wayBack(all('retry'))?.target.number).toBe(55)
+    expect(wayBack(all('redeploy'))?.target.number).toBe(57)
+  })
   it('is not to what serves already, also where a newer one is ready that doesn’t', () => {
     const all = versions('59', '58<56', '57', '56', '55').map((d) => ({ ...d, current: d.number === 58 }))
     expect(wayBack(all)?.target.number).toBe(55)
@@ -620,7 +656,7 @@ describe('where nobody comes any more', () => {
     await open(able(quiet()), 'root')
     expect([...tagged(host, 'changed:'), ...tagged(host, 'failing:')]).toEqual([])
     expect(read(host, `env:${ENV}`)).toEqual(['production', 'Quiet', '#58'])
-    expect(read(host, 'headline')[1]).toContain('No request came to courier production since it changed.')
+    expect(read(host, 'headline')[1]).toContain('No request was counted in courier production since it changed.')
     expect(all()).not.toMatch(/just changed/i)
   })
   it.each(
@@ -630,7 +666,7 @@ describe('where nobody comes any more', () => {
     expect(read(host, 'how').slice(1)).toEqual(['Quiet since', 'for 4 h 42 min'])
     expect(times('how')).toEqual([at(0, 10, 30)])
     expect(read(host, 'trouble')).toEqual(['#56 is back, as #58'])
-    expect(read(host, 'fresh')).toEqual(['No request came since. Whether it works isn’t known.'])
+    expect(read(host, 'fresh')).toEqual(['No request was counted since. Whether it works isn’t known.'])
     expect(host.prop(`back:${ENV}`, 'text')).toBe('Go back to a version')
   })
   it('is the same on Home, and by who changed what', async () => {
@@ -646,6 +682,15 @@ describe('where nobody comes any more', () => {
     }
     await open(able(quiet()), 'activity', { project: 'courier' })
     expect(all()).toContain('Whether it works now isn’t known yet')
+  })
+  it('isn’t said where nobody knows whether it is up: iii cloud’s last look is old, or there is none', async () => {
+    for (const more of [{ looked: NOW - 11 * MINUTE, health: 'down' }, { health: 'unknown' }]) {
+      const w = able(quiet())
+      Object.assign(spec(w.cloud), more)
+      await env(w)
+      expect(read(host, 'how')[1]).toBe('Not known')
+      if (more.looked) host.dispose()
+    }
   })
   it('is the same by the hours, while its own day can’t be read', async () => {
     const w = able(quiet())
@@ -700,7 +745,7 @@ describe('what can’t be told', () => {
     expect(read(host, 'trouble')).toEqual(['1 request in 5 fails'])
     host.dispose()
     // Counted before it came, it was there before it.
-    cloud.day = { asOf: at(0, 15, 10), moved: 0 }
+    cloud.day = { asOf: at(0, 15, 8), moved: 0 }
     await env(able(cloud))
     expect(read(host, 'trouble')).toEqual(['#58 is live'])
   })
@@ -766,9 +811,9 @@ describe('the rule alone', () => {
     expect(say(61, [600, 7], [30, 0])).toBeNull()
   })
   it('has what failed in the stretch it came in as before it where somebody went back for it', () => {
-    // It began at 12:31, and #58 came at 12:41.
+    // It began at 12:31, and #58 came at 12:40.
     const of = (asOf: number, ...own: [number, number][]) => bars(t(asOf), Q, [600, 0], [600, 0], [900, 120], ...own)
-    const live = t(41)
+    const live = t(40)
     for (const b of [of(43), of(50, [300, 0]), of(59, [840, 0])]) {
       expect(ownOf(b, live, true)).toMatchObject({ bad: null, was: { errors: 120, from: t(30) }, due: t(60) })
       if (b.requests.length < 4) expect(ownOf(b, live)).toMatchObject({ bad: { errors: 120 }, due: null })
@@ -776,9 +821,22 @@ describe('the rule alone', () => {
     expect(ownOf(of(60, [900, 0]), live, true)).toMatchObject({ bad: null, was: null, due: null })
     expect(ownOf(of(50, [300, 60]), live, true).bad).toMatchObject({ errors: 60, requests: 300 })
   })
-  it('has the stretch it came in as before it when it came at its very end', () => {
-    expect(ownOf(bars(t(45), Q, [600, 0], BAD, BAD), t(45))).toMatchObject({ bad: null, due: t(60) })
-    expect(ownOf(bars(t(60), Q, [600, 0], [600, 0], BAD, [300, 0]), t(45))).toMatchObject({ bad: null, due: null })
+  it('has nothing for its own that a reading may have spread over it: the next quarter, from five minutes before it on', () => {
+    const spread: [number, number] = [900, 60]
+    for (const [live, first] of [
+      [30, 45],
+      [40, 45],
+      [41, 60],
+      [45, 60],
+    ]) {
+      const say = (asOf: number, ...own: [number, number][]) =>
+        ownOf(bars(t(asOf), Q, [600, 0], BAD, BAD, ...own), t(live), true)
+      expect(say(45), `${live}`).toMatchObject({ bad: null, due: t(first + 15) })
+      const [bad, due] = first === 45 ? [{ errors: 60, requests: 900 }, null] : [null, t(75)]
+      expect(say(59, spread), `${live}`).toMatchObject({ bad, due })
+      expect(say(75, spread, [900, 0]), `${live}`).toMatchObject({ bad: null, due: null, quiet: null })
+      expect(say(75, spread, [900, 90]).bad, `${live}`).toMatchObject({ errors: first === 45 ? 150 : 90 })
+    }
   })
   it('takes none to fail that not one request got through', () => {
     const none: [number, number] = [600, 600]
@@ -794,7 +852,7 @@ describe('the rule alone', () => {
       from: t(15),
     })
     // Too few to say so, or none of its own yet.
-    expect(ownOf(bars(t(39), Q, [600, 0], none, [250, 250]), t(38))).toMatchObject({ bad: null, due: t(60) })
+    expect(ownOf(bars(t(39), Q, [600, 0], none, [170, 170]), t(38))).toMatchObject({ bad: null, due: t(60) })
     expect(ownOf(bars(t(37), Q, [600, 0], none, none), t(38))).toMatchObject({ bad: null, due: t(60) })
     // Its first minutes, and then it works.
     expect(ownOf(bars(t(50), Q, [600, 0], none, none, [200, 0]), t(38))).toMatchObject({ bad: null, due: t(60) })
@@ -814,8 +872,11 @@ describe('the rule alone', () => {
   })
   it('changes nothing for one that came before anything failed, nor where nothing serves', () => {
     const b = bars(t(45), Q, [600, 0], BAD, BAD)
-    for (const live of [t(-600), t(3), t(15), null])
-      expect(ownOf(b, live)).toMatchObject({ bad: { errors: 120 }, due: null })
+    for (const live of [t(-600), t(3), t(10), null])
+      expect(ownOf(b, live)).toMatchObject({ bad: { errors: 120, from: t(15) }, due: null })
+    // It began with it, and some of the first quarter may be from before it: that isn't counted against it.
+    for (const live of [t(11), t(15)])
+      expect(ownOf(b, live)).toMatchObject({ bad: { errors: 60, from: t(15) }, due: null })
   })
 })
 
