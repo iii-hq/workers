@@ -5,18 +5,19 @@
 // to fix.
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Bot, Clock, MessageSquare } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLaunch } from './asked'
 import { sameCommit } from './commits'
 import type { FixWaits } from './fixWaits'
-import { canOpenChat, openChatFor, openUnsent } from './handoff'
+import { canOpenChat, isMissingFunction, openChatFor, openUnsent } from './handoff'
 import { useActions } from './hub'
 import { MarkIcon } from './marks'
-import { MiniState } from './miniState'
-import { EVENTS_FN, plural, unsent } from './model'
-import { ErrorPanel } from './parts'
-import type { ChangeEvent, Deploy, Status, WaitsFor } from './types'
+import { MiniState, useOthersFix } from './miniState'
+import { activeSameKind, cameOf, EVENTS_FN, fixingThis, plainMessage, plural, unsent, workerError } from './model'
+import { ErrorPanel, Notice } from './parts'
+import type { ChangeEvent, Deploy, Status, WaitsFor, WorkerError } from './types'
 
 const READ = 'iii-cloud::project::status'
 
@@ -39,6 +40,8 @@ export type FixStatus = {
   commit?: string | null
   /** The fix that has this one's commits: that one's deploy puts both live. */
   goes_with?: string | null
+  /** With `failed`, `why: already_fixed`: the ready fix that fixes this failure too. */
+  fixed_by?: { handoff_id: string; about: string } | null
   /** The fixes that go live with this one. */
   carries?: string[]
 }
@@ -47,18 +50,27 @@ type One = { id: string; deploy: string | null; number: number | null; worker?: 
 export type FixLine = {
   /** The one that waits for the person to deploy it, beside others. `also`: what goes live with it, "Fix #41". */
   ready: (One & { files: number; also: string }) | null
-  /** Those that go live with `ready`. */
-  carried: One[]
-  /** The one the others wait for, or that goes on after what is ready; null when there is neither. `at`: what it is at. */
-  front: (One & { chat: string | null; at: string; asks: boolean; failed: boolean; draft: boolean }) | null
+  /** Those that `ready` puts right too. `none`: nothing of its own was left to do, `ready` already fixes it. */
+  carried: (One & { none?: boolean })[]
+  /**
+   * The one the others wait for, that goes on after what is ready, or that asks; null when there is none. `at`: what it
+   * is at. `ends`: it is a fix, and asks: the person may end it.
+   */
+  front:
+    | (One & { chat: string | null; at: string; asks: boolean; ends: boolean; failed: boolean; draft: boolean })
+    | null
   waiting: (One & { position: number })[]
   /** Those that left by themselves: nothing was left to fix. `live`: the deployment that serves since. */
   left: (One & { live: number | null })[]
+  /** The deployments whose fix ended without fixing them. */
+  tried: string[]
 }
-export const EMPTY: FixLine = { ready: null, carried: [], front: null, waiting: [], left: [] }
+export const EMPTY: FixLine = { ready: null, carried: [], front: null, waiting: [], left: [], tried: [] }
 
 const DAY = 86_400_000
-const GONE = ['already_fixed', 'not_failed', 'not_found']
+/** Something newer is live. */
+const LIVE_SINCE = ['already_fixed', 'live_again']
+const GONE = [...LIVE_SINCE, 'not_failed', 'not_found']
 /** Its turn came and it can't start: the machine tries again by itself. */
 const NOT_YET: Record<string, string> = {
   not_connected: "Can't start: this machine is signed out of iii cloud",
@@ -66,6 +78,9 @@ const NOT_YET: Record<string, string> = {
   no_default_model: "Can't start: no model is set up",
   chat_not_started: "Can't start yet: its chat didn't open",
 }
+
+/** Its agent changed nothing, because the ready fix it began over fixes this one too. */
+const isFixed = (f: FixStatus) => f.state === 'failed' && f.why === 'already_fixed'
 
 /** "Fix #42", "Fix for api", or what is said of one whose deployment this page doesn't know. */
 export const fixName = (one: Pick<One, 'number' | 'worker'>, other = 'Another fix') =>
@@ -105,23 +120,30 @@ export function lineOf(
       const live = s.deploys
         .filter((x) => x.environment_id === envId && x.outcome === 'ready' && x.number > d.number)
         .sort((a, b) => b.number - a.number)[0]
-      return [{ ...one(f), live: f.why === 'already_fixed' ? (live?.number ?? null) : null }]
+      return [{ ...one(f), live: LIVE_SINCE.includes(f.why ?? '') ? (live?.number ?? null) : null }]
     })
   const up = commit ? here.find((f) => f.state === 'ready' && f.commit && sameCommit(f.commit, commit)) : undefined
-  const carried = here.filter((f) => up && f.goes_with === up.handoff_id).map(one)
+  const along = here.filter((f) => up && f.goes_with === up.handoff_id).map(one)
+  const same = here.filter((f) => up && isFixed(f) && f.fixed_by?.handoff_id === up.handoff_id)
+  const carried = [...along, ...same.map((f) => ({ ...one(f), none: true }))]
   const ready = up
     ? {
         ...one(up),
         files: up.files ?? 0,
-        also: carried.length === 1 ? fixName(carried[0]) : carried.length ? `${carried.length} more` : '',
+        also: along.length === 1 ? fixName(along[0]) : along.length ? `${along.length} more` : '',
       }
     : null
   const on = waits[0]?.on
   // Nobody waits: the one that goes on after what is ready, or that couldn't.
-  const next = here.find((f) => up && !f.waits_for && ['starting', 'working', 'asking', 'failed'].includes(f.state))
+  const goesOn = (f: FixStatus) => ['starting', 'working', 'asking', 'failed'].includes(f.state) && !isFixed(f)
+  // One that asks is said by itself too: the way to end it is there.
+  const next = here.find((f) => (up || f.state === 'asking') && !f.waits_for && goesOn(f))
   const first = on ? here.find((f) => f.handoff_id === on.handoff_id) : next
   const id = on?.handoff_id ?? next?.handoff_id
-  if (!id) return { ...EMPTY, ready, carried, left }
+  const tried = here
+    .filter((f) => f.state === 'failed' && !isFixed(f) && !NOT_YET[f.why ?? ''])
+    .flatMap((f) => f.deployment_id ?? [])
+  if (!id) return { ...EMPTY, ready, carried, left, tried }
   const asks = on ? on.asks : first?.state === 'asking'
   const cant = first?.state === 'failed' ? NOT_YET[first.why ?? ''] : undefined
   const failed = first?.state === 'failed' && !cant
@@ -136,11 +158,13 @@ export function lineOf(
         : (cant ??
           (failed ? "Couldn't fix it" : ready ? `Working, on top of ${fixName(ready, 'that one')}` : 'Working')),
       asks,
+      ends: first?.state === 'asking',
       failed,
       draft: !!on?.draft,
     },
     waiting: waits.map(({ f, on: w }) => ({ ...one(f), position: w.position })),
     left,
+    tried,
   }
 }
 
@@ -158,16 +182,21 @@ export function namedFix(fix: FixWaits | null, line: Pick<FixLine, 'ready'>): Fi
 /** The line of `envId`, read again when the worker says it changed, and when a deployment or a press may have moved it. */
 export function useFixLine(host: Host, status: Status, envId: string, commit?: string | null) {
   const [fixes, setFixes] = useState<FixStatus[]>([])
+  const [problem, setProblem] = useState<WorkerError | null>(null)
   const launch = useLaunch()
   const newest = status.deploys.find((d) => d.environment_id === envId)
   const at = `${status.agent?.handoff_id}:${status.agent?.state}:${newest?.id}:${newest?.outcome}:${status.refreshed_at}`
   const read = useCallback(
     () =>
       host.iii
-        .call<{ fixes?: FixStatus[] }>(READ, {})
-        .then((answer) => setFixes(answer?.fixes ?? []))
-        // An older worker, or no answer: what was read before stays, and nothing new is said.
-        .catch(() => undefined),
+        // The fixes are of every folder; each folder asked for would have its projects read too.
+        .call<{ fixes?: FixStatus[] }>(READ, { folders: [] })
+        .then((answer) => {
+          setFixes(answer?.fixes ?? [])
+          setProblem(null)
+        })
+        // An older worker has no line. What else goes wrong is said, beside what was read before.
+        .catch((e) => setProblem(isMissingFunction(e) ? null : workerError(e, errorCode(e), errorMessage(e)))),
     [host],
   )
   useEffect(() => void read(), [at, launch, commit, read])
@@ -184,8 +213,8 @@ export function useFixLine(host: Host, status: Status, envId: string, commit?: s
     }
   }, [host, fn, read])
   return useMemo(
-    () => ({ ...lineOf(fixes, status, envId, Date.now(), commit), read }),
-    [fixes, status, envId, commit, read],
+    () => ({ ...lineOf(fixes, status, envId, Date.now(), commit), read, problem }),
+    [fixes, status, envId, commit, read, problem],
   )
 }
 
@@ -193,9 +222,23 @@ export function useFixLine(host: Host, status: Status, envId: string, commit?: s
 export const useTurn = (deploy: string | undefined) =>
   useContext(MiniState).line.waiting.find((f) => !!deploy && f.deploy === deploy)
 
+/** `deploy`'s fix ended without fixing it: pressed again, another one begins. */
+export const useTried = (deploy: string | undefined) => useContext(MiniState).line.tried.some((id) => id === deploy)
+
 /** `deploy`'s fix left the line by itself: there is nothing to press again. */
 export const useNothingLeft = (deploy: string | undefined) =>
   useContext(MiniState).line.left.some((f) => !!deploy && f.deploy === deploy)
+
+/** Nobody fixes `deploy` yet, and something else comes first here: a fix of another one, ready or at work. */
+export function useUnfixed(status: Status, deploy: Deploy | null | undefined): boolean {
+  const { line, fix } = useContext(MiniState)
+  const others = useOthersFix(deploy)
+  if (!deploy || cameOf(status, deploy) || fixingThis(status, deploy)) return false
+  const { front, waiting, carried, left } = line
+  const own = [...waiting, ...carried, ...left, ...(front && !front.failed ? [front] : [])]
+  if (own.some((f) => f.deploy === deploy.id)) return false
+  return fix ? others : activeSameKind(status, 'deploy_fix') || activeSameKind(status, 'live_fix')
+}
 
 /** The way from `deploy`'s page to the fix that takes its own live with it. */
 export function GoesWithButton({ deploy }: { deploy: Deploy }) {
@@ -209,7 +252,7 @@ export function GoesWithButton({ deploy }: { deploy: Deploy }) {
     </Button>
   )
 }
-/** `deploy`'s fix goes live with another one. */
+/** `deploy`'s fix goes live with another one, or that one is its fix. */
 export const useGoesWith = (deploy: string | undefined) =>
   useContext(MiniState).line.carried.some((f) => !!deploy && f.deploy === deploy)
 
@@ -269,15 +312,45 @@ export function FixLineCard({
   const { line, fix } = useContext(MiniState)
   const { busy, error, call } = useActions(host)
   const box = useRef<HTMLElement>(null)
-  const { ready, carried, front, waiting, left, read } = line
+  const { ready, carried, front, waiting, left, read, problem } = line
   // One that is ready alone is the page's own news, but on the page of another deployment.
   const elsewhere = !!ready && !!here && ready.deploy !== here
-  if (!waiting.length && !left.length && !carried.length && !(ready && front) && !elsewhere) return null
+  const lost = problem ? (
+    <Notice
+      variant="warn"
+      headline="Couldn't read the fixes in line"
+      detail={plainMessage(problem)}
+      action={
+        <Button size="sm" variant="secondary" onClick={() => void read()}>
+          Try again
+        </Button>
+      }
+    />
+  ) : null
+  const alone = !waiting.length && !left.length && !carried.length && !(front && (ready || front.ends))
+  if (alone && !elsewhere) return lost
   const chat = front?.chat && canOpenChat(host) ? front.chat : null
   const draft = !!front?.draft
   const name = front ? (draft ? 'Your unsent message' : fixName(front, 'Your agent')) : ''
   // Every page of the environment has its button already, but the one of another deployment.
   const press = elsewhere && !carried.some((f) => f.deploy === here) ? fix?.next : null
+  const cancel = (f: One, label: string) => (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={`Cancel ${fixName(f, 'this fix')}`}
+      disabled={busy === f.id}
+      onClick={() =>
+        void call(f.id, 'iii-cloud::handoff::stop', { id: f.id, waiting: true }).then(async () => {
+          await read()
+          // Its button is gone with it.
+          box.current?.focus()
+        })
+      }
+    >
+      {label}
+    </Button>
+  )
   return (
     <section ref={box} className="iii-cloud-line" aria-label="Fixes in line" tabIndex={-1}>
       <ol>
@@ -315,7 +388,9 @@ export function FixLineCard({
                 here={!!here && f.deploy === here}
                 one={f}
                 title={fixName(f)}
-                sub={`Goes with ${fixName(ready, 'that one')}`}
+                sub={
+                  f.none ? `${fixName(ready, 'That one')} already fixes it` : `Goes with ${fixName(ready, 'that one')}`
+                }
               />
             ))
           : null}
@@ -333,11 +408,16 @@ export function FixLineCard({
                     Open chat
                   </Button>
                 ) : null
-              ) : chat ? (
-                <Button size="sm" variant="secondary" onClick={() => openChatFor(host, chat)}>
-                  {front.asks ? `Answer${front.number ? ` ${name}` : ''}` : 'Open chat'}
-                </Button>
-              ) : null
+              ) : (
+                <span className="iii-cloud-line-acts">
+                  {chat ? (
+                    <Button size="sm" variant="secondary" onClick={() => openChatFor(host, chat)}>
+                      {front.asks ? `Answer${front.number ? ` ${name}` : ''}` : 'Open chat'}
+                    </Button>
+                  ) : null}
+                  {front.ends ? cancel(front, 'Cancel fix') : null}
+                </span>
+              )
             }
           />
         ) : null}
@@ -349,23 +429,7 @@ export function FixLineCard({
             one={f}
             title={fixName(f)}
             sub={turnWord(f.position)}
-            act={
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={`Cancel ${fixName(f, 'this fix')}`}
-                disabled={busy === f.id}
-                onClick={() =>
-                  void call(f.id, 'iii-cloud::handoff::stop', { id: f.id, waiting: true }).then(async () => {
-                    await read()
-                    // Its button is gone with it.
-                    box.current?.focus()
-                  })
-                }
-              >
-                Cancel
-              </Button>
-            }
+            act={cancel(f, 'Cancel')}
           />
         ))}
         {left.map((f) => (
@@ -387,6 +451,7 @@ export function FixLineCard({
           : ''}
       </span>
       {error ? <ErrorPanel error={error} /> : null}
+      {lost}
     </section>
   )
 }

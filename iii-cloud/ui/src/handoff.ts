@@ -297,7 +297,7 @@ export async function askAgent(
 }
 
 /** The engine's answer for a function no worker registers (an older iii-cloud has no `handoff`). */
-const isMissingFunction = (e: unknown) => {
+export const isMissingFunction = (e: unknown) => {
   const { code, message } = (e ?? {}) as { code?: string; message?: string }
   return /function_not_found/i.test(code ?? '') || /function[^.]*not found|not found[^.]*function/i.test(message ?? '')
 }

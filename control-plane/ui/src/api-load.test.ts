@@ -1,6 +1,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { describe, expect, it } from 'vitest'
-import { fetchWork } from './api'
+import { fetchResolved, fetchWork } from './api'
+import { togetherOf } from './model'
 
 describe('fetchWork (A16)', () => {
   it('asks for everything in one round trip', async () => {
@@ -21,5 +22,18 @@ describe('fetchWork (A16)', () => {
       'control-plane::projects::list',
       'control-plane::status',
     ])
+  })
+
+  it('keeps works in the same folder apart from all that asks, and out of what was resolved (D-184)', async () => {
+    const same = { id: 'control-plane:conflict:a|b|c', kind: 'conflict', activity_id: 'a', waits: false }
+    const ask = { id: 'x', kind: 'approval', activity_id: 'a', waits: true }
+    const iii = {
+      call: async (id: string) => (id === 'control-plane::attention::list' ? { items: [same, ask], open_count: 1 } : { activities: [], projects: [] }),
+    } as unknown as ExtensionIii
+    const work = await fetchWork(iii)
+    expect(work.attention).toEqual([ask])
+    expect(work.openAttention).toBe(1)
+    expect([...togetherOf(work.together)]).toEqual([['a', ['b', 'c']]])
+    expect(await fetchResolved(iii)).toEqual([ask])
   })
 })

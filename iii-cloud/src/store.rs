@@ -84,6 +84,9 @@ pub struct State {
     /// Their `check_id` is the check that says it.
     #[serde(default)]
     pub ready_fixes: Vec<Handoff>,
+    /// The newest messages this worker wrote into the agents' chats by itself.
+    #[serde(default)]
+    pub own_messages: Vec<crate::leave::OwnMessage>,
     /// The pull requests of the fixes that went up with another one, until they are closed.
     #[serde(default)]
     pub pulls_left: Vec<crate::taken_along::PullLeft>,

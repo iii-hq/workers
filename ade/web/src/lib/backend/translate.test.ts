@@ -66,6 +66,14 @@ describe('translateTurnSource — approvals', () => {
     })
   })
 
+  it('says the person is asked about the function every time (D-193)', () => {
+    const [start] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({ every_time: true }),
+    })
+    expect(start).toMatchObject({ asksEveryTime: true })
+  })
+
   it('defaults input to {} when the record omits arguments_excerpt', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

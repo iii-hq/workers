@@ -407,6 +407,8 @@ struct Asked<'a> {
     key: &'a Key,
     request: &'a Value,
     msg_id: &'a str,
+    /// The command that brought it.
+    command: &'a str,
     grants: &'a Grants,
 }
 
@@ -520,6 +522,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         key: &key,
         request: &request,
         msg_id,
+        command: &command.id,
         grants: &grants,
     };
     let done = match op.as_str() {
@@ -533,6 +536,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         "names" => names(&asked),
         "link" => link(&asked).await,
         "deploy_fix" => deploy_fix(&asked).await,
+        "check_fix" => check_fix(&asked).await,
         "cancel_fix" => cancel_fix(&asked).await,
         _ => refuse("invalid_input"),
     };
@@ -593,6 +597,7 @@ async fn answer(
             | "names"
             | "link"
             | "deploy_fix"
+            | "check_fix"
             | "cancel_fix"
     )
     .then_some(op);
@@ -1342,10 +1347,45 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
     }
 }
 
+// --- check_fix ---------------------------------------------------------------------------------------
+
+/// The person asks the agent of a ready fix to check it again, after its deploy was refused for something
+/// the agent can put right: "Ask to check it again" of its item, from their browser. This machine writes
+/// the message, and the browser sends no text.
+async fn check_fix(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let of = |field: &str| asked.request[field].as_str().unwrap_or_default();
+    let (activity, handoff) = (of("activity_id"), of("handoff_id"));
+    if asked.grants.remote_commands < Control::Respond {
+        return Done::refused(activity, "grant_off");
+    }
+    if !super::remote::in_shared_project(ctx, activity) {
+        return Done::refused(activity, "project_not_shared");
+    }
+    let place = super::fixes::place_of(ctx, activity, handoff);
+    let project = super::fixes::conversation_of(ctx, handoff).and_then(|(_, project)| project);
+    let (Some((environment, about)), Some(project)) = (place, project) else {
+        return Done::refused(activity, "not_ready");
+    };
+    if environment != of("environment_id") {
+        return Done::refused(activity, "not_ready");
+    }
+    let by = authority(&asked.key.id, "respond");
+    let press = super::fixes::Press::Cloud {
+        command: asked.command.to_owned(),
+        project,
+    };
+    let at = (&*environment, &*about);
+    match crate::attention::check_fix(ctx, activity, at, &by, press).await {
+        Ok(()) => Done::new(activity, ok()),
+        Err(code) => Done::refused(activity, code),
+    }
+}
+
 // --- cancel_fix --------------------------------------------------------------------------------------
 
-/// The person takes a fix that waits for another agent out of the queue. It is its own operation: a stop
-/// of the conversation stops the agent that works there, and one that began is refused here.
+/// The person ends a fix that waits for another agent, or for them. It is its own operation: a stop of
+/// the conversation stops the agent that works there, and one at work is refused here.
 async fn cancel_fix(asked: &Asked<'_>) -> Done {
     let ctx = asked.ctx;
     let handoff = asked.request["handoff_id"].as_str().unwrap_or_default();
@@ -1411,7 +1451,7 @@ async fn closed_body(ctx: &Ctx, item: &str, row: &ItemNow) -> Value {
     });
     if row.kind == "question"
         && outcome == "answered"
-        && let Some(answer) = answer_of(ctx, item, &row.external_id).await
+        && let Ok(Some(answer)) = answer_of(ctx, item, &row.external_id).await
     {
         body["answer"] = json!(answer);
     }
@@ -1419,8 +1459,26 @@ async fn closed_body(ctx: &Ctx, item: &str, row: &ItemNow) -> Value {
 }
 
 /// What the person answered to a question, in the words of its options or their own.
-async fn answer_of(ctx: &Ctx, item: &str, session: &str) -> Option<String> {
+async fn answer_of(ctx: &Ctx, item: &str, session: &str) -> Result<Option<String>, Error> {
     let entry = ask_entry(ctx, item, session, None).await?;
+    Ok(entry.and_then(|entry| words_of(&entry)))
+}
+
+/// The same, once it will not change: an error while the harness still takes the answer.
+pub(super) async fn settled_answer(
+    ctx: &Ctx,
+    item: &str,
+    session: &str,
+) -> Result<Option<String>, Error> {
+    match ask_entry(ctx, item, session, None).await? {
+        Some(entry) if entry["state"] != "answered" => {
+            Err(remote("not_answered", "the harness has no answer yet"))
+        }
+        entry => Ok(entry.and_then(|entry| words_of(&entry))),
+    }
+}
+
+fn words_of(entry: &Value) -> Option<String> {
     let text = |v: &Value| v.as_str().map(str::to_owned);
     let said: Vec<String> = entry["answers"]
         .as_array()?
@@ -1446,11 +1504,19 @@ async fn answer_of(ctx: &Ctx, item: &str, session: &str) -> Option<String> {
 
 const ANSWER_CHARS: usize = 300;
 
-/// The harness's entry of a question of `session`.
-async fn ask_entry(ctx: &Ctx, item: &str, session: &str, state: Option<&str>) -> Option<Value> {
-    let question = item
+/// The harness's entry of a question of `session`. `None`: it is not the harness's, or it is gone.
+async fn ask_entry(
+    ctx: &Ctx,
+    item: &str,
+    session: &str,
+    state: Option<&str>,
+) -> Result<Option<Value>, Error> {
+    let Some(question) = item
         .rsplit_once(":ask:")
-        .and_then(|(_, rest)| rest.strip_prefix(session)?.strip_prefix(':'))?;
+        .and_then(|(_, rest)| rest.strip_prefix(session)?.strip_prefix(':'))
+    else {
+        return Ok(None);
+    };
     let mut payload = json!({ "session_id": session, "limit": 200 });
     if let Some(state) = state {
         payload["state"] = json!(state);
@@ -1463,13 +1529,12 @@ async fn ask_entry(ctx: &Ctx, item: &str, session: &str, state: Option<&str>) ->
             action: None,
             timeout_ms: Some(5_000),
         })
-        .await
-        .ok()?;
-    let entries = listed["entries"].as_array()?;
-    entries
-        .iter()
+        .await?;
+    let entries = listed["entries"].as_array().into_iter().flatten();
+    Ok(entries
+        .into_iter()
         .find(|e| e["question_id"] == question)
-        .cloned()
+        .cloned())
 }
 
 /// An item as the chat reads it.
@@ -2143,7 +2208,8 @@ async fn item_body(
     if !answerable {
         return None;
     }
-    let entry = ask_entry(ctx, id, &conversation.external_id, Some("open")).await?;
+    let entry = ask_entry(ctx, id, &conversation.external_id, Some("open")).await;
+    let entry = entry.ok().flatten()?;
     let question = entry["questions"].as_array()?.first()?;
     Some(json!({
         "item_id": id, "kind": "question",

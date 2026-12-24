@@ -7,6 +7,7 @@
 pub mod alerts;
 pub mod api;
 pub mod auto;
+pub mod changes;
 pub mod check;
 pub mod cloud;
 pub mod config;

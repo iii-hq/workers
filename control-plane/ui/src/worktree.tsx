@@ -81,6 +81,8 @@ export interface TreeCtx {
   known: readonly ActivitySummary[]
   flags: Flags
   orphanItems: ReadonlyMap<string, AttentionItem>
+  /** The others at work in the folder of a work, by its id. */
+  together: ReadonlyMap<string, readonly string[]>
   now: number
   cpuCount: number | null
   selectedId: string | null
@@ -483,6 +485,17 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
       {a.line}
     </div>
   )
+  const others = times || mark ? undefined : ctx.together.get(a.id)
+  const beside = others?.length ? (
+    <div className="cp-wk-said" role="gridcell">
+      Works in the same folder as {ctx.byId.get(others[0])?.name ?? 'another agent'}
+      {others.length > 1 && ` and ${others.length - 1} more`}
+      {' · '}
+      <button type="button" className="cp-wk-link" onClick={() => ctx.handlers.onOpen(others[0])}>
+        Open
+      </button>
+    </div>
+  ) : null
   if (ctx.line?.id === a.id && !times)
     return (
       <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} className="cp-wk-line">
@@ -514,6 +527,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
           )}
         </div>
         {said}
+        {beside}
       </div>
     )
   }
@@ -549,6 +563,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
         </div>
       ))}
       {said}
+      {beside}
     </div>
   )
 }

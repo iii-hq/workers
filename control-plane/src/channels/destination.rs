@@ -178,6 +178,7 @@ fn look_again(ctx: &Ctx, items: Vec<String>) {
     for item in items {
         ctx.channels.item_changed(&item);
     }
+    ctx.channels.told.look();
 }
 
 /// How [`bind`] found the channel.

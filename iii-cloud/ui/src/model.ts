@@ -132,6 +132,17 @@ const RUN_LABELS: Record<Stage['name'], string> = {
 }
 export const stageLabel = (name: Stage['name']) => RUN_LABELS[name] ?? name
 
+/**
+ * What of the code failed in the local run that iii cloud does the same way, so it should fail there too. Only the
+ * build and the workers' start: anything else that stops a run may be this machine's.
+ */
+export const failsThereToo = (code: string | undefined): { what: string; why: string } | null =>
+  code === 'BUILD_FAILED'
+    ? { what: 'the build failed here', why: 'iii cloud runs the same build, so it should fail there too' }
+    : code === 'WORKERS_NOT_READY'
+      ? { what: "a worker didn't start here", why: 'iii cloud starts the same code, so it should fail there too' }
+      : null
+
 /** The right-hand cell of a run stage: counts for workers and routes, the status for the healthcheck, else the time. */
 export function stageTime(r: Run, s: Stage): string {
   if (s.status === 'pending' || s.status === 'skipped') return s.status === 'skipped' ? 'skipped' : ''
@@ -554,12 +565,15 @@ export function activeSameKind(s: Status, kind: HandoffKind): boolean {
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') === kind
 }
 
+/** The items the agent was asked to fix (`Problem.id`s, `local_run`): [] is all of them. */
+export const askedFor = (s: Status): string[] => s.agent?.problem_ids ?? s.handoff_brief?.problem_ids ?? []
+
 /** The items the active ready hand-off covers: null when none is active, [] when it covers all. */
 export function agentScope(s: Status): string[] | null {
   const a = s.agent
   if (!a || !['starting', 'working', 'waiting_for_you', 'waiting', 'stalled', 'done'].includes(a.state)) return null
   if ((a.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'ready') return null
-  return a.problem_ids ?? s.handoff_brief?.problem_ids ?? []
+  return askedFor(s)
 }
 
 /** An active ready hand-off covers this item (`Problem.id` or `local_run`). */
@@ -567,6 +581,10 @@ export function inAgentScope(s: Status, id: string): boolean {
   const scope = agentScope(s)
   return scope !== null && (scope.length === 0 || scope.includes(id))
 }
+
+/** The commit of the deploy on its way to `envId`: pressed here or elsewhere, with no deployment yet. */
+export const sendingTo = (s: Status, envId: string) =>
+  s.project?.environment?.id === envId ? (s.sending ?? null) : null
 
 /** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
 export const fixingThis = (s: Status, d: Deploy) =>

@@ -12,7 +12,6 @@ import {
   CircleHelp,
   CircleX,
   Gauge,
-  GitCompareArrows,
   Hand,
   Shield,
   Unplug,
@@ -38,7 +37,6 @@ const KIND_ICON = {
   question: CircleHelp,
   failure: CircleX,
   resource_warning: Gauge,
-  conflict: GitCompareArrows,
   orphan: Unplug,
   action_required: Hand,
 } as const
@@ -146,8 +144,8 @@ export function QueueCard({ entry, big, over = false, handlers }: { entry: Queue
   const label = activityWord(item, activity)
   const name = item.title ?? activity?.name ?? 'Needs you'
   const ask = askOf(item)
-  // What is approved, and which works are in the same place, are read whole.
-  const whole = item.kind === 'conflict' || item.kind === 'approval'
+  // What is approved is read whole.
+  const whole = item.kind === 'approval'
   const note = rowNote(item, handlers.channels)
   const run = async (action: AttentionAction) => {
     if (action.id === 'open_chat') {

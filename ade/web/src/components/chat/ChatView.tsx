@@ -2204,6 +2204,7 @@ export function ChatView({
             sessionId: event.sessionId,
             namespace: event.namespace,
             pendingAt: event.pendingAt,
+            asksEveryTime: event.asksEveryTime,
             filesystemAccess: event.filesystemAccess,
           })
           return
@@ -2219,6 +2220,7 @@ export function ChatView({
           sessionId: event.sessionId,
           namespace: event.namespace,
           pendingAt: event.pendingAt,
+          asksEveryTime: event.asksEveryTime,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -3267,6 +3269,7 @@ export function ChatView({
                     sessionId: event.sessionId,
                     namespace: event.namespace,
                     pendingAt: event.pendingAt,
+                    asksEveryTime: event.asksEveryTime,
                     filesystemAccess: event.filesystemAccess,
                   })
                   fcallId = existing
@@ -3291,6 +3294,7 @@ export function ChatView({
                 sessionId: event.sessionId,
                 namespace: event.namespace,
                 pendingAt: event.pendingAt,
+                asksEveryTime: event.asksEveryTime,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }

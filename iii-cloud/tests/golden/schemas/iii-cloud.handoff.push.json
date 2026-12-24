@@ -4,6 +4,38 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
+    "definitions": {
+      "SaidChange": {
+        "description": "A change, as the agent that made it says it.",
+        "properties": {
+          "files": {
+            "default": [],
+            "description": "The files it is in, as `files` names them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tested": {
+            "default": null,
+            "description": "How you tested it after its last edit: the exact command, run alone (after a `|` or a `;` nobody can tell whether it passed); `run` when starting the app here is what tests it; `no` when you did not test it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "what": {
+            "default": null,
+            "description": "What it does, in one short plain line: \"Reads the port from the settings\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
     "description": "`iii-cloud::handoff::push` input. The person approves the call by what it says here, so each of these is compared with the worktree and with GitHub first: `push` of the brief has them.",
     "properties": {
       "branch": {
@@ -17,6 +49,14 @@
           "boolean",
           "null"
         ]
+      },
+      "changes": {
+        "default": [],
+        "description": "What you changed, for the person to read before they deploy: one entry for each change. It holds nothing back, and a file you leave out is shown to them as one you said nothing of.",
+        "items": {
+          "$ref": "#/definitions/SaidChange"
+        },
+        "type": "array"
       },
       "files": {
         "description": "Every file that goes, from the worktree's root: what is not committed yet, and what your commits that GitHub does not have changed. A file this leaves out refuses the call.",

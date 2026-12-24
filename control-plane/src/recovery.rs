@@ -448,6 +448,7 @@ pub async fn maintenance(ctx: &Arc<Ctx>, hourly: bool) {
     crate::channels::off::look(ctx).await;
     crate::channels::destination::tell(ctx).await;
     if hourly {
+        ctx.channels.told.look();
         let policy = crate::config::current(&ctx.policy).retention;
         match ctx
             .store

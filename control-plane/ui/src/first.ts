@@ -61,7 +61,7 @@ export interface ProjectChip {
   name: string
   letter: string
   counts: StateCounts
-  /** "$x.xx"; nothing spent is "$0.00", and a cost nobody said is "not measured". */
+  /** "$x.xx today"; nothing spent is "$0.00 today", and a cost nobody said is "not measured". */
   spend: string
   badge: { tone: 'warn' | 'alert'; n: number } | null
   /** "Project X: 2 wait for you, 1 stuck, 3 running, $1.20 today". */
@@ -84,8 +84,9 @@ export function badgeOf(c: StateCounts): ProjectChip['badge'] {
 
 export function projectChip(id: string, name: string, c: SummaryCounts): ProjectChip {
   const counts = stateCounts(c)
-  const spend = money(c.spend.cost_usd)
-  return { id, name, letter: projectLetter(name), counts, spend, badge: badgeOf(counts), label: `${name}: ${[...stateWords(counts), c.spend.cost_usd === null ? 'spend not measured' : `${spend} today`].join(', ')}` }
+  const spent = money(c.spend.cost_usd)
+  const spend = c.spend.cost_usd === null ? spent : `${spent} today`
+  return { id, name, letter: projectLetter(name), counts, spend, badge: badgeOf(counts), label: `${name}: ${[...stateWords(counts), c.spend.cost_usd === null ? 'spend not measured' : spend].join(', ')}` }
 }
 
 function rankOf(c: StateCounts): number {

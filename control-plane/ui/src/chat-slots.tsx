@@ -30,7 +30,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorMessage, unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { CircleHelp, CircleX, Gauge, GitCompareArrows, Hand, LoaderCircle, Lock, MessageSquare, Shield, Unplug } from '@iii-workers/icons'
+import { CircleHelp, CircleX, Gauge, Hand, LoaderCircle, Lock, MessageSquare, Shield, Unplug } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { executePreview, isStale, respond } from './api'
 import { chatScope, whyNot } from './api-company'
@@ -42,7 +42,7 @@ import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
 import { endsOf, lineTitle, someOf, stopsWork } from './confirm'
 import { HELD, useDown } from './held'
-import { actionWord, activityWord, attentionKindWord, failedResults, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
+import { actionWord, activityWord, attentionKindWord, failedResults, isTogether, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
 import { useSwap } from './swap'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
 
@@ -171,7 +171,7 @@ function BriefingCardView({ host, message }: { host: Host; message: FunctionCall
   )
 }
 
-const KIND_ICON = { approval: Shield, question: CircleHelp, failure: CircleX, resource_warning: Gauge, conflict: GitCompareArrows, orphan: Unplug, action_required: Hand } as const
+const KIND_ICON = { approval: Shield, question: CircleHelp, failure: CircleX, resource_warning: Gauge, orphan: Unplug, action_required: Hand } as const
 
 function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: AttentionItem; projectName: (id: string | null) => string | null; onDone: () => void }) {
   const [phase, setPhase] = useState<'rest' | 'busy' | 'done' | 'refused'>('rest')
@@ -325,7 +325,7 @@ function NeedsCardView({ host, message }: { host: Host; message: FunctionCallMes
   if (!out || !Array.isArray(out.items)) return null
   const projectId = (message.input as { project_id?: string } | null)?.project_id
   const name = projectId ? rows.find((p) => p.id === projectId)?.name : null
-  const items = sortQueue(out.items).filter((i) => !gone.has(i.id))
+  const items = sortQueue(out.items).filter((i) => !isTogether(i) && !gone.has(i.id))
   return (
     <Card caption={cardCaption(message.functionId, message.input)} title={name ? `Needs you in ${name}` : 'Needs you'} chips={items.length > 0 ? <Badge variant="warn">{items.length}</Badge> : null} note="Answering here is the same as in Activity.">
       <div className="cp-co-nlist">

@@ -122,8 +122,8 @@ activity carries it out.
   An activity that ends did stop after all: its item closes by itself, resolved by `system` with the reason
   `activity_ended`. One about a restart or a resume stays.
 * **Audit**: `commands` (authority, preview, result per activity) and a `command` entry in each affected
-  activity's history. `on-command-completed` is sent when a command settles. What a fix changed or sent under its
-  press, with no approval, is an entry of its own there (`file_changed_by_the_fix`, `sent_by_the_fix`), never a command.
+  activity's history. `on-command-completed` is sent when a command settles. What a fix changed or sent with
+  nobody asked, under its press or by a rule of the person's, is an entry of its own there (`file_changed_by_the_fix`, `sent_by_the_fix`), never a command.
 * `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
   keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered.
 
@@ -211,8 +211,9 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
   level emits `on-resource-pressure` and, for `warning`/`critical`, opens a `resource_warning` item with
   **Pause background work** (a preview).
 * **Usage**: the harness reports cumulative tokens and cost; the control plane stores the increases in
-  `usage_events` (an activity first seen long after it started counts from there). The budget day starts
-  at `resources.day_offset_minutes` east of UTC.
+  `usage_events` (an activity first seen long after it started counts from there). The day of
+  the costs and their budgets starts at midnight on this machine's clock, or at
+  `resources.day_offset_minutes` east of UTC when that is set.
 * **Without `system`**: `resources::summary.system_worker` is `missing`, `memory_in_use_bytes` stays
   null and ticks back off to 30 s. Everything else works.
 * `resources::summary.capabilities` is `system::capabilities` with `admission_control: true`.
@@ -221,7 +222,7 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 
 `attention::list` is the one queue. Each item says in `waits` whether it waits for the person: an approval, a
 question, an `action_required` and a message of a project do. An orphan, a failure and a warning do
-not: they are stuck, something to solve. Nor does a conflict, which only tells. `open_count` counts the open items that wait, the number
+not: they are stuck, something to solve. Nor does a `conflict`, which only tells, and is in no count, not even the activity's `attention_count`. `open_count` counts the open items that wait, the number
 `waiting_on_you` of `summary::get` and of the shared view, and the rule is only in `attention::waits`: a screen
 reads the field and never decides by `kind`. An approval has a `call`: `words` (what it does, and to what, in
 one line; `null` when the worker that holds it is older, and then it is answered in the chat), `cut` (the call
@@ -250,7 +251,7 @@ places:
 | `approval` | an agent's command outside its own tree waits for a person | answered, or after `commands.approval_ttl_s` (refused) | Approve, Deny |
 | `failure` | a `workflow.run` or `worker.instance` (the kinds of the `failed` policies that notify or ask) reaches `failed`; or a command did not settle | the activity runs again; dismissed | Restart (when it can), Dismiss |
 | `resource_warning` | the system reports `warning` or `critical` memory pressure | the level changes | Pause background work (a preview), Dismiss |
-| `conflict` | two independent root agent sessions are active in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path) | one of them ends or moves | Dismiss |
+| `conflict` | independent root agent sessions work at the same moment in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path); one item for the place, with the id of each session in its own, separated by a vertical bar | all but one stop working, or move | Dismiss |
 | `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
 | `message` | a channel's worker reports a message addressed to the person (below); one item per thread while a message is unanswered, a burst updates it | answered (in the Console, in iii cloud or in the channel itself), dismissed | Reply, Draft a reply, Let the agent reply, Dismiss, Move |
 | `action_required` | an agent's fix for iii cloud passed its check and only the person puts it live ("Fix ready · 3 files"), or the commits that never went up are ("Ready to deploy · Add coupons"); one item per fix, and the same one after a restart or a refused deploy | it is on its way, the person stops the agent, or another deployment put it right ("Live again since #43"; a rollback does not) | Deploy the fix (Deploy both fixes, or Deploy 3 fixes, when it has the commits of others; Deploy, for commits), or, when the agent can solve why it was refused, Ask to check it again; Dismiss |
@@ -410,21 +411,58 @@ auth mode under `iii-fleet-names-v1`): what each activity in the view is called,
 what changed in the last 48 hours, how what ended did (`ends[id]`: `unfinished: true` when its source says
 the work was left undone, and, only with the chat on, `line`, the last sentence of its agent), who wrote a message, the step that failed, the kind of risk, and what an
 approval does and to what (`items[id].words`, with `cut: true` when the call has more to it than the line). That
-line may carry a command or a path; what anybody wrote and the whole arguments of a call are never in it. A set is made in memory when a name changes, in
+line may carry a command or a path; what a person wrote and the whole arguments of a call are never in a set. An
+approval or a question also says the fields of the next paragraph. **What was said in a conversation goes only with the
+chat on:** `ends[id].line`, `why`, `question`, a fix's `changes[].what` and what a question was answered; the Console of the machine shows them always,
+and the switch makes another set at once. A set is made in memory when a name changes, in
 parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty
-set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract, and iii cloud's
-web opens the same file.
+set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract (`names-v1-details.json`
+for what a request would lose, what a fix changed and when a folder was counted), and iii cloud's web opens the same
+file.
+
+**What a request says besides its line.** `why` is the agent's reason in its own words: the `description` it wrote
+on the call, else the last thing it said in the same turn. Of a call that deletes, `lost {kind, target, count,
+bytes}` is what would go and `undo` whether it comes back: `git` when every file is in the commit as it is on the
+disk, `no` when one is not (`not_in_git` counts them; absent when only some are certain), `unknown` for the rest, a
+call that is not a delete included. `seen_at` is when the disk was read. A question goes as `question {text, options,
+multiple}`, its options in the exact words the answer takes. All of it comes after the request, which never waits for
+it, and an absent field is not known. The count is made once, when the call is held, and only when the gate is certain
+of the paths (`removes`): up to 100,000 entries in 10 seconds. It runs nothing of the call or of the repository: git
+lists the commit and the files are compared by their hash, since `git status` would run the filters and the file monitor
+the repository names. The agent's words lose the secrets of a known shape (`[redacted]`), and are in memory only. The
+Console reads the same in `attention::list` and `attention::get`, as `asked`; an agent of another conversation does not.
+
+**What was decided.** The set carries the last 50 answers given in the person's name, by the item: `decided[id] {at,
+activity_id, project, kind, what, action, answer, by}`. `kind` is `approval` (`approve`, `deny`), `question` (`answer`)
+or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked, and `answer` the option in its
+exact words, or the person's own (300 characters). `by.place` is `cloud`, with the browser's `key_id` and `label` while
+the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` (who answered there is
+said only here), or `agent`. An item that closed with nobody's name, or that was put aside, is not a decision, and
+nothing from before the project was shared is told. The answer is the harness's: it is read from `harness::ask::list`,
+kept in memory, and read again after a restart; absent means that this machine does not know it.
+
+**Where the person is called.** The first part of the set has `channels: [{channel, state, to, shared, failed_at}]`: the
+channels that have where to send and whose worker is connected and set up. `state` is `on`, `failing` (the last one did
+not arrive, at `failed_at`) or `off`. `to` is the place as the channel calls it. `shared` says that others may read and
+answer there: a channel or a group of Slack, a group of Telegram or WhatsApp; it is absent when the address does not
+say, as with e-mail. An empty list means that no channel is connected, and no list that they were not read yet. They are
+read again when something of them changes and once an hour, because some workers ask their platform.
 
 **What iii cloud runs of a project.** The `iii-cloud` worker says which iii cloud projects each folder of a project
 belongs to and how its work compares with what is live (`iii-cloud::project::status`, which only reads). The control
 plane asks it at the end of a turn, when something of iii cloud changes and every minute while the machine shares or
-the page is open, for every project of the machine, and keeps the answer in memory. `federation::view` carries the
-ids only (`projects[].cloud`, up to ten). The repository, the branch, the subjects that are not live (`places`) and
-which work made each commit of the last 14 days (`made`) go in the sealed set, and never a folder; the contract is
-`tests/fixtures/names-v1-places.json`. A commit's author is the one conversation that was at work in that folder at
-that second, and nobody when there were two (`commit_made`). `federation::set {cloud_links: {<project>: {add,
-remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same body. Without that
-worker, or with one that lacks the function, the fields are absent.
+the page is open, for every project of the machine, and keeps the answer in memory. `federation::view` carries the ids
+only (`projects[].cloud`, up to ten). The repository, the branch, the subjects that are not live (`places`) and which
+work made each commit of the last 14 days (`made`) go in the sealed set, and never a folder; the contract is
+`tests/fixtures/names-v1-places.json`. A place is said with nothing pending too: `counted_at` is when git counted
+`changed` and `unpushed`, and without it (git did not answer, or an older worker) the two say nothing, zero included.
+An environment in `not_live` with `count: 0` has every commit of the folder, and one that is absent was not compared.
+The folders of one repository are one place: their files add up, the commits are of the folder with more of them, and
+one that was not counted or not compared leaves the place that way. While git does not count, the last count holds for
+ten minutes on the same commit. The hour alone seals nothing again. A commit's author is the one conversation that was
+at work in that folder at that second, and nobody when there were two (`commit_made`). `federation::set {cloud_links:
+{<project>: {add, remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same
+body. Without that worker, or with one that lacks the function, the fields are absent.
 
 **Stopping from iii cloud.** `commands.preview` answers with the counts and five lists (`will_apply`, `stops_with`,
 `kept_shared`, `impacted`, `skipped`); an item is `{activity_id, label, effect?, why?, with?, used_by?,
@@ -443,11 +481,16 @@ environment and what it is about (a deployment, an incident, the errors since a 
 The control plane takes it out before the provider sees the input, refuses it with `not_linked` when the project is
 not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in the folder of the link, which refuses
 with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
-the sealed set (`fixes`, by activity, for 14 days), never in the clear. The agent stops when the fix is ready; the
+the sealed set (`fixes`, by activity, for 14 days), never in the clear. `work_id` of an entry is the order that began it,
+absent when the fix began on the machine: one conversation has the fixes of many orders. The agent stops when the fix is ready; the
 chat's `deploy_fix {activity_id, environment_id?, handoff_id?}` puts it live, needs the chat and `remote_commands`, and
 is one deploy however many times it is asked for. With `handoff_id` it is that fix or none: `not_ready` when another one
 got ready in its place. A merge may outlast the answer, so `ack` means accepted and `fixes[].deploy`
-says how it went (`sending`, `sent`, `refused` with a code).
+says how it went (`sending`, `sent`, `refused` with a code). After a refusal that the agent can put right (`main_moved`
+and the others whose item says "Ask to check it again"), `check_fix {activity_id, environment_id, handoff_id}` asks it to,
+with the permissions of `deploy_fix` and by the path of that item: the machine writes the message, one however many times
+it is asked for. It answers `not_ready` when the fix does not wait for that, and `not_sent` when its chat did not take the
+message. The fix then goes on without asking until it is checked, while `remote_commands` and the chat stay on.
 
 One agent works on an environment at a time, and the fixes asked for meanwhile wait in a queue. Such an entry has
 `waits_for {handoff_id, position, asks, risk}`: the agent it waits for (the `handoff_id` of another entry, or of one
@@ -455,14 +498,24 @@ that is no fix), its place from 1, whether that agent waits for the person, and 
 is not of the entry. `deployment_number`, of an entry and in `waits_for`, is the number of the deployment it is about,
 absent when there is none or the machine does not know it. `waits_for.draft` is there when that agent has not begun: its message is a draft on the machine,
 and the queue waits for the person to send it. Of a conversation, the last ten entries are told and every one that waits. The chat's
-`cancel_fix {handoff_id}`, with the permissions of `deploy_fix`, takes one out of the queue; one that began is refused
-with `not_waiting` and its agent goes on.
+`cancel_fix {handoff_id}`, with the permissions of `deploy_fix`, takes one out of the queue, or ends one that is `asking`
+or `failed`: its branch, its pull request and its conversation stay. One whose agent is at work is refused with
+`not_waiting` and goes on. A new order for the deployment of one that is `asking` or `failed` ends it too, and begins
+another with a `handoff_id` of its own.
 
 A fix that is ready stays `ready`, with its press and its item in Needs you, while the next one of the queue works over
 it. When that one is ready too, it has `carries` (the ids of the entries that go up with it, none that is live already),
 and the earlier entry is `stopped`, `why: replaced`, with `goes_with`: one press for both. It has its press back when the
-next one works again, stops or fails. The deployment of one fix of this machine never closes the item of another as
+next one works again, stops or fails. An entry that is `failed`, `why: already_fixed`, needs nothing: the ready fix in
+`fixed_by {handoff_id, about}` fixes that failure too (absent: it is not there any more). The deployment of one fix of this machine never closes the item of another as
 "Live again".
+
+A ready entry, or one with `goes_with`, says what the fix changed in `changes [{what, files [{file, added, removed, is}],
+tested, with, at}]`, as the `iii-cloud` worker tells it ("What the fix changed, and what was tested" in its README): the
+files are git's, `what` is the agent's words, and `tested` is `seen` (this machine has that test, `with` it, after the
+last edit), `said` (only the agent does) or `no`. The last one, with no `what`, has the files the agent said nothing of,
+and `more_files` counts the ones left out. Absent means not known. It is in memory only, like the agent's reasons, and of
+one conversation the newest fixes say it first, up to 40 KiB.
 
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words

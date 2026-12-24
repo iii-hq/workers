@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{Local, TimeZone};
 use iii_activity::{ActivityRecord, Usage};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -67,11 +68,28 @@ pub fn record(
     Ok(())
 }
 
-/// When the budget day that contains `now` began; `offset_minutes` is how far
-/// east of UTC the day starts.
-pub fn day_start(now: i64, offset_minutes: i32) -> i64 {
-    let offset = i64::from(offset_minutes) * 60_000;
-    (now + offset).div_euclid(DAY_MS) * DAY_MS - offset
+/// When the day of the costs that contains `now` began: at midnight on this
+/// machine's clock, or `offset_minutes` east of UTC when the person set it.
+pub fn day_start(now: i64, offset_minutes: Option<i32>) -> i64 {
+    match offset_minutes {
+        Some(minutes) => {
+            let offset = i64::from(minutes) * 60_000;
+            (now + offset).div_euclid(DAY_MS) * DAY_MS - offset
+        }
+        None => midnight(now, &Local).unwrap_or_else(|| day_start(now, Some(0))),
+    }
+}
+
+/// The midnight before `now` in `zone`; the first hour of a day that has no
+/// midnight (the clocks went forward at 00:00).
+fn midnight<Z: TimeZone>(now: i64, zone: &Z) -> Option<i64> {
+    let day = zone.timestamp_millis_opt(now).single()?.date_naive();
+    (0..3)
+        .find_map(|hour| {
+            zone.from_local_datetime(&day.and_hms_opt(hour, 0, 0)?)
+                .earliest()
+        })
+        .map(|start| start.timestamp_millis())
 }
 
 /// The cost to show: `usd` when something reported one (`costed` events) or
@@ -371,14 +389,37 @@ mod tests {
     #[test]
     fn the_budget_day_starts_where_the_person_says() {
         let noon = 10 * DAY_MS + 12 * 3_600_000;
-        assert_eq!(day_start(noon, 0), 10 * DAY_MS);
+        assert_eq!(day_start(noon, Some(0)), 10 * DAY_MS);
         // Three hours west of UTC: the day began at 03:00 UTC.
-        assert_eq!(day_start(noon, -180), 10 * DAY_MS + 3 * 3_600_000);
+        assert_eq!(day_start(noon, Some(-180)), 10 * DAY_MS + 3 * 3_600_000);
         assert_eq!(
-            day_start(10 * DAY_MS + 2 * 3_600_000, -180),
+            day_start(10 * DAY_MS + 2 * 3_600_000, Some(-180)),
             9 * DAY_MS + 3 * 3_600_000,
             "before 03:00 UTC it is still yesterday there"
         );
+    }
+
+    /// "$5.45" turned "$0.00" at nine in the evening, midnight of UTC.
+    #[test]
+    fn the_day_is_this_machines_unless_the_person_says_another() {
+        let evening = 10 * DAY_MS + 3_600_000;
+        let here = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        assert_eq!(
+            midnight(evening, &here),
+            Some(9 * DAY_MS + 3 * 3_600_000),
+            "22:00 there: the day goes on"
+        );
+        let now = iii_activity::now_ms();
+        let began = Local
+            .timestamp_millis_opt(day_start(now, None))
+            .single()
+            .unwrap();
+        assert_eq!(
+            began.date_naive(),
+            Local.timestamp_millis_opt(now).unwrap().date_naive()
+        );
+        assert!(began.timestamp_millis() <= now);
+        assert_eq!(Some(began.timestamp_millis()), midnight(now, &Local));
     }
 
     #[test]

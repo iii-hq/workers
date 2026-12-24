@@ -1309,6 +1309,7 @@ export type FcallPatch = Partial<
     | 'functionCallId'
     | 'namespace'
     | 'pendingAt'
+    | 'asksEveryTime'
     | 'filesystemAccess'
     | 'functionId'
     | 'unresolvedTarget'
@@ -1491,6 +1492,7 @@ export function applyEntryUpsert(
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
       pendingAt: existing.pendingAt,
+      asksEveryTime: existing.asksEveryTime,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),

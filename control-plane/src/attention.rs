@@ -22,9 +22,11 @@ use crate::store::StoreError;
 use crate::store::rows;
 use crate::types::{AttentionEvent, AttentionRespondRequest, DidNot, PreviewRequest};
 
+pub mod asked;
 mod fix_ready;
-pub use fix_ready::fixes;
-pub(crate) use fix_ready::put_live;
+mod loss;
+pub use fix_ready::{PREFIX as FIX_ITEM, fixes};
+pub(crate) use fix_ready::{check_fix, put_live};
 
 /// Whether an open item waits for the person, "Needs you": the one rule. The
 /// summary counts by it, `attention::list` and `attention::get` say it of each
@@ -221,9 +223,18 @@ pub struct Held {
     pub arguments: Option<String>,
 }
 
-/// What a held call's item waits on; `None` when it is not held any more, or not the same hold.
-pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
-    let (session, call, since) = held_ids(item_id)?;
+/// What the gate says of the call an item waits on.
+enum Pending {
+    Held(Value),
+    /// It is not held any more, or not the same hold.
+    Gone,
+    NoAnswer,
+}
+
+async fn pending_of(ctx: &Ctx, item_id: &str) -> Pending {
+    let Some((session, call, since)) = held_ids(item_id) else {
+        return Pending::Gone;
+    };
     let answer = ctx
         .iii
         .call(CallRequest {
@@ -232,12 +243,23 @@ pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
             action: None,
             timeout_ms: Some(5_000),
         })
-        .await
-        .ok()?;
-    let pending = answer.get("pending").filter(|pending| !pending.is_null())?;
-    if since.is_some_and(|since| pending["pending_at"].as_i64().is_some_and(|at| at != since)) {
-        return None;
+        .await;
+    let Ok(mut answer) = answer else {
+        return Pending::NoAnswer;
+    };
+    let pending = answer["pending"].take();
+    let other = |since| pending["pending_at"].as_i64().is_some_and(|at| at != since);
+    if pending.is_null() || since.is_some_and(other) {
+        return Pending::Gone;
     }
+    Pending::Held(pending)
+}
+
+/// What a held call's item waits on; `None` when it is not held any more, or not the same hold.
+pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
+    let Pending::Held(pending) = pending_of(ctx, item_id).await else {
+        return None;
+    };
     let arguments = &pending["arguments_excerpt"];
     Some(Held {
         function_id: pending["function_id"].as_str().map(str::to_owned),
@@ -455,7 +477,7 @@ fn failure_kinds(ctx: &Ctx) -> Vec<String> {
 /// provider's `finished_at`, which a restarted run may keep. A run or a worker
 /// that failed raises one item per episode and clears it when it runs again (a
 /// shell job inside an agent's work never does: the agent handles it, D32);
-/// two independent agent sessions in the same workspace raise a conflict.
+/// independent agent sessions at work in the same workspace are told, once for the place.
 pub async fn scan(ctx: &Ctx, touched: &[String]) {
     let kinds = failure_kinds(ctx);
     let mut sessions = false;
@@ -524,25 +546,45 @@ pub async fn scan(ctx: &Ctx, touched: &[String]) {
     }
 }
 
-/// The pairs of independent root sessions that work in the same place.
-pub fn conflicting(sessions: &[(String, String, String, String)]) -> Vec<(usize, usize)> {
+/// The independent root sessions that work in the same place, each place once.
+pub fn conflicting(sessions: &[(String, String, String, String)]) -> Vec<Vec<usize>> {
     // (id, name, workspace_key, workspace_ancestors)
-    let mut pairs = Vec::new();
-    for (a, first) in sessions.iter().enumerate() {
-        for (b, second) in sessions.iter().enumerate().skip(a + 1) {
-            let inside = |key: &str, ancestors: &str| {
-                !key.is_empty() && ancestors.split(',').any(|ancestor| ancestor == key)
-            };
-            let same = !first.2.is_empty() && first.2 == second.2;
-            if same || inside(&first.2, &second.3) || inside(&second.2, &first.3) {
-                pairs.push((a, b));
-            }
-        }
+    let inside = |key: &str, ancestors: &str| {
+        !key.is_empty() && ancestors.split(',').any(|ancestor| ancestor == key)
+    };
+    let together = |first: usize, second: usize| {
+        let (first, second) = (&sessions[first], &sessions[second]);
+        let same = !first.2.is_empty() && first.2 == second.2;
+        same || inside(&first.2, &second.3) || inside(&second.2, &first.3)
+    };
+    let mut places: Vec<Vec<usize>> = Vec::new();
+    for at in 0..sessions.len() {
+        // One that is beside two places makes them one.
+        let (beside, mut apart): (Vec<_>, Vec<_>) = places
+            .into_iter()
+            .partition(|place| place.iter().any(|other| together(*other, at)));
+        let mut place = beside.concat();
+        place.push(at);
+        place.sort_unstable();
+        apart.push(place);
+        places = apart;
     }
-    pairs
+    places.retain(|place| place.len() > 1);
+    places.sort();
+    places
+}
+
+/// "A and B", or "A, B and 2 more".
+fn names_of(names: &[&str]) -> String {
+    match names {
+        [first, second] => format!("{first} and {second}"),
+        [first, second, more @ ..] => format!("{first}, {second} and {} more", more.len()),
+        few => few.concat(),
+    }
 }
 
 async fn conflicts(ctx: &Ctx) {
+    // One that is idle, or waits for the person, changes nothing in the folder.
     let sessions: Vec<(String, String, String, String)> = ctx
         .store
         .with_conn(|conn| {
@@ -550,7 +592,7 @@ async fn conflicts(ctx: &Ctx) {
                 "SELECT id, COALESCE(name,''), COALESCE(json_extract(attributes, '$.workspace_key'), ''),
                         COALESCE(json_extract(attributes, '$.workspace_ancestors'), '')
                  FROM activities WHERE kind = 'agent.session' AND parent_id IS NULL
-                   AND observed_state NOT IN ('stopped','completed','failed') ORDER BY id",
+                   AND observed_state IN ('starting','running') ORDER BY id",
             )?;
             statement
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -558,25 +600,35 @@ async fn conflicts(ctx: &Ctx) {
         })
         .unwrap_or_default();
     let mut wanted = Vec::new();
-    for (a, b) in conflicting(&sessions) {
-        let (first, second) = (&sessions[a], &sessions[b]);
-        let id = format!("{CONFLICT_PREFIX}{}|{}", first.0, second.0);
+    for place in conflicting(&sessions) {
+        let all: Vec<_> = place.iter().map(|at| &sessions[*at]).collect();
+        let ids: Vec<&str> = all.iter().map(|s| s.0.as_str()).collect();
+        let names: Vec<&str> = all.iter().map(|s| s.1.as_str()).collect();
+        let which: Vec<String> = all.iter().map(|s| format!("{} ({})", s.1, s.0)).collect();
+        let id = format!("{CONFLICT_PREFIX}{}", ids.join("|"));
         wanted.push(id.clone());
+        // It closed when they stopped, and they work there again. One the person dismissed stays so.
+        let _ = ctx.store.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM attention WHERE id = ?1 AND state = 'resolved'",
+                [&id],
+            )
+        });
         let record = item(
             id,
-            Some(first.0.clone()),
+            Some(ids[0].to_owned()),
             "conflict",
-            AttentionSeverity::Warning,
-            format!("{} and {} work in the same place", first.1, second.1),
+            AttentionSeverity::Info,
+            format!("{} work in the same place", names_of(&names)),
             format!(
-                "Two agent sessions that do not depend on each other are active in the same folder or one inside the other: {} ({}) and {} ({}).",
-                first.1, first.0, second.1, second.0
+                "Agent sessions that do not depend on each other are working in the same folder or one inside the other: {}.",
+                which.join(", ")
             ),
             vec![action("dismiss", "Dismiss", None)],
         );
         let _ = raise(ctx, record).await;
     }
-    // A conflict that ended: one of the two is no longer active, or they moved.
+    // It ended: one of them is no longer at work, or moved.
     let open: Vec<String> = ctx
         .store
         .with_conn(|conn| {
@@ -1668,8 +1720,15 @@ mod tests {
         ];
         assert_eq!(
             conflicting(&sessions),
-            vec![(0, 1), (0, 2), (1, 2)],
+            vec![vec![0, 1, 2]],
             "a=b same folder; c is inside a and b; d and the unknown ones conflict with no one"
         );
+        // One in the folder that has both of the others in it joins them, whatever the order.
+        let apart = [session("a", "k1", "k0"), session("b", "k2", "k0")];
+        assert!(conflicting(&apart).is_empty());
+        let around = [apart.as_slice(), &[session("c", "k0", "")]].concat();
+        assert_eq!(conflicting(&around), vec![vec![0, 1, 2]]);
+        assert_eq!(names_of(&["A", "B"]), "A and B");
+        assert_eq!(names_of(&["A", "B", "C"]), "A, B and 1 more");
     }
 }

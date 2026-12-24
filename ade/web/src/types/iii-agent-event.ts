@@ -99,6 +99,8 @@ export interface PendingApprovalRecord {
   session_id: string
   turn_id: string
   arguments_excerpt?: unknown
+  /** The person is asked about this function every time: no "approve always" for it. Absent from an older gate. */
+  every_time?: boolean
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

@@ -29,6 +29,7 @@ import { useInPlace } from './still'
 import { projectLetter } from './company'
 import {
   agoOf,
+  type AskedRun,
   cadenceOf,
   type Clock as WallClock,
   dayOf,
@@ -42,6 +43,7 @@ import {
   LANE_FIRES,
   lanesOf,
   lastOf,
+  newestOf,
   nextOf,
   ownedBy,
   ownerOf,
@@ -62,7 +64,7 @@ import {
   startsOf,
   targetWith,
   tookText,
-  toneOfRun,
+  toneOf,
   unsaved,
   wentOf,
   whenText,
@@ -73,19 +75,25 @@ import { EveryPicker, NextDays, viewerZone, type When } from './when'
 
 export const SCHEDULE_EVENTS = ['cron::on-run', 'cron::on-schedule-changed'] as const
 
-/** The schedules and their day, read again when one runs or changes, and when the day does. */
-export function useSchedules(host: Host): Live<Schedules> {
+/**
+ * The schedules and their day, read again when one runs or changes, and when the day does. `ran` is told of each Run
+ * now by its activity: its row says so at once, and is read again until that run ended.
+ */
+export function useSchedules(host: Host): Live<Schedules> & { ran: (activityId: string) => void } {
+  const [asked, setAsked] = useState<ReadonlyMap<string, AskedRun>>(new Map())
+  const askedNow = useRef(asked)
   const read = useCallback(async (): Promise<Schedules> => {
     const day = dayOf(Date.now())
     const viewer_timezone = viewerZone()
     const [list, fires] = await Promise.all([host.iii.call('cron::schedules::list', { viewer_timezone }), host.iii.call('cron::schedules::fires', { ...day, viewer_timezone, max_per_schedule: LANE_FIRES }).catch(() => null)])
     const sent = await Promise.all(
-      unsaved(list).map(async (id) => [id, readRuns(await host.iii.call('cron::runs::list', { id, limit: 1 }).catch(() => null)).runs[0]] as const),
+      unsaved(list, askedNow.current).map(async (id) => [id, readRuns(await host.iii.call('cron::runs::list', { id, limit: 1 }).catch(() => null)).runs[0]] as const),
     )
     return readSchedules(list, fires, day, new Map(sent.flatMap(([id, run]) => (run ? [[id, run] as const] : []))))
   }, [host])
   const live = useRead(host, 'schedules', read, SCHEDULE_EVENTS)
-  const { data, refresh } = live
+  const { refresh } = live
+  const data = useMemo(() => live.data && { ...live.data, asked }, [live.data, asked])
   const now = useMinute()
   const known = useRef(data)
   known.current = data
@@ -100,7 +108,18 @@ export function useSchedules(host: Host): Live<Schedules> {
     const t = setTimeout(refresh, 3000)
     return () => clearTimeout(t)
   }, [data, refresh])
-  return live
+  const ran = useCallback(
+    (activityId: string) => {
+      const row = known.current?.rows.find((r) => isItsActivity(r, activityId))
+      if (row) {
+        askedNow.current = new Map(askedNow.current).set(row.id, { after: newestOf(row, known.current?.sent ?? new Map())?.id ?? null, at: Date.now() })
+        setAsked(askedNow.current)
+      }
+      refresh()
+    },
+    [refresh],
+  )
+  return { ...live, data, ran }
 }
 
 /** The clock of the lanes: a minute at a time. */
@@ -114,13 +133,13 @@ export function useMinute(): number {
 }
 
 /** A schedule and its activity are the same thing twice: the id of one ends with the id of the other. */
-const isItsActivity = (row: Pick<ScheduleRow, 'id'>, a: ActivitySummary) => a.provider === 'cron' && a.id.endsWith(`:schedule:${row.id}`)
+const isItsActivity = (row: Pick<ScheduleRow, 'id'>, activityId: string) => activityId.endsWith(`:cron:schedule:${row.id}`)
 
-const activityOf = (row: Pick<ScheduleRow, 'id'>, activities: readonly ActivitySummary[]): ActivitySummary | null => activities.find((a) => isItsActivity(row, a)) ?? null
+const activityOf = (row: Pick<ScheduleRow, 'id'>, activities: readonly ActivitySummary[]): ActivitySummary | null => activities.find((a) => isItsActivity(row, a.id)) ?? null
 
 export const inProject = (row: Pick<ScheduleRow, 'id'>, activities: readonly ActivitySummary[], project: string | null): boolean => !project || activityOf(row, activities)?.project_id === project
 
-export const scheduleOf = (activity: ActivitySummary | null, rows: readonly ScheduleRow[] | undefined): ScheduleRow | null => (activity && rows?.find((row) => isItsActivity(row, activity))) ?? null
+export const scheduleOf = (activity: ActivitySummary | null, rows: readonly ScheduleRow[] | undefined): ScheduleRow | null => (activity && rows?.find((row) => isItsActivity(row, activity.id))) ?? null
 
 const STARTS_ICON = { agent: Bot, workflow: Workflow, function: Zap } as const
 const OWNER_ICON = { you: User, worker: Server, chat: MessageSquare } as const
@@ -283,8 +302,9 @@ function SchedulesError({ message, onRetry }: { message: string; onRetry: () => 
 }
 
 function LastRun({ row, all, now, quiet }: { row: ScheduleRow; all: Schedules; now: number; quiet?: boolean }) {
-  const last = lastOf(row, all.sent)
-  if (!last) return quiet ? null : <span className="cp-ui-faint">Not yet</span>
+  const last = lastOf(row, all, now)
+  // The runs of a worker's housekeeping are not read: whether it ran is not known here.
+  if (!last) return quiet ? null : <span className="cp-ui-faint">{row.internal ? '' : 'Not yet'}</span>
   const ago = last.at != null ? agoOf(last.at, now) : null
   return (
     <span className="cp-sc-c" title={last.why ?? undefined}>
@@ -452,7 +472,7 @@ export function ScheduleDetail({
   }, [host, listed.id, workflow, activity.id])
   const live = useRead(host, 'schedule', read, SCHEDULE_EVENTS)
   // The list was read again, and says another last run or another next one: so do the runs under it.
-  const last = lastOf(listed, all.sent)
+  const last = lastOf(listed, all, now)
   const said = `${listed.nextAt} ${last?.at} ${last?.word}`
   const { refresh } = live
   const heard = useRef(said)
@@ -465,7 +485,7 @@ export function ScheduleDetail({
   const answer = live.data?.runs
   const runs = answer?.runs ?? []
   const bars = useMemo(() => (answer ? barsOf(answer, PAGE, clock, now) : null), [answer, clock, now])
-  const note = sentNote(runs.slice(0, shown))
+  const note = sentNote(runs.slice(0, shown), now)
   const drill = layout === 'drill'
   const Icon = STARTS_ICON[startsOf(row)]
   const name = scheduleName(row)
@@ -597,16 +617,16 @@ export function ScheduleDetail({
                 Resume
               </Button>
             )}
-            {can('stop') && (
-              <Button acts size={size} variant="secondary" onClick={() => ask('stop')}>
-                {row.origin === 'chat' ? <Trash2 size={16} /> : <CircleStop size={16} />}
-                {row.origin === 'chat' ? 'Remove' : 'Stop'}
-              </Button>
-            )}
             {row.origin === 'chat' && row.owner.sessionId && (
               <Button size={size} variant="secondary" onClick={() => onOpenConversation(row.owner.sessionId as string)}>
                 <MessageSquare size={16} />
                 Open its chat
+              </Button>
+            )}
+            {can('stop') && (
+              <Button acts size={size} variant="ghost" onClick={() => ask('stop')}>
+                {row.origin === 'chat' ? <Trash2 size={16} /> : <CircleStop size={16} />}
+                {row.origin === 'chat' ? 'Remove' : 'Stop'}
               </Button>
             )}
             <span className="cp-ui-sp" />
@@ -656,14 +676,15 @@ function RunBars({ bars, linkOf }: { bars: ReturnType<typeof barsOf>; linkOf: (r
 
 function RunRow({ run, clock, now, onOpen }: { run: Run; clock: WallClock; now: number; onOpen: (() => void) | null }) {
   const at = runAt(run)
-  const tone = toneOfRun(run.status)
+  const tone = toneOf(run, now)
+  const word = wentOf(run, now)
   const why = whyOf(run, clock)
   const body = (
     <>
-      <i className={`cp-sc-dot is-${tone}`} role="img" aria-label={wentOf(run)} />
+      <i className={`cp-sc-dot is-${tone}`} role="img" aria-label={word} />
       <span className="cp-scd-at">
-        {at != null ? whenText(clock, at, now) : wentOf(run)}
-        {at != null && <span className="cp-ui-faint">{` · ${wentOf(run)}`}</span>}
+        {at != null ? whenText(clock, at, now) : word}
+        {at != null && <span className="cp-ui-faint">{` · ${word}`}</span>}
         {why && <span className="cp-scd-err">{why}</span>}
       </span>
       {run.tookMs != null && <span className="cp-ui-mono cp-ui-faint">{tookText(run.tookMs)}</span>}

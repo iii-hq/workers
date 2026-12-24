@@ -16,7 +16,7 @@ import { rcValues, valueItem } from '../fixtures/values'
 import { handOff } from '../handoff'
 import { hubOf, useStatus } from '../hub'
 import { WithMiniChat } from '../MiniChat'
-import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
+import { agentAsks, checklist, EVENTS_FN, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
 import type { Route } from '../route'
 import type { ChangeEvent, Deploy, Status, WorkerError } from '../types'
@@ -793,6 +793,45 @@ describe('when the check cannot finish', () => {
     await stage({ ...stopped, agent: { ...stopped.agent!, state: 'done' } })
     expect(region('Your agent')?.textContent).toContain("Your agent couldn't fix 1 problem")
     expect(btn('Ask your agent to finish')).toBeTruthy()
+  })
+
+  it('an agent that fixed the one problem it was asked says so, and that another is left, with its button (D-183)', async () => {
+    const stopped = B('state-stopped')
+    const open = stopped.check!.problems.find((p) => p.severity === 'block' && p.owner === 'agent')!
+    const second = { ...open, id: 'second', title: 'The second one', file: 'worker/second.py' }
+    const ended = (state: 'done' | 'stopped', asked: string[], problems = [open]) => ({
+      ...stopped,
+      check: { ...stopped.check!, problems },
+      agent: { ...stopped.agent!, state, note: null, problem_ids: asked },
+    })
+    const said = () => region('Your agent')?.textContent
+
+    const h = await stage(ended('done', ['the one it fixed']))
+    expect(said()).toContain('Your agent fixed what you asked')
+    expect(said()).toContain('Another problem still locks Deploy.')
+    expect(said()).not.toContain("couldn't")
+    await click([...region('Your agent')!.querySelectorAll('button')].find((b) => /to fix it$/.test(b.textContent!)))
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff').at(-1)?.payload).toMatchObject({
+      kind: 'ready',
+      problem_ids: [open.id],
+      pressed: true,
+    })
+
+    await stage(ended('done', ['the one it fixed'], [open, second]))
+    expect(said()).toContain('2 other problems still lock Deploy.')
+    expect(said()).toContain('Ask your agent to fix them')
+
+    // One of the two it was asked is still there: only that one is what it could not fix.
+    await stage(ended('done', ['the one it fixed', open.id], [open, second]))
+    expect(said()).toContain("Your agent couldn't fix 1 problem")
+    await stage(ended('stopped', ['the one it fixed', open.id], [open, second]))
+    expect(said()).toContain('1 problem is still its to fix.')
+    await stage(ended('stopped', ['the one it fixed']))
+    expect(said()).toContain('Another problem still locks Deploy.')
+
+    // The local run it was asked to fix did not pass.
+    await stage(ended('done', ['local_run']))
+    expect(said()).toContain("Your agent couldn't fix 1 problem")
   })
 
   it('signed out: sign in again, nothing else is lost', async () => {
@@ -3093,6 +3132,17 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
 
   const production = (over: Partial<Status> = {}): Status => ({ ...base, check: ready, checks: [], pr: null, ...over })
 
+  it('the pull request the worker just opened takes the place of "No pull request yet" with nothing read again (D-174)', async () => {
+    const h = await stage(production(), marker)
+    expect(text()).toContain('No pull request yet.')
+    const before = h.calls.length
+    const record = { ...pr, number: 77, head_sha: ready.commit }
+    await act(async () => void h.handlers.get(`${EVENTS_FN}::console-test`)?.({ kind: 'pull', id: '77', record }))
+    expect(text()).not.toContain('No pull request yet.')
+    expect(text()).toContain('#77')
+    expect(h.calls).toHaveLength(before)
+  })
+
   it('production with no pull request: the main button asks your agent to open it, then it merges and deploys', async () => {
     const h = await stage(production(), marker)
     expect(title()).toMatch(/production deploys through a pull request|problems? before production/)
@@ -3419,6 +3469,45 @@ describe('the review fixes', () => {
     await openStage('Local run')
     expect(text()).toContain('image pull limit reached.')
   })
+  it('a build or a worker that fails here should fail in iii cloud too: the fix comes first, and Deploy stays open', async () => {
+    const headButtons = () => [...(el.querySelector('.cl-pagehead-actions')?.querySelectorAll('button') ?? [])]
+    const primaries = () => headButtons().filter((b) => b.dataset.variant === 'primary')
+    const broken = runFailed({ code: 'BUILD_FAILED', stage: 'build', message: '`tsc` exited 2.', owner: 'agent' })
+    const h = await stage(broken)
+    expect(title()).toBe("iii cloud's plan accepts 9c04e7f · the build failed here")
+    expect(text()).toContain(
+      'The build failed here. iii cloud runs the same build, so it should fail there too. You can still deploy.',
+    )
+    expect(text()).not.toContain('Nothing locks Deploy.')
+    expect(primaries().map((b) => b.textContent)).toEqual(['Fix with your agent'])
+    // What the press lets the agent do is said beside it.
+    expect(el.querySelector('.cl-pagehead .iii-cloud-pressnote')).toBeTruthy()
+    // No lock: Deploy is there to press, and its dialog says the same.
+    expect(deployButton()?.hasAttribute('disabled')).toBe(false)
+    const dialog = await confirmation()
+    expect(dialog?.textContent).toContain(
+      'The build failed here: iii cloud runs the same build, so it should fail there too; what is live keeps serving if it does.',
+    )
+    await click(btn('Cancel'))
+    await click(primaries()[0])
+    expect(handoffs(h)[0].payload).toMatchObject({ pressed: true, problem_ids: ['local_run'] })
+
+    // The agent is on it: nothing to press first, and running it again is not what the page asks for.
+    await stage({ ...broken, agent: { ...rcFixing.agent!, environment_id: broken.check!.environment_id } })
+    expect(text()).toContain('should fail there too')
+    expect(primaries()).toEqual([])
+    expect(el.querySelector('.cl-pagehead .iii-cloud-pressnote')).toBeNull()
+
+    await stage(runFailed({ code: 'WORKERS_NOT_READY', stage: 'workers', message: 'x', owner: 'agent' }))
+    expect(text()).toContain("A worker didn't start here. iii cloud starts the same code, so it should fail there too.")
+    expect(primaries().map((b) => b.textContent)).toEqual(['Fix with your agent'])
+
+    // What may be this machine's says nothing of iii cloud, and Deploy is what the page asks for.
+    await stage(runFailed({ code: 'RUN_TIMEOUT', stage: 'build', message: 'x', owner: 'agent' }))
+    expect(text()).not.toContain('should fail there too')
+    expect(primaries().map((b) => b.textContent)).toEqual([expect.stringMatching(/^Deploy to/)])
+  })
+
   it('a running local run has a Stop that calls check::cancel; the cancelled run says so plainly', async () => {
     const running = B('deploy-checking')
     const h = await stage(running, { 'iii-cloud::check::cancel': { status: 'failed' } })

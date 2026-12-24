@@ -16,6 +16,7 @@ import * as cl from './cloud'
 import { useDeploymentStats } from './cloudData'
 import { type DeploymentList, useBars } from './EnvOverview'
 import { FailureCard, FailurePeek, FixButton, failureTitle } from './FailureCard'
+import { FixLineCard } from './fixLine'
 import { LOCKED_WHY, useLocked } from './hub'
 import { OpenInIde, workspaceDir } from './ide'
 import {
@@ -393,6 +394,8 @@ export function Deployments({
           }
         />
       ) : null}
+      {/* The fix of another one that is ready, or at work: this failure has a button of its own (D-158). */}
+      {head ? <FixLineCard host={host} status={status} here={head.id} /> : null}
       {all.length ? <Kpis host={host} status={status} envId={envId} rows={all} live={live} /> : null}
       {all.length ? (
         <div className="iii-cloud-dfilters">

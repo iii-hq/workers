@@ -1475,6 +1475,12 @@
   color: var(--color-ink-faint);
   font-size: 12px;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-line-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-line-acts > button,
 [data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-line-row > button {
   min-height: 44px;
 }

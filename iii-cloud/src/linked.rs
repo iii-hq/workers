@@ -421,19 +421,35 @@ async fn local(folder: &str) -> Result<Local, NoProject> {
                 false => NoProject::NoFolder,
             })?;
     let origin = git(&root, &["config", "--get", "remote.origin.url"]).await;
-    let facts = crate::project::checkout_facts(&root).await;
+    let head = crate::project::head_of(&root).await;
     Ok(Local {
         repository: origin
             .ok()
             .and_then(|url| crate::project::parse_remote(&url)),
-        checkout: facts.ok().map(|c| CheckoutBrief {
-            branch: c.branch,
-            head: c.head,
-            changed: c.changed_files.len() as u32,
-            unpushed: c.ahead,
+        checkout: head.ok().map(|(branch, head)| CheckoutBrief {
+            branch,
+            head,
+            changed: 0,
+            unpushed: 0,
+            counted_at: None,
         }),
         root,
     })
+}
+
+/// The files that are in no commit, and the commits that are only here. `None`: git did not say.
+async fn count(root: &Path) -> Option<(u32, u32)> {
+    let files = ["status", "--porcelain", "--untracked-files=all"];
+    let files = git(root, &files).await.ok()?.lines().count();
+    let commits = match git(root, &["rev-list", "--count", "@{u}..HEAD"]).await {
+        Ok(commits) => commits,
+        // Never sent, or its branch on GitHub is gone.
+        Err(_) => {
+            let args = ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"];
+            git(root, &args).await.ok()?
+        }
+    };
+    Some((files as u32, commits.trim().parse().ok()?))
 }
 
 async fn read_folder(
@@ -468,23 +484,35 @@ async fn read_folder(
         // Git did not answer: nothing is said of the folder, and no reason is made up.
         None => None,
     };
-    out.projects = linked(ctx, &folder, local.as_ref(), cloud, chosen, until).await;
-    if let Some(local) = &local {
-        if let Some(commits) = within(until, born(&local.root)).await {
-            out.commits = commits;
+    // Beside the rest: git takes long to count a big folder, and nothing else of it waits for that.
+    let counted = async {
+        let of = local.as_ref().filter(|l| l.checkout.is_some())?;
+        within(until, count(&of.root)).await.flatten()
+    };
+    let rest = async {
+        out.projects = linked(ctx, &folder, local.as_ref(), cloud, chosen, until).await;
+        if let Some(local) = &local {
+            if let Some(commits) = within(until, born(&local.root)).await {
+                out.commits = commits;
+            }
+            compare(ctx, local, cloud, &mut out, until).await;
+            if out.projects.is_empty() {
+                out.why = if local.checkout.is_none() {
+                    Some(NoProject::NoCommits)
+                } else if local.repository.is_none() {
+                    Some(NoProject::NoGithub)
+                } else {
+                    known.then_some(NoProject::NotInIiiCloud)
+                };
+            }
+        } else if !out.projects.is_empty() {
+            out.why = None;
         }
-        compare(ctx, local, cloud, &mut out, until).await;
-        if out.projects.is_empty() {
-            out.why = if local.checkout.is_none() {
-                Some(NoProject::NoCommits)
-            } else if local.repository.is_none() {
-                Some(NoProject::NoGithub)
-            } else {
-                known.then_some(NoProject::NotInIiiCloud)
-            };
-        }
-    } else if !out.projects.is_empty() {
-        out.why = None;
+    };
+    let (counted, ()) = tokio::join!(counted, rest);
+    if let (Some(checkout), Some((changed, unpushed))) = (&mut out.checkout, counted) {
+        (checkout.changed, checkout.unpushed) = (changed, unpushed);
+        checkout.counted_at = Some(chrono::Utc::now().timestamp_millis());
     }
     out
 }

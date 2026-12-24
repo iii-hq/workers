@@ -6,12 +6,15 @@ import type {
   AgentRun,
   ChangeEvent,
   Check,
+  CheckSummary,
   Connection,
   Deploy,
   HeldCall,
   Project,
+  PullRequest,
   Run,
   SecretRequest,
+  SendingDeploy,
   Status,
   WorkerError,
 } from './types'
@@ -101,6 +104,20 @@ export function forgetHubMemory() {
 const hubs = new WeakMap<Host, Hub>()
 const bySort = (a: Deploy, b: Deploy) => Date.parse(b.created_at) - Date.parse(a.created_at)
 
+const byTime = (a: CheckSummary, b: CheckSummary) => Date.parse(b.checked_at) - Date.parse(a.checked_at)
+/** A check as `Status.checks` lists it. */
+const inShort = (c: Check): CheckSummary => ({
+  id: c.id,
+  environment_id: c.environment_id,
+  commit: c.commit,
+  checked_at: c.checked_at,
+  duration_ms: c.duration_ms,
+  ready: c.ready,
+  problems: c.problems.filter((p) => p.owner !== 'none').length,
+  handoff_id: c.handoff_id ?? null,
+  manifest: c.manifest ?? null,
+})
+
 /** Applies one `iii-cloud::on-change` record to the status: upsert by kind and id. */
 export function applyChange(s: Status, ev: ChangeEvent): Status {
   switch (ev.kind) {
@@ -114,7 +131,8 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const current = !s.check || s.check.id === c.id || Date.parse(c.checked_at) >= Date.parse(s.check.checked_at)
       // `check_values_changed` stays as it is: whether another check is after the saved values is the worker's to say
       // (the hub reads the status again for it).
-      return (!env || c.environment_id === env) && current ? { ...s, check: c } : s
+      const checks = s.checks && [inShort(c), ...s.checks.filter((x) => x.id !== c.id)].sort(byTime)
+      return (!env || c.environment_id === env) && current ? { ...s, check: c, checks } : { ...s, checks }
     }
     case 'run': {
       const r = ev.record as Run
@@ -151,7 +169,7 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
         a.state === 'done' &&
         !!a.environment_id &&
         a.environment_id === env &&
-        !(a.pr_open || handoffPr(s)?.state === 'OPEN')
+        !(a.pr_open ?? handoffPr(s)?.state === 'OPEN')
       const agents =
         a.state === 'stopped' || unlisted
           ? rest
@@ -165,6 +183,12 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
     case 'deploy': {
       const d = ev.record as Deploy
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
+    }
+    case 'pull':
+      return { ...s, pr: ev.record as PullRequest, pr_error: null }
+    case 'sending': {
+      const { environment_id, commit } = ev.record as SendingDeploy
+      return s.project?.environment?.id === environment_id ? { ...s, sending: commit } : s
     }
     default:
       return s
@@ -240,6 +264,12 @@ export function hubOf(host: Host): Hub {
     const before = state.status
     const after = before ? applyChange(before, ev) : before
     set({ status: after })
+    // What no event brings: the pull request a deployment came from, merged here or elsewhere. A hidden tab reads all of
+    // it when the person is back.
+    if (before && ev.kind === 'deploy' && document.visibilityState === 'visible') {
+      const { id, outcome } = ev.record as Deploy
+      if (before.deploys.find((d) => d.id === id)?.outcome !== outcome) void hub.refresh(true, true)
+    }
     // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
     // says whether the new check is after them.
     if (before?.check_values_changed && after?.check && after.check.id !== before.check?.id) void hub.refresh(false)
@@ -387,10 +417,13 @@ export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
   const hub = hubOf(host)
   const state = useSyncExternalStore(hub.subscribe, hub.get)
   useEffect(() => {
-    // A status the worker kept from a while ago is not shown as current: it is read again from iii cloud.
+    // A status the worker kept from a while ago is not shown as current: it is read again from iii cloud. So is that of
+    // one that started again and read nothing since.
     void hub.refresh(false).then(() => {
-      const at = hub.get().status?.refreshed_at
-      if (refresh && at && Date.now() - Date.parse(at) > STALE_AFTER) void hub.refresh(true, true)
+      const { status } = hub.get()
+      if (!refresh || !status?.project) return
+      const at = status.refreshed_at
+      if (!at || Date.now() - Date.parse(at) > STALE_AFTER) void hub.refresh(true, true)
     })
     if (!refresh) return
     const back = () => {

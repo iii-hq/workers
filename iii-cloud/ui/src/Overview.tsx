@@ -14,6 +14,7 @@ import { useMembers } from './EnvDeploys'
 import {
   blockedNext,
   crashLoopOf,
+  failedNext,
   liveOf,
   NextCard,
   nextAction,
@@ -28,7 +29,7 @@ import {
 } from './EnvOverview'
 import { PlanIssues, usePlanBlock } from './EnvSide'
 import { blockingCount, type CheckStand, checkStand } from './findings'
-import { FixLineCard } from './fixLine'
+import { FixLineCard, useUnfixed } from './fixLine'
 import { OpenInIde, workspaceDir } from './ide'
 import { useFix } from './miniState'
 import {
@@ -38,6 +39,7 @@ import {
   DOING,
   deployOrigin,
   envPageUrl,
+  failsThereToo,
   lapse,
   needsAction,
   plainMessage,
@@ -273,7 +275,8 @@ function EnvKpis({
           stand === 'live'
             ? 'Nothing new to deploy'
             : stand === 'plan'
-              ? `the local run ${c?.run ? "didn't finish" : "hasn't started"}`
+              ? (failsThereToo(c?.run?.error?.code)?.what ??
+                `the local run ${c?.run ? "didn't finish" : "hasn't started"}`)
               : c
                 ? `here at ${clock(c.checked_at)}, the way iii cloud runs it`
                 : serving
@@ -598,6 +601,12 @@ export function EnvHome({
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
   const [retrying, setRetrying] = useState<Deploy | null>(null)
   const failed = next.state === 'failed' ? (status.deploys.find((d) => d.id === next.deployId) ?? null) : null
+  // Another fix comes first: the newest failure keeps its own way to be fixed, under it (D-158).
+  const besides = ['fix', 'agent', 'you'].includes(next.state)
+    ? failedNext(status, envId, { live, cloud: cloud?.deployments })
+    : null
+  const unfixed = status.deploys.find((d) => d.id === besides?.deployId)
+  const offer = useUnfixed(status, unfixed)
   const missing = useMissing(host, status, envId, failed, live)
   const target = rollbackTarget(cloud?.deployments)
   // The warning panel shows whenever iii cloud says a worker keeps restarting, in the window or after it; the quiet
@@ -715,6 +724,19 @@ export function EnvHome({
               )}
             </Guard>
             <FixLineCard host={host} status={status} />
+            {besides && unfixed && offer && !restarting ? (
+              <NextCard
+                host={host}
+                status={status}
+                envId={envId}
+                next={besides}
+                go={go}
+                label="Also"
+                buttons={
+                  <FailedActions host={host} status={status} deploy={unfixed} go={go} onRetry={setRetrying} peek />
+                }
+              />
+            ) : null}
             {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
             {plan.issues && next.state !== 'blocked' && !restarting ? (
               <NextCard

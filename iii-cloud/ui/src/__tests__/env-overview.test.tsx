@@ -1117,6 +1117,16 @@ describe('"Do it for me" on the Next card: every state with something to do, whi
     await settle()
     expect(kpi()).toContain(`${NEW_SHA.slice(0, 7)} plan passedthe local run hasn't started`)
     expect(tab()).toBe('Checkplan passed')
+    // The build failed here: it says so, not that the run did not finish.
+    const error = { stage: 'build', code: 'BUILD_FAILED', message: 'x', owner: 'agent' }
+    const failed = { ...plan, run: { ...passed.run!, status: 'failed', error } } as Status['check']
+    await mount(
+      dev({ check: failed }, clean),
+      ctx(page.context),
+      cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+    )
+    await settle()
+    expect(kpi()).toContain('plan passedthe build failed here')
     await mount(
       dev({ check: { ...plan, commit: served } }, clean),
       ctx(page.context),

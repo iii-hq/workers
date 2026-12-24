@@ -84,13 +84,14 @@ export function CloudPage({
     `iii-cloud:route:${paneKey}`,
     routeFromContext(panelContext?.context),
   )
-  // The last `panels.open` this pane followed: the same id again (a reload restoring the pane) is not a new one.
-  const [seen, setSeen] = usePaneState<number | null>(`iii-cloud:context:${paneKey}`, null)
+  // The last `panels.open` this pane followed: the same one again (the page mounted anew) is not a new one. An older
+  // console counts its ids from 1 at each load, so the load is part of it.
+  const [seen, setSeen] = usePaneState<string | null>(`iii-cloud:context:${paneKey}`, null)
   const { ref, narrow } = useContainerNarrow({ below: NARROW_BELOW })
   const { status: told, error, loaded, refresh } = useStatus(host, { refresh: true })
   const status = useHeld(host, told)
   const { error: actionError, call } = useActions(host)
-  const ctxId = panelContext?.id
+  const ctxId = panelContext && `${performance.timeOrigin}:${panelContext.id}`
   // The person sent this pane where it is (`go`, or a new `panels.open`): only then may it select an environment.
   const navigated = useRef(false)
   const go = useCallback(
@@ -102,7 +103,7 @@ export function CloudPage({
   )
 
   useEffect(() => {
-    if (ctxId === undefined || ctxId === seen) return
+    if (!ctxId || ctxId === seen) return
     setSeen(ctxId)
     navigated.current = true
     setStored(routeFromContext(panelContext?.context))

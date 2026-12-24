@@ -44,7 +44,7 @@ const host = {
   },
 } as unknown as Host
 
-const settled = () => {}
+const settled = vi.fn()
 function Page() {
   question = useQuestion({ host, active, unused: new Set(), phone: false, onSettled: settled, onOpenHistory: settled, onOpenPolicies: settled, onOpenAttention: settled })
   return (
@@ -62,6 +62,7 @@ const confirm = () => act(async () => question.controls.confirm())
 beforeEach(() => {
   executed = []
   previews = []
+  settled.mockClear()
   box = document.createElement('div')
   root = createRoot(box)
   act(() => root.render(<Page />))
@@ -84,6 +85,19 @@ describe('a result belongs to the command that gave it', () => {
     expect(says('done')).toBe('')
     await executed[1]?.answer('completed')
     expect(says('done')).toContain('Stopped Diga apenas a palavra pronto')
+  })
+
+  it('tells the page which command was answered, and whether it did it (D-185)', async () => {
+    const run = { ...stopOf(schedule, 'row'), action: 'run' }
+    await ask(run)
+    await confirm()
+    expect(settled).not.toHaveBeenCalled()
+    await executed[0]?.answer('completed')
+    expect(settled.mock.calls).toEqual([[run, true]])
+    await ask({ ...run })
+    await confirm()
+    await executed[1]?.answer('refused')
+    expect(settled.mock.calls[1]).toEqual([run, false])
   })
 
   it("removes a chat's schedule by the name of its row, never by its expression", async () => {

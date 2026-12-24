@@ -25,6 +25,8 @@ import type { QueueEntry } from './model'
 import { type MessageRowModel, riskWords } from './model-messages'
 import { NO_FILTERS } from './model-work'
 import { AttentionCards, type QueueHandlers } from './queue'
+import { ScheduleDetail } from './schedules'
+import { dayOf, readSchedules } from './schedules-model'
 import type { SummaryResponse } from './types'
 import { EveryPicker, viewerZone, zoneWord } from './when'
 import { WorkView, type WorkViewProps } from './work'
@@ -101,7 +103,7 @@ it('"new browsers" leads to the browsers, and stays there while what is above st
 it('the number of Messages is of the project on screen', async () => {
   const row = (id: string, project: string) => ({ itemId: id, threadId: id, who: id, channel: 'slack', where: '', firstLine: '', project: { id: project, name: project }, at: 1, count: 1, risk: null }) as MessageRowModel
   const props = {
-    snapshot: { active: [], completed: [], attention: [], openAttention: 3, projects: [], status: {}, at: 1 },
+    snapshot: { active: [], completed: [], attention: [], together: [], openAttention: 3, projects: [], status: {}, at: 1 },
     summary: null, order: [], machine: null, heavy: [], perCore: null, handlers: {}, onFilters: () => undefined, selectedId: null, onSelect: () => undefined, onOpenAttention: () => undefined, phone: false,
     started: { items: [], leave: () => undefined, refresh: () => undefined }, messageHandlers: {}, messageRows: [row('a', 'shop'), row('b', 'shop'), row('c', 'api')], schedules: null, scheduleCounts: null, groupBy: 'project', onGroupBy: () => undefined,
   } as unknown as WorkViewProps
@@ -116,7 +118,7 @@ it('what the list shows never changes what waits for the person (D-110)', async 
   const waits = (id: string, kind: string, activity_kind: string) => ({ id, kind, activity_kind, activity_id: null, activity_label: id, project_id: null, source: 's', severity: 'warning', title: id, description: null, actions: [], state: 'open', created_at: 1, waits: true })
   const row = { itemId: 'm', threadId: 't', who: 'Ana', channel: 'slack', where: '', firstLine: 'Is it live?', project: { id: 'p', name: 'p' }, at: 1, count: 1, risk: null } as MessageRowModel
   const props = {
-    snapshot: { active: [], completed: [], attention: [waits('a', 'approval', 'agent.session'), waits('b', 'action_required', 'terminal.agent')], openAttention: 3, projects: [], status: {}, at: 1 },
+    snapshot: { active: [], completed: [], attention: [waits('a', 'approval', 'agent.session'), waits('b', 'action_required', 'terminal.agent')], together: [], openAttention: 3, projects: [], status: {}, at: 1 },
     summary: null, order: [], machine: null, heavy: [], perCore: null, handlers: { projectName: () => null }, onFilters: () => undefined, selectedId: null, onSelect: () => undefined, onOpenAttention: () => undefined, phone: false,
     started: { items: [], leave: () => undefined, refresh: () => undefined }, messageHandlers: { projects: [] }, messageRows: [row], schedules: null, scheduleCounts: null, groupBy: 'project', onGroupBy: () => undefined,
   } as unknown as WorkViewProps
@@ -172,4 +174,15 @@ it('Technical details opens wherever its row is pressed (D-140)', async () => {
   const words = [...box.querySelectorAll('span')].find((s) => s.textContent === 'Technical details')
   await act(async () => words?.click())
   expect(box.textContent).toContain('Provider')
+})
+
+it('Remove is the last button of a schedule a chat made', async () => {
+  const now = Date.now()
+  const clock = { timezone: 'UTC', now, offsets: [{ from: 0, seconds: 0 }] }
+  const schedule = { id: 'r', origin: 'chat', name: 'Backup', owner: { kind: 'chat', name: 'Backup', session_id: 's' }, target: { function_id: 'backup::run' }, expression: '0 */5 * * * *', timezone: 'UTC', description: { kind: 'every', every_ms: 300_000, phase_ms: 0 }, per_day: 288, enabled: true, next_at: now + 60_000, since: 0, fires: 3, failed: 0 }
+  const all = readSchedules({ clock, schedules: [schedule] }, { clock, schedules: [] }, dayOf(now))
+  const none = () => undefined
+  const props = { row: all.rows[0], all, activity: { id: 'a', project_id: null, capabilities: ['run', 'stop'] }, layout: 'side', projectName: () => null, line: null, onClose: none, onAsk: none, onOpen: none, onOpenConversation: none, onChanged: none, host: { iii: { call: async () => null, on: () => none } } }
+  await show(<ScheduleDetail {...(props as never as Parameters<typeof ScheduleDetail>[0])} />)
+  expect([...box.querySelectorAll('footer button')].map((b) => b.textContent)).toEqual(['Run now', 'Open its chat', 'Remove'])
 })

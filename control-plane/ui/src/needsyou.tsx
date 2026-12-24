@@ -73,8 +73,6 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
       return { who, what: 'kept running after its session ended, and nothing uses it' }
     case 'failure':
       return { who, what: failureWords(item.title, who, step) }
-    case 'conflict':
-      return { who, what: item.title ? afterName(item.title, who) : 'wants a port another project already uses' }
     default:
       if (commitsOf(item)) return { who, what: 'Ready to deploy' }
       return { who, what: item.title ? afterName(item.title, who) : (item.description ?? 'needs you') }

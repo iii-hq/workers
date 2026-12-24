@@ -483,6 +483,9 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
                 if !req["arguments"]["push"].is_null() {
                     return json!({ "allowed": false, "handoff_id": null, "unreadable": "Make it again." });
                 }
+                if req["decided"] == json!(true) {
+                    return json!({ "allowed": false, "handoff_id": "h_1" });
+                }
                 let its_own = req["session_id"] == "s_fix" && req["turn_id"] == "t_1";
                 json!({ "allowed": its_own, "handoff_id": its_own.then_some("h_1") })
             });
@@ -492,6 +495,9 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
                     { "path": "b.ts", "success": true, "bytes_written": 1 },
                     { "path": "c.ts", "success": false, "error": { "code": "C210", "message": "no" } },
                 ]})
+            });
+            answers("coder::move", |_| {
+                json!({ "results": [{ "from": "a.ts", "to": "d.ts", "success": true }] })
             });
             answers("iii-cloud::handoff::push", |req| {
                 json!({ "commit": "abc", "sent": req["message"] == "new", "next": "Wait." })
@@ -539,13 +545,21 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
             let shell = run("c_4", "shell::exec", json!({ "command": "ls" })).await;
             assert_eq!(shell["pending"], json!(true), "{shell}");
 
+            // A rule of the person's lets the next one go on: nobody is asked either (D-187).
+            let mut cfg = stack.config.read().await.as_ref().clone();
+            cfg.rules = vec![json!("coder::*")];
+            *stack.config.write().await = cfg.into();
+            let moved = json!({ "from": "a.ts", "to": "d.ts" });
+            let moved = run("c_6", "coder::move", moved).await;
+            assert_eq!(moved["is_error"], json!(false), "{moved}");
+
             let seen = || {
                 let told = told.lock().unwrap();
                 let of_the_fix = told.iter().filter(|e| e["op"].as_str().is_some_and(|op| op.contains("fix")));
                 of_the_fix.cloned().collect::<Vec<_>>()
             };
             for _ in 0..50 {
-                if seen().len() >= 3 {
+                if seen().len() >= 4 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -557,7 +571,12 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
             let words: Vec<_> = seen.iter().map(|e| e["op"].as_str().unwrap()).collect();
             assert_eq!(
                 words,
-                ["file_changed_by_the_fix", "file_changed_by_the_fix", "sent_by_the_fix"],
+                [
+                    "file_changed_by_the_fix",
+                    "file_changed_by_the_fix",
+                    "sent_by_the_fix",
+                    "file_changed_by_the_fix"
+                ],
                 "{seen:#?}"
             );
             for event in &seen {

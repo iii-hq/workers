@@ -20,7 +20,7 @@ use crate::check::{
 };
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::handoff::{authorized, every_pair_at, own_worktree, retired};
+use crate::handoff::{NOTHING_CHANGED, authorized, every_pair_at, own_worktree, retired};
 use crate::leak::{self, Leak, Piece, Secrets, holds_secrets};
 use crate::tool::{gh, git};
 use crate::types::*;
@@ -28,6 +28,9 @@ use crate::types::*;
 /// How an agent writes the call, as every text that asks for it says. "With its `push`" had them send
 /// the brief's `push` whole, as one argument (D-126).
 pub(crate) const ARGUMENTS: &str = "with the arguments `{handoff_id, repository, branch, files, pull_request, message}`, each at the top: a commit `message` of yours, and the others copied out of `push` of `iii-cloud::handoff::brief`";
+
+/// What a fix's agent adds to them. It is apart, as a call without it is a good one.
+pub(crate) const CHANGES: &str = "Say what you changed in it too, for the person: `changes: [{what, files, tested}]`, one for each change, where `tested` is the exact command you tested it with after its last edit (run it alone, with no `|` or `;`), `run` when starting the app here is what tests it, or `no`.";
 
 /// The files a refusal names, at most.
 const NAMED: usize = 20;
@@ -38,6 +41,10 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let copy = its_copy(ctx, &h).await?;
     let (ws, repository) = (copy.sel.workspace.as_path(), copy.repository.as_str());
     let env = environment(ctx, &copy.sel).await?;
+    if let Some(why) = nothing_new(ctx, &h, &copy, &request.files).await {
+        let why = format!("Nothing was committed or sent. {why}");
+        return Err(CloudError::new(NOTHING_CHANGED, why));
+    }
     crate::kept::take_in(ctx, &h.id, ws, &env.branch).await;
 
     let mut other = vec![];
@@ -72,6 +79,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let none = env.production && !request.pull_request;
     crate::fix::hears(ctx, &h.id, none.then_some(SaidNo::PullRequest));
     let before = head(ws).await?;
+    let edited = crate::changes::changed_at(ws, &request.changes);
     let committed = commit(ws, &changed, &request.message).await?;
     let commit = head(ws).await?;
     // The commit itself is read: what it has is what goes, whatever changed while it was made.
@@ -89,6 +97,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     if sent {
         send(ws, &h.branch, &commit, &lease).await?;
     }
+    crate::changes::tell(ctx, &h, ws, &request.changes, &edited, &commit).await;
 
     // What was sent stays sent: what fails from here on is part of the answer.
     let mut done = HandoffPushed {
@@ -117,16 +126,20 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
         .filter(|c| c.ready && c.commit == done.commit)
         .filter(|_| !crate::kept::is_behind(ctx, &h.id));
     let is_ready = ready.is_some();
-    if let (Some(check), true) = (ready, request.pull_request) {
+    // It took back all it had: there is nothing for a pull request to have.
+    let nothing = nothing_new(ctx, &h, &copy, &[]).await;
+    if let (Some(check), true, None) = (ready, request.pull_request, &nothing) {
         let branches = (h.branch.as_str(), env.branch.as_str());
         let over = h.fix.as_ref().and_then(|fix| fix.over.as_deref());
         let mut report = check.report.clone();
+        crate::kept::merged_elsewhere(ctx, &env.id, false).await;
         let with = crate::kept::carried_pulls(ctx, &env.id, ws, &done.commit).await;
         if !with.is_empty() {
             let with: Vec<String> = with.iter().map(|n| format!("#{n}")).collect();
             report = format!("Includes {}.\n\n{report}", with.join(" and "));
         }
-        match pull_request(&gh_bin, ws, repository, branches, over, &report, &secrets).await {
+        let text = (what_it_fixes(ctx, &h, &env.name), report);
+        match pull_request(&gh_bin, ws, repository, branches, over, text, &secrets).await {
             Ok((number, url, new)) => {
                 if new {
                     crate::taken_along::opened(ctx, &h.id, number);
@@ -137,6 +150,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
                     commit: done.commit.clone(),
                 };
                 crate::fix::opened_pull(ctx, &h, pull.clone());
+                crate::status::pull_opened(ctx, &env.id);
                 done.pull_request = Some(pull);
             }
             Err(e) => done.error = Some(e.to_worker_error()),
@@ -147,7 +161,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
             "The branch is on GitHub. While this went, the fix before this one went live in {}, so this one is checked again on that: call this again with `push` of a new `iii-cloud::handoff::brief`. It brings that in by itself, with nothing for you to merge.",
             env.name
         ),
-        false => next(&done, is_ready, &h.branch, &env),
+        false => nothing.unwrap_or_else(|| next(&done, is_ready, &h.branch, &env)),
     };
     Ok(done)
 }
@@ -172,6 +186,63 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
         branch: h.branch,
         files: going.into_iter().collect(),
         pull_request: copy.sel.env.production && !none,
+    })
+}
+
+/// Why a sending of this fix has nothing to send, for its agent. None: it has something, or git did not
+/// say. The commits of the ready fix it began over are that one's: they went with it. What a run left
+/// there is the fix's when the call names it.
+pub(crate) async fn nothing_new(
+    ctx: &Ctx,
+    h: &Handoff,
+    copy: &Copy,
+    named: &[String],
+) -> Option<String> {
+    let fix = h.fix.as_ref()?;
+    let ws = copy.sel.workspace.as_path();
+    let (changed, left) = crate::run::dirty_split(ctx, ws).await?;
+    let its = !changed.is_empty() || left.iter().any(|file| named.contains(file));
+    if its || !unsent(ws).await.ok()?.is_empty() {
+        return None;
+    }
+    let base = format!("refs/remotes/origin/{}", copy.sel.env.branch);
+    if !crate::fix::adds_nothing(ws, fix, &base, &head(ws).await.ok()?).await {
+        return None;
+    }
+    Some(match fix.over.is_some() {
+        true => "This worktree has nothing that the ready fix before it does not have, and that one goes live by itself. If it fixes this failure too, end your turn and tell the person so in one line. If it does not, fix the cause here first, then send it.".to_owned(),
+        false => format!(
+            "This worktree has nothing that {} does not have. If the cause is in the code, fix it here first, then send it. If it is not, end your turn and tell the person in one line what it is.",
+            copy.sel.env.branch
+        ),
+    })
+}
+
+/// All of this fix is on GitHub and checked already, with its pull request: why there is nothing left
+/// for a sending to do, for its agent.
+pub(crate) async fn all_there(ctx: &Ctx, h: &Handoff, copy: &Copy) -> Option<String> {
+    let fix = h.fix.as_ref()?;
+    // The person asked for another check, or the environment moved on under it.
+    if fix.asked_again.is_some() || fix.landed.is_some() {
+        return None;
+    }
+    let ws = copy.sel.workspace.as_path();
+    let (changed, _) = crate::run::dirty_split(ctx, ws).await?;
+    let head = head(ws).await.ok()?;
+    let checked = ctx.store.read(|s| {
+        let mut own = crate::handoff::own_checks(s, h);
+        own.any(|c| c.ready && c.commit == head)
+    });
+    let pull = fix.pull.as_ref().filter(|p| p.commit == head);
+    let opened = match (pull, copy.sel.env.production) {
+        (Some(pull), _) => format!(", and its pull request is #{}", pull.number),
+        (None, false) => String::new(),
+        (None, true) => return None,
+    };
+    (changed.is_empty() && checked).then(|| {
+        format!(
+            "All of this fix is on GitHub and checked already{opened}. To check it again, call `iii-cloud::check` with its `handoff_id` and `run: true`."
+        )
     })
 }
 
@@ -589,7 +660,7 @@ async fn pull_request(
     repo: &str,
     (head, base): (&str, &str),
     over: Option<&str>,
-    report: &str,
+    (named, report): (String, String),
     secrets: &Secrets,
 ) -> Res<(u64, String, bool)> {
     let args = [
@@ -614,7 +685,8 @@ async fn pull_request(
         let number = pull["number"].as_u64().unwrap_or(0);
         return Ok((number, url.to_owned(), false));
     }
-    let (title, body) = says(ws, base, over, report).await?;
+    let (title, body) = says(ws, base, over, &report).await?;
+    let title = title.unwrap_or(named);
     // Of a commit that was sent some other way: its message is on GitHub already.
     let text = Piece::new(Some("its text"), &format!("{title}\n{body}"));
     let leaks = secrets.leaks(ws, &[], &[text]).await?;
@@ -633,8 +705,13 @@ async fn pull_request(
 
 /// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,
 /// from the first one on, without the lines that say who wrote them, then the check's report. `over`:
-/// the commit it began at, whose messages are of an earlier fix.
-async fn says(ws: &Path, base: &str, over: Option<&str>, report: &str) -> Res<(String, String)> {
+/// the commit it began at, whose messages are of an earlier fix. No title: it has only merges.
+async fn says(
+    ws: &Path,
+    base: &str,
+    over: Option<&str>,
+    report: &str,
+) -> Res<(Option<String>, String)> {
     let not = [
         Some(format!("^origin/{base}")),
         over.map(|c| format!("^{c}")),
@@ -654,11 +731,25 @@ async fn says(ws: &Path, base: &str, over: Option<&str>, report: &str) -> Res<(S
         let lines: Vec<&str> = message.trim().lines().filter(mine).collect();
         lines.join("\n").trim().to_owned()
     });
-    let mut all: Vec<String> = all.filter(|message| !message.is_empty()).collect();
-    all.push(report.trim().to_owned());
+    let all: Vec<String> = all.filter(|message| !message.is_empty()).collect();
     let text = all.join("\n\n");
-    let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
-    Ok((title.trim().to_owned(), body.trim().to_owned()))
+    let (title, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    let title = Some(title.trim()).filter(|t| !t.is_empty());
+    let body = format!("{}\n\n{}", rest.trim(), report.trim());
+    Ok((title.map(str::to_owned), body.trim().to_owned()))
+}
+
+/// The title of a pull request whose commits say nothing of their own. Its number has no "#": on
+/// GitHub that is a pull request's.
+fn what_it_fixes(ctx: &Ctx, h: &Handoff, env: &str) -> String {
+    let number = ctx.store.read(|s| crate::fix::number_of(s, h));
+    let worker = h.fix.as_ref().and_then(|fix| fix.worker.as_deref());
+    match (h.kind, number, worker) {
+        (HandoffKind::DeployFix, Some(n), _) => format!("Fix deployment {n} of {env}"),
+        (HandoffKind::LiveFix, _, Some(worker)) => format!("Fix the errors of {worker} in {env}"),
+        (HandoffKind::DeployFix | HandoffKind::LiveFix, ..) => format!("Fix {env}"),
+        _ => format!("Publish commits to {env}"),
+    }
 }
 
 /// What the agent does with the answer.

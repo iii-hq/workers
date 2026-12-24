@@ -103,6 +103,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "every_time": {
+            "description": "The person is asked about this function every time: the deployment's `always_ask` lists it, or no grant lifts the hold. Who shows the call offers no \"approve always\" beside it.",
+            "type": "boolean"
+          },
           "function_call_id": {
             "type": "string"
           },
@@ -136,6 +140,17 @@
             "format": "int64",
             "type": "integer"
           },
+          "removes": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Removes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the call deletes, when its arguments leave no doubt of it. Absent says nothing: the call may delete all the same."
+          },
           "session_description": {
             "type": [
               "string",
@@ -161,6 +176,13 @@
           },
           "turn_id": {
             "type": "string"
+          },
+          "why": {
+            "description": "Why the agent makes the call, in its own words: the `description` it wrote on it for the person. Theirs, never a fact of this gate. Absent when it wrote none, and from an older gate or harness.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "words": {
             "description": "What the call does, and to what, in one line, written from the whole arguments ([`crate::words`]). It may carry a command or a path: unlike the excerpt it is for the person who decides, not for a channel. Absent from a record an older gate wrote.",
@@ -203,6 +225,32 @@
             "type": "string"
           }
         ]
+      },
+      "Removes": {
+        "description": "The files and folders a call deletes, on this machine.",
+        "properties": {
+          "paths": {
+            "description": "Absolute, as the call says them: a link in one is not followed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recursive": {
+            "description": "A folder goes with everything in it.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "The same, as `words` names them.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "paths",
+          "recursive",
+          "target"
+        ],
+        "type": "object"
       }
     },
     "properties": {

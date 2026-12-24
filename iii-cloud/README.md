@@ -183,8 +183,14 @@ keeps its place. They begin by themselves, one after the other, when the agent t
 turn a fix with nothing left to fix leaves without beginning, and `iii-cloud::project::status` says why for 14 days: a newer
 deployment is live, or the environment is gone. One that can't begin yet keeps its place and is tried again: iii cloud
 doesn't answer, or the machine is signed out or has no default model. `iii-cloud::handoff::stop` with the id of one takes
-back that one only; with `waiting: true` it does nothing else, and refuses one that began with `NOT_WAITING`. The queue
-is kept with the worker's records, so another agent on the environment, or a restart, loses and repeats nothing.
+back that one only. The queue is kept with the worker's records, so another agent on the environment, or a restart, loses
+and repeats nothing.
+
+A fix that asked the person something, or ended with nothing to deploy, holds nobody. With `waiting: true`, the same
+`iii-cloud::handoff::stop` gives it up, as it does one of the queue; one whose agent is at work is refused with
+`NOT_WAITING`. Its branch, its copy, its pull request and its chat stay as they are. Asked for again, it is given up in the
+same way and another fix begins, with an id and, when it left something, a branch of its own. One that only asks ends by
+itself when a later deployment of the environment is live: `stopped`, `why: live_again`.
 
 Each change of a queue, whoever makes it, is an `iii-cloud::on-change` of kind `queue`: the `id` is the environment's and
 the record says which fixes wait there (`waiting`, the next one first). With the ones of kind `agent`, a page has all it
@@ -200,11 +206,16 @@ request of the next one shows the commits of both and says `Includes #41.`. In `
   `stopped`, `why: replaced`, with `goes_with`. Works again, stopped or failed, it gives the earlier one its `ready` back;
 - when the person puts the earlier one up first, the next one goes on over the new head of the environment's branch. A
   squash leaves other commits there with the same files: the worker writes the merge commit that says so, which changes no
-  file, when the fix is sent or checked. A fix that was checked before that is checked again before it is `ready`.
+  file, when the fix is sent or checked. A fix that was checked before that is checked again before it is `ready`;
+- when the next one ends with nothing changed after the ready one, that one fixes its failure too: it is `failed`,
+  `why: already_fixed`, with `fixed_by {handoff_id, about}`. It gets no pull request, and the deploy of the ready one says
+  that it fixes both deployments. With no ready one before it, or when its agent said that it did not see the cause, it is
+  `why: nothing_changed`.
 
 The ready one allows no call without an OK any more; the one at work allows its own, as any fix does.
 
-The pull request of a fix that went up with another one has nothing left to merge. Once a deployment of that merge is
+The pull request of a fix that went up with another one has nothing left to merge, and so has the one of a fix that took
+back what it had, when the ready fix before it is up. Once a deployment of that merge is
 `ready`, the worker says so in a comment there and closes it, with your `gh`. It closes only one that it opened itself, that
 is still open and whose head is the commit that went up. The branch stays, and one that you open again is not closed again.
 When GitHub refuses, the deploy is as it was and nobody is told: the worker tries again, less and less often, for 14 days.
@@ -261,7 +272,8 @@ you deploy it on the page. Two kinds of call then go on without asking:
   `coder::update-file`, `coder::move`, `coder::delete-file`);
 - `iii-cloud::handoff::push` of that fix, which in production opens its pull request too.
 
-Each of these calls is in the activity's history as done by the fix, not as approved by the person. Beside the button of
+Each of these calls is in the activity's history as done by the fix, not as approved by the person. So is every change
+of files, or sending, that a rule or a mode of the person's approval gate let the fix make: nobody was asked. Beside the button of
 this machine the person reads what the press allows there. An environment whose kind is not known counts as production.
 
 A fix handed to a chat of Claude Code changes the files of its copy the same way; what it sends from its terminal asks.
@@ -271,7 +283,9 @@ The approval gate asks this worker about such a call only when nothing else deci
 policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
 from what the call says of itself. No answer, or one it is not sure of, means the call asks. A sending whose arguments
 `iii-cloud::handoff::push` can't read asks nobody, `always_ask` or not: it would do nothing, so it goes back to the agent
-with what is wrong and how to write it. These always ask:
+with what is wrong and how to write it. So does a sending of a fix with nothing new to send: it has nothing the
+environment or the ready fix it began over does not have, or all of it is on GitHub, checked, with its pull request.
+These always ask:
 
 - a command in the terminal, and any other function;
 - a file outside the copy, with every link followed; anything of `.git`; a whole folder; a file with a second name on the
@@ -291,6 +305,21 @@ with what is wrong and how to write it. These always ask:
 - "The whole way", which has other words beside its button. A problem of the check that the person hands over while it
   works goes to it, and the button says so: outside production it deploys;
 - a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).
+
+**"Ask to check it again"** is such a press too. The deploy of a ready fix was refused for something its agent can put
+right, as when the branch moved on, and the person asks for that in Needs you or in iii cloud. The worker writes the
+message, once for each check however many times it is pressed (`iii-cloud::handoff::check_again`), and that fix goes on
+without asking until the new check is made. Any other fix of the same chat stays as it was. Only the control plane of
+this machine calls the function, for a press on a page of the console or from the person's own browser in iii cloud. On a
+call that comes of a turn it is refused, so no agent renews what it may do. A press in iii cloud lasts while the person
+lets their browsers act on this machine; if iii cloud also gave the work, its order has to stand as well.
+
+What this worker writes in the chat by itself is not the person's word either, to any fix there: it keeps the key and
+the hash of each message as it goes. What the person writes on the page goes by a key of the worker's too and is not
+kept, and one that they add to while it waits in the queue is not what was kept: both are theirs.
+
+A fix that was ready stays ready when the worker starts again. Nothing is asked of its agent, also when the branch moved
+on meanwhile: the press says so and offers to check it again.
 
 **Who pressed** is read from who makes the call that opens the fix, as the engine names them, and kept with it:
 
@@ -358,6 +387,22 @@ the worktree and with GitHub before the first commit, whether a person was asked
   already has does not. The answer says the file, the line and the kind of value, never the value.
 
 A secret can still pass in a form nobody recognizes: a short password only the code has, one split in two or encoded.
+
+### What the fix changed, and what was tested
+
+The call may say what each change is and how it was tested: `changes: [{what, files, tested}]`. Nothing in it refuses the
+call, holds the fix back or asks anybody. `project::status` has it in `changes` of a fix that is `ready` or goes with one:
+
+- the files and their lines are git's, from the commit that was checked. A fix over a ready one has its own only;
+- `what` is the agent's own words, without the secrets this machine knows;
+- `tested: seen`: this machine has the command `with` in the fix's chat, run in the fix's copy after the last edit of
+  every file of the change, and it ended well; or `with: run`, the run here of that commit passed. `at` is when;
+- `tested: said`: the agent says so and this machine did not see it. A command in a pipe or before a `;`, one that is no
+  test, one of a subagent and one whose newest run failed are here;
+- `tested: no`: the agent says it did not test it. Absent: it did not say;
+- the files the agent said nothing of are the last entry, with no `what`. Over 60 files, `more_files` counts the rest.
+
+`seen` says that the command passed. That it tests that change is the agent's word, so show the command with it.
 
 A second call finds the commit, the branch and the pull request of the first, and goes on from there. `iii-cloud::check
 {push: true}` stays for work without a hand-off.
@@ -467,7 +512,7 @@ it exists whenever the worker runs.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts" \| "machine" \| "queue", "id", "terminal", "summary", "record" }` |
+| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts" \| "machine" \| "queue" \| "pull" \| "sending", "id", "terminal", "summary", "record" }` |
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
 sign-in settled. A `project` event whose `record` is `null` says the project in

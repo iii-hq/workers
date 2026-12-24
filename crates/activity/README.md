@@ -38,7 +38,8 @@ The control plane finds providers with `engine::functions::list` (metadata key `
 * Event (`ProviderEvent`): `{instance_id, instance_started_at, seq, at, op, activity?, attention?, attention_id?,
   activity_id?}`; `op` is `upsert | attention_set | attention_clear | attention_approved | attention_denied |
   attention_answered | attention_dismissed`, or
-  `file_changed_by_the_fix | sent_by_the_fix`: what a fix did in `activity_id` under its press, with no approval. That is
+  `file_changed_by_the_fix | sent_by_the_fix`: what a fix did in `activity_id` with nobody asked: its press covers it, or a
+  rule, a mode or a policy let it. That is
   one entry of the activity's history and changes nothing else; it never says which file. `seq` is +1 per event from 1 per instance and
   `activity.revision == seq`. Emit **after** committing your own state, and only if someone observes.
   `attention_approved` and `attention_denied` carry the `attention_id` alone: a person answered it, wherever they

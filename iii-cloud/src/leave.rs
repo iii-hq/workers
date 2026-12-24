@@ -1,7 +1,8 @@
 //! What a fix does with no OK of the person's, once they pressed "Fix with your agent" on this
 //! machine or "Fix on <machine>" in iii cloud: it changes the files of its own copy, and sends them
-//! to its own branch with its pull request. `approval-gate` asks [`allows`] about a call that no rule,
-//! list, mode or policy decided.
+//! to its own branch with its pull request. "Ask to check it again", of a fix that was ready, is a press
+//! too, until the new check is made. `approval-gate` asks [`allows`] about a call that no rule, list,
+//! mode or policy decided.
 //!
 //! What answers is this machine's record of the fix (who asked for it and where, its chat, its copy,
 //! whether it may change something now, whether the order of iii cloud still stands), never what the
@@ -11,12 +12,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use iii_activity::ExecutionContext;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::functions::{HANDOFF_PUSH_ID, parse_request};
-use crate::handoff::{first_text, is_a_word, is_sent};
+use crate::handoff::{ask_text, deliver, emit, first_text, follow, is_a_word, is_sent, own_checks};
 use crate::leak::holds_secrets;
 use crate::push::{ARGUMENTS, callers, its_copy, own};
 use crate::store::State;
@@ -26,6 +29,45 @@ use crate::types::*;
 const PAGE: &str = "browser:";
 /// The control plane's word on an order of iii cloud, now.
 const ORDER_FN: &str = "control-plane::remote::order";
+
+/// How many of the worker's own messages are kept: many more than any press waits for.
+const MAX_OWN: usize = 200;
+
+/// A message this worker wrote by itself into the chat of a fix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnMessage {
+    pub handoff_id: String,
+    /// The key it is sent by.
+    pub key: String,
+    /// The hash of its words.
+    pub words: String,
+}
+
+fn hash(words: &str) -> String {
+    hex::encode(Sha256::digest(words.trim().as_bytes()))
+}
+
+/// Kept before `message` goes, with nothing in it that the person wrote: the fixes of an environment
+/// have one chat, and none of them takes it for the person's word.
+pub(crate) fn writes(ctx: &Ctx, handoff_id: &str, key: &str, message: &str) {
+    ctx.store.update(|s| {
+        s.own_messages.retain(|own| own.key != key);
+        s.own_messages.push(OwnMessage {
+            handoff_id: handoff_id.to_owned(),
+            key: key.to_owned(),
+            words: hash(message),
+        });
+        let old = s.own_messages.len().saturating_sub(MAX_OWN);
+        s.own_messages.drain(..old);
+    });
+}
+
+/// Whether the message sent by `key` still says what this worker wrote, and nothing more.
+pub(crate) fn wrote(ctx: &Ctx, key: &str, message: &str) -> bool {
+    let words = hash(message);
+    let same = |own: &OwnMessage| own.key == key && own.words == words;
+    ctx.store.read(|s| s.own_messages.iter().any(same))
+}
 
 /// The press this request comes from: read from who made the call that goes, and kept with the fix.
 pub(crate) async fn pressed(ctx: &Ctx, request: &HandoffRequest) -> Leave {
@@ -126,7 +168,7 @@ pub async fn check_orders(ctx: &Ctx) {
         let leaves = s.handoffs.iter().map(|h| &h.leave).chain(waiting);
         leaves
             .filter(|leave| !leave.over)
-            .filter_map(|leave| leave.order.clone())
+            .flat_map(|leave| of_cloud(leave).cloned())
             .collect()
     });
     orders.dedup();
@@ -137,12 +179,139 @@ pub async fn check_orders(ctx: &Ctx) {
     }
 }
 
+/// What came from iii cloud in a press: all of it has to stand.
+fn of_cloud(leave: &Leave) -> impl Iterator<Item = &CloudOrder> {
+    leave.order.iter().chain(&leave.check)
+}
+
 /// Ends what came with `order`, or with any order of iii cloud.
 pub(crate) fn withdraw(s: &mut State, order: Option<&CloudOrder>) {
     let waiting = s.fix_queue.iter_mut().map(|next| &mut next.leave);
     for leave in s.handoffs.iter_mut().map(|h| &mut h.leave).chain(waiting) {
-        leave.over |= leave.order.is_some() && (order.is_none() || leave.order.as_ref() == order);
+        let ends = of_cloud(leave).any(|of| order.is_none_or(|order| of == order));
+        leave.over |= ends;
     }
+}
+
+/// The press of "Ask to check it again", on the one the fix has. One of iii cloud adds what it hangs on to
+/// what the fix hung on before; one here hangs on nothing of iii cloud's, as any press here.
+fn renewed(leave: &Leave, from: AskedFrom, order: Option<CloudOrder>) -> Leave {
+    let (from, order, check) = match (from, order) {
+        (AskedFrom::Machine, _) => (AskedFrom::Machine, None, None),
+        (AskedFrom::Cloud, Some(press)) => {
+            let from = match leave.from {
+                AskedFrom::Unknown => AskedFrom::Cloud,
+                began => began,
+            };
+            (from, leave.order.clone(), Some(press))
+        }
+        _ => return leave.clone(),
+    };
+    Leave {
+        from,
+        order,
+        check,
+        at_ms: chrono::Utc::now().timestamp_millis(),
+        ..Leave::default()
+    }
+}
+
+/// `iii-cloud::handoff::check_again`: the deploy of a ready fix was refused for something its agent can put
+/// right, and the person asked for that. From the press until the new check is made the fix goes on with
+/// no OK, as after its first press; a fix has one such press for each check.
+pub async fn check_again(
+    ctx: &Arc<Ctx>,
+    request: HandoffCheckAgainRequest,
+) -> Res<HandoffCheckAgain> {
+    // Who pressed is for the control plane to say, and never on a call that comes of a turn: no agent
+    // renews what it may do.
+    if !callers().is_empty() || !ctx.plat.control_plane_calls().await {
+        return Err(CloudError::new(
+            "NOT_AUTHORIZED",
+            "Only the person asks for this, on the page or in iii cloud.",
+        ));
+    }
+    let id = request.handoff_id.as_str();
+    // The fix as it was, and the check the person asks for again.
+    let mut asked = false;
+    let waits = ctx.store.update(|s| {
+        let live = s.handoffs.iter().find(|h| h.id == id);
+        // One kept while the next one works has its press too, and no turn of its own: its chat is told.
+        let kept = s.ready_fixes.iter().find(|h| h.id == id);
+        let check = match (live, kept) {
+            (Some(h), _) => own_checks(s, h).next(),
+            (None, h) => crate::kept::check(s, h?),
+        };
+        let (before, check) = (live.or(kept)?.clone(), check?.id.clone());
+        let fix = before.fix.as_ref()?;
+        asked = fix.asked_again.as_ref() == Some(&check);
+        let ready = match live {
+            Some(h) => h.went_up.is_none() && crate::fix::ready_by(s, h).is_some(),
+            None => fix.up.is_none(),
+        };
+        if asked || !ready {
+            return None;
+        }
+        let press = renewed(&before.leave, request.from, request.order.clone());
+        for h in s.handoffs.iter_mut().filter(|h| h.id == id) {
+            h.leave = press.clone();
+            // Its turn has not begun yet: nothing is judged until it does.
+            (h.agent.state, h.agent.intent) = (AgentPhase::Working, Intent::Fix);
+            h.continue_at_ms = Some(chrono::Utc::now().timestamp_millis());
+            h.continue_refused = false;
+        }
+        let mut all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+        if let Some(fix) = all.find(|h| h.id == id).and_then(|h| h.fix.as_mut()) {
+            fix.asked_again = Some(check.clone());
+            fix.ready_in_turn = false;
+        }
+        Some((before, check))
+    });
+    let Some((before, check)) = waits else {
+        return match asked {
+            true => Ok(HandoffCheckAgain { sent: false }),
+            false => Err(CloudError::new(
+                "NOT_READY",
+                "This fix does not wait for the person any more.",
+            )),
+        };
+    };
+    let mode = (before.agent.intent != Intent::Fix).then_some(Intent::Fix);
+    let words = format!(
+        "I tried to deploy this, and it was refused: {} Bring it up to date and check it again.",
+        request.why.trim()
+    );
+    let message = format!(
+        "{}\n{}",
+        before.marker,
+        ask_text(ctx, &before, mode, None, &words)
+    );
+    let key = format!("{id}-check-{check}");
+    writes(ctx, id, &key, &message);
+    let session = before.agent.session_id.clone().unwrap_or_default();
+    let folder = &before.workspace_path;
+    if !deliver(ctx, &session, &message, &key, folder, Intent::Fix).await {
+        ctx.store.update(|s| {
+            let mut all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+            if let Some(h) = all.find(|h| h.id == id) {
+                *h = before;
+            }
+        });
+        return Err(CloudError::new(
+            "NOT_SENT",
+            "The agent's chat did not take the message.",
+        ));
+    }
+    let agent = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == id);
+        h.map(|h| h.agent.clone())
+    });
+    if let Some(agent) = agent {
+        emit(ctx, &agent);
+        // It may be ready for so long that nobody follows it any more.
+        follow(ctx, id.to_owned());
+    }
+    Ok(HandoffCheckAgain { sent: true })
 }
 
 /// How long the turn of a press may take to begin: until then its hand-off still reads as ended.
@@ -172,16 +341,40 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
             "Only the machine's approval gate asks this.",
         ));
     }
-    let unreadable = why_unreadable(&request);
-    let handoff_id = match unreadable {
-        Some(_) => None,
-        None => fix_of(ctx, &request).await,
-    };
+    if request.decided {
+        return Ok(HandoffAllows {
+            allowed: false,
+            handoff_id: at_work(ctx, &request),
+            unreadable: None,
+        });
+    }
+    let mut unreadable = why_unreadable(&request);
+    let mut handoff_id = None;
+    if unreadable.is_none() {
+        handoff_id = fix_of(ctx, &request).await;
+        unreadable = why_nothing_goes(ctx, &request, handoff_id.is_some()).await;
+        handoff_id = handoff_id.filter(|_| unreadable.is_none());
+    }
     Ok(HandoffAllows {
         allowed: handoff_id.is_some(),
         handoff_id,
         unreadable,
     })
+}
+
+/// The fix that makes the call, itself or by a sub-agent, whatever its press allows.
+fn at_work(ctx: &Ctx, call: &HandoffAllowsRequest) -> Option<String> {
+    let parent = call.parent.as_ref().map(|parent| &parent.session_id);
+    let chat = parent.unwrap_or(&call.session_id);
+    let fixes = |h: &&Handoff| {
+        let kind = matches!(
+            h.kind,
+            HandoffKind::DeployFix | HandoffKind::LiveFix | HandoffKind::Ready
+        );
+        kind && h.agent.session_id.as_ref() == Some(chat) && (goes_on(h) || !has_ended(h))
+    };
+    ctx.store
+        .read(|s| s.handoffs.iter().find(fixes).map(|h| h.id.clone()))
 }
 
 /// What `iii-cloud::handoff::push` would say of arguments it can't read, by its own reading of them:
@@ -195,6 +388,27 @@ fn why_unreadable(call: &HandoffAllowsRequest) -> Option<String> {
         "Nothing was sent, and nobody was asked: `{HANDOFF_PUSH_ID}` can't read this call ({}). Make it again {ARGUMENTS}.",
         error.message
     ))
+}
+
+/// A fix with nothing new to send, asked for by its own chat: the person is not asked about that.
+/// `covered`: they are not asked about the call anyway, and it may go again as it is.
+async fn why_nothing_goes(
+    ctx: &Arc<Ctx>,
+    call: &HandoffAllowsRequest,
+    covered: bool,
+) -> Option<String> {
+    if call.function_id != HANDOFF_PUSH_ID || call.parent.is_some() {
+        return None;
+    }
+    let request = parse_request::<HandoffPushRequest>(call.arguments.clone()).ok()?;
+    let chat = std::slice::from_ref(&call.session_id);
+    let h = own(ctx, &request.handoff_id, chat).ok()?;
+    let copy = its_copy(ctx, &h).await.ok()?;
+    let why = match crate::push::nothing_new(ctx, &h, &copy, &request.files).await {
+        None if !covered => crate::push::all_there(ctx, &h, &copy).await,
+        why => why,
+    }?;
+    Some(format!("Nothing was sent, and nobody was asked. {why}"))
 }
 
 /// The fix whose press covers the call.
@@ -241,7 +455,7 @@ async fn fix_of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<String> {
     if !covered {
         return None;
     }
-    if let Some(order) = &h.leave.order {
+    for order in of_cloud(&h.leave) {
         match stands(ctx, order).await {
             Some(true) => {}
             Some(false) => {
@@ -413,8 +627,7 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
     let asks = asks["entries"].as_array()?;
     let chosen: Vec<&Value> = asks.iter().filter(|ask| only_options(ask)).collect();
     let is_chosen = |entry: &Value| chosen.iter().any(|ask| brings(entry, ask));
-    let theirs =
-        |entry: &Value| is_a_word(entry, &h.marker) && !is_draft(entry) && !is_chosen(entry);
+    let theirs = |entry: &Value| is_a_word(ctx, entry) && !is_draft(entry) && !is_chosen(entry);
 
     let tail = read(
         "session::messages-tail",

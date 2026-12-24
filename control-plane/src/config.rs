@@ -23,7 +23,7 @@ pub const CONFIG_DESCRIPTION: &str =
 pub const CONTRACT: u32 = 1;
 /// The defaults a stored entry was seeded with. 2: the ports nobody owns
 /// show by default (`resources.show_unmanaged_listeners`).
-pub const DEFAULTS: u32 = 3;
+pub const DEFAULTS: u32 = 4;
 pub const RELOAD_FN_ID: &str = "control-plane::on-config-change";
 
 /// The entry id of this process: `III_CONFIG_NAME` when a supervisor assigns
@@ -117,7 +117,8 @@ impl PolicyConfig {
     /// before 2 a stored `show_unmanaged_listeners: false` is the old default
     /// (nobody turned it off: it was off), and before 3 a stored
     /// `resources.outside` limit is the person's only when it is not the old
-    /// default: that one now holds for everything (`resources.heavy`).
+    /// default: that one now holds for everything (`resources.heavy`). Before 4
+    /// a stored `day_offset_minutes: 0` is the old default, the day of UTC.
     /// Returns whether anything changed.
     pub fn upgrade(&mut self) -> bool {
         if self.defaults >= DEFAULTS {
@@ -138,6 +139,9 @@ impl PolicyConfig {
             if let Some(memory) = memory.filter(|limit| *limit != 10.0) {
                 resources.heavy.memory_percent = memory;
             }
+        }
+        if self.defaults < 4 {
+            self.resources.day_offset_minutes.take_if(|m| *m == 0);
         }
         self.defaults = DEFAULTS;
         true
@@ -416,9 +420,10 @@ pub struct ResourceSettings {
     /// Seconds between samples while the Console watches.
     #[serde(default = "sample_interval_observed")]
     pub sample_interval_observed_s: u32,
-    /// Where the day of the cost budgets starts, in minutes east of UTC.
-    #[serde(default)]
-    pub day_offset_minutes: i32,
+    /// Where the day of the costs and their budgets starts, in minutes east of
+    /// UTC. Empty: at midnight on this machine's clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_offset_minutes: Option<i32>,
     /// When something is shown as heavy, of iii or outside it (display only:
     /// nothing acts on it).
     #[serde(default)]
@@ -497,7 +502,7 @@ impl Default for ResourceSettings {
             show_unmanaged_listeners: true,
             sample_interval_s: 30,
             sample_interval_observed_s: 5,
-            day_offset_minutes: 0,
+            day_offset_minutes: None,
             heavy: HeavySettings::default(),
             outside: OutsideSettings::default(),
         }
@@ -768,6 +773,25 @@ mod tests {
         assert!(!chosen.upgrade());
         assert!(!chosen.resources.show_unmanaged_listeners);
         assert!(!PolicyConfig::default().upgrade());
+    }
+
+    /// An entry seeded whole held the day of UTC, which nobody chose: its day
+    /// is now this machine's. One the person set stays, UTC too.
+    #[test]
+    fn the_day_of_the_costs_leaves_utc_unless_the_person_chose_it() {
+        let day = |defaults: u32, minutes: i32| {
+            let mut entry = PolicyConfig::from_json(&json!({
+                "contract": 1, "defaults": defaults,
+                "resources": { "day_offset_minutes": minutes },
+            }))
+            .unwrap();
+            entry.upgrade();
+            entry.resources.day_offset_minutes
+        };
+        assert_eq!(day(3, 0), None);
+        assert_eq!(day(3, -180), Some(-180));
+        assert_eq!(day(DEFAULTS, 0), Some(0));
+        assert_eq!(PolicyConfig::default().resources.day_offset_minutes, None);
     }
 
     /// SPEC, "O que está fora do iii": the ports programs outside iii open

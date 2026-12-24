@@ -13,8 +13,8 @@ use std::sync::Arc;
 use crate::check::Selected;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::fix::{check_of, is_ready, nothing_changed};
-use crate::project::{is_ancestor, merging, selection_follows, was_closed, was_merged};
+use crate::fix::{by_another, check_of, is_ready, nothing_changed};
+use crate::project::{is_ancestor, merged_at, merging, selection_follows, was_closed, was_merged};
 use crate::queue::now_ms;
 use crate::store::State;
 use crate::tool::git;
@@ -55,12 +55,59 @@ pub(crate) async fn begins_over(ctx: &Ctx, env: &str) -> Option<Handoff> {
     Some(h)
 }
 
+/// The ready fix that fixes the failure of this one too, which began over it and changed nothing.
+pub(crate) fn fixer<'a>(s: &'a State, h: &Handoff) -> Option<&'a Handoff> {
+    let fix = h.fix.as_ref().filter(|fix| by_another(fix))?;
+    let is_its = |k: &&Handoff| {
+        let commit = check(s, k).map(|c| &c.commit);
+        k.environment_id == h.environment_id && commit.is_some() && commit == fix.over.as_ref()
+    };
+    s.ready_fixes.iter().find(is_its)
+}
+
+/// The turn of a fix ended. With nothing of its own, the ready one it began over is the fix of its
+/// failure from here on, also once this hand-off is gone; a pull request the worker opened for it is
+/// closed when that one is live. With something of its own, it is the fix of its failure again.
+pub(crate) fn settled(ctx: &Arc<Ctx>, id: &str, nothing: bool) {
+    let found = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == id)?;
+        let failed = h.deployment_id.clone()?;
+        let by = fixer(s, h).filter(|_| nothing);
+        let left = by.and_then(|by| crate::taken_along::left_by(h, by));
+        let by = by.map(|by| by.id.clone());
+        let is_so = |k: &Handoff| {
+            let also = k.fix.as_ref().is_some_and(|fix| fix.also.contains(&failed));
+            also == (Some(&k.id) == by.as_ref())
+        };
+        let same = left.is_none() && s.ready_fixes.iter().all(is_so);
+        (!same).then_some((failed, by, left))
+    });
+    let Some((failed, by, left)) = found else {
+        return;
+    };
+    ctx.store.update(|s| {
+        for k in &mut s.ready_fixes {
+            let is_by = Some(&k.id) == by.as_ref();
+            if let Some(fix) = &mut k.fix {
+                fix.also.retain(|id| *id != failed);
+                fix.also.extend(is_by.then(|| failed.clone()));
+            }
+        }
+        let h = s.handoffs.iter_mut().find(|h| h.id == id);
+        if let (Some(left), Some(fix)) = (left, h.and_then(|h| h.fix.as_mut())) {
+            // Once: a worker that looks again never closes one the person opened again.
+            fix.opened = None;
+            s.pulls_left.push(left);
+        }
+    });
+    crate::taken_along::follow(ctx);
+}
+
 /// The branch and the commit of the newest ready fix that waits for the person while another works.
 pub(crate) async fn newest(ctx: &Ctx, env: &str) -> Option<(String, String)> {
     let all: Vec<Handoff> = ctx.store.read(|s| {
         let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
-        let waits = of.filter(|h| h.fix.as_ref().is_some_and(|fix| fix.up.is_none()));
-        waits.rev().cloned().collect()
+        of.filter(|h| waits(h)).rev().cloned().collect()
     });
     for h in all {
         let commit = ctx.store.read(|s| check(s, &h).map(|c| c.commit.clone()));
@@ -92,8 +139,7 @@ pub(crate) async fn is_over(ctx: &Ctx, h: &Handoff) -> bool {
 pub(crate) async fn under(ctx: &Ctx, env: &str, ws: &Path) -> Option<String> {
     let all: Vec<String> = ctx.store.read(|s| {
         let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
-        let waits = of.filter(|h| h.fix.as_ref().is_some_and(|fix| fix.up.is_none()));
-        waits
+        of.filter(|h| waits(h))
             .filter_map(|h| Some(check(s, h)?.commit.clone()))
             .collect()
     });
@@ -126,7 +172,7 @@ pub(crate) async fn let_go(ctx: &Ctx, env: &EnvironmentInfo) {
     let there = format!("refs/remotes/origin/{}", env.branch);
     for (h, check) in all {
         let gone = match &check {
-            Some(c) if h.fix.as_ref().is_some_and(|fix| fix.up.is_none()) => {
+            Some(c) if waits(&h) => {
                 let dir = folder(&h);
                 is_ancestor(&dir, &c.commit, &there).await.unwrap_or(false)
                     || was_merged(&gh_bin, &dir, &h.branch, &c.commit).await
@@ -197,24 +243,32 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
         .into_iter()
         .map(|h| h.id)
         .collect();
-    let agent = ctx.store.update(|s| {
+    let (agent, shown) = ctx.store.update(|s| {
+        let its = |c: &Check| c.commit == checked.commit && c.environment_id == env;
         // Only merged, with no deployment yet, the same press goes on from there.
-        if s.deploys
-            .iter()
-            .any(|d| d.check_id.as_deref() == Some(check_id))
-        {
+        let sent = |d: &Deploy| d.check_id.as_deref() == Some(check_id);
+        let deployed = s.deploys.iter().any(sent);
+        if deployed {
             for c in s.check.iter_mut().chain(&mut s.checks) {
-                c.went_up |= c.commit == checked.commit && c.environment_id == env;
+                c.went_up |= its(c);
             }
         }
         went_with(s, &up, with.as_deref());
         is_up(s, &checked, now_ms());
-        let top = s.handoffs.iter_mut().find(|h| h.environment_id == env)?;
-        if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
-            fix.landed = Some(landed);
-        }
-        Some(top.agent.clone())
+        let shown = s.check.clone().filter(|c| deployed && its(c));
+        let top = s.handoffs.iter_mut().find(|h| h.environment_id == env);
+        let agent = top.map(|top| {
+            if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
+                fix.landed = Some(landed);
+            }
+            top.agent.clone()
+        });
+        (agent, shown)
     });
+    // The page offers a check to the person until it hears that it is up.
+    if let Some(check) = shown {
+        crate::check::emit_check(ctx, &check);
+    }
     if let Some(agent) = agent {
         crate::handoff::emit(ctx, &agent);
     }
@@ -250,21 +304,38 @@ async fn carried(ctx: &Ctx, kept: Vec<Handoff>, checked: &Check) -> Vec<Handoff>
     out
 }
 
-/// The failed deployments a check has the fix of: the one its hand-off was for, and those of the kept
-/// fixes that go with it.
+/// The failed deployments a check has the fix of: the one its hand-off was for, those of the kept
+/// fixes that go with it, and those that one of these fixes too.
 pub(crate) async fn mends(ctx: &Ctx, env: &str, check: &Check) -> Vec<String> {
     let (kept, own) = ctx.store.read(|s| {
         let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
         let kept: Vec<Handoff> = of.cloned().collect();
-        let own = s.handoffs.iter().find(|h| made(h, s, check));
+        // One that began over this very commit has added nothing to it.
+        let over = |h: &Handoff| h.fix.as_ref().and_then(|fix| fix.over.clone());
+        let its = |h: &&Handoff| made(h, s, check) && over(h).as_ref() != Some(&check.commit);
+        let own = s.handoffs.iter().find(its);
+        let mut by = kept.iter().chain(own);
+        let by = by.find(|h| h.check_id.as_ref() == Some(&check.id) || its(h));
+        let by = by.map(|h| h.id.clone());
+        // What went up before it, with another, is no news of this one.
+        let news = |h: &Handoff| {
+            let up = h.fix.as_ref().and_then(|fix| fix.up.as_ref());
+            up.is_none() || up == by.as_ref()
+        };
+        let kept = kept.iter().filter(|h| news(h)).cloned().collect();
         (kept, own.and_then(|h| h.deployment_id.clone()))
     });
-    let mut out: Vec<String> = carried(ctx, kept, check)
-        .await
-        .into_iter()
-        .filter_map(|h| h.deployment_id)
-        .collect();
-    out.extend(own);
+    let of = |h: Handoff| {
+        let also = h.fix.map(|fix| fix.also).unwrap_or_default();
+        h.deployment_id.into_iter().chain(also)
+    };
+    let carried = carried(ctx, kept, check).await;
+    let mut out: Vec<String> = vec![];
+    for id in carried.into_iter().flat_map(of).chain(own) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
     out
 }
 
@@ -297,34 +368,14 @@ fn is_up(s: &mut State, check: &Check, at_ms: i64) {
 /// of the person. `look`: its turn ended, so what was merged outside of this worker is looked for, and
 /// what the person asked for since then is work again.
 pub(crate) async fn went_up(ctx: &Arc<Ctx>, id: &str, session: &str, look: bool) -> bool {
-    let read = || {
-        ctx.store.read(|s| {
-            let h = s.handoffs.iter().find(|h| h.id == id)?;
-            let mut own = crate::handoff::own_checks(s, h).filter(|c| c.ready);
-            Some((h.clone(), own.find(|c| made(h, s, c)).cloned()))
-        })
-    };
-    let Some((mut h, ready)) = read() else {
+    let find = |s: &State| s.handoffs.iter().find(|h| h.id == id).cloned();
+    let read = || ctx.store.read(find);
+    let Some(mut h) = read() else {
         return false;
     };
-    if h.went_up.is_none()
-        && let Some(check) = ready.filter(|_| look)
-        && is_merged(ctx, &h, &check).await
-    {
-        let at = chrono::DateTime::parse_from_rfc3339(&check.checked_at);
-        let at = at.map_or_else(|_| now_ms(), |at| at.timestamp_millis());
-        // Up with what is not a fix, nobody follows it here.
-        let along = |k: &&Handoff| h.fix.is_some() && k.environment_id == h.environment_id;
-        let kept = |s: &State| s.ready_fixes.iter().filter(along).cloned().collect();
-        let kept = ctx.store.read(kept);
-        let with_it = carried(ctx, kept, &check).await;
-        let with_it: Vec<String> = with_it.into_iter().map(|h| h.id).collect();
-        ctx.store.update(|s| {
-            went_with(s, &with_it, Some(id));
-            is_up(s, &check, at);
-        });
-        crate::taken_along::follow(ctx);
-        h.went_up = read().and_then(|(h, _)| h.went_up);
+    if h.went_up.is_none() && look {
+        merged_elsewhere(ctx, &h.environment_id, true).await;
+        h.went_up = read().and_then(|h| h.went_up);
     }
     let Some(up) = &h.went_up else { return false };
     if !look || !has_more(ctx, &h, up, session).await {
@@ -339,20 +390,69 @@ pub(crate) async fn went_up(ctx: &Arc<Ctx>, id: &str, session: &str, look: bool)
 }
 
 /// Merged by whoever it was: its commit is in the environment's branch, or it is the head of a pull
-/// request that was squashed or rebased.
-async fn is_merged(ctx: &Ctx, h: &Handoff, check: &Check) -> bool {
-    let Some(env) = &h.env else { return false };
+/// request that was squashed or rebased. None: git or GitHub did not say.
+async fn is_merged(ctx: &Ctx, h: &Handoff, check: &Check) -> Option<bool> {
+    let Some(env) = &h.env else {
+        return Some(false);
+    };
     let dir = folder(h);
-    let _ = git(&dir, &["fetch", "--quiet", "origin", &env.branch]).await;
+    let fetched = git(&dir, &["fetch", "--quiet", "origin", &env.branch]).await;
     let there = format!("refs/remotes/origin/{}", env.branch);
-    if is_ancestor(&dir, &check.commit, &there)
-        .await
-        .unwrap_or(false)
-    {
-        return true;
+    if is_ancestor(&dir, &check.commit, &there).await.ok()? {
+        return Some(true);
     }
-    let gh_bin = ctx.config().await.gh_bin.clone();
-    env.production && was_merged(&gh_bin, &dir, &h.branch, &check.commit).await
+    if env.production {
+        let gh_bin = ctx.config().await.gh_bin.clone();
+        if merged_at(&gh_bin, &dir, &h.branch, &check.commit).await? {
+            return Some(true);
+        }
+    }
+    fetched.is_ok().then_some(false)
+}
+
+/// What was merged outside of this worker is looked for: a ready fix that waits for the person is up
+/// with the first one merged that has its commit, and goes with no other after that. `last`: the
+/// environment's newest hand-off too, whose agent is done. The oldest is looked at first, and what is
+/// not read ends it: which one was the first is not known then.
+pub(crate) async fn merged_elsewhere(ctx: &Arc<Ctx>, env: &str, last: bool) {
+    let all: Vec<(Handoff, Check)> = ctx.store.read(|s| {
+        let kept = s.ready_fixes.iter().filter(|h| waits(h));
+        let kept = kept.filter_map(|h| Some((h, check(s, h)?)));
+        let top = s.handoffs.iter().filter(|h| last && h.went_up.is_none());
+        let top = top.filter_map(|h| {
+            let mut own = crate::handoff::own_checks(s, h).filter(|c| c.ready);
+            Some((h, own.find(|c| made(h, s, c))?))
+        });
+        let of = kept.chain(top).filter(|(h, _)| h.environment_id == env);
+        of.map(|(h, c)| (h.clone(), c.clone())).collect()
+    });
+    for (h, check) in all {
+        match is_merged(ctx, &h, &check).await {
+            Some(true) => {}
+            Some(false) => continue,
+            None => return,
+        }
+        let at = chrono::DateTime::parse_from_rfc3339(&check.checked_at);
+        let at = at.map_or_else(|_| now_ms(), |at| at.timestamp_millis());
+        let kept = |s: &State| {
+            let of = s.ready_fixes.iter().filter(|k| k.environment_id == env);
+            of.cloned().collect()
+        };
+        let up = carried(ctx, ctx.store.read(kept), &check).await;
+        let up: Vec<String> = up.into_iter().map(|h| h.id).collect();
+        // Up with what is not a fix, it is up by itself: nobody follows that one here.
+        let with = h.fix.is_some().then_some(h.id.as_str());
+        ctx.store.update(|s| {
+            went_with(s, &up, with);
+            is_up(s, &check, at);
+        });
+        crate::taken_along::follow(ctx);
+    }
+}
+
+/// A kept fix that is not up yet.
+fn waits(h: &Handoff) -> bool {
+    h.fix.as_ref().is_some_and(|fix| fix.up.is_none())
 }
 
 /// The person asked for more after it went live, and the worktree has work for it.
@@ -365,7 +465,7 @@ async fn has_more(ctx: &Ctx, h: &Handoff, up: &WentUp, session: &str) -> bool {
         || crate::snapshot::dirty_paths(ctx, dir)
             .await
             .is_some_and(|paths| !paths.is_empty());
-    let said = crate::fix::said_since(ctx, h, session, up.at_ms);
+    let said = crate::fix::said_since(ctx, session, up.at_ms);
     changed && (up.more || said.await.is_some())
 }
 

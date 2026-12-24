@@ -4,9 +4,13 @@
 //! connected would take its commands (`cron::activities::*` stays served until
 //! the process ends), and to close that connection ends the telemetry of the
 //! whole process, which is where the answer is read.
+//!
+//! It runs once more in a process whose traces keep nothing of what calls got
+//! and answered.
 
 mod common;
 
+use std::process::Command;
 use std::time::Duration;
 
 use iii_sdk::{Error, RegisterFunction, Source};
@@ -15,11 +19,21 @@ use serde_json::{Value, json};
 use common::engine::{self, observe};
 use common::live::call;
 
+/// Keeps what calls get and answer out of the traces of the SDK.
+const NO_PAYLOADS: &str = "III_DISABLE_TRACE_PAYLOADS";
+
 /// How a run in code went, from the engine's traces, which need an engine that
 /// keeps them (`iii-observability` with the `memory` exporter); and a run asked
 /// for by hand, which is made at once and for that schedule alone.
 #[tokio::test]
 async fn a_schedule_in_code_says_how_its_runs_went_and_runs_by_hand() {
+    if std::env::var_os(NO_PAYLOADS).is_none() {
+        let again = Command::new(std::env::current_exe().expect("this test"))
+            .env(NO_PAYLOADS, "1")
+            .arg("--nocapture")
+            .status();
+        assert!(again.expect("run it again").success(), "with {NO_PAYLOADS}");
+    }
     let Some(owner) = engine::connect_fresh_named("cron-e2e-went-owner").await else {
         return;
     };

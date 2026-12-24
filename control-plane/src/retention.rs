@@ -101,6 +101,13 @@ pub fn pass(conn: &Connection, now: i64, policy: &Retention) -> rusqlite::Result
         "DELETE FROM attention WHERE state != 'open' AND resolved_at < ?1",
         [audit],
     )?;
+    // What was learnt of a request goes with it.
+    for table in ["asked", "asked_why"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE NOT EXISTS (SELECT 1 FROM attention t WHERE t.id = item_id)"),
+            [],
+        )?;
+    }
     // Metrics by resolution.
     removed.metrics += conn.execute(
         "DELETE FROM metrics WHERE resolution = 'raw' AND at < ?1",

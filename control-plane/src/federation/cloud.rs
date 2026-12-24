@@ -50,6 +50,8 @@ const FIRST: usize = 10;
 const MADE_MS: i64 = 14 * 24 * 3_600_000;
 /// A commit this old whose author is not known never will be.
 const SETTLED_MS: i64 = 2 * 60_000;
+/// How long the count of a folder holds while git does not count it again.
+const COUNT_LASTS_MS: i64 = 10 * 60_000;
 
 // --- what the worker answers ----------------------------------------------------------------
 
@@ -88,6 +90,20 @@ pub struct Checkout {
     pub head: String,
     pub changed: u32,
     pub unpushed: u32,
+    /// `None`: git did not count them, or the worker is of before it said so.
+    pub counted_at: Option<CountedAt>,
+}
+
+/// When git counted a folder, in ms. The hour alone is no change: a folder is counted every minute, and
+/// the names are not sealed again for a count that says the same.
+#[derive(Debug, Clone, Copy, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CountedAt(i64);
+
+impl PartialEq for CountedAt {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -272,7 +288,65 @@ pub(super) struct Place {
     head: Option<String>,
     changed: u32,
     unpushed: u32,
+    /// Absent: nobody counted them now, and they say nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    counted_at: Option<CountedAt>,
     not_live: BTreeMap<String, Behind>,
+}
+
+/// What the folders of one repository add up to.
+struct Sum {
+    place: Place,
+    /// The top of each folder in it: two of them in the same one are one.
+    roots: Vec<Option<String>>,
+    /// The environments that some folder of it was not compared with, and should have been.
+    unknown: BTreeSet<String>,
+}
+
+impl Sum {
+    fn add(&mut self, other: Sum) {
+        let (place, theirs) = (&mut self.place, other.place);
+        for id in theirs.cloud {
+            if place.cloud.len() < PROJECTS_MAX && !place.cloud.contains(&id) {
+                place.cloud.push(id);
+            }
+        }
+        if other.roots.iter().all(|root| self.roots.contains(root)) {
+            for (environment, behind) in theirs.not_live {
+                place.not_live.entry(environment).or_insert(behind);
+            }
+            return;
+        }
+        self.roots.extend(other.roots);
+        self.unknown.extend(other.unknown);
+        place.changed += theirs.changed;
+        // One that was not counted leaves the sum unknown, and the sum is as old as its oldest count.
+        place.counted_at = place
+            .counted_at
+            .zip(theirs.counted_at)
+            .map(|(one, other)| CountedAt(one.0.min(other.0)));
+        // The commits are of the folder that has more of them, which says its branch too.
+        let most = |of: &BTreeMap<String, Behind>| of.values().map(|b| b.count).max();
+        if most(&theirs.not_live) > most(&place.not_live).or(Some(0)) {
+            (place.branch, place.head) = (theirs.branch, theirs.head);
+            place.unpushed = theirs.unpushed;
+        }
+        for (environment, behind) in theirs.not_live {
+            let known = place.not_live.get(&environment);
+            if known.is_none_or(|known| behind.count > known.count) {
+                place.not_live.insert(environment, behind);
+            }
+        }
+    }
+
+    /// "None is missing" is of all its folders: with one that was not compared, it is not known.
+    fn place(mut self) -> Place {
+        let known = |environment: &String, behind: &mut Behind| {
+            behind.count > 0 || !self.unknown.contains(environment)
+        };
+        self.place.not_live.retain(known);
+        self.place
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -286,7 +360,7 @@ struct Behind {
 }
 
 fn places_of(status: &Status) -> Vec<Place> {
-    let mut places: Vec<Place> = vec![];
+    let mut sums: Vec<Sum> = vec![];
     for folder in &status.folders {
         let checkout = folder.checkout.clone().unwrap_or_default();
         let mut cloud: Vec<String> = folder.projects.iter().map(|p| p.id.clone()).collect();
@@ -323,26 +397,33 @@ fn places_of(status: &Status) -> Vec<Place> {
             head: Some(checkout.head).filter(|head| !head.is_empty()),
             changed: checkout.changed,
             unpushed: checkout.unpushed,
+            counted_at: checkout.counted_at,
             not_live,
         };
-        // One for each repository: the first folder of it speaks, with the projects of them all.
-        let same = places
+        // Production is compared from any branch, and another environment from its own.
+        let environments = folder.projects.iter().flat_map(|p| &p.environments);
+        let unknown = environments
+            .filter(|e| e.current.is_some() && e.not_live.is_none())
+            .filter(|e| e.production || (e.branch.is_some() && e.branch == place.branch))
+            .map(|e| e.id.clone())
+            .collect();
+        let sum = Sum {
+            place,
+            roots: vec![folder.root.clone()],
+            unknown,
+        };
+        // One for each repository, with what is in all its folders.
+        let repository = &sum.place.repository;
+        let same = sums
             .iter()
-            .position(|p| p.repository.is_some() && p.repository == place.repository);
-        if let Some(first) = same.map(|at| &mut places[at]) {
-            for id in place.cloud {
-                if first.cloud.len() < PROJECTS_MAX && !first.cloud.contains(&id) {
-                    first.cloud.push(id);
-                }
-            }
-            for (environment, behind) in place.not_live {
-                first.not_live.entry(environment).or_insert(behind);
-            }
-        } else if !places.contains(&place) {
-            places.push(place);
+            .position(|s| repository.is_some() && s.place.repository == *repository);
+        if let Some(first) = same.map(|at| &mut sums[at]) {
+            first.add(sum);
+        } else if !sums.iter().any(|s| s.place == sum.place) {
+            sums.push(sum);
         }
     }
-    places
+    sums.into_iter().map(Sum::place).collect()
 }
 
 /// What the view and the sealed set take from the memory, for the shared projects.
@@ -433,16 +514,34 @@ async fn ask_project(
 }
 
 /// What a read says, put beside what was known: a project that was not answered keeps it, and
-/// so does a folder where git did not.
+/// so does a folder where git did not. A count is kept while the folder is on the same commit.
 fn keep_known(fresh: &mut Status, known: Option<&Status>) {
     let Some(known) = known else { return };
     for folder in &mut fresh.folders {
-        if folder.root.is_none()
-            && folder.why.is_none()
-            && let Some(before) = known.folders.iter().find(|f| f.folder == folder.folder)
-        {
+        let Some(before) = known.folders.iter().find(|f| f.folder == folder.folder) else {
+            continue;
+        };
+        if folder.root.is_none() && folder.why.is_none() {
             *folder = before.clone();
+        } else if let (Some(now), Some(before)) = (&mut folder.checkout, &before.checkout)
+            && now.counted_at.is_none()
+            && before.counted_at.is_some()
+            && (&now.branch, &now.head) == (&before.branch, &before.head)
+        {
+            *now = before.clone();
         }
+    }
+}
+
+/// A count that could not be made again for this long is not what the folder has now.
+fn forget_old_counts(status: &mut Status, now: i64) {
+    let checkouts = status
+        .folders
+        .iter_mut()
+        .filter_map(|f| f.checkout.as_mut());
+    for checkout in checkouts {
+        let old = |at: &CountedAt| now - at.0 > COUNT_LASTS_MS;
+        checkout.counted_at = checkout.counted_at.filter(|at| !old(at));
     }
 }
 
@@ -504,6 +603,9 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
             }
         }
     }
+    fresh
+        .values_mut()
+        .for_each(|status| forget_old_counts(status, now_ms()));
     // One that did not answer this time can still fix.
     let turned = {
         let mut can_fix = lock(&ctx.federation.cloud.can_fix);
@@ -922,8 +1024,8 @@ mod tests {
         let first = &places[0];
         assert_eq!(first["cloud"], json!([SHOP, BLOG]));
         assert_eq!(
-            first["not_live"]["e1"]["count"], 3,
-            "the first folder speaks"
+            first["not_live"]["e1"]["count"], 9,
+            "the folder with more commits speaks"
         );
         assert_eq!(first["not_live"]["e2"]["count"], 0);
         assert!(first["not_live"].get("quiet").is_none());
@@ -934,6 +1036,114 @@ mod tests {
             json!({ "repository": null, "why": "no_git", "cloud": [], "branch": null, "head": null,
                 "changed": 0, "unpushed": 0, "not_live": {} })
         );
+    }
+
+    /// "Up to date" is of every folder of the repository: what is pending in one of them is pending, and
+    /// one that git did not count, or did not compare, leaves it not known.
+    #[test]
+    fn a_place_is_up_to_date_only_when_every_folder_of_it_is() {
+        let folder = |root: &str, changed: u32, counted_at: Value, count: Value| {
+            let not_live = count
+                .is_u64()
+                .then(|| json!({ "served": "abc", "count": count }));
+            json!({ "folder": root, "root": root, "repository": "ada/shop",
+                "checkout": { "branch": root, "head": root, "changed": changed, "unpushed": count.as_u64().unwrap_or(0),
+                    "counted_at": counted_at },
+                "projects": [{ "id": SHOP, "environments": [{ "id": "e1", "production": true,
+                    "current": { "id": "d41", "number": 41, "sha": "abc" }, "not_live": not_live }] }] })
+        };
+        let place = |folders: Vec<Value>| {
+            let places = json!(places_of(&status(json!({ "folders": folders }))));
+            assert_eq!(places.as_array().unwrap().len(), 1, "{places}");
+            places[0].clone()
+        };
+        let none = Value::Null;
+        // Nothing pending is said, with the commit that is live and when it was counted.
+        let clean = place(vec![folder("/a", 0, json!(50), json!(0))]);
+        assert_eq!(
+            (&clean["changed"], &clean["counted_at"]),
+            (&json!(0), &json!(50))
+        );
+        assert_eq!(
+            (
+                &clean["not_live"]["e1"]["count"],
+                &clean["not_live"]["e1"]["served"]
+            ),
+            (&json!(0), &json!("abc"))
+        );
+        // The other folder has work: its files are added, and its commits are the ones said.
+        let two = place(vec![
+            folder("/a", 1, json!(50), json!(0)),
+            folder("/b", 2, json!(40), json!(3)),
+        ]);
+        assert_eq!(
+            (&two["changed"], &two["unpushed"], &two["counted_at"]),
+            (&json!(3), &json!(3), &json!(40))
+        );
+        assert_eq!(
+            (&two["branch"], &two["not_live"]["e1"]["count"]),
+            (&json!("/b"), &json!(3))
+        );
+        // Two folders of the project in one checkout are counted once.
+        let one = place(vec![
+            folder("/a", 2, json!(50), json!(0)),
+            folder("/a", 2, json!(50), json!(0)),
+        ]);
+        assert_eq!(one["changed"], 2);
+        // One was not counted: the place was not either.
+        let half = place(vec![
+            folder("/a", 0, json!(50), json!(0)),
+            folder("/b", 0, none.clone(), json!(0)),
+        ]);
+        assert_eq!(half.get("counted_at"), None, "{half}");
+        // One was not compared with what is live: "none is missing" is not said of the two. That some
+        // are missing still is.
+        let unknown = place(vec![
+            folder("/a", 0, json!(50), json!(0)),
+            folder("/b", 0, json!(50), none.clone()),
+        ]);
+        assert_eq!(unknown["not_live"], json!({}));
+        let missing = place(vec![
+            folder("/a", 0, json!(50), json!(2)),
+            folder("/b", 0, json!(50), none),
+        ]);
+        assert_eq!(missing["not_live"]["e1"]["count"], 2);
+    }
+
+    /// The folder is counted every minute: the same count is no news, and not counting is.
+    #[test]
+    fn a_count_holds_while_git_is_quiet_for_a_while_and_its_hour_is_no_change() {
+        let folder = |head: &str, changed: u32, counted_at: Value| {
+            status(
+                json!({ "folders": [{ "folder": "/a", "root": "/a", "repository": "ada/shop",
+                "checkout": { "branch": "main", "head": head, "changed": changed, "counted_at": counted_at } }] }),
+            )
+        };
+        let quiet = Value::Null;
+        assert!(folder("abc", 2, json!(50)) == folder("abc", 2, json!(60_050)));
+        assert!(folder("abc", 2, json!(50)) != folder("abc", 3, json!(60_050)));
+        assert!(folder("abc", 0, json!(50)) != folder("abc", 0, quiet.clone()));
+        let places = |of: &Status| places_of(of);
+        assert!(
+            places(&folder("abc", 2, json!(50))) == places(&folder("abc", 2, json!(60_050))),
+            "nor is it for the sealed set"
+        );
+
+        // Git says where the folder is and does not count: the count it had is still the one.
+        let known = folder("abc", 2, json!(50));
+        let mut now = folder("abc", 0, quiet.clone());
+        keep_known(&mut now, Some(&known));
+        assert_eq!(json!(places(&now))[0]["changed"], 2);
+        assert_eq!(json!(places(&now))[0]["counted_at"], 50);
+        // On another commit it is not.
+        let mut moved = folder("def", 0, quiet);
+        keep_known(&mut moved, Some(&known));
+        assert_eq!(json!(places(&moved))[0].get("counted_at"), None);
+        // Nor is it one of too long ago.
+        forget_old_counts(&mut now, 50 + COUNT_LASTS_MS);
+        assert_eq!(json!(places(&now))[0]["counted_at"], 50);
+        forget_old_counts(&mut now, 51 + COUNT_LASTS_MS);
+        assert_eq!(json!(places(&now))[0].get("counted_at"), None);
     }
 
     /// The browser opens the fixture with the same fields.
@@ -963,6 +1173,36 @@ mod tests {
             fields(&first(&said[0]).unwrap()),
             fields(&first(expected).unwrap())
         );
+    }
+
+    /// Up to date, not counted, and with work that is only here: as the browser opens them.
+    #[test]
+    fn a_place_says_when_it_was_counted_as_the_fixture_does() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
+                .unwrap();
+        let places = fixture["joined"]["places"].as_object().unwrap().values();
+        for place in places.flat_map(|places| places.as_array().unwrap()) {
+            let environments: Vec<Value> = place["not_live"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(id, behind)| {
+                    let mut not_live = behind.clone();
+                    let commits = behind["first"].as_array().unwrap().iter();
+                    not_live["commits"] = commits
+                        .zip(behind["first_shas"].as_array().unwrap())
+                        .map(|(message, sha)| json!({ "sha": sha, "message": message }))
+                        .collect();
+                    json!({ "id": id, "not_live": not_live })
+                })
+                .collect();
+            let said = places_of(&status(json!({ "folders": [{
+                "folder": "/work/a", "root": "/work/a", "repository": place["repository"], "checkout": place,
+                "projects": [{ "id": place["cloud"][0], "environments": environments }],
+            }] })));
+            assert_eq!(json!(said), json!([place]));
+        }
     }
 
     /// `ada` works in `/shop`, `bob` in a folder of it, `eve` elsewhere; `sub` is under `ada`.
@@ -1072,6 +1312,7 @@ mod tests {
                 SharedProject {
                     name: "x".into(),
                     since_seq: 0,
+                    since_at: None,
                 },
             )])
         };

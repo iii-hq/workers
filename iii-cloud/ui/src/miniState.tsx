@@ -8,7 +8,7 @@ import type { FixWaits } from './fixWaits'
 import { MarkIcon } from './marks'
 import { heldCall } from './model'
 import type { Route } from './route'
-import type { Status } from './types'
+import type { Deploy, Status, WorkerError } from './types'
 
 export type Next = { label: string; run: () => void; busy?: boolean }
 
@@ -19,7 +19,8 @@ export const MiniState = createContext<{
   /** What waits in Needs you to go live in this environment. */
   fix: FixWaits | null
   /** The fixes that wait for the agent of this environment. */
-  line: FixLine & { read: () => Promise<void> }
+  /** `problem`: why the line couldn't be read, unless the worker is an older one that has none. */
+  line: FixLine & { read: () => Promise<void>; problem: WorkerError | null }
   show: () => void
   go: (r: Route) => void
 }>({
@@ -27,7 +28,16 @@ export const MiniState = createContext<{
   asks: false,
   next: null,
   fix: null,
-  line: { ready: null, carried: [], front: null, waiting: [], left: [], read: async () => undefined },
+  line: {
+    ready: null,
+    carried: [],
+    front: null,
+    waiting: [],
+    left: [],
+    tried: [],
+    read: async () => undefined,
+    problem: null,
+  },
   show: () => undefined,
   go: () => undefined,
 })
@@ -63,13 +73,23 @@ export function OnItButton({ status, turn }: { status: Status /** This fix waits
   )
 }
 
+/** What waits in Needs you fixes something else than `deploy` (`null`: than what is live). */
+export function useOthersFix(deploy: Deploy | null | undefined): boolean {
+  const { fix, line } = useContext(MiniState)
+  if (!fix || deploy === undefined) return false
+  if (!deploy) return !!line.ready?.deploy
+  // The line says it best; until it is read, the item says it too.
+  const of = line.ready ? (line.ready.deploy ?? 'live') : fix.about
+  return !!of && of !== deploy.id && !deploy.fixes?.includes(of)
+}
+
 /**
- * The next action the agent's finished work leaves to the person; null while there is none. On the page of `deploy`, the
- * ready fix of another deployment is not its next action: the line has it, with its own button.
+ * The next action the agent's finished work leaves to the person; null while there is none. On a card of `deploy`, or of
+ * what is live (`null`), the ready fix of something else is not its next action: it is said beside, with its own button.
  */
-export function useNext(deploy?: string) {
-  const { next, fix, line } = useContext(MiniState)
-  const others = !!deploy && !!line.ready?.deploy && line.ready.deploy !== deploy
+export function useNext(deploy?: Deploy | null) {
+  const { next, fix } = useContext(MiniState)
+  const others = useOthersFix(deploy)
   return others && next === fix?.next ? null : next
 }
 export const useFix = () => useContext(MiniState).fix

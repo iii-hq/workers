@@ -69,8 +69,11 @@ describe('the projects strip', () => {
     expect(projectChip('x', 'Project X', counts({ waiting_on_you: wait(1) })).label).toBe('Project X: 1 waits for you, $0.00 today')
     expect(projectChip('v', 'Project V', counts({ idle: 2 })).label).toBe('Project V: idle, $0.00 today')
   })
-  it('no spend is $0.00, never a dash', () => {
-    expect(projectChip('v', 'V', counts()).spend).toBe('$0.00')
+  it('no spend is $0.00 today, never a dash', () => {
+    expect(projectChip('v', 'V', counts()).spend).toBe('$0.00 today')
+  })
+  it('what was spent says it is of today: at midnight it starts again', () => {
+    expect(projectChip('u', 'Project U', counts({ spend: { cost_usd: 5.45, input_tokens: 0, output_tokens: 0 } })).spend).toBe('$5.45 today')
   })
   it('a cost nobody said is "not measured", never $0.00', () => {
     const chip = projectChip('v', 'Project V', counts({ spend: { cost_usd: null, input_tokens: 900, output_tokens: 20 } }))
@@ -217,25 +220,24 @@ describe('a row of Needs you', () => {
     expect(labels(ask({ kind: 'action_required', activity_kind: 'terminal.agent' }))).toEqual(['Open pane'])
   })
 
-  it('says who works in the same place without the name twice, also before it has one', () => {
-    expect(afterName('Image optimization and New checkout work in the same place', 'Image optimization')).toBe('and New checkout work in the same place')
-    expect(afterName('Agent session and New checkout work in the same place', 'Read the README')).toBe('and New checkout work in the same place')
+  it('says what is next to a name without the name twice, also before it has one', () => {
+    expect(afterName('Image optimization wants a port', 'Image optimization')).toBe('wants a port')
+    expect(afterName('Agent session wants a port', 'Read the README')).toBe('wants a port')
     expect(afterName('Wants port 3000', 'Dev')).toBe('Wants port 3000')
   })
   it('asks in the row of what just started what it is stopped at, and never a notice', () => {
-    const items = [ask({ id: 'same', kind: 'conflict', waits: true }), ask({ id: 'read', waits: true }), ask({ id: 'other', activity_id: 'b', waits: true })]
+    const items = [ask({ id: 'told', kind: 'resource_warning', waits: true }), ask({ id: 'read', waits: true }), ask({ id: 'other', activity_id: 'b', waits: true })]
     const asks = startedAsks([{ activity_id: 'a' }], items, [activity({ id: 'a', name: 'Read the README' })])
     expect([...asks].map(([id, e]) => [id, e.item.id, e.activity?.name])).toEqual([['a', 'read', 'Read the README']])
   })
-  it('puts who works in the same place after what is asked', () => {
-    const items = [ask({ id: 'same', kind: 'conflict', created_at: 9 }), ask({ id: 'ok', created_at: 1 }), ask({ id: 'low', severity: 'info' })]
-    expect(sortQueue(items).map((i) => i.id)).toEqual(['ok', 'same', 'low'])
+  it('puts who asks to receive on a channel after what is asked', () => {
+    const items = [ask({ id: 'ok', created_at: 1 }), ask({ id: 'low', severity: 'info' })]
     // D-81: anybody who finds the bot can ask to receive, so the newest of them comes after what the work asks.
     const stranger = { ...items[0], id: 'control-plane:channel-request:r1', kind: 'action_required', severity: 'warning', title: 'Bob (@bob) wants to receive what needs you on Telegram.', created_at: 9_999_999_999_999 } as (typeof items)[number]
-    expect(sortQueue([stranger, ...items]).map((i) => i.id)).toEqual(['ok', 'same', stranger.id, 'low'])
+    expect(sortQueue([stranger, ...items]).map((i) => i.id)).toEqual(['ok', stranger.id, 'low'])
   })
   it('counts over the list what the tab counts, and apart what only tells', () => {
-    const entries = [ask({ waits: true }), ask({ kind: 'conflict', waits: false }), ask({ kind: 'failure', waits: false, severity: 'critical' })].map((item) => ({ item })) as unknown as QueueEntry[]
+    const entries = [ask({ waits: true }), ask({ kind: 'orphan', waits: false }), ask({ kind: 'failure', waits: false, severity: 'critical' })].map((item) => ({ item })) as unknown as QueueEntry[]
     expect(attentionLine(3, entries)).toBe('3 need you · 2 to know about · 1 critical')
     expect(attentionLine(1, [])).toBe('1 needs you')
   })

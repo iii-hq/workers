@@ -197,7 +197,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                         // it ended, with `pr_open` unknown.
                         AgentPhase::Done => {
                             if env.as_deref() == Some(h.environment_id.as_str()) {
-                                pr_open
+                                pr_open && !crate::fix::nothing_to_merge(s, h)
                             } else {
                                 ended_within_a_day(&h.agent)
                             }
@@ -209,9 +209,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 open.into_iter()
                     .map(|h| {
                         let mut a = agent_of(s, h);
-                        a.pr_open = (a.state == AgentPhase::Done
-                            && env.as_deref() == Some(h.environment_id.as_str()))
-                        .then_some(true);
+                        if a.state == AgentPhase::Done
+                            && env.as_deref() == Some(h.environment_id.as_str())
+                        {
+                            a.pr_open = Some(true);
+                        }
                         if let Some(o) = origin_of(s, &h.environment_id) {
                             a.path = Some(o.path);
                             a.cloud_project_id = o.cloud_project_id;
@@ -231,6 +233,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                     d
                 })
                 .collect(),
+            sending: env.as_deref().and_then(|e| crate::deploy::sending(ctx, e)),
             running_deploys: s
                 .deploys
                 .iter()
@@ -295,6 +298,7 @@ fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
     a.environment_id = Some(h.environment_id.clone());
     a.studying = crate::fix::studying(h);
     a.went_up = h.went_up.is_some();
+    a.pr_open = crate::fix::nothing_to_merge(s, h).then_some(false);
     // The flag matters only for a live chat.
     a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
     // Nothing is being worked on once it ended.
@@ -710,6 +714,20 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
             }
         });
     }
+    refresh_pull(ctx, sel).await;
+}
+
+/// The worker opened a pull request for `env`: the page has it now, and not when the window is next
+/// looked at. Reading it back is no part of the call that opened it.
+pub(crate) fn pull_opened(ctx: &Arc<Ctx>, env: &str) {
+    let of = |sel: &crate::check::Selected| sel.env.id == env;
+    if let Some(sel) = crate::check::selected(ctx).ok().filter(of) {
+        let ctx = ctx.clone();
+        tokio::spawn(async move { refresh_pull(&ctx, &sel).await });
+    }
+}
+
+async fn refresh_pull(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
     // The pull request: only production deploys by one. A stale one of an
     // assisted environment must not show.
     if !sel.env.production {
@@ -743,8 +761,9 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
             started.as_deref(),
         )
         .await;
-        ctx.store.update(|s| match result {
+        let news = ctx.store.update(|s| match result {
             Ok(pr) => {
+                let before = s.pr.take();
                 // A merged one stays only while it is the checked commit's or a recorded merge:
                 // the deploy resumes from it. Any other merged one is history.
                 s.pr = pr.filter(|p| {
@@ -755,10 +774,18 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
                         })
                 });
                 s.pr_error = None;
+                s.pr.clone().filter(|_| s.pr != before)
             }
             // A gh failure keeps the last good answer and says what went wrong.
-            Err(e) => s.pr_error = Some(e.to_worker_error()),
+            Err(e) => {
+                s.pr_error = Some(e.to_worker_error());
+                None
+            }
         });
+        if let Some(pr) = news {
+            let summary = format!("pull request #{} of {}", pr.number, sel.env.name);
+            ctx.emit(EventKind::Pull, &pr.number.to_string(), false, summary, &pr);
+        }
     }
 }
 

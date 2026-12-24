@@ -1,0 +1,106 @@
+{
+  "description": "The control plane's own, for the person's press of \"Ask to check it again\" here or in iii cloud: the deploy of a ready fix was refused for something its agent can put right (the branch moved on, a setting changed). The worker tells the agent why, in its own words, and until the new check is made that fix goes on with no OK of theirs, as after its first press. One message for each check, however many times it is asked for. NOT_READY: the fix does not wait for the person any more. NOT_SENT: its chat did not take the message. Refused to a call that comes of a turn: agents never call it.",
+  "function_id": "iii-cloud::handoff::check_again",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "AskedFrom": {
+        "description": "Where a fix was asked for, as this machine recorded it: never what an agent or a call's arguments say.",
+        "oneOf": [
+          {
+            "description": "The person pressed the button on this machine's console.",
+            "enum": [
+              "machine"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person pressed \"Fix on <machine>\" in iii cloud, and this machine's control plane took the order.",
+            "enum": [
+              "cloud"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Anything else, and every fix from before this was kept. What an agent asks for on its own is this, also in a chat that began with an order of iii cloud.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "CloudOrder": {
+        "description": "An order of iii cloud, as this machine's control plane knows it: work it gave, or a press there.",
+        "properties": {
+          "project_id": {
+            "description": "The project of this machine it is for.",
+            "type": "string"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "work_id"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`iii-cloud::handoff::check_again` input: the person's press of \"Ask to check it again\", as the control plane of this machine saw it.",
+    "properties": {
+      "from": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/AskedFrom"
+          }
+        ],
+        "default": "unknown",
+        "description": "Where they pressed. Unknown (absent): the agent is asked, and what it does asks as any other call."
+      },
+      "handoff_id": {
+        "description": "The ready fix.",
+        "type": "string"
+      },
+      "order": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/CloudOrder"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "With `from: cloud`, the press there."
+      },
+      "why": {
+        "description": "Why its deploy was refused, in the words the person read.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "why"
+    ],
+    "title": "HandoffCheckAgainRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::handoff::check_again` output.",
+    "properties": {
+      "sent": {
+        "description": "False: a press before this one asked already, and the agent has not checked it yet.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "sent"
+    ],
+    "title": "HandoffCheckAgain",
+    "type": "object"
+  }
+}

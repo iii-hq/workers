@@ -66,6 +66,54 @@ async fn hold_writes_record_emits_once_and_is_idempotent() {
     .await;
 }
 
+/// Who decides reads why the agent asks, in its words, and which files the call deletes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_call_says_why_and_what_it_deletes() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let iii = &stack.iii;
+        let ask = |call_id: &str, arguments: Value, description: Option<&str>| {
+            let mut input = hook_input("s_1", call_id, "shell::fs::rm");
+            input["call"]["arguments"] = arguments;
+            if let Some(description) = description {
+                input["call"]["description"] = json!(description);
+            }
+            input["metadata"] = json!({ "fs_scope": { "root": "/work/app" } });
+            input
+        };
+        for (call_id, arguments, description, why, removes) in [
+            (
+                "c_1",
+                json!({ "path": "build", "recursive": true }),
+                Some("These are old build files."),
+                json!("These are old build files."),
+                json!({ "paths": ["/work/app/build"], "target": "app/build", "recursive": true }),
+            ),
+            (
+                "c_2",
+                json!({ "path": "../other" }),
+                None,
+                Value::Null,
+                Value::Null,
+            ),
+        ] {
+            let out = call(iii, "approval::gate", ask(call_id, arguments, description))
+                .await
+                .expect("gate call");
+            assert_eq!(out["decision"], json!("hold"));
+            let pending = call(
+                iii,
+                "approval::get-pending",
+                json!({ "session_id": "s_1", "function_call_id": call_id }),
+            )
+            .await
+            .expect("get pending");
+            assert_eq!(pending["pending"]["why"], why);
+            assert_eq!(pending["pending"]["removes"], removes);
+        }
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
     with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -1010,6 +1058,88 @@ async fn a_send_the_person_wants_to_see_first_asks_and_the_changes_go_on() {
                 assert_eq!(answer["annotations"]["without_ok"]["handoff_id"], "h_1");
             }
         }
+    })
+    .await;
+}
+
+/// "Without asking you" counts what nobody was asked about, so also what a rule or a mode of the
+/// person's let the fix do (D-187): never what they approved, and never a read.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_rule_lets_a_fix_change_says_so_too() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let file = || json!({ "path": "a.ts" });
+        let plain = stack.config.read().await.as_ref().clone();
+        let rule = WorkerConfig {
+            rules: ["coder::*", "shell::fs::*", SENDS]
+                .map(|rule| json!(rule))
+                .into(),
+            ..plain.clone()
+        };
+        // With no iii cloud on the machine, it goes on as it did.
+        *stack.config.write().await = rule.clone().into();
+        let answer = asked(&stack, "s_fix", CHANGES[0], file()).await;
+        assert_eq!(answer, json!({ "decision": "continue" }));
+
+        // Its press covers none of these: only whose fix makes the call is asked.
+        let wait = Arc::new(Mutex::new(Duration::ZERO));
+        let (waits, questions) = (wait.clone(), Arc::new(Mutex::new(vec![])));
+        let asks = questions.clone();
+        stack.iii.register_function(
+            ALLOWS,
+            RegisterFunction::new_async(move |question: Value| {
+                let wait = *waits.lock().unwrap();
+                let its = question["session_id"] == "s_fix" && question["decided"] == true;
+                asks.lock().unwrap().push(question);
+                async move {
+                    tokio::time::sleep(wait).await;
+                    let handoff_id = its.then_some("h_1");
+                    Ok::<_, Error>(json!({ "allowed": false, "handoff_id": handoff_id }))
+                }
+            }),
+        );
+        settle().await;
+        let full = WorkerConfig {
+            default_mode: PermissionMode::Full,
+            ..plain
+        };
+        for cfg in [full, rule] {
+            *stack.config.write().await = cfg.into();
+            for (function, did) in CHANGES
+                .into_iter()
+                .chain(["shell::fs::write"])
+                .map(|function| (function, "file_changed_by_the_fix"))
+                .chain([(SENDS, "sent_by_the_fix")])
+            {
+                let answer = asked(&stack, "s_fix", function, file()).await;
+                assert_eq!(answer["decision"], "continue", "{function}: {answer}");
+                let by_the_fix = json!({ "without_ok": { "did": did, "handoff_id": "h_1" } });
+                assert_eq!(answer["annotations"], by_the_fix, "{function}");
+                // Of another chat it says nothing.
+                let answer = asked(&stack, "s_1", function, file()).await;
+                assert_eq!(answer, json!({ "decision": "continue" }), "{function}");
+            }
+            let before = questions.lock().unwrap().len();
+            for reads in ["coder::read-file", "coder::search", "shell::fs::read"] {
+                let answer = asked(&stack, "s_fix", reads, file()).await;
+                assert_eq!(answer, json!({ "decision": "continue" }), "{reads}");
+            }
+            // The person approved this one.
+            let mut input = hook_input("s_fix", "c_released", CHANGES[0]);
+            input["call"]["released"] = json!(true);
+            let answer = call(&stack.iii, "approval::gate", input).await.unwrap();
+            assert_eq!(answer, json!({ "decision": "continue" }));
+            assert_eq!(questions.lock().unwrap().len(), before);
+        }
+        // A worker that hangs keeps no call that goes on anyway.
+        *wait.lock().unwrap() = Duration::from_secs(20);
+        let began = std::time::Instant::now();
+        let answer = asked(&stack, "s_fix", CHANGES[0], file()).await;
+        assert_eq!(answer, json!({ "decision": "continue" }));
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
     })
     .await;
 }

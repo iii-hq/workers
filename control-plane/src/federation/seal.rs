@@ -589,8 +589,14 @@ mod tests {
         );
     }
 
-    /// The two sets of names both sides keep: the second also says what iii cloud runs (§6.1.5).
-    const NAMES_FIXTURES: [&str; 2] = ["names-v1.json", "names-v1-places.json"];
+    /// The sets of names both sides keep: the second also says what iii cloud runs (§6.1.5), and the third
+    /// what a request would lose, what a fix changed, when a folder was counted, what was decided and which
+    /// channels call the person.
+    const NAMES_FIXTURES: [&str; 3] = [
+        "names-v1.json",
+        "names-v1-places.json",
+        "names-v1-details.json",
+    ];
 
     /// The parts of a set of names as `(aad, plaintext)`, made from its ids.
     fn names_parts(v: &Value) -> Vec<(String, String)> {
@@ -697,11 +703,14 @@ mod tests {
                 (&body["v"], &body["part"], &body["of"]),
                 (&1.into(), &i.into(), &2.into())
             );
-            // `places`, `made` and `fixes` are only in a part that has something to say in them.
-            for map in ["names", "items", "places", "made", "fixes"] {
+            // All but the first two are only in a part that has something to say in them.
+            for map in ["names", "items", "places", "made", "fixes", "decided"] {
                 for (id, value) in body[map].as_object().into_iter().flatten() {
                     joined[map][id] = value.clone();
                 }
+            }
+            if let Some(channels) = body.get("channels") {
+                joined["channels"] = channels.clone();
             }
         }
         let mut told = v["joined"].clone();

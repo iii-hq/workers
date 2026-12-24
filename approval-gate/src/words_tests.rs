@@ -148,6 +148,12 @@ fn a_call_with_a_rule_says_what_it_does_and_to_what() {
             "Push 1 file (a.ts) to the branch iii-cloud/ready-dev of ada/hello-iii, as “Fix”, run it here to check it, and open no pull request",
         ),
         (
+            "iii-cloud::handoff::push",
+            json!({ "handoff_id": "h_1", "repository": "ada/hello-iii", "branch": "iii-cloud/ready-production",
+                "files": [], "message": "Fix the release", "pull_request": true }),
+            "Send the branch iii-cloud/ready-production of ada/hello-iii as it is, run it here to check it, and open or update its pull request if it passes",
+        ),
+        (
             "github::pr::merge",
             json!({ "repo": "ana/loja", "number": 12, "method": "squash", "delete_branch": true }),
             "Merge pull request #12 of ana/loja, and delete its branch",
@@ -432,7 +438,8 @@ fn a_line_that_leaves_something_out_says_so_in_a_field() {
         (
             "iii-cloud::handoff::push",
             json!({ "handoff_id": "h", "repository": "a/b", "branch": "iii-cloud/ready-dev", "files": ["a"],
-                "message": "Fix", "pull_request": true, "cause_found": true }),
+                "message": "Fix", "pull_request": true, "cause_found": true,
+                "changes": [{ "what": "Fixes it", "files": ["a.rs"], "tested": "no" }] }),
         ),
     ] {
         assert!(!cut(function, arguments), "{function}: all of it is said");
@@ -496,4 +503,138 @@ fn a_line_that_leaves_something_out_says_so_in_a_field() {
             "{function}: something is left out"
         );
     }
+}
+
+fn deletes(function: &str, arguments: Value) -> Option<(Vec<String>, String, bool)> {
+    let found = removes(&call(function, arguments), Some(&at(ROOT)))?;
+    Some((found.paths, found.target, found.recursive))
+}
+
+#[test]
+fn what_a_call_deletes_is_told_when_its_arguments_leave_no_doubt() {
+    let inside = |path: &str| format!("{ROOT}/{path}");
+    let exec = |command: &str| json!({ "command": command });
+    for (function, arguments, paths, target, recursive) in [
+        (
+            "shell::fs::rm",
+            json!({ "path": "build", "recursive": true, "fs_scope": { "root": ROOT }, "timeout_ms": 5 }),
+            vec![inside("build")],
+            "loja-api/build",
+            true,
+        ),
+        (
+            "coder::delete-file",
+            json!({ "paths": ["a", "b", "c", "/tmp/d", "e f"] }),
+            vec![
+                inside("a"),
+                inside("b"),
+                inside("c"),
+                "/tmp/d".into(),
+                inside("e f"),
+            ],
+            "loja-api/a, loja-api/b, loja-api/c and 2 more",
+            false,
+        ),
+        (
+            "shell::exec",
+            exec("rm -rf ./build/ dist"),
+            vec![inside("build"), inside("dist")],
+            "loja-api/build and loja-api/dist",
+            true,
+        ),
+        (
+            "shell::exec",
+            json!({ "command": "bash", "args": ["-lc", "rm notes.md"], "cwd": "docs" }),
+            vec![inside("docs/notes.md")],
+            "loja-api/docs/notes.md",
+            false,
+        ),
+        // The words of a list reach `rm` as they are, whatever is in them.
+        (
+            "shell::exec_bg",
+            json!({ "command": "rm", "args": ["-r", "--force", "--", "-old *", "$HOME"], "cwd": "/srv" }),
+            vec!["/srv/-old *".into(), "/srv/$HOME".into()],
+            "“/srv/-old *” and /srv/$HOME",
+            true,
+        ),
+        // The folder of the work itself, by its whole path.
+        (
+            "shell::exec",
+            exec(&format!("rm -rf {ROOT}")),
+            vec![ROOT.to_owned()],
+            "loja-api",
+            true,
+        ),
+    ] {
+        assert_eq!(
+            deletes(function, arguments.clone()),
+            Some((paths, target.to_owned(), recursive)),
+            "{function} {arguments}"
+        );
+    }
+}
+
+#[test]
+fn what_a_call_may_delete_is_never_guessed() {
+    let exec = |command: &str| json!({ "command": command });
+    for (function, arguments) in [
+        // A shell makes another thing of these.
+        ("shell::exec", exec("rm -rf build/*")),
+        ("shell::exec", exec("rm -rf ~/build")),
+        ("shell::exec", exec("rm -rf $DIR/build")),
+        ("shell::exec", exec("rm -rf build; ls")),
+        ("shell::exec", exec("rm -rf build && ls")),
+        ("shell::exec", exec("rm -rf build | cat")),
+        ("shell::exec", exec("rm -rf build\nls")),
+        ("shell::exec", exec("rm -rf 'build'")),
+        ("shell::exec", exec("rm -rf $(cat list)")),
+        ("shell::exec", exec("rm -rf {a,b}")),
+        ("shell::exec", exec("sudo rm -rf build")),
+        ("shell::exec", exec("rm -ri build")),
+        ("shell::exec", exec("rm --no-preserve-root build")),
+        // Whether this is an option or a path depends on the system.
+        ("shell::exec", exec("rm build -rf")),
+        ("shell::exec", exec("rm -rf")),
+        ("shell::exec", exec("rm -rf .")),
+        ("shell::exec", exec("rm -rf ../other")),
+        ("shell::exec", exec("rm -rf /")),
+        ("shell::exec", exec("git clean -fd")),
+        ("shell::exec", exec("npm run clean")),
+        (
+            "shell::exec",
+            json!({ "command": "rm", "args": ["-rf", "build"], "env": { "PATH": "." } }),
+        ),
+        (
+            "shell::exec",
+            json!({ "command": "rm", "args": ["-rf", "build"], "what_is_this": 1 }),
+        ),
+        (
+            "shell::fs::rm",
+            json!({ "path": "a", "follow_links": true }),
+        ),
+        ("shell::fs::rm", json!({ "path": "links/../a" })),
+        ("shell::fs::rm", json!({ "path": 1 })),
+        ("coder::delete-file", json!({ "paths": ["a", 2] })),
+        ("coder::delete-file", json!({ "paths": [] })),
+        (
+            "shell::fs::rm",
+            json!({ "path": "/a", "target": { "kind": "sandbox", "sandbox_id": "s_1" } }),
+        ),
+        // Not a delete.
+        ("shell::fs::write", json!({ "path": "a", "content": "" })),
+        (
+            "fp::batch",
+            json!({ "calls": [{ "function": "shell::fs::rm", "payload": { "path": "a" } }] }),
+        ),
+    ] {
+        assert_eq!(deletes(function, arguments.clone()), None, "{arguments}");
+    }
+    // No folder to read the path from, and another machine's.
+    let rm = call("shell::fs::rm", json!({ "path": "a" }));
+    assert_eq!(removes(&rm, None), None);
+    let mut far = call("shell::fs::rm", json!({ "path": "/a" }));
+    assert!(removes(&far, None).is_some());
+    far.namespace = Some("other".into());
+    far.implicit_namespace = Some("default".into());
+    assert_eq!(removes(&far, None), None);
 }

@@ -806,8 +806,22 @@ async fn a_second_deploy_of_the_environment_while_one_is_sent_is_refused() {
         .unwrap_err();
     assert_eq!(err.code, "DEPLOY_BUSY");
     assert!(err.message.starts_with("A deploy of "), "{}", err.message);
+    // While it goes nothing offers it again: the page says so, whoever pressed (D-169).
+    let commit =
+        s.h.ctx
+            .store
+            .read(|x| x.find_check("chk").unwrap().commit.clone());
+    let status = || iii_cloud::status::status(&s.h.ctx, StatusRequest::default());
+    assert_eq!(status().await.unwrap().sending, Some(commit.clone()));
     // The first one ends, and the environment is free again.
     let _ = first.await.unwrap();
+    assert_eq!(status().await.unwrap().sending, None);
+    let told = || -> Vec<Value> {
+        let events = s.h.fake.events.lock().unwrap();
+        let sending = events.iter().filter(|e| e.kind == EventKind::Sending);
+        sending.map(|e| e.record["commit"].clone()).collect()
+    };
+    assert_eq!(told(), [json!(commit), json!(null)]);
     let again = deploy(&s.h.ctx, req("chk", Some(12), None)).await;
     assert_ne!(
         again.map_err(|e| e.code).err().as_deref(),

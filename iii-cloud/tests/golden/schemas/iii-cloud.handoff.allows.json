@@ -1,5 +1,5 @@
 {
-  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. A sending whose arguments the function can't read comes back as `unreadable`, with how to write it: it would do nothing, so nobody is asked. Agents never call it.",
+  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. A sending that would do nothing comes back as `unreadable`, so nobody is asked: its arguments can't be read, with how to write them, or the fix has nothing new to send. With `decided`, of a call that a rule, a mode or a policy let go on, it says only which fix makes it. Agents never call it.",
   "function_id": "iii-cloud::handoff::allows",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -21,9 +21,14 @@
         "type": "object"
       }
     },
-    "description": "`iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided.",
+    "description": "`iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided, or, with `decided`, of one that goes on whatever this says.",
     "properties": {
       "arguments": true,
+      "decided": {
+        "default": false,
+        "description": "A rule, a mode or a policy let it: only whose fix makes it is asked, for the history of what was done with nobody asked. It changes nothing of what the press allows.",
+        "type": "boolean"
+      },
       "function_id": {
         "type": "string"
       },
@@ -64,14 +69,14 @@
         "type": "boolean"
       },
       "handoff_id": {
-        "description": "The fix it is part of, when it is allowed.",
+        "description": "The fix it is part of, when it is allowed, or `decided`.",
         "type": [
           "string",
           "null"
         ]
       },
       "unreadable": {
-        "description": "Of a sending whose arguments the function can't read: what is wrong and how to write it, for the agent. It would do nothing, so there is nothing to ask a person.",
+        "description": "Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent. Its arguments can't be read, or there is nothing new to send.",
         "type": [
           "string",
           "null"

@@ -17,11 +17,13 @@ use serde_json::{Value, json};
 
 use super::remote::{Outcome, failed, refused, refused_with};
 use super::{SharedProject, Startable, cloud};
+use crate::attention::asked;
 use crate::ctx::Ctx;
 
 const HANDOFF_FN: &str = "iii-cloud::handoff";
 const DEPLOY_FN: &str = "iii-cloud::deploy";
 const STOP_FN: &str = "iii-cloud::handoff::stop";
+const CHECK_AGAIN_FN: &str = "iii-cloud::handoff::check_again";
 /// The worker makes a worktree, which fetches the repository, before it answers.
 const HANDOFF_TIMEOUT_MS: u64 = 120_000;
 /// A deploy merges a pull request and waits for iii cloud to take the push.
@@ -33,6 +35,8 @@ const REFUSAL: Duration = Duration::from_secs(5);
 /// How long a fix is told of, and how many of one conversation.
 const TOLD_MS: i64 = 14 * 24 * 3_600_000;
 const TOLD_MAX: usize = 10;
+/// How much the fixes of one conversation say of what they changed: a part of the names has 60 KiB.
+const CHANGES_BYTES: usize = 40 * 1024;
 
 // --- the order ----------------------------------------------------------------------------------
 
@@ -140,6 +144,7 @@ pub(super) async fn start(
     let Some(path) = cloud::folder_of(ctx, project, &ask.cloud_project_id) else {
         return refused("not_linked");
     };
+    let known = ctx.store.with_conn(open_rows).unwrap_or_default();
     let answer = ctx
         .iii
         .call(CallRequest {
@@ -197,6 +202,10 @@ pub(super) async fn start(
                 ..Last::default()
             },
         };
+        // One that was there already did not begin with this order.
+        if !known.iter().any(|r| r.last.handoff_id == handoff) {
+            last.work_id = Some(work_id.to_owned());
+        }
         last.worker = ask.worker.clone();
         last.project = answer["session_id"].is_null().then(|| project.to_owned());
         last.waits_for = serde_json::from_value(answer["waits_for"].clone())
@@ -267,6 +276,14 @@ fn known_risk(risk: Option<String>) -> Option<String> {
     risk.filter(|risk| super::names::RISKS.contains(&risk.as_str()))
 }
 
+/// The fix that has another failure's fix in it, and what it is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FixedBy {
+    pub handoff_id: String,
+    pub about: String,
+}
+
 /// One fix, as `iii-cloud::project::status` says it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -295,8 +312,96 @@ pub struct Told {
     pub waits_for: Option<WaitsFor>,
     /// The ready fix that takes this one along. It comes with `stopped` and `replaced`.
     pub goes_with: Option<String>,
+    /// With `failed` and `already_fixed`: the ready fix that fixes this failure too.
+    pub fixed_by: Option<FixedBy>,
     /// The fixes that go up with this one, when it is ready.
     pub carries: Vec<String>,
+    #[serde(flatten)]
+    pub changed: Changed,
+}
+
+/// What a ready fix changed: the files are git's, and the rest is what its agent said.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Changed {
+    /// Last, the files the agent said nothing of. Empty when the worker does not say it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
+    /// The files that are not in `changes`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Change {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    pub files: Vec<ChangedFile>,
+    /// `seen` (this machine has the test), `said` (only the agent does) or `no`. Absent: nobody said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tested: Option<String>,
+    /// The command, or `run` for the app run here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChangedFile {
+    pub file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    /// `new` or `deleted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is: Option<String>,
+}
+
+impl Changed {
+    /// As a browser reads it: what this version does not know of a test is not known.
+    fn known(mut self) -> Self {
+        for change in &mut self.changes {
+            change.what = change.what.as_deref().and_then(asked::told);
+            if !["seen", "said", "no"].contains(&change.tested.as_deref().unwrap_or_default()) {
+                (change.tested, change.with, change.at) = (None, None, None);
+            }
+        }
+        self
+    }
+
+    fn of(conn: &Connection, handoff: &str) -> rusqlite::Result<Self> {
+        let kept: Option<String> = conn
+            .prepare_cached("SELECT changes FROM fix_changes WHERE handoff_id = ?1")?
+            .query_row([handoff], |r| r.get(0))
+            .optional()?;
+        let kept = kept.and_then(|kept| serde_json::from_str(&kept).ok());
+        Ok(kept.unwrap_or_default())
+    }
+
+    /// Beside the row of its fix, and gone with this process: the agent's words are in it.
+    fn keep(&self, conn: &Connection, handoff: &str) -> rusqlite::Result<bool> {
+        if Self::of(conn, handoff)? == *self {
+            return Ok(false);
+        }
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO fix_changes (handoff_id, changes) VALUES (?1, ?2)",
+        )?
+        .execute(params![handoff, json!(self).to_string()])?;
+        conn.execute(
+            "DELETE FROM fix_changes WHERE handoff_id NOT IN
+                 (SELECT json_extract(last, '$.handoff_id') FROM fixes)",
+            [],
+        )?;
+        Ok(true)
+    }
 }
 
 /// Where a fix is told while it waits behind a message that the person did not send yet: that one has no
@@ -321,6 +426,9 @@ fn project_of(seen: &BTreeMap<String, cloud::Status>, environment: &str) -> Opti
 #[serde(default)]
 struct Last {
     handoff_id: String,
+    /// The order of iii cloud that began it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_id: Option<String>,
     deployment_number: Option<u64>,
     state: String,
     why: Option<String>,
@@ -334,6 +442,8 @@ struct Last {
     worker: Option<String>,
     waits_for: Option<WaitsFor>,
     goes_with: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_by: Option<FixedBy>,
     carries: Vec<String>,
     deploy: Option<Deploy>,
     /// The project here, while no conversation says it ([`no_conversation`]).
@@ -491,6 +601,7 @@ pub(super) fn keep(
         carries.retain(|id| !is_closed(conn, id).unwrap_or_default());
         let last = Last {
             handoff_id: fix.handoff_id.clone(),
+            work_id: before.and_then(|b| b.last.work_id.clone()),
             deployment_number: fix
                 .deployment_number
                 .or_else(|| before.and_then(|b| b.last.deployment_number)),
@@ -512,6 +623,7 @@ pub(super) fn keep(
                 .or_else(|| before.and_then(|b| b.last.worker.clone())),
             waits_for: fix.waits_for.clone().map(WaitsFor::known),
             goes_with: fix.goes_with.clone(),
+            fixed_by: fix.fixed_by.clone(),
             carries,
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
@@ -520,7 +632,10 @@ pub(super) fn keep(
             project,
         };
         match before {
-            Some(b) if b.activity == activity && b.last == last => continue,
+            Some(b) if b.activity == activity && b.last == last => {
+                moved |= fix.changed.clone().known().keep(conn, &fix.handoff_id)?;
+                continue;
+            }
             Some(b) if b.activity == activity => set_last(conn, b, &last, None)?,
             _ => {
                 // The worker still has one in hand that is live or put aside here.
@@ -549,6 +664,7 @@ pub(super) fn keep(
                 )?;
             }
         }
+        fix.changed.clone().known().keep(conn, &fix.handoff_id)?;
         moved = true;
     }
     for row in open_rows(conn)? {
@@ -605,6 +721,9 @@ fn live<'a>(seen: &'a BTreeMap<String, cloud::Status>, row: &Row) -> Option<&'a 
 pub(super) struct Entry {
     /// What `waits_for` points to, and what takes it out of the queue.
     handoff_id: String,
+    /// The order of iii cloud that began it: absent when it began on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_id: Option<String>,
     environment_id: String,
     deployment_id: Option<String>,
     /// The number of that deployment, for a browser that no longer lists it.
@@ -630,9 +749,15 @@ pub(super) struct Entry {
     /// The ready fix that takes it along: this one has no press of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     goes_with: Option<String>,
+    /// With `failed` and `already_fixed`: the ready fix that fixes this failure too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_by: Option<FixedBy>,
     /// The fixes that its press puts live with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     carries: Vec<String>,
+    /// What it changed, when it is ready or goes with one.
+    #[serde(flatten)]
+    changed: Changed,
     /// Absent until the person asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     deploy: Option<Deploy>,
@@ -643,6 +768,7 @@ pub(super) struct Entry {
 pub(super) fn shown(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
+    chat: bool,
     now: i64,
 ) -> rusqlite::Result<Vec<(String, Vec<Entry>)>> {
     let mut statement = conn.prepare_cached(
@@ -686,8 +812,21 @@ pub(super) fn shown(
             true => ERRORS.into(),
             false => row.about,
         };
+        // The fixes of a conversation go in one piece, with room for it: the newest say what they
+        // changed first.
+        let used = |entry: &Entry| json!(entry.changed).to_string().len();
+        let used: usize = out[at].1.iter().map(used).sum();
+        let mut changed = Changed::of(conn, &last.handoff_id)?;
+        if !chat {
+            // The agent's words are of its conversation; the files and the tests are not.
+            changed.changes.iter_mut().for_each(|c| c.what = None);
+        }
+        if used + json!(changed).to_string().len() > CHANGES_BYTES {
+            changed = Changed::default();
+        }
         out[at].1.push(Entry {
             handoff_id: last.handoff_id,
+            work_id: last.work_id,
             environment_id: row.environment,
             about: (deployment_id.is_none() && incident_id.is_none()).then_some(about),
             deployment_id,
@@ -702,7 +841,9 @@ pub(super) fn shown(
             worker: last.worker,
             waits_for: last.waits_for,
             goes_with: last.goes_with,
+            fixed_by: last.fixed_by,
             carries: last.carries,
+            changed,
             deploy: last.deploy.map(|d| Deploy { at: None, ..d }),
         });
     }
@@ -744,8 +885,8 @@ pub(super) fn place_of(ctx: &Ctx, activity: &str, handoff: &str) -> Option<(Stri
         .flatten()
 }
 
-/// Takes a fix out of the queue of its environment. One that began is refused, and no agent is stopped:
-/// for that there is the stop of the conversation.
+/// Ends a fix nobody works on: one of the queue of its environment, or one that asked or did not get there.
+/// One whose agent is at work is refused: for that there is the stop of the conversation.
 pub(super) async fn cancel(ctx: &Ctx, handoff: &str) -> Result<(), &'static str> {
     let answer = ctx
         .iii
@@ -766,6 +907,64 @@ pub(super) async fn cancel(ctx: &Ctx, handoff: &str) -> Result<(), &'static str>
             _ => "failed",
         }),
         Err(_) => Err("failed"),
+    }
+}
+
+/// Where the person pressed "Ask to check it again". The worker goes by it: the fix does what it needs to
+/// with no OK until it is checked, and that is for the person alone to renew.
+pub(crate) enum Press {
+    /// A page of this machine's console.
+    Page,
+    /// Their browser, in iii cloud: the command that brought it, and the project of the fix.
+    Cloud { command: String, project: String },
+    /// Any other call of theirs: the agent is asked, and nothing is renewed.
+    Other,
+}
+
+/// "Ask to check it again", of the fix that waits there: the worker tells its agent `why` the deploy was
+/// refused, once however many times it is pressed.
+pub(crate) async fn check_again(
+    ctx: &Ctx,
+    (activity, environment, about): (&str, &str, &str),
+    why: &str,
+    press: Press,
+) -> Result<(), &'static str> {
+    let handoff: Option<String> = ctx
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT json_extract(last, '$.handoff_id') FROM fixes
+                  WHERE activity_id = ?1 AND environment_id = ?2 AND about = ?3 AND closed_at IS NULL",
+                [activity, environment, about],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .map_err(|_| "not_sent")?;
+    let mut payload = json!({ "handoff_id": handoff.ok_or("not_ready")?, "why": why });
+    match press {
+        Press::Page => payload["from"] = json!("machine"),
+        Press::Cloud { command, project } => {
+            payload["from"] = json!("cloud");
+            payload["order"] =
+                json!({ "work_id": crate::order::check(&command), "project_id": project });
+        }
+        Press::Other => {}
+    }
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: CHECK_AGAIN_FN.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(CANCEL_TIMEOUT_MS),
+        })
+        .await;
+    ctx.federation.cloud.kick();
+    match answer {
+        Ok(_) => Ok(()),
+        Err(Error::Remote { code, .. }) if code == "NOT_READY" => Err("not_ready"),
+        Err(_) => Err("not_sent"),
     }
 }
 
@@ -989,13 +1188,18 @@ mod tests {
     }
 
     fn all(conn: &Connection) -> Value {
+        all_with(conn, true)
+    }
+
+    fn all_with(conn: &Connection, chat: bool) -> Value {
         let project = SharedProject {
             name: "x".into(),
             since_seq: 0,
+            since_at: None,
         };
         let projects = BTreeMap::from([("p1".to_owned(), project)]);
         json!(
-            shown(conn, &projects, now_ms())
+            shown(conn, &projects, chat, now_ms())
                 .unwrap()
                 .into_iter()
                 .collect::<BTreeMap<_, _>>()
@@ -1287,6 +1491,121 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn a_ready_fix_says_what_it_changed_and_the_disk_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let file = |name: &str| json!({ "file": name, "added": 4, "removed": 1 });
+        let changes = |what: &str| {
+            json!([
+                { "what": what, "files": [file("src/server.ts")],
+                  "tested": "seen", "with": "pnpm test", "at": 7 },
+                { "what": "Adds it", "files": [{ "file": "a.png", "is": "new" }], "tested": "no" },
+                { "files": [file("package.json")] },
+            ])
+        };
+        // As the worker says it; and with a word of a later version of it.
+        let ready = |handoff: &str, about: &str, changes: Value| -> Told {
+            serde_json::from_value(json!({
+                "handoff_id": handoff, "session_id": "s1", "environment_id": ENV, "about": about,
+                "deployment_id": about, "state": "ready", "commit": handoff, "changes": changes, "more_files": 2,
+            }))
+            .unwrap()
+        };
+        store
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let first = ready("h1", "d41", changes("Reads the `port` **sesame**"));
+                assert!(keep(c, std::slice::from_ref(&first), &none, now)?);
+                assert!(!keep(c, std::slice::from_ref(&first), &none, now)?);
+                let said = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (&said["changes"], &said["more_files"]),
+                    (&changes("Reads the port sesame"), &json!(2))
+                );
+                // With the chat off, the agent's words stay here and all the rest goes.
+                let mut quiet = said;
+                for change in quiet["changes"].as_array_mut().unwrap() {
+                    change.as_object_mut().unwrap().remove("what");
+                }
+                assert_eq!(all_with(c, false)["s1"][0], quiet);
+                // Only what it says of its changes is new.
+                let mut later = changes("Reads it");
+                later[1]["tested"] = json!("proven");
+                let later = ready("h1", "d41", later);
+                assert!(keep(c, std::slice::from_ref(&later), &none, now)?);
+                let said = all(c)["s1"][0]["changes"].clone();
+                assert_eq!(said[0]["what"], "Reads it");
+                assert_eq!(said[1].get("tested"), None);
+                // It works again: what it was is not what it will be. A worker that does not say it is
+                // the same.
+                assert!(keep(c, &[told("h1", "s1", "working")], &none, now)?);
+                let quiet = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (quiet.get("changes"), quiet.get("more_files")),
+                    (None, None)
+                );
+
+                // With too much to say in one conversation, the earlier ones say nothing of it, and are
+                // there.
+                let long = |name: &str| {
+                    let files: Vec<Value> = (0..60)
+                        .map(|at| file(&format!("{name}/{}{at}", "x".repeat(400))))
+                        .collect();
+                    json!([{ "files": files }])
+                };
+                keep(
+                    c,
+                    &[ready("h1", "d41", long("a")), ready("h2", "d42", long("b"))],
+                    &none,
+                    now,
+                )?;
+                let said = all(c)["s1"].clone();
+                let of = |at: usize| said[at].get("changes").is_some();
+                assert_eq!(
+                    (said.as_array().unwrap().len(), of(0), of(1)),
+                    (2, true, false)
+                );
+                assert!(said.to_string().len() < 60 * 1024);
+                keep(c, &[first], &none, now)?;
+                Ok(())
+            })
+            .unwrap();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let there = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+            assert!(!there("sesame") && !there("pnpm test"));
+        }
+    }
+
+    /// D-161: the browser says which fix solves this one too, also once the worker has another in hand.
+    #[test]
+    fn a_fix_that_another_one_has_says_which() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let by = json!({ "handoff_id": "h1", "about": "d41" });
+                let one = Told {
+                    deployment_id: Some("d42".into()),
+                    about: "d42".into(),
+                    why: Some("already_fixed".into()),
+                    fixed_by: serde_json::from_value(by.clone()).unwrap(),
+                    ..told("h2", "s1", "failed")
+                };
+                keep(c, &[one], &none, now)?;
+                keep(c, &[], &none, now + 1)?;
+                let said = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (&said["state"], &said["why"], &said["fixed_by"]),
+                    (&json!("failed"), &json!("already_fixed"), &by)
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// D-120: the ready one stays as it was while the next one works, then says with which it goes.
     #[test]
     fn a_ready_fix_says_what_goes_with_it() {
@@ -1470,6 +1789,34 @@ mod tests {
             .unwrap();
     }
 
+    /// What the worker says of a fix is what the browser opens; and a fix may say nothing of it.
+    #[test]
+    fn a_fix_says_what_it_changed_as_the_fixture_does() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        store
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                for (_, fixes) in fixture["joined"]["fixes"].as_object().unwrap() {
+                    for fix in fixes.as_array().unwrap() {
+                        let mut told = fix.clone();
+                        told["session_id"] = json!("s1");
+                        let told: Told = serde_json::from_value(told).unwrap();
+                        keep(c, &[told], &BTreeMap::new(), now_ms())?;
+                        let said = all(c)["s1"].clone();
+                        let said = said.as_array().unwrap().iter();
+                        let mut said = said.filter(|f| f["handoff_id"] == fix["handoff_id"]);
+                        assert_eq!(said.next().unwrap().get("changes"), fix.get("changes"));
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn a_fix_has_the_fields_of_the_fixture() {
         let fixture: Value =
@@ -1501,11 +1848,14 @@ mod tests {
                 deployment_number: None,
                 incident_id: None,
                 handoff_id: "h1".into(),
+                work_id: None,
                 about: entry["about"].as_str().map(str::to_owned),
                 worker: None,
                 waits_for: None,
                 goes_with: None,
+                fixed_by: None,
                 carries: vec![],
+                changed: Changed::default(),
                 state: "ready".into(),
                 why: None,
                 files: 0,

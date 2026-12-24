@@ -62,6 +62,8 @@ export type Status = {
   skipped_values?: string[]
   /** The compose file the environment's work is on when it is not the environment's own; null: the environment's. */
   work_file?: string | null
+  /** The commit of the deploy being sent to the selected environment, until its deployment is among `deploys` or it was refused. */
+  sending?: string | null
   /** Every deploy still moving (`outcome: 'running'`, which includes `needs_action`), of every project and environment, newest first. `deploys` has only the selected environment's. */
   running_deploys?: RunningDeploy[]
   /** Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every project
@@ -468,7 +470,21 @@ export type DeployFailure = {
   release_command?: string | null
 }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts' | 'queue'
+export type ChangeKind =
+  | 'connection'
+  | 'project'
+  | 'check'
+  | 'run'
+  | 'secret'
+  | 'deploy'
+  | 'agent'
+  | 'alerts'
+  | 'queue'
+  | 'pull'
+  | 'sending'
+
+/** A deploy began to be sent to an environment, or its sending ended (`commit: null`). */
+export type SendingDeploy = { environment_id: string; commit: string | null }
 
 /** The fixes that wait in an environment changed: `iii-cloud::project::status` has each one. */
 export type FixQueue = {
@@ -503,7 +519,18 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | FixQueue
+  record:
+    | Connection
+    | Project
+    | Check
+    | Run
+    | SecretRequest
+    | Deploy
+    | AgentRun
+    | Alerts
+    | FixQueue
+    | PullRequest
+    | SendingDeploy
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }
@@ -556,9 +583,10 @@ export type AgentRun = {
   /** This machine's harness has no way to read an agent's chat (its chat functions are missing: an older harness).
       Never counted as `unreachable`: the state is what the hand-off itself last recorded. */
   chat_unsupported?: boolean
-  /** In `Status.agents`, on a done hand-off: `true` when its pull request is known to be open ("PR #N waits for you").
-      Absent when the worker can't tell (another project's pull request): it is listed for 24 h after the agent
-      finished, and the page may say only that the agent finished. */
+  /** On a done hand-off: `true`, in `Status.agents`, when its pull request waits for the person ("PR #N waits for you");
+      `false` when it leaves nothing to merge (it went up, its fix is not ready, or newer code is live since). Absent
+      when the worker can't tell (another project's pull request): it is listed for 24 h after the agent finished, and
+      the page may say only that the agent finished. */
   pr_open?: boolean
   /** The environment the hand-off is for (also on every `agent` change event, so a page drops another environment's). */
   environment_id?: string

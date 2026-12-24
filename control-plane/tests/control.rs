@@ -367,6 +367,7 @@ async fn an_agent_acts_in_its_tree_and_needs_a_person_outside_it() {
     .await
     .unwrap();
     assert_eq!(one["call"]["will_apply"], preview["will_apply"]);
+    assert_eq!(one["asked"], json!({ "undo": "unknown" }));
     // An agent reads that something waits, and not what a held call does.
     for (function, request) in [
         ("control-plane::attention::list", json!({})),
@@ -376,6 +377,7 @@ async fn an_agent_acts_in_its_tree_and_needs_a_person_outside_it() {
         let read = read["items"].get(0).unwrap_or(&read);
         assert_eq!(read["id"], item.as_str(), "{read}");
         assert!(read.get("call").is_none(), "{read}");
+        assert!(read.get("asked").is_none(), "{read}");
     }
     // The same key returns the same waiting command.
     let repeat = as_agent(

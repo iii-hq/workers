@@ -776,6 +776,7 @@ mod tests {
         let project = SharedProject {
             name: "app".into(),
             since_seq: 0,
+            since_at: None,
         };
         (
             BTreeMap::from([("p".to_owned(), project)]),

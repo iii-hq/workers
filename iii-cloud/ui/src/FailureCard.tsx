@@ -7,7 +7,7 @@ import { inlineFailureBar } from './agentView'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
 import * as cl from './cloud'
-import { FixLineCard, GoesWithButton, turnWord, useGoesWith, useNothingLeft, useTurn } from './fixLine'
+import { FixLineCard, GoesWithButton, turnWord, useGoesWith, useNothingLeft, useTried, useTurn } from './fixLine'
 import { handOff, type LiveFix } from './handoff'
 import { useLocked } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
@@ -125,10 +125,11 @@ export function FixButton({
   note?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  const next = useNext(deploy?.id)
+  const next = useNext(live ? null : deploy)
   const goes = useGoesWith(deploy?.id)
   const turn = useTurn(deploy?.id)
   const nothing = useNothingLeft(deploy?.id)
+  const tried = useTried(deploy?.id)
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
   const kind = live ? 'live_fix' : 'deploy_fix'
   if (nothing) return null
@@ -140,7 +141,7 @@ export function FixButton({
   // Live again: nothing of it is left to fix.
   if (deploy && cameOf(status, deploy)) return null
   // Done: the page's action is the next one, until its work is merged or the person closes the window.
-  if (next) return <NextButton next={next} />
+  if (next && !tried) return <NextButton next={next} />
   return (
     <>
       <Button
@@ -155,7 +156,7 @@ export function FixButton({
         }}
       >
         {icon}
-        {sendLabel(status, kind, label)}
+        {tried ? 'Try again' : sendLabel(status, kind, label)}
       </Button>
       <PressNote host={host} status={status} kind={kind} envId={live?.env ?? deploy?.environment_id} />
       {note && !host.chat?.compose ? <span className="iii-cloud-desc">{NO_CHAT}</span> : null}
@@ -315,7 +316,7 @@ export function FailureCard({
   const now = useNow(15_000)
   const nothing = useNothingLeft(deploy.id)
   // Its fix is ready, here or with another one: there is nothing to say of how the agent would work.
-  const done = [useGoesWith(deploy.id), useNext(deploy.id)].some(Boolean)
+  const done = [useGoesWith(deploy.id), useNext(deploy)].some(Boolean)
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const [retrying, setRetrying] = useState(false)
   // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".

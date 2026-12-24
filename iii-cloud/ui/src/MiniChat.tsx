@@ -22,6 +22,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -34,7 +35,7 @@ import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
 import { ChatPick, chatScope, scopeWords, usePickState } from './chatContext'
 import { StatePill } from './cloud'
 import { findings, location, needsYou } from './findings'
-import { namedFix, useFixLine } from './fixLine'
+import { fixName, namedFix, turnWord, useFixLine } from './fixLine'
 import { useFixWaits } from './fixWaits'
 import { askAgent, canOpenChat, chatOf, openChatFor } from './handoff'
 import { useActions, useChecking } from './hub'
@@ -1050,6 +1051,8 @@ function Active({
   const running = useChecking(host, envId) || c?.run?.status === 'running'
   const folder = useFolderNote(c?.id) ? FOLDER_NOTE : undefined
   const kind = a.kind ?? s.handoff_brief?.kind
+  // What the person asks for in this chat about another deployment is a fix of its own, which waits for this one.
+  const { waiting, read: readLine } = useContext(MiniState).line
   // A question, or a fix the person paused to ask one: the agent reads and changes nothing, so no fix steps show.
   const asking = kind === 'ask' || (!!a.intent && a.intent !== 'fix' && !a.studying)
   const held = heldCall(a)
@@ -1074,6 +1077,8 @@ function Active({
           running,
           problems: left.length,
           locks: 0,
+          left: 0,
+          others: [],
           byYou: false,
           folder,
           nudge: agentNudge(host, s, {
@@ -1229,7 +1234,10 @@ function Active({
 
   const sent = async (id: string, payload: Record<string, unknown>) => {
     const out = await actions.call<AgentSent>(id.split('::')[2], id, { handoff_id: a.handoff_id, ...payload })
-    if (out) reload()
+    if (out) {
+      reload()
+      void readLine()
+    }
     return out
   }
   // The chat's own way to answer a held call, for the hold that was read: the gate refuses it when that one is gone.
@@ -1397,6 +1405,13 @@ function Active({
       ) : mode === 'done' && noted.length ? (
         <div className="iii-cloud-mini-body">
           <p className="iii-cloud-mini-note">{noted}</p>
+        </div>
+      ) : null}
+      {waiting.length ? (
+        <div className="iii-cloud-mini-body">
+          <p className="iii-cloud-mini-note" role="status">
+            {waiting.map((f) => `${fixName(f)}: ${turnWord(f.position).toLowerCase()}`).join(' · ')}
+          </p>
         </div>
       ) : null}
       {unsupported ? (

@@ -1017,6 +1017,8 @@ rules:
   - '!iii-cloud::handoff::stop'
   # What a fix may do with no OK of the person's: the approval gate asks it, never an agent.
   - '!iii-cloud::handoff::allows'
+  # The person's press to check a ready fix again: it renews what the fix may do with no OK.
+  - '!iii-cloud::handoff::check_again'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).

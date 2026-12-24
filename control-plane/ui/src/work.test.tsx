@@ -34,7 +34,7 @@ const none = () => undefined
 const host = { iii: { call: async () => ({ items: closed }) } } as unknown as Host
 
 async function draw(active: ActivitySummary[], { hand = false, filters = NO_FILTERS, attention = [] as AttentionItem[], round = 0 }: { hand?: boolean; filters?: Filters; attention?: AttentionItem[]; round?: number } = {}) {
-  const snapshot = { active, completed: [], attention, openAttention: attention.length, projects: [{ id: 'shop', name: 'Shop' }], at: 10 } as unknown as WorkSnapshot
+  const snapshot = { active, completed: [], attention, together: [], openAttention: attention.length, projects: [{ id: 'shop', name: 'Shop' }], at: 10 } as unknown as WorkSnapshot
   const state: HandState = { on: hand, round, show: showNew }
   await act(async () =>
     root.render(

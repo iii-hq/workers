@@ -65,12 +65,12 @@ function MarkStrip({ marks }: { marks: readonly MarkKind[] }) {
   )
 }
 
-/** "Spent" · a 4 px bar against the budget that applies · "$x.xx"; no budget hides the bar, nothing counted is "—". */
+/** "Spent today" · a 4 px bar against the budget that applies · "$x.xx"; no budget hides the bar, nothing counted is "—". */
 function SpendBar({ spend }: { spend: BriefingProject['spend'] }) {
   const fill = spendFill(spend)
   return (
     <span className="cp-co-spend">
-      <span className="cp-co-k">Spent</span>
+      <span className="cp-co-k">Spent today</span>
       {fill && (
         <span className={`cp-co-sbar ${fill.warn ? 'is-warn' : ''}`} role="img" aria-label={`${Math.round(fill.fill * 100)}% of the budget`}>
           <i style={{ width: `${Math.round(fill.fill * 100)}%` }} />

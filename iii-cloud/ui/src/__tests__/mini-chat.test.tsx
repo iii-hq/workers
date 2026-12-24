@@ -166,6 +166,32 @@ describe('the agent at work', () => {
     expect(box().value).toBe('')
   })
 
+  it('what they asked for of another deployment waits for this one, and the chat says so (D-168)', async () => {
+    const env = base.project!.environment!.id
+    let fixes: unknown[] = []
+    const status = { account: 'connected', read_at: null, iii_version: null, folders: [] }
+    await mount(
+      withAgent('working'),
+      place,
+      answers(feedOf(), {
+        'iii-cloud::project::status': () => ({ ...status, fixes }),
+        'iii-cloud::agent::send': () => {
+          const waits_for = { handoff_id: 'ho-1', position: 1, asks: false }
+          fixes = [
+            { handoff_id: 'h8', session_id: '', environment_id: env, deployment_id: 'd8', deployment_number: 8 },
+          ].map((f) => ({ ...f, state: 'starting', why: null, waits_for }))
+          return { session_id: 'sess-1', intent: 'fix' }
+        },
+      }),
+    )
+    await settle()
+    expect(region()?.textContent).not.toContain('next in line')
+    await write('Fix #8 too')
+    await key('Enter')
+    await settle()
+    expect(region()?.textContent).toContain('Fix #8: next in line')
+  })
+
   it("a function call line that names a file opens it in the IDE, in the agent's folder", async () => {
     const st = withAgent('working')
     const h = await mount(

@@ -60,6 +60,7 @@ export function CheckFound({
   empty,
   progress,
   peek,
+  clear = true,
 }: {
   /** Every finding. */
   rows: FoundRow[]
@@ -77,6 +78,8 @@ export function CheckFound({
   progress?: ReactNode
   /** What opens under a row: the code around it, how to fix it, its actions. */
   peek: (id: string) => ReactNode
+  /** False: what locks nothing should still fail in iii cloud, so no all-clear is said over it. */
+  clear?: boolean
 }) {
   const long = filtering(rows.length)
   const count = (g: FoundGroup) => rows.filter((r) => r.group === g).length
@@ -137,7 +140,7 @@ export function CheckFound({
       <div className="iii-cloud-cs-fhd">{tools}</div>
       <div className="iii-cloud-cs-flist">
         {/* Nothing locks Deploy: one all-clear line, said whenever the list is not narrowed to something else. */}
-        {rows.length && !locks && (filter === 'all' || filter === 'lock') && !query.trim() ? (
+        {clear && rows.length && !locks && (filter === 'all' || filter === 'lock') && !query.trim() ? (
           <p className="iii-cloud-cs-clear">
             <Check aria-hidden />
             <b>Nothing locks Deploy.</b>

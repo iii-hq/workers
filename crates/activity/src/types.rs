@@ -529,8 +529,9 @@ impl ProviderManifest {
 #[serde(rename_all = "snake_case")]
 pub enum EventOp {
     Upsert,
-    /// A fix a person began changed a file of its own copy, or sent itself, with no approval: the
-    /// press of its button covers it. A line in the history of `activity_id`, never an approval.
+    /// A fix a person began changed a file, or sent itself, with nobody asked: the press of its button
+    /// covers it, or a rule, a mode or a policy let it. A line in the history of `activity_id`, never an
+    /// approval.
     FileChangedByTheFix,
     SentByTheFix,
     AttentionSet,

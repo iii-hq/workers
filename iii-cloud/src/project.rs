@@ -210,7 +210,8 @@ pub async fn toplevel(path: &str) -> Res<PathBuf> {
     Ok(PathBuf::from(out.stdout.trim()))
 }
 
-pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
+/// The branch and the commit a folder is on, with nothing counted.
+pub(crate) async fn head_of(dir: &Path) -> Res<(Option<String>, String)> {
     let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await
         .ok()
@@ -227,6 +228,11 @@ pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
         })?
         .trim()
         .to_string();
+    Ok((branch, head))
+}
+
+pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
+    let (branch, head) = head_of(dir).await?;
     let changed_files = git(dir, &["status", "--porcelain"])
         .await?
         .lines()
@@ -1707,7 +1713,17 @@ async fn prepare_worktree(
     // a branch of its own, so its push has nothing to replace and nothing to ask about.
     let renew = async |path: &Path, branch: &mut String| -> Res<Option<Start>> {
         let sent = format!("refs/remotes/origin/{branch}");
-        if !has(sent.clone()).await || is_ancestor(path, &sent, &origin).await? {
+        // So does what an earlier fix committed and never sent.
+        let fix = ctx.store.read(|s| {
+            let mut all = s.handoffs.iter().filter(|h| h.environment_id == env.id);
+            let of = all.find(|h| h.branch == *branch && after.anew)?;
+            of.fix.clone()
+        });
+        let left = match &fix {
+            Some(fix) => !crate::fix::adds_nothing(path, fix, &origin, "HEAD").await,
+            None => false,
+        };
+        if !left && (!has(sent.clone()).await || is_ancestor(path, &sent, &origin).await?) {
             return Ok(None);
         }
         // From what the environment deploys, or from the fix that is ready and waits for the person.
@@ -1814,6 +1830,21 @@ async fn prepare_worktree(
             (path, Start::Fresh)
         }
     };
+    // A new fix begins in code that has what failed. With nothing of its own the worktree is what the
+    // environment has now; else it takes that in, and what is open or in conflict stays as it was: that
+    // is its agent's to bring together.
+    let mut start = start;
+    if after.anew && start != Start::Fresh && !same_path(top, &path) {
+        let forward = ["merge", "--ff-only", "-q", &origin];
+        if is_ancestor(&path, "HEAD", &origin).await? {
+            if git(&path, &forward).await.is_ok() {
+                start = Start::Fresh;
+            }
+        } else if !is_ancestor(&path, &origin, "HEAD").await? {
+            let message = format!("Merge {} into {branch}", env.branch);
+            let _ = merge_commit(&path, &origin, &message).await;
+        }
+    }
     // Never in the person's own checkout, even when it sits on this branch.
     if let Some(head) = &from
         && !same_path(top, &path)
@@ -2121,30 +2152,34 @@ async fn refresh_merged_worktree(
     false
 }
 
-/// The pull requests of `branch` with exactly this head: none when `gh` does not say.
+/// The pull requests of `branch` with exactly this head. None: `gh` does not say.
 async fn pulls_at(
     gh_bin: &str,
     dir: &Path,
     branch: &str,
     head: &str,
     (state, fields): (&str, &str),
-) -> Vec<Value> {
+) -> Option<Vec<Value>> {
     let args = [
         "pr", "list", "--head", branch, "--state", state, "--json", fields, "--limit", "20",
     ];
     let out = tool::run(gh_bin, &args, Some(dir), None, "GH_FAILED").await;
-    let out = out.ok().filter(|o| o.ok());
-    let mut pulls = out
-        .and_then(|o| serde_json::from_str::<Vec<Value>>(&o.stdout).ok())
-        .unwrap_or_default();
+    let out = out.ok().filter(|o| o.ok())?;
+    let mut pulls: Vec<Value> = serde_json::from_str(&out.stdout).ok()?;
     pulls.retain(|p| p["headRefOid"] == head);
-    pulls
+    Some(pulls)
 }
 
 /// A pull request of `branch` was merged with exactly this head. False when `gh` does not say.
 pub(crate) async fn was_merged(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> bool {
+    merged_at(gh_bin, dir, branch, head).await == Some(true)
+}
+
+/// The same. None: `gh` does not say.
+pub(crate) async fn merged_at(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> Option<bool> {
     let what = ("merged", "number,headRefOid");
-    !pulls_at(gh_bin, dir, branch, head, what).await.is_empty()
+    let pulls = pulls_at(gh_bin, dir, branch, head, what).await?;
+    Some(!pulls.is_empty())
 }
 
 /// The pull request of `branch` with exactly this head was merged or closed, and none is open with it.
@@ -2152,6 +2187,7 @@ pub(crate) async fn was_merged(gh_bin: &str, dir: &Path, branch: &str, head: &st
 pub(crate) async fn was_closed(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> bool {
     let what = ("all", "number,headRefOid,state");
     let pulls = pulls_at(gh_bin, dir, branch, head, what).await;
+    let pulls = pulls.unwrap_or_default();
     let over = |p: &Value| p["state"] == "MERGED" || p["state"] == "CLOSED";
     !pulls.is_empty() && pulls.iter().all(over)
 }

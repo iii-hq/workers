@@ -153,7 +153,12 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
     match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
-        Outcome::Allow => Ok(HookOutput::Continue),
+        // One that a person approved is theirs. Of any other nobody was asked.
+        Outcome::Allow if call.released || asker == Asker::Approved => Ok(HookOutput::Continue),
+        Outcome::Allow => Ok(match fixes::did(deps, &input, &view, started).await {
+            Some(annotations) => HookOutput::ContinueFor { annotations },
+            None => HookOutput::Continue,
+        }),
         Outcome::Deny(denial) => {
             let floor = matches!(
                 denial,
@@ -170,6 +175,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         //    is asked about a sending that can't be read.
         Outcome::Hold(cause) => {
             let undecided = cause == HoldCause::NoRule;
+            let every_time = matches!(cause, HoldCause::AlwaysAsk { .. } | HoldCause::ForeignSpawn);
             if undecided {
                 match reads::pass(deps, &cfg, &effective, &view).await {
                     Some(reads::Runs::AsSent) => return Ok(HookOutput::Continue),
@@ -190,7 +196,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
                     retire_held(deps, &input.session_id, &call.id, &why).await;
                     Ok(deny(&why))
                 }
-                _ => Ok(hold(deps, &input, &call, started).await),
+                _ => Ok(hold(deps, &input, &call, every_time, started).await),
             }
         }
     }
@@ -303,6 +309,7 @@ async fn hold(
     deps: &Deps,
     input: &HookInput,
     call: &HookCall,
+    every_time: bool,
     started: std::time::Instant,
 ) -> HookOutput {
     let iii = deps.iii.as_ref();
@@ -359,6 +366,12 @@ async fn hold(
         arguments_excerpt: redact(&call.arguments),
         words: Some(told.line),
         words_cut: told.cut,
+        every_time,
+        why: call
+            .description
+            .clone()
+            .filter(|why| !why.trim().is_empty()),
+        removes: words::removes(call, input.metadata.as_ref()),
         pending_at,
         session_title,
         session_description,
@@ -521,6 +534,7 @@ mod tests {
             let out = handle(&stack.deps, hook_input("shell::run")).await.unwrap();
             assert!(matches!(out, HookOutput::Hold));
             let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record.get("every_time"), None, "a grant lifts this one");
             assert_eq!(record["function_id"], json!("shell::run"));
         })
         .await;
@@ -671,6 +685,7 @@ mod tests {
         );
         let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
         assert_eq!(record["function_id"], json!("harness::spawn"));
+        assert_eq!(record["every_time"], json!(true));
         assert!(
             state_get(&stack.iii, PENDING_SCOPE, "s_1/c_iii")
                 .await
@@ -860,6 +875,9 @@ mod tests {
             arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
             words: None,
             words_cut: false,
+            every_time: false,
+            why: None,
+            removes: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -1011,7 +1029,8 @@ mod tests {
             let started = std::time::Instant::now()
                 .checked_sub(HOOK_BUDGET)
                 .expect("the clock is past the hook budget");
-            let HookOutput::Deny { reason } = hold(&stack.deps, &input, &call, started).await
+            let HookOutput::Deny { reason } =
+                hold(&stack.deps, &input, &call, false, started).await
             else {
                 panic!("expected deny");
             };
@@ -1421,6 +1440,8 @@ mod tests {
             );
             let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(held["function_id"], json!("shell::run"));
+            // Asked every time: whoever shows it offers no "approve always".
+            assert_eq!(held["every_time"], json!(true));
         })
         .await;
     }

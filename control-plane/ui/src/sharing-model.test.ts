@@ -164,7 +164,7 @@ describe('what leaves', () => {
     expect(row('Needs you')?.lines).toEqual(['1 item'])
   })
   it('says that what an approval would do goes too, with its command or path, and only encrypted', () => {
-    expect(row('Needs you')?.note).toBe('The kind of each one, and the function an approval is for. What it would do, and on what, which may be a command or a path: encrypted, only for your browsers.')
+    expect(row('Needs you')?.note).toBe('The kind of each one, and the function an approval is for. What it would do and delete, which may be a command or a path: encrypted, only for your browsers.')
   })
   it('follows the switches: the chat and the history', () => {
     expect(row('Conversations', { chat: true })?.note).toContain('encrypted, only for that browser')
@@ -172,6 +172,13 @@ describe('what leaves', () => {
     // An agent's last sentence is of its conversation: it leaves only with it (D-145).
     expect(row('Names of the work', { chat: true })?.note).toBe('What each one is called, the last sentence of an agent that ended, the step that failed and which work made which commit: encrypted, only for your browsers.')
     expect(row('Names of the work', { chat: false })?.note).toBe('What each one is called, the step that failed and which work made which commit: encrypted, only for your browsers.')
+    // So are why it asks, its questions and its words on a fix.
+    expect(row('Needs you', { chat: true })?.note).toBe('The kind of each one, and the function an approval is for. What it would do and delete, which may be a command or a path, why the agent asks, and a question with its options: encrypted, only for your browsers.')
+    expect(row('Fixes', { chat: true })?.note).toBe("The files each one changed and what tested them, with the agent's words: encrypted, only for your browsers.")
+    expect(row('Fixes', { chat: false })?.note).toBe('The files each one changed and what tested them: encrypted, only for your browsers.')
+    expect(row('Decisions', { chat: true })?.note).toBe('The last 50 answers given for you: what each one was about, what was answered, when and from where: encrypted, only for your browsers.')
+    expect(row('Decisions', { chat: false })?.note).toBe('The last 50 answers given for you: what each one was about, when and from where: encrypted, only for your browsers.')
+    expect(row('Channels')?.note).toBe('Which ones call you, where each one sends and whether the last one arrived: encrypted, only for your browsers.')
     expect(row('History', { history_sync: false })?.lines).toEqual(['Off'])
   })
 })

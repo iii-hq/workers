@@ -227,6 +227,12 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         arguments_excerpt: redact(&call.arguments),
         words: Some(told.line),
         words_cut: told.cut,
+        every_time: false,
+        why: call
+            .description
+            .clone()
+            .filter(|why| !why.trim().is_empty()),
+        removes: words::removes(call, input.metadata.as_ref()),
         pending_at: now_ms(),
         session_title,
         session_description,
@@ -555,6 +561,9 @@ mod tests {
                 arguments_excerpt: json!({ "path": "/a/b" }),
                 words: None,
                 words_cut: false,
+                every_time: false,
+                why: None,
+                removes: None,
                 pending_at: 100,
                 session_title: None,
                 session_description: None,
@@ -605,6 +614,9 @@ mod tests {
             arguments_excerpt: json!({ "path": "/a/b" }),
             words: None,
             words_cut: false,
+            every_time: false,
+            why: None,
+            removes: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

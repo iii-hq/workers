@@ -30,8 +30,11 @@ const LIVE: &str = "d0000000-0000-4000-8000-000000000040";
 /// A turn of the scripted harness: what it was asked, and how it ends.
 #[derive(Default)]
 struct Agent {
-    /// Every `harness::send`, in order.
+    /// The chat's name.
+    title: String,
+    /// Every `harness::send`, in order, and when each came.
     sent: Vec<Value>,
+    at: Vec<i64>,
     status: String,
     result: Value,
     asks: Vec<Value>,
@@ -47,6 +50,21 @@ struct Agent {
     unread: bool,
     /// Its last sign of life, when it is not now.
     quiet_since: Option<i64>,
+    /// When its last turn ended.
+    ended_at: Option<i64>,
+    turns: Turns,
+}
+
+/// What a message to the agent begins.
+#[derive(Default, PartialEq)]
+enum Turns {
+    /// A turn, which the test ends.
+    #[default]
+    Go,
+    /// One that is over before the worker looks again.
+    AreShort,
+    /// None yet.
+    Wait,
 }
 
 struct World {
@@ -247,10 +265,24 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
     fake.on("harness::send", move |request| {
         let mut a = a.lock().unwrap();
         a.sent.push(request.clone());
-        a.status = "running".into();
+        a.at.push(now_ms());
         a.result = Value::Null;
+        match a.turns {
+            Turns::Go => a.status = "running".into(),
+            Turns::AreShort => a.ended_at = Some(now_ms()),
+            Turns::Wait => {}
+        }
         let session = request["session_id"].as_str().unwrap_or("chat-1");
+        if let Some(title) = request["session"]["title"].as_str() {
+            a.title = title.into();
+        }
         Ok(json!({"session_id": session, "turn_id": format!("t{}", a.sent.len())}))
+    });
+    let a = agent.clone();
+    fake.on("session::set-meta", move |request| {
+        assert!(request.get("metadata").is_none(), "{request}");
+        a.lock().unwrap().title = request["title"].as_str().unwrap().into();
+        Ok(json!({ "meta": {} }))
     });
     let a = agent.clone();
     fake.on("harness::status", move |_| {
@@ -272,7 +304,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
             _ => "idle",
         };
         Ok(json!({"meta": {
-            "session_id": request["session_id"], "status": status,
+            "session_id": request["session_id"], "status": status, "title": a.title,
             "updated_at": a.quiet_since.unwrap_or_else(now_ms),
             "metadata": {"model": "anthropic::claude"},
         }}))
@@ -280,12 +312,22 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
     fake.on("session::list", |_| Ok(json!({"sessions": []})));
     fake.on("session::messages", |_| Ok(json!({"messages": []})));
     let a = agent.clone();
-    fake.on("session::messages-tail", move |_| {
+    fake.on("session::messages-tail", move |asked| {
         let a = a.lock().unwrap();
-        let mut messages = vec![json!({"entry_id": "a1", "message": {
+        // What was sent is in the chat, as the harness keeps it.
+        let here = |sent: &Value| sent["session_id"].as_str().unwrap_or("chat-1") == asked["session_id"];
+        let sent = a.sent.iter().zip(&a.at).filter(|(sent, _)| here(sent));
+        let mut messages: Vec<Value> = sent
+            .map(|(sent, at)| {
+                let id = format!("e_idem_{}", sent["idempotency_key"].as_str().unwrap_or_default());
+                let content = json!([{"type": "text", "text": sent["message"]}]);
+                json!({"entry_id": id, "message": {"role": "user", "content": content, "timestamp": at}})
+            })
+            .collect();
+        messages.push(json!({"entry_id": "a1", "message": {
             "role": "assistant", "content": [{"type": "text", "text": "Reading."}],
-            "timestamp": a.quiet_since.unwrap_or_else(now_ms),
-        }})];
+            "timestamp": a.quiet_since.or(a.ended_at).unwrap_or_else(now_ms),
+        }}));
         for result in &a.results {
             messages.push(json!({"entry_id": "r1", "message": result}));
         }
@@ -353,6 +395,7 @@ impl World {
     fn ends(&self, result: Value) {
         let mut a = self.agent.lock().unwrap();
         (a.status, a.result) = ("completed".into(), result);
+        a.ended_at = Some(now_ms());
     }
 
     /// The agent's turn is over, and the hand-off is in this state.
@@ -587,21 +630,259 @@ async fn a_fix_that_waits_for_the_persons_ok_asks_and_then_goes_on() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(w.fixes().await[0].state, FixState::Asking);
     }
-    // Asked again, it says that it asks; nothing is sent, and its turn is not stopped.
-    let again = w.ask(w.deploy_fix(FAILED)).await;
-    assert_eq!(
-        (again.asks, again.waits, &again.id),
-        (true, false, &got.id),
-        "the answer is what it needs"
-    );
-    assert_eq!(
-        (w.sent().len(), w.agent.lock().unwrap().stopped),
-        (2, false)
-    );
-
     items.lock().unwrap().clear();
     let on = w.until("going on", |f| f.state != FixState::Asking).await;
     assert_eq!((on.state, on.handoff_id), (FixState::Working, got.id));
+}
+
+/// How a fix that nobody works on got there.
+const STANDS_STILL: [&str; 4] = [
+    "a command waits for an OK",
+    "the first turn found a risk",
+    "its sending was denied",
+    "it ended with nothing sent",
+];
+
+impl World {
+    /// A fix of the failed deployment that nobody works on, with a commit it did not send.
+    async fn stands_still(&self, how: &str) -> String {
+        let id = self.ask(self.deploy_fix(FAILED)).await.id;
+        if how == "the first turn found a risk" {
+            self.ends(hostile());
+            self.until("asking", |f| f.state == FixState::Asking).await;
+            return id;
+        }
+        self.may_go_on(2).await;
+        let ws = self.worktree();
+        self.write("mine", "mine");
+        git(&ws, &["add", "-A"]);
+        git(&ws, &["commit", "-qm", "Mine"]);
+        match how {
+            "a command waits for an OK" => {
+                let held = self.holds_a_call(now_ms());
+                self.h.fake.on("harness::stop", move |_| {
+                    held.lock().unwrap().clear();
+                    Ok(json!({ "stopping": true }))
+                });
+            }
+            "its sending was denied" => {
+                let call = denied("user", PUSH, json!({ "pull_request": true }));
+                self.agent.lock().unwrap().results = vec![call];
+                self.stops();
+            }
+            _ => {
+                // It is told what is missing, and ends each time with no more than that.
+                for n in [3, 4, 5] {
+                    self.stops();
+                    self.sends(n).await;
+                }
+                self.stops();
+                self.no_more_than(5).await;
+            }
+        }
+        let still = |f: &FixStatus| matches!(f.state, FixState::Asking | FixState::Failed);
+        self.until(how, still).await;
+        id
+    }
+
+    async fn cancels(&self, id: &str) -> Result<HandoffStopResponse, iii_cloud::error::CloudError> {
+        let (id, waiting) = (id.to_owned(), Some(true));
+        iii_cloud::handoff::stop(&self.h.ctx, HandoffStopRequest { id, waiting }).await
+    }
+}
+
+/// D-175: a fix that asked, or whose sending was denied, had no end but another fix. The person ends it:
+/// what waits for it goes on, and its branch, its copy and its chat stay.
+#[tokio::test]
+async fn a_fix_nobody_works_on_can_be_given_up() {
+    for how in STANDS_STILL {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let id = w.stands_still(how).await;
+        let sending = w.sending().await;
+        let (branch, commit) = (w.handoff().branch, w.commit());
+        for _ in 0..2 {
+            assert!(!w.cancels(&id).await.expect(how).stopping, "twice is once");
+        }
+        let fix = w.fix(&id).await;
+        assert_eq!((fix.state, fix.why), (FixState::Stopped, None), "{how}");
+        assert_eq!(
+            (w.handoff().branch, w.commit()),
+            (branch.clone(), commit),
+            "{how}"
+        );
+        assert!(!w.handoff().agent.owed(), "{how}");
+        assert!(!w.allows(sending).await, "{how}: it sends nothing any more");
+        // The person writes there: it is a conversation, and not that fix again.
+        w.agent.lock().unwrap().status = "running".into();
+        tokio::time::sleep(w.h.ctx.secs(10)).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Stopped, "{how}");
+        w.agent.lock().unwrap().status = "completed".into();
+        // The deployment is asked for again, by a fix of its own.
+        let next = w.ask(w.deploy_fix(FAILED)).await;
+        assert!(next.delivered && next.id != id, "{how}: {next:?}");
+    }
+}
+
+/// Neither one at work, whatever the page showed a moment ago, nor one that is ready.
+#[tokio::test]
+async fn a_fix_at_work_or_ready_is_not_given_up() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let id = w.stands_still("a command waits for an OK").await;
+    // The person allowed it: its agent goes on, before the worker looked.
+    w.h.fake
+        .on("harness::needs-you::list", |_| Ok(json!({ "items": [] })));
+    assert_eq!(w.cancels(&id).await.unwrap_err().code, "NOT_WAITING");
+    w.until("at work", |f| f.state == FixState::Working).await;
+    assert_eq!(w.cancels(&id).await.unwrap_err().code, "NOT_WAITING");
+    assert!(!w.agent.lock().unwrap().stopped);
+    w.write("worker-compose.yaml", APP);
+    w.finishes("one", "Fix the first").await;
+    assert_eq!(w.cancels(&id).await.unwrap_err().code, "NOT_WAITING");
+    assert_eq!(w.fix(&id).await.state, FixState::Ready);
+}
+
+/// A later deployment went live: the fix that only asked has nothing to ask for. One at work goes on.
+#[tokio::test]
+async fn a_fix_that_only_asks_ends_when_a_later_deployment_is_live() {
+    for how in ["a command waits for an OK", "its sending was denied"] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let id = w.stands_still(how).await;
+        tokio::time::sleep(w.h.ctx.secs(60)).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Asking, "{how}");
+        w.main_moves();
+        let over = w.until("over", |f| f.state == FixState::Stopped).await;
+        assert_eq!(
+            (&over.handoff_id, over.why.as_deref()),
+            (&id, Some("live_again")),
+            "{how}"
+        );
+    }
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let id = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.main_moves();
+    tokio::time::sleep(w.h.ctx.secs(60)).await;
+    assert_eq!(w.fix(&id).await.state, FixState::Working);
+}
+
+/// Contract D: asked for again, the fix that stood still is over and another begins, once, from what the
+/// environment has and on a branch of its own.
+#[tokio::test]
+async fn a_fix_asked_for_again_begins_anew() {
+    for how in STANDS_STILL {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let first = w.stands_still(how).await;
+        let (branch, commit) = (w.handoff().branch, w.commit());
+        let sent = w.sent().len();
+        let again = w.press(w.deploy_fix(FAILED)).await;
+        assert!(
+            again.delivered && !again.asks && !again.waits,
+            "{how}: {again:?}"
+        );
+        assert_ne!(again.id, first, "{how}");
+        for _ in 0..2 {
+            let twice = w.press(w.deploy_fix(FAILED)).await;
+            assert_eq!(
+                (twice.id, twice.delivered),
+                (again.id.clone(), false),
+                "{how}"
+            );
+        }
+        assert_eq!(w.sent().len(), sent + 1, "{how}");
+        let all = w.fixes().await;
+        assert!(all.iter().all(|f| f.handoff_id != first), "{how}: {all:?}");
+        if how != "the first turn found a risk" {
+            assert_ne!(w.handoff().branch, branch, "{how}");
+            assert_eq!(w.commit(), w.at_github("main"), "{how}");
+            assert_eq!(git(&w.worktree(), &["rev-parse", &branch]), commit, "{how}");
+        }
+    }
+}
+
+/// A fix that is done waits for a merge only while it is ready and nothing newer is live (D-180).
+#[tokio::test]
+async fn a_done_fix_leaves_something_to_merge_only_while_it_is_ready_and_did_not_go_up() {
+    let (w, _) = one_ready_on_the_page().await;
+    let branch = w.handoff().branch;
+    w.h.ctx.store.update(|s| {
+        s.pr = Some(PullRequest {
+            number: 41,
+            url: "https://github.com/acme/shop/pull/41".into(),
+            title: "Fix".into(),
+            state: PrState::Open,
+            head: branch,
+            head_sha: "a".repeat(40),
+            base: "main".into(),
+            body: String::new(),
+            checks: PrChecks::None,
+            mergeable: None,
+            main_moved: false,
+        });
+        s.deploys.clear();
+    });
+    let listed = async || {
+        let status = iii_cloud::status::status(&w.h.ctx, StatusRequest::default());
+        let status = status.await.unwrap();
+        let waits: Vec<_> = status.agents.iter().map(|a| a.pr_open).collect();
+        (status.agent.and_then(|a| a.pr_open), waits)
+    };
+    assert_eq!(listed().await, (None, vec![Some(true)]), "it is ready");
+
+    let over = (Some(false), vec![]);
+    let environment = w.handoff().environment_id;
+    let live = |kind: &str| -> Deploy {
+        serde_json::from_value(json!({
+            "id": "later", "number": 99, "environment_id": environment,
+            "commit": { "sha": "b".repeat(40), "message": null }, "type": kind, "status": "ready",
+            "status_detail": null, "stages": [], "release_row": null, "outcome": "ready", "error": null,
+            "log_tail": [], "pr": null, "approved_by_worker": false, "checked_ready": false,
+            "created_at": "2026-12-23T22:00:00Z", "finished_at": "2026-12-23T22:01:00Z", "console_url": "",
+        }))
+        .unwrap()
+    };
+    w.h.ctx.store.update(|s| s.deploys = vec![live("rollback")]);
+    assert_eq!(listed().await.1, [Some(true)], "older code came back");
+    w.h.ctx.store.update(|s| s.deploys = vec![live("manual")]);
+    assert_eq!(listed().await, over, "newer code is live");
+    w.h.ctx.store.update(|s| s.deploys.clear());
+
+    // It went up with the pull request still open on GitHub, or ended with nothing that is ready.
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].went_up = Some(WentUp {
+            commit: "b".repeat(40),
+            at_ms: 1,
+            more: false,
+        });
+    });
+    assert_eq!(listed().await, over, "it went up");
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].went_up = None;
+        s.handoffs[0].fix.as_mut().unwrap().pull = None;
+    });
+    assert_eq!(listed().await, over, "its fix is not ready");
+}
+
+/// Another waits already: the one asked for again goes behind it, and the line goes on.
+#[tokio::test]
+async fn a_fix_asked_for_again_goes_behind_the_one_that_waits() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let first = w.stands_still("a command waits for an OK").await;
+    let second = w.press(w.deploy_fix(OTHER_FAILED)).await;
+    assert!(second.waits && second.asks, "{second:?}");
+    let again = w.press(w.deploy_fix(FAILED)).await;
+    assert!(again.id != first && again.id != second.id, "{again:?}");
+    w.until("the second begins", |f| {
+        f.handoff_id == second.id && f.state == FixState::Starting && f.waits_for.is_none()
+    })
+    .await;
+    let waits = w.fix(&again.id).await.waits_for.unwrap();
+    assert_eq!((waits.handoff_id, waits.position), (second.id, 1));
 }
 
 /// Another fix asked for meanwhile: it waits for the person's answer to the first, says so, and starts
@@ -2342,6 +2623,7 @@ impl World {
             message: "Point the release at the new script\n\nThe old one was renamed.".into(),
             pull_request: push.pull_request,
             cause_found: None,
+            changes: vec![],
         }
     }
 
@@ -2508,6 +2790,179 @@ async fn one_call_takes_a_fix_to_github_and_a_second_one_adds_nothing() {
     assert_eq!(git(&w.repo.checkout, &["status", "--porcelain"]), theirs);
 }
 
+/// A command of the agent and how it ended, as the page of a chat has them: with neither.
+fn a_run(w: &World, id: &str, script: &str, at: i64, exit_code: i64) {
+    let cwd = w.worktree();
+    let call = json!({"role": "assistant", "timestamp": at, "content": [{
+    "type": "function_call", "id": id, "function_id": "agent_call", "arguments": {
+        "function": "shell::exec", "description": "Running it",
+        "payload": {"command": "sh", "args": ["-c", script], "cwd": cwd},
+    }}]});
+    let result = json!({"role": "function_result", "function_call_id": id, "function_id": "shell::exec",
+        "is_error": false, "timestamp": at + 40, "content": [],
+        "details": {"exit_code": exit_code, "timed_out": false}});
+    let mut agent = w.agent.lock().unwrap();
+    agent.results.extend([call, result]);
+}
+
+/// The page of the chat leaves the arguments and the ends out, as the session manager does, and
+/// counts how many entries were asked for whole.
+fn collapsed(w: &World) -> Arc<Mutex<usize>> {
+    let asked = Arc::new(Mutex::new(0));
+    let agent = w.agent.clone();
+    let entry =
+        |at: usize, message: &Value| json!({"entry_id": format!("e{at}"), "message": message});
+    w.h.fake.on("session::messages-tail", move |_| {
+        let results = agent.lock().unwrap().results.clone();
+        let all = results.iter().enumerate().map(|(at, message)| {
+            let mut out = entry(at, message);
+            out["elided"] = json!(true);
+            let message = &mut out["message"];
+            message["details"] = Value::Null;
+            if let Some(call) = message["content"].get_mut(0) {
+                call["arguments"].as_object_mut().unwrap().remove("payload");
+            }
+            out
+        });
+        Ok(json!({"messages": all.collect::<Vec<_>>(), "has_more": false}))
+    });
+    let agent = w.agent.clone();
+    let count = asked.clone();
+    w.h.fake.on("session::messages-range", move |request| {
+        let results = agent.lock().unwrap().results.clone();
+        let ids = request["entry_ids"].as_array().unwrap();
+        *count.lock().unwrap() += ids.len();
+        let all = results
+            .iter()
+            .enumerate()
+            .map(|(at, message)| entry(at, message));
+        let all: Vec<Value> = all.filter(|e| ids.contains(&e["entry_id"])).collect();
+        Ok(json!({ "messages": all }))
+    });
+    asked
+}
+
+fn said(what: &str, files: &[&str], tested: &str) -> SaidChange {
+    SaidChange {
+        what: Some(what.into()),
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        tested: Some(tested.into()),
+    }
+}
+
+/// What the page is told of the fix that is ready.
+async fn changes(w: &World) -> Value {
+    let all = iii_cloud::fix::list(&w.h.ctx).await;
+    assert_eq!(all[0].state, FixState::Ready, "{all:?}");
+    json!(all[0].changes)
+}
+
+#[tokio::test]
+async fn a_ready_fix_says_what_it_changed_and_what_was_tested() {
+    let w = fixing().await;
+    let asked = collapsed(&w);
+    w.write("worker-compose.yaml", APP);
+    w.write("release.sh", "exit 0\n");
+    w.write("src/port.ts", "1\n2\n");
+    w.write("src/route.ts", "1\n");
+    w.write("src/late.ts", "1\n");
+    w.write("notes.md", "1\n");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let ran = now_ms();
+    a_run(&w, "c0", "pnpm test", ran - 60_000, 1);
+    a_run(&w, "c1", "cd src && pnpm test", ran, 0);
+    a_run(&w, "c2", "pytest -q", ran, 0);
+    a_run(&w, "c3", "pytest -q", ran + 1, 2);
+    a_run(&w, "c4", "pnpm lint", ran + 2, 0);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // After its test.
+    w.write("src/late.ts", "2\n");
+
+    let mut request = w.request().await;
+    request.changes = vec![
+        said(
+            "Reads the port from the settings",
+            &["src/port.ts"],
+            "pnpm test",
+        ),
+        said("Adds the route /health", &["src/route.ts"], "no"),
+        said("Retries once", &["src/late.ts"], "pnpm test"),
+        said("Adds a release that ends", &["release.sh"], "pytest -q"),
+        said("The app starts", &["worker-compose.yaml"], "run"),
+    ];
+    let first = w.push(request.clone()).await.unwrap();
+    assert!(first.sent, "{first:?}");
+    // The four calls that ran something, and the ends of the two that were named.
+    assert_eq!(*asked.lock().unwrap(), 5 + 2);
+    w.the_run_passed().await;
+    // Said once: the call that repeats does not say it again.
+    request.changes = vec![];
+    let second = w.push(request.clone()).await.unwrap();
+    assert!(second.pull_request.is_some(), "{}", second.next);
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let new =
+        |file: &str, added: u32| json!({"file": file, "added": added, "removed": 0, "is": "new"});
+    let ran_here = told[4]["at"].clone();
+    assert!(ran_here.as_i64().is_some_and(|at| at >= ran), "{told}");
+    let compose = told[4]["files"].clone();
+    assert_eq!(compose[0]["file"], "worker-compose.yaml");
+    assert_eq!(
+        told,
+        json!([
+            {"what": "Reads the port from the settings", "files": [new("src/port.ts", 2)],
+             "tested": "seen", "with": "pnpm test", "at": ran + 40},
+            {"what": "Adds the route /health", "files": [new("src/route.ts", 1)], "tested": "no"},
+            // Changed after the test that passed, and a test whose last run did not.
+            {"what": "Retries once", "files": [new("src/late.ts", 1)], "tested": "said", "with": "pnpm test"},
+            {"what": "Adds a release that ends", "files": [new("release.sh", 1)], "tested": "said", "with": "pytest -q"},
+            {"what": "The app starts", "files": compose, "tested": "seen", "with": "run", "at": ran_here},
+            // The agent said nothing of this one.
+            {"files": [new("notes.md", 1)]},
+        ])
+    );
+
+    // The chat went on, past the test: what was seen was seen.
+    w.agent.lock().unwrap().results.clear();
+    request.changes = vec![said("Reads the port", &["./src/port.ts"], "pnpm test")];
+    w.push(request).await.unwrap();
+    let told = changes(&w).await;
+    assert_eq!(
+        (&told[0]["what"], &told[0]["tested"]),
+        (&json!("Reads the port"), &json!("seen"))
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_says_nothing_of_its_changes_has_its_fix_ready_all_the_same() {
+    let w = fixing().await;
+    let asked = collapsed(&w);
+    // The brief asks for it, and only of a fix.
+    let step = w.brief().await.brief.next_step;
+    assert!(
+        step.contains("`changes: [{what, files, tested}]`"),
+        "{step}"
+    );
+    w.write("worker-compose.yaml", APP);
+    w.write("release.sh", "exit 0\n");
+    let request = w.request().await;
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    let sent = w.push(request).await.unwrap();
+    assert!(sent.pull_request.is_some(), "{}", sent.next);
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let only = told.as_array().unwrap();
+    assert_eq!(only.len(), 1, "{told}");
+    assert_eq!(only[0]["files"].as_array().unwrap().len(), 2);
+    assert_eq!(only[0].as_object().unwrap().len(), 1, "{told}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        0,
+        "the chat is not read for nothing"
+    );
+}
+
 #[tokio::test]
 async fn a_new_pull_request_says_the_whole_fix() {
     let w = fixing().await;
@@ -2576,6 +3031,7 @@ async fn a_turn_that_only_reads_and_a_risk_with_no_answer_send_nothing() {
         message: "Fix".into(),
         pull_request: true,
         cause_found: None,
+        changes: vec![],
     };
     w.refuses(request.clone(), "NOT_AUTHORIZED", &["only reads"])
         .await;
@@ -3508,6 +3964,65 @@ async fn words_in_the_chat_of_a_question_begin_a_fix_of_the_deployment() {
     assert!(h.fix.is_some_and(|fix| fix.study.is_some()));
 }
 
+/// D-168: "Fix #42 too", in the chat of the fix of #41, is the fix of #42, which waits for its turn. Its
+/// agent is told nothing of it: it would go for what it has no code of, and ask for each step.
+#[tokio::test]
+async fn naming_another_failed_deployment_in_the_chat_of_a_fix_begins_its_own() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let first = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.shows();
+    let deploy = |id: &str, n| {
+        let body = deployment(id, n, "bad", "failed");
+        iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &body, None, false)
+    };
+    w.h.ctx.store.update(|s| {
+        s.put_deploy(deploy(FAILED, 41).unwrap());
+        s.put_deploy(deploy(OTHER_FAILED, 42).unwrap());
+    });
+    let says = |text: &str| {
+        // The list of deployments: the page looks at none of them.
+        let context = json!({ "place": "overview" });
+        let request = AgentSendRequest {
+            text: text.into(),
+            intent: None,
+            context: Some(serde_json::from_value(context).unwrap()),
+            handoff_id: Some(first.clone()),
+        };
+        iii_cloud::minichat::send(&w.h.ctx, request)
+    };
+
+    // None, both, its own, or a question: they are for the agent of this chat, as before.
+    let others = [
+        "Fix it with a longer timeout.",
+        "Fix #42 as you did #41.",
+        "Fix #41 with a longer timeout.",
+        "Why did #42 fail?",
+    ];
+    for text in others {
+        let before = w.sent().len();
+        says(text).await.unwrap();
+        assert_eq!(w.sent().len(), before + 1, "{text}");
+    }
+    assert!(w.h.ctx.store.read(|s| s.fix_queue.is_empty()));
+
+    let before = w.sent().len();
+    let sent = says("Conserte também o deploy #42.").await.unwrap();
+    assert_eq!(Some(sent.session_id), w.handoff().agent.session_id);
+    assert_eq!(w.sent().len(), before);
+    let next = w.first_waiting();
+    assert_eq!(next.request.kind, HandoffKind::DeployFix);
+    assert_eq!(next.request.deployment_id.as_deref(), Some(OTHER_FAILED));
+    let text = next.request.text.unwrap();
+    for part in ["Conserte também o deploy #42.", "deployment #42"] {
+        assert!(text.contains(part), "{text}");
+    }
+    // Words are not the press of its button, which is what lets it go with no OK.
+    assert_eq!(next.leave.from, AskedFrom::Unknown);
+    assert_eq!(w.handoff().id, first);
+}
+
 /// A fix that waits for the person's answer keeps its place: what the page hands off begins nothing, and
 /// sends the person to the question.
 #[tokio::test]
@@ -3645,6 +4160,61 @@ async fn a_project_that_is_taken_off_takes_its_ready_fixes() {
     assert_eq!(w.fixes().await, []);
     let left = |s: &iii_cloud::store::State| (s.ready_fixes.len(), s.pulls_left.len());
     assert_eq!(w.h.ctx.store.read(left), (0, 0));
+}
+
+/// D-177: the chat, and every OK asked for in it, go by the fix that is at work there. A name the person
+/// gave it is theirs.
+#[tokio::test]
+async fn a_chat_goes_by_the_fix_that_is_at_work_in_it() {
+    for (theirs, after) in [
+        (None, "Fix #42 · production"),
+        (Some("Prices are wrong"), "Prices are wrong"),
+    ] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        w.ask(w.deploy_fix(FAILED)).await;
+        w.may_go_on(2).await;
+        let title = || w.agent.lock().unwrap().title.clone();
+        assert_eq!(title(), "Fix #41 · production");
+        let second = w.press(w.deploy_fix(OTHER_FAILED)).await;
+        assert!(second.waits, "{second:?}");
+        assert_eq!(title(), "Fix #41 · production");
+        if let Some(name) = theirs {
+            w.agent.lock().unwrap().title = name.into();
+        }
+        w.write("worker-compose.yaml", APP);
+        w.finishes("one", "Fix the first").await;
+        assert_eq!(w.may_go_on(4).await, second.id);
+        assert_eq!(title(), after);
+    }
+}
+
+/// D-166: a pull request always says what it fixes, also when its only commit is a merge, whose message
+/// is git's.
+#[tokio::test]
+async fn a_pull_request_of_merges_only_says_what_it_fixes() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    w.a_colleague_commits_on("main");
+    let ws = w.worktree();
+    git(&ws, &["fetch", "-q", "origin"]);
+    git(
+        &ws,
+        &["merge", "-q", "--no-commit", "--no-ff", "origin/main"],
+    );
+    w.write("worker-compose.yaml", APP);
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "--no-edit"]);
+    let done = w.sends_as("Not used").await;
+    assert_eq!(done.pull_request.unwrap().number, 41);
+    let gh = w.asked_gh();
+    let opened = gh.split("gh pr create").last().unwrap();
+    assert!(
+        opened.contains("--title Fix deployment 41 of production --body ## iii cloud readiness"),
+        "{opened}"
+    );
 }
 
 /// The queue goes on by itself, and what is ready keeps its press: its commit, its branch and its pull
@@ -3973,6 +4543,19 @@ impl World {
     }
 
     /// Nothing is left to close: what is told on GitHub is all there is.
+    /// A commit on the branch of this pull request that is not the worker's.
+    fn somebody_adds_to(&self, number: u64) {
+        let origin = &self.repo.origin;
+        let branch = std::fs::read_to_string(self.hub_file(&number.to_string())).unwrap();
+        let head = self.pull_head(number);
+        let tree = format!("{head}^{{tree}}");
+        let more = ["commit-tree", &tree, "-p", &head, "-m", "One more"];
+        let who = ["-c", "user.name=t", "-c", "user.email=t@e.t"];
+        let more = git(origin, &[&who[..], &more].concat());
+        let name = format!("refs/heads/{}", branch.trim());
+        git(origin, &["update-ref", &name, &more]);
+    }
+
     async fn nothing_left(&self) -> Vec<String> {
         for _ in 0..400 {
             if self.h.ctx.store.read(|s| s.pulls_left.is_empty()) {
@@ -4069,24 +4652,158 @@ async fn it_is_closed_too_when_the_other_was_merged_on_github() {
     assert_eq!(w.nothing_left().await, closes(41, 42));
 }
 
+impl World {
+    /// The person merges it on GitHub.
+    fn merges_on_github(&self, number: u64, method: &str) {
+        let (number, head) = (number.to_string(), self.pull_head(number));
+        let merge = ["pr", "merge", &number, method, "--match-head-commit", &head];
+        let gh = self.h.dir.path().join("gh");
+        assert!(Command::new(gh).args(merge).status().unwrap().success());
+    }
+
+    /// The failed deployments this fix is said to have the fix of when it is deployed.
+    async fn says_it_fixes(&self, id: &str) -> Vec<String> {
+        let mut all = self.puts_up(id).await.unwrap().fixes;
+        all.sort();
+        all
+    }
+}
+
+/// D-172: #41 and #42 went live by the merge of #42 on GitHub, after its agent was done, which no turn
+/// tells the worker. The next fix has nothing of theirs to take along, and #41 is closed for the one it
+/// went live with.
+#[tokio::test]
+async fn what_went_live_by_a_merge_on_github_goes_with_no_later_fix() {
+    for method in ["--squash", "--merge"] {
+        let (w, first, second) = two_ready().await;
+        w.merges_on_github(42, method);
+        w.ask(errors(&w, "api")).await;
+        let third = w.may_go_on(6).await;
+        w.finishes("three", "Fix the third").await;
+        let fix = w.fix(&third).await;
+        assert_eq!((fix.state, fix.carries), (FixState::Ready, vec![]));
+        let all = w.fixes().await;
+        let gone = |f: &FixStatus| f.handoff_id == first || f.handoff_id == second;
+        assert!(!all.iter().any(gone), "{method}: {all:?}");
+        let gh = w.asked_gh();
+        let opened = gh.split("gh pr create").last().unwrap();
+        assert!(!opened.contains("Includes"), "{method}: {opened}");
+        assert_eq!(w.says_it_fixes(&third).await, Vec::<String>::new());
+        // By a merge #41 is on main itself, and GitHub ends its pull request.
+        let told: &[String] = match method {
+            "--squash" => &closes(41, 42),
+            _ => &[],
+        };
+        assert_eq!(w.nothing_left().await, told, "{method}");
+    }
+}
+
+/// The same when the ready one is merged on GitHub while the next one works.
+#[tokio::test]
+async fn a_ready_fix_merged_on_github_is_not_taken_along() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.merges_on_github(41, "--squash");
+    w.finishes("two", "Fix the second").await;
+    assert_eq!(w.fix(&second).await.carries, Vec::<String>::new());
+    assert!(!w.asked_gh().contains("Includes"));
+    assert_eq!(w.says_it_fixes(&second).await, [OTHER_FAILED]);
+    assert_eq!(w.fix(&first).await.goes_with, None);
+    assert_eq!(w.nothing_left().await, Vec::<String>::new());
+}
+
+impl World {
+    /// Somebody pushes what fails after the worktree of the fixes was made: `theirs`, on `main`.
+    fn main_moves(&self) -> String {
+        self.a_colleague_commits_on("main");
+        self.at_github("main")
+    }
+
+    fn has(&self, commit: &str) -> bool {
+        let has = ["merge-base", "--is-ancestor", commit, "HEAD"];
+        let ws = self.worktree();
+        let git = Command::new("git").args(has).current_dir(ws).status();
+        git.unwrap().success()
+    }
+}
+
+/// D-176: the worktree was made before the commit that failed, and the agent read code that did not have
+/// the error. A new fix begins in code that has it.
+#[tokio::test]
+async fn a_new_fix_begins_in_code_that_has_the_commit_that_failed() {
+    // Nothing in the worktree, a file nobody committed, and a commit nobody sent.
+    for left in ["nothing", "a file", "a commit"] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let first = w.ask(w.deploy_fix(FAILED)).await.id;
+        w.may_go_on(2).await;
+        w.write("worker-compose.yaml", APP);
+        w.finishes("one", "Fix the first").await;
+        w.puts_up(&first).await.unwrap();
+        // The page makes the branch of the next one as soon as it is looked at, and nothing is on it.
+        w.shows();
+        w.ask(errors(&w, "api")).await;
+        let old = w.may_go_on(4).await;
+        let ws = w.worktree();
+        if left != "nothing" {
+            w.write("left", "left");
+        }
+        if left == "a commit" {
+            git(&ws, &["add", "-A"]);
+            git(&ws, &["commit", "-qm", "Left"]);
+        }
+        let mine = (w.commit(), w.handoff().branch);
+        w.stop(&old).await;
+        w.stops();
+        let failed = w.main_moves();
+        w.ask(errors(&w, "web")).await;
+        let next = w.may_go_on(6).await;
+        assert_eq!(w.handoff().id, next);
+        assert_eq!(w.commit(), failed, "{left}");
+        assert_eq!(ws.join("left").exists(), left == "a file", "{left}");
+        // What the one before committed is where it was, and is not of this one.
+        let anew = w.handoff().branch != mine.1;
+        assert_eq!(anew, left == "a commit", "{left}");
+        if anew {
+            assert_eq!(git(&ws, &["rev-parse", &mine.1]), mine.0);
+        }
+    }
+}
+
+/// So does one that goes on from a ready one, which stays as it was checked. What conflicts is its
+/// agent's to bring together: nothing of the ready one is lost.
+#[tokio::test]
+async fn a_fix_over_a_ready_one_has_the_commit_that_failed_too() {
+    for conflicts in [false, true] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let first = w.ask(w.deploy_fix(FAILED)).await.id;
+        w.may_go_on(2).await;
+        w.write("worker-compose.yaml", APP);
+        let file = if conflicts { "theirs" } else { "one" };
+        w.finishes(file, "Fix the first").await;
+        let ready = w.fix(&first).await.commit.unwrap();
+        let failed = w.main_moves();
+        w.ask(errors(&w, "api")).await;
+        let second = w.may_go_on(4).await;
+        assert_ne!(second, first);
+        assert!(w.has(&ready));
+        assert_eq!(w.has(&failed), !conflicts);
+        let dirty = git(&w.worktree(), &["status", "--porcelain"]);
+        assert_eq!(dirty, "", "{conflicts}");
+        assert_eq!(w.pull_head(41), ready);
+        let first = w.fix(&first).await;
+        assert_eq!((first.state, first.commit), (FixState::Ready, Some(ready)));
+    }
+}
+
 /// One with a commit nobody put up, one merged or closed already, and one the worker did not open are
 /// nobody's to close.
 #[tokio::test]
 async fn a_pull_request_that_is_not_the_workers_to_close_is_left_as_it_is() {
     for case in ["a new commit", "merged", "closed", "found", "alone"] {
         let (w, first, second) = two_ready().await;
-        let origin = &w.repo.origin;
         match case {
-            "a new commit" => {
-                let branch = std::fs::read_to_string(w.hub_file("41")).unwrap();
-                let tree = format!("{}^{{tree}}", w.pull_head(41));
-                let head = w.pull_head(41);
-                let more = ["commit-tree", &tree, "-p", &head, "-m", "One more"];
-                let who = ["-c", "user.name=t", "-c", "user.email=t@e.t"];
-                let more = git(origin, &[&who[..], &more].concat());
-                let name = format!("refs/heads/{}", branch.trim());
-                git(origin, &["update-ref", &name, &more]);
-            }
+            "a new commit" => w.somebody_adds_to(41),
             "merged" => {
                 std::fs::write(w.hub_file("41.at"), w.pull_head(41)).unwrap();
                 std::fs::write(w.hub_file("41.merge"), w.pull_head(41)).unwrap();
@@ -4207,8 +4924,16 @@ async fn what_went_live_says_so_and_what_it_fixed() {
     let before = shown(&w).await;
     assert!(!before.check.unwrap().went_up && !before.agent.unwrap().went_up);
 
+    let heard = || {
+        let events = w.h.fake.events.lock().unwrap();
+        let checks = events.iter().filter(|e| e.kind == EventKind::Check);
+        checks.map(|e| e.record["went_up"] == true).next_back()
+    };
+    assert_ne!(heard(), Some(true));
     let up = w.puts_up(&second).await.unwrap();
     assert_eq!(up.fixes, [FAILED, OTHER_FAILED]);
+    // D-167: a page that is open goes by what it hears, and offered to deploy it again.
+    assert_eq!(heard(), Some(true));
     let after = shown(&w).await;
     assert!(after.check.unwrap().went_up && after.agent.unwrap().went_up);
     let listed = after.deploys.iter().find(|d| d.id == up.id).unwrap();
@@ -4536,9 +5261,151 @@ async fn a_fix_that_adds_nothing_to_the_ready_one_is_not_ready() {
             f.handoff_id == second && f.state == FixState::Failed
         })
         .await;
-    assert_eq!(fix.why.as_deref(), Some("nothing_changed"));
-    let fix = w.fix(&first).await;
-    assert_eq!((fix.state, fix.pull_request), (FixState::Ready, Some(41)));
+    let by = FixedBy {
+        handoff_id: first.clone(),
+        about: FAILED.into(),
+    };
+    assert_eq!(
+        (fix.why.as_deref(), fix.fixed_by),
+        (Some("already_fixed"), Some(by))
+    );
+    let ready = w.fix(&first).await;
+    assert_eq!(
+        (ready.state, ready.pull_request),
+        (FixState::Ready, Some(41))
+    );
+    assert_eq!(ready.fixed_by, None);
+
+    // Its deploy fixes both, also when the next one of the queue took the place of this one.
+    w.ask(errors(&w, "api")).await;
+    w.may_go_on(7).await;
+    let up = w.puts_up(&first).await.unwrap();
+    assert_eq!(up.fixes, [FAILED, OTHER_FAILED]);
+}
+
+/// D-161: the agent sent it anyway, with no file, and the person was asked for a pull request with the
+/// same commits.
+#[tokio::test]
+async fn a_fix_with_nothing_of_its_own_is_not_sent_and_asks_nobody() {
+    let (w, _, _) = one_ready_and_the_next_at_work().await;
+    let (gh, branches) = (w.asked_gh(), w.branches());
+    let request = w.request().await;
+    assert_eq!(request.files, Vec::<String>::new());
+    let call = serde_json::to_value(&request).unwrap();
+    let mut call = w.call(PUSH, call);
+    // After this turn the press covers nothing: the person would be asked.
+    call.turn_id = "t_9".into();
+    let answer = iii_cloud::leave::allows(&w.h.ctx, call).await.unwrap();
+    assert!(!answer.allowed);
+    let why = answer.unreadable.expect("nobody is asked");
+    assert!(why.contains("the ready fix before it"), "{why}");
+    let refused = w.push(request).await.unwrap_err();
+    assert_eq!(refused.code, "NOTHING_CHANGED");
+    assert_eq!((w.asked_gh(), w.branches()), (gh, branches));
+
+    // With something of its own it goes, as any other.
+    w.write("two", "x");
+    let done = w.sends_as("Fix the second").await;
+    assert_eq!(done.pull_request.unwrap().number, 42);
+}
+
+/// All of it is on GitHub, checked, with its pull request: another sending has nothing to do, and the person
+/// is not asked about it. While something of it is missing, they are.
+#[tokio::test]
+async fn a_fix_that_is_all_on_github_asks_for_no_other_sending() {
+    let w = fix_of_the_button().await;
+    let said = async |turn: &str| {
+        let request = w.request().await;
+        assert_eq!(request.files, Vec::<String>::new());
+        let mut call = w.call(PUSH, serde_json::to_value(&request).unwrap());
+        call.turn_id = turn.into();
+        iii_cloud::leave::allows(&w.h.ctx, call).await.unwrap()
+    };
+    w.write("worker-compose.yaml", APP);
+    w.push(w.request().await).await.unwrap();
+    // The person wrote to it since: the press covers no sending any more.
+    w.h.ctx.store.update(|s| s.handoffs[0].leave.over = true);
+    let missing = said("t_9").await;
+    assert!(!missing.allowed && missing.unreadable.is_none());
+    w.the_run_passed().await;
+    let done = w.push(w.request().await).await.unwrap();
+    assert!(done.pull_request.is_some(), "{done:?}");
+    let there = said("t_9").await;
+    let why = there.unreadable.expect("nobody is asked");
+    assert!(why.contains("its pull request is #7"), "{why}");
+    assert!(why.contains("`iii-cloud::check`"), "{why}");
+    w.write("release.sh", "exec node release.js\n");
+    let more = w.request().await;
+    assert_eq!(more.files, ["release.sh"]);
+    let more = w.call(PUSH, serde_json::to_value(&more).unwrap());
+    let more = iii_cloud::leave::allows(&w.h.ctx, more).await.unwrap();
+    assert!(!more.allowed && more.unreadable.is_none());
+}
+
+/// Nobody saw the cause: that the ready one fixes this too is not known, and is not said.
+#[tokio::test]
+async fn a_fix_that_did_not_find_the_cause_is_not_fixed_by_the_ready_one() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.h.ctx.store.update(|s| {
+        let fix = s.handoffs[0].fix.as_mut().unwrap();
+        fix.cause_found = Some(false);
+    });
+    w.stops();
+    w.sends(5).await;
+    w.stops();
+    let over = |f: &FixStatus| f.handoff_id == second && f.state == FixState::Failed;
+    let fix = w.until("over", over).await;
+    assert_eq!(
+        (fix.why.as_deref(), fix.fixed_by),
+        (Some("nothing_changed"), None)
+    );
+    assert_eq!(w.puts_up(&first).await.unwrap().fixes, [FAILED]);
+}
+
+/// #42 took back what it had: it is closed once #41 is live, by the rules of one that went with another.
+#[tokio::test]
+async fn the_pull_request_of_a_fix_that_took_all_back_is_closed_when_the_ready_one_is_live() {
+    for more in [false, true] {
+        let (w, first, second) = one_ready_and_the_next_at_work().await;
+        w.finishes("two", "Fix the second").await;
+        w.agent.lock().unwrap().status = "running".into();
+        w.until("at work", |f| f.state == FixState::Working).await;
+        std::fs::remove_file(w.worktree().join("two")).unwrap();
+        let request = HandoffPushRequest {
+            message: "Take it back".into(),
+            ..w.request().await
+        };
+        let done = w.push(request).await.unwrap();
+        assert!(done.sent && done.pull_request.is_none(), "{done:?}");
+        w.the_run_passed().await;
+        w.stops();
+        w.sends(5).await;
+        w.stops();
+        let over = |f: &FixStatus| f.handoff_id == second && f.state == FixState::Failed;
+        let fix = w.until("over", over).await;
+        assert_eq!(fix.why.as_deref(), Some("already_fixed"));
+        assert!(w.told_gh().is_empty(), "not before the other is live");
+        if more {
+            w.somebody_adds_to(42);
+        }
+        w.puts_up(&first).await.unwrap();
+        let said = w.nothing_left().await;
+        if more {
+            assert_eq!(said, Vec::<String>::new(), "somebody has work there");
+            continue;
+        }
+        let [comment, close] = closes(42, 41);
+        let how = [
+            "which was built on top of it",
+            "which has everything this one has",
+        ];
+        assert_eq!(said, [comment.replace(how[0], how[1]), close]);
+
+        // The person opened it again: nobody closes it.
+        std::fs::remove_file(w.hub_file("42.closed")).unwrap();
+        iii_cloud::handoff::resume(&w.h.again().await);
+        assert_eq!(w.nothing_left().await.len(), 2);
+    }
 }
 
 /// The chat of the next one does not start: the first is as it was, on its branch, and still the one the
@@ -4602,6 +5469,52 @@ async fn a_kept_fix_outlives_a_restart_and_authorizes_nothing() {
     let request = deploy_of(&first, "later-59", Some(41));
     let refused = iii_cloud::deploy::deploy(&w.h.ctx, request).await;
     assert_eq!(refused.unwrap_err().code, "NOT_READY");
+}
+
+/// D-163: a restart asks nothing of an agent whose fix was ready, also when somebody else's work went into
+/// the environment's branch since. The one that was at work goes on by itself, as before.
+#[tokio::test]
+async fn a_restart_leaves_a_ready_fix_with_its_press() {
+    for case in ["ready", "ready, its folder gone", "more work", "at work"] {
+        let (w, ready) = one_ready_on_the_page().await;
+        let file = w.h.ctx.store.dir().join("state.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        somebody_sends(&w, "main", "origin/main");
+        match case {
+            "ready, its folder gone" => std::fs::remove_dir_all(w.worktree()).unwrap(),
+            "more work" => {
+                w.write("three", "x");
+                git(&w.worktree(), &["add", "-A"]);
+                git(&w.worktree(), &["commit", "-qm", "More"]);
+            }
+            "at work" => state["handoffs"][0]["agent"]["state"] = json!("working"),
+            _ => {}
+        }
+        // The follower of this start ends: what comes next is of the other one.
+        w.h.ctx.store.update(|s| s.handoffs.clear());
+        std::fs::write(&file, state.to_string()).unwrap();
+        let before = w.sent().len();
+        let ctx = w.h.again().await;
+        iii_cloud::handoff::resume(&ctx);
+        if !case.starts_with("ready") {
+            let told = w.sends(before + 1).await["message"].to_string();
+            assert!(told.contains("main has commits"), "{case}: {told}");
+            continue;
+        }
+        w.no_more_than(before).await;
+        let after = iii_cloud::fix::list(&ctx).await.remove(0);
+        assert_eq!(
+            (after.state, after.check_id.clone()),
+            (ready.state, ready.check_id)
+        );
+        if case != "ready" {
+            continue;
+        }
+        // The press says that main moved on, as it does with no restart.
+        let press = deploy_of(&ready.handoff_id, after.check_id.unwrap(), Some(41));
+        let refused = iii_cloud::deploy::deploy(&ctx, press).await.unwrap_err();
+        assert_eq!(refused.code, "MAIN_MOVED", "{refused}");
+    }
 }
 
 // --- the way to the pull request ----------------------------------------------------------------
@@ -4997,6 +5910,38 @@ async fn an_agent_that_changed_nothing_is_asked_once_and_is_not_told_to_send_it(
     w.no_more_than(3).await;
 }
 
+/// D-171: the agent answered "nothing is changed" in two seconds, between two looks of the worker, and the
+/// next fix waited three minutes for a turn that was over. One that has not begun yet still holds it.
+#[tokio::test]
+async fn the_next_fix_begins_as_soon_as_the_turn_of_one_that_changed_nothing_ends() {
+    for turns in [Turns::AreShort, Turns::Wait] {
+        let short = turns == Turns::AreShort;
+        let w = world(&["boom"]).await;
+        github(&w);
+        std::fs::write(w.repo.checkout.join("worker-compose.yaml"), APP).unwrap();
+        git(&w.repo.checkout, &["add", "-A"]);
+        git(&w.repo.checkout, &["commit", "-m", "An app"]);
+        git(&w.repo.checkout, &["push", "origin", "main"]);
+        w.ask(w.deploy_fix(FAILED)).await;
+        assert!(w.press(w.deploy_fix(OTHER_FAILED)).await.waits);
+        w.ends(no_risk());
+        w.sends(2).await;
+        w.agent.lock().unwrap().turns = turns;
+        w.stops();
+        let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+        assert!(told.contains("NOTHING_CHANGED"), "{told}");
+        assert!(!told.contains("Keep going until"), "{told}");
+        // A third of what a turn that nobody sees begin is waited for.
+        tokio::time::sleep(w.h.ctx.secs(60)).await;
+        let now = w.handoff().deployment_id;
+        assert_eq!(
+            now.as_deref(),
+            Some(if short { OTHER_FAILED } else { FAILED })
+        );
+        assert_eq!(w.sent().len() > 3, short);
+    }
+}
+
 // --- what goes on with no OK ----------------------------------------------------------------
 
 /// A call as the engine gives it: made by this connection, from no function of its own.
@@ -5039,6 +5984,7 @@ async fn fix_from(button: AskedFrom) -> World {
     w.begins(button, w.deploy_fix(FAILED)).await;
     w.ends(no_risk());
     w.sends(2).await;
+    w.changes_the_release();
     w
 }
 
@@ -5120,6 +6066,7 @@ impl World {
             parent: None,
             function_id: function.into(),
             arguments,
+            decided: false,
         }
     }
 
@@ -5143,8 +6090,14 @@ impl World {
             message: "Point the release at the new script".into(),
             pull_request: true,
             cause_found: None,
+            changes: vec![],
         };
         self.call(PUSH, serde_json::to_value(push).unwrap())
+    }
+
+    /// What [`World::sending`] names.
+    fn changes_the_release(&self) {
+        self.write("release.sh", "exec node dist/release.js\n");
     }
 
     /// With this entry in the chat since the press, or on its way there: the answer is the same.
@@ -5386,6 +6339,34 @@ async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on(button: AskedFrom)
         .await
     );
 
+    // Of a call that goes on anyway, only whose it is: also one that its press would not cover.
+    let made_by = |session: &'static str, parent: Option<&'static str>| {
+        let theirs = json!({ "path": "/etc/hosts" });
+        let call = HandoffAllowsRequest {
+            decided: true,
+            ..from(session, parent, w.call("shell::fs::write", theirs))
+        };
+        async {
+            let answer = iii_cloud::leave::allows(&w.h.ctx, call).await.unwrap();
+            assert_eq!((answer.allowed, answer.unreadable), (false, None));
+            answer.handoff_id
+        }
+    };
+    let id = Some(w.handoff().id);
+    assert_eq!(made_by("chat-1", None).await, id);
+    assert_eq!(made_by("child", Some("chat-1")).await, id);
+    assert_eq!(made_by("chat-2", None).await, None);
+    let change = |to: fn(&mut Handoff)| {
+        let of_the_fix = |h: &&mut Handoff| Some(&h.id) == id.as_ref();
+        let ctx = &w.h.ctx;
+        ctx.store
+            .update(|s| s.handoffs.iter_mut().find(of_the_fix).map(to));
+    };
+    change(|h| h.leave.over = true);
+    assert_eq!(made_by("chat-1", None).await, id, "it asks, and works on");
+    change(|h| h.agent.state = AgentPhase::Stopped);
+    assert_eq!(made_by("chat-1", None).await, None, "it ended");
+
     // An agent does not ask on the gate's behalf.
     let stamp = json!({ "__harness_session": "chat-1" });
     let asks = iii_cloud::leave::allows(&w.h.ctx, w.call(EDIT, file));
@@ -5443,6 +6424,7 @@ async fn a_fix_nobody_can_prove_the_person_asked_for_asks() {
         iii_helpers::observability::run_with_baggage(carries, asks).await;
         w.ends(no_risk());
         w.sends(2).await;
+        w.changes_the_release();
         (w.leave().from, w.may_edit().await, w.may_send().await)
     }
     let by = |worker| Some(call_of(worker, None));
@@ -5605,6 +6587,7 @@ async fn an_order_with_words_of_its_own_makes_the_sending_ask() {
         w.begins(AskedFrom::Cloud, request).await;
         w.ends(no_risk());
         w.sends(2).await;
+        w.changes_the_release();
         assert!(w.may_edit().await, "{words}");
         assert_eq!(w.may_send().await, sends, "{words}");
     }
@@ -5762,8 +6745,246 @@ async fn what_the_person_said_since_makes_the_sending_ask(button: AskedFrom) {
     assert!(!w.may_send().await, "older messages were not read");
 }
 
-/// The entry of a message this worker sent.
+/// The entry of a message sent by a key of this worker's: its own, or what the person writes on the page.
 const OURS: &str = "e_idem_iii-cloud-handoff-0199-go";
+
+of_both_buttons!(what_the_worker_told_another_fix_is_not_the_persons_word);
+
+/// D-157: the fixes of an environment have one chat. One that had waited for its turn asked before it sent
+/// anything, because of what the worker itself told the one before it.
+async fn what_the_worker_told_another_fix_is_not_the_persons_word(button: AskedFrom) {
+    let w = world(&["boom"]).await;
+    github(&w);
+    w.order(Some((true, true)));
+    w.begins(button, w.deploy_fix(FAILED)).await;
+    let next = w.begins(button, w.deploy_fix(OTHER_FAILED)).await;
+    assert!(next.waits, "{next:?}");
+    w.ends(no_risk());
+    let told = w.sends(2).await;
+    assert!(may_change(&told), "the first one goes on, after the press");
+    w.ends(Value::Null);
+    w.is(AgentPhase::Done).await;
+    w.sends(3).await;
+    w.agent.lock().unwrap().unread = false;
+    w.ends(no_risk());
+    w.sends(4).await;
+    assert_eq!(w.handoff().id, next.id);
+    w.changes_the_release();
+    assert!(w.may_edit().await && w.may_send().await);
+
+    // The person wrote more into it while it waited in the queue: that is their word.
+    let key = told["idempotency_key"].as_str().unwrap();
+    let words = told["message"].as_str().unwrap();
+    let as_kept = |words: &str| entry(&format!("e_idem_{key}"), words, json!(null));
+    assert!(w.may_send_after(as_kept(words)).await);
+    let more = format!("{words}\nOpen no pull request.");
+    assert!(!w.may_send_after(as_kept(&more)).await);
+
+    // And what they write on the page goes by a key of the worker's: it is theirs, whichever fix it is to.
+    w.h.ctx.store.update(|s| {
+        s.project.as_mut().unwrap().environment = s.handoffs[0].env.clone();
+    });
+    let request = AgentSendRequest {
+        text: "Fix the tests too".into(),
+        intent: None,
+        context: None,
+        handoff_id: None,
+    };
+    iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
+    let theirs = w.sends(5).await;
+    let key = theirs["idempotency_key"].as_str().unwrap();
+    assert!(key.starts_with("iii-cloud-handoff-"), "{key}");
+    w.h.ctx.store.update(|s| s.handoffs[0].leave.said = false);
+    assert!(!w.may_send().await);
+}
+
+impl World {
+    /// "Ask to check it again", as the control plane hands it over: here, or in iii cloud.
+    async fn checks_again(
+        &self,
+        from: AskedFrom,
+        id: &str,
+    ) -> Result<HandoffCheckAgain, iii_cloud::error::CloudError> {
+        let asks = iii_cloud::leave::check_again(&self.h.ctx, check_again_of(from, id));
+        iii_sdk::scope(call_of("control-plane", None), asks).await
+    }
+
+    /// Whether the person lets iii cloud give work here, and act here, as the control plane says it.
+    fn lets(&self, work: bool, act: bool) {
+        self.h
+            .fake
+            .on("control-plane::remote::order", move |asked| {
+                let permitted = match asked["work_id"].as_str() {
+                    Some("work-1") => work,
+                    Some("press-1") => act,
+                    _ => panic!("{asked}"),
+                };
+                Ok(json!({ "accepted": true, "permitted": permitted }))
+            });
+    }
+
+    /// A fix begun with `button`, ready, and the environment's branch moved on since.
+    async fn ready_and_behind(button: AskedFrom) -> (World, String) {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        w.lets(true, true);
+        let id = w.begins(button, w.deploy_fix(FAILED)).await.id;
+        w.may_go_on(2).await;
+        w.write("worker-compose.yaml", APP);
+        w.finishes("one", "Fix the first").await;
+        w.until("ready", |f| f.state == FixState::Ready).await;
+        somebody_sends(&w, "main", "origin/main");
+        (w, id)
+    }
+}
+
+fn check_again_of(from: AskedFrom, id: &str) -> HandoffCheckAgainRequest {
+    let press = CloudOrder {
+        work_id: "press-1".into(),
+        project_id: "proj_1".into(),
+    };
+    HandoffCheckAgainRequest {
+        handoff_id: id.into(),
+        why: "main changed since the check.".into(),
+        from,
+        order: (from == AskedFrom::Cloud).then_some(press),
+    }
+}
+
+of_both_buttons!(asking_to_check_it_again_is_a_press_until_it_is_checked);
+
+/// D-164: the deploy was refused because main moved on, and the person asked the agent to check it again.
+/// It did, and then stopped at an OK for the sending, because the press of the fix had ended with it.
+async fn asking_to_check_it_again_is_a_press_until_it_is_checked(button: AskedFrom) {
+    let (w, id) = World::ready_and_behind(button).await;
+    assert!(!w.may_edit().await && !w.may_send().await, "it ended ready");
+
+    // No agent renews what it may do, by itself or through the control plane.
+    let session = [("iii.session.id", "chat-1")];
+    let stamp = json!({ "__harness_session": "chat-1" });
+    for (worker, carries, stamp) in [
+        ("harness", &[][..], None),
+        ("control-plane", &session[..], None),
+        ("control-plane", &[][..], Some(stamp)),
+        (PAGE, &[][..], None),
+    ] {
+        let asks = iii_cloud::leave::check_again(&w.h.ctx, check_again_of(button, &id));
+        let asks = iii_sdk::scope(call_of(worker, stamp), asks);
+        let refused = iii_helpers::observability::run_with_baggage(carries, asks).await;
+        assert_eq!(refused.unwrap_err().code, "NOT_AUTHORIZED", "{worker}");
+    }
+    assert!(!w.may_edit().await && !w.may_send().await);
+    w.no_more_than(2).await;
+
+    // Pressed twice, it is asked once.
+    let (one, two) = tokio::join!(w.checks_again(button, &id), w.checks_again(button, &id));
+    let sent = [one.unwrap().sent, two.unwrap().sent];
+    assert!(sent.contains(&true) && sent.contains(&false), "{sent:?}");
+    let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+    assert!(
+        told.ends_with(
+            "it was refused: main changed since the check. Bring it up to date and check it again."
+        ),
+        "{told}"
+    );
+    assert_eq!(w.fix(&id).await.state, FixState::Working);
+    assert!(w.may_edit().await && w.may_send().await);
+
+    // The agent brings it up to date, and its pull request with it: no OK, up to the new check.
+    let ws = w.worktree();
+    git(&ws, &["fetch", "-q", "origin"]);
+    git(&ws, &["merge", "-q", "--no-edit", "origin/main"]);
+    let done = w.sends_as("Bring it up to date").await;
+    assert_eq!(done.pull_request.unwrap().number, 41);
+    assert!(w.may_send().await);
+    w.rests().await;
+    w.until("ready again", |f| f.state == FixState::Ready).await;
+    assert!(
+        !w.may_edit().await && !w.may_send().await,
+        "checked, it is over"
+    );
+    w.no_more_than(3).await;
+    w.puts_up(&id).await.unwrap();
+    let refused = w.checks_again(button, &id).await.unwrap_err();
+    assert_eq!(refused.code, "NOT_READY");
+}
+
+/// What the person writes after that press is their word, as after the first one.
+#[tokio::test]
+async fn words_after_asking_to_check_it_again_make_the_sending_ask() {
+    let (w, id) = World::ready_and_behind(AskedFrom::Machine).await;
+    // What they had written before it is not about it.
+    w.h.ctx.store.update(|s| s.handoffs[0].leave.said = true);
+    w.checks_again(AskedFrom::Machine, &id).await.unwrap();
+    w.sends(3).await;
+    assert!(w.may_send().await);
+    let words = entry("e1", "Open no pull request.", json!(null));
+    assert!(!w.may_send_after(words).await);
+    assert!(w.may_edit().await);
+}
+
+/// A press of iii cloud lasts while the person lets it act here, and an order of it while it may give
+/// work: with either taken back, the fix asks.
+#[tokio::test]
+async fn a_check_asked_for_in_iii_cloud_hangs_on_what_it_came_through() {
+    use AskedFrom::{Cloud, Machine, Unknown};
+    for (began, pressed, needs_work, needs_act) in [
+        (Cloud, Cloud, true, true),
+        (Machine, Cloud, false, true),
+        (Cloud, Machine, false, false),
+        (Machine, Machine, false, false),
+    ] {
+        for (work, act) in [(false, true), (true, false)] {
+            let (w, id) = World::ready_and_behind(began).await;
+            w.checks_again(pressed, &id).await.unwrap();
+            assert!(w.may_edit().await);
+            w.lets(work, act);
+            let goes = (work || !needs_work) && (act || !needs_act);
+            let case = format!("{began:?} {pressed:?} {work} {act}");
+            assert_eq!(w.may_edit().await, goes, "{case}");
+            iii_cloud::leave::check_orders(&w.h.ctx).await;
+            w.lets(true, true);
+            assert_eq!(w.may_edit().await, goes, "{case}: given back");
+        }
+    }
+    // Asked for from anywhere else, the agent is told and nothing goes on alone.
+    let (w, id) = World::ready_and_behind(Machine).await;
+    assert!(w.checks_again(Unknown, &id).await.unwrap().sent);
+    w.sends(3).await;
+    assert!(!w.may_edit().await);
+}
+
+/// The press is of that fix only. Of one that is kept while the next one works, the chat is told, and what
+/// the next one may do stays as it was: a press on another fix is not a word about it, nor an OK for it.
+#[tokio::test]
+async fn asking_to_check_a_fix_again_says_nothing_of_the_next_one() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.changes_the_release();
+    assert!(w.may_edit().await && w.may_send().await);
+    let sent = w.checks_again(AskedFrom::Machine, &first).await.unwrap();
+    assert!(sent.sent);
+    w.sends(5).await;
+    assert!(w.may_send().await);
+    let again = w.checks_again(AskedFrom::Machine, &first).await.unwrap();
+    assert!(!again.sent);
+    w.h.ctx.store.update(|s| s.handoffs[0].leave.over = true);
+    assert!(!w.may_edit().await);
+    let refused = w.checks_again(AskedFrom::Machine, &second).await;
+    assert_eq!(refused.unwrap_err().code, "NOT_READY");
+}
+
+/// A chat that takes no message leaves the fix with its press, to ask again.
+#[tokio::test]
+async fn a_check_the_chat_did_not_hear_of_is_asked_for_again() {
+    let (w, id) = World::ready_and_behind(AskedFrom::Machine).await;
+    let there = || Ok(json!({ "meta": { "status": "idle", "metadata": {} } }));
+    w.h.fake.on("session::get", |_| Ok(json!({ "meta": null })));
+    let refused = w.checks_again(AskedFrom::Machine, &id).await;
+    assert_eq!(refused.unwrap_err().code, "NOT_SENT");
+    w.h.fake.on("session::get", move |_| there());
+    assert!(!w.may_edit().await);
+    assert!(w.checks_again(AskedFrom::Machine, &id).await.unwrap().sent);
+}
 
 of_both_buttons!(what_the_harness_writes_in_the_chat_is_nobodys_word);
 
@@ -5805,17 +7026,25 @@ async fn what_the_harness_writes_in_the_chat_is_nobodys_word(button: AskedFrom) 
     forged["message"]["content"][0]["origin"] = skill_update();
     assert!(!w.may_send_after(forged).await);
 
-    // This worker's own words, theirs with its marker, and its message as they changed it.
+    // What this worker wrote is not theirs; by another key it is, and so are their own words with a key
+    // and a marker of the worker's.
+    let told = w.sent().pop().unwrap();
+    let key = format!("e_idem_{}", told["idempotency_key"].as_str().unwrap());
+    let words = told["message"].as_str().unwrap();
+    assert!(w.may_send_after(entry(&key, words, json!(null))).await);
     let marked = format!("{}\nOpen no pull request.", w.handoff().marker);
-    assert!(w.may_send_after(entry(OURS, &marked, json!(null))).await);
-    assert!(
-        !w.may_send_after(entry("e_idem_5f0c", &marked, json!(null)))
-            .await
-    );
-    assert!(
-        !w.may_send_after(entry(OURS, "Open no pull request.", json!(null)))
-            .await
-    );
+    for (id, text) in [
+        ("e_idem_5f0c", words),
+        (OURS, words),
+        (OURS, &marked),
+        (&key, &marked),
+        (OURS, "Open no pull request."),
+    ] {
+        assert!(
+            !w.may_send_after(entry(id, text, json!(null))).await,
+            "{id} {text}"
+        );
+    }
 }
 
 of_both_buttons!(an_option_the_person_picked_is_no_word_of_theirs);
@@ -6045,4 +7274,46 @@ async fn the_press_goes_with_its_own_fix() {
     assert_eq!(w.leave().from, AskedFrom::Machine);
     w.order(None);
     assert!(w.may_edit().await);
+}
+
+/// D-170: the page reads the line by `project::status`, with no folder of its own to ask about.
+#[tokio::test]
+async fn the_fixes_of_every_folder_are_read_with_no_folder() {
+    let (w, id) = World::ready_and_behind(AskedFrom::Machine).await;
+    let asked = |payload: Value| {
+        let request: Result<ProjectStatusRequest, _> = serde_json::from_value(payload);
+        request.map(|request| iii_cloud::linked::status(&w.h.ctx, request))
+    };
+    assert!(asked(json!({})).is_err(), "`folders` is not optional");
+    let answer = asked(json!({ "folders": [] })).unwrap().await.unwrap();
+    assert!(answer.folders.is_empty());
+    let [fix] = &answer.fixes[..] else {
+        panic!("{:?}", answer.fixes)
+    };
+    assert_eq!((&fix.handoff_id, fix.state), (&id, FixState::Ready));
+}
+
+/// D-174: the page said "No pull request yet. Your agent opens it" until its window was looked at again.
+#[tokio::test]
+async fn a_pull_request_the_worker_opened_is_told_to_the_page() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.shows();
+    let _ = (first, second);
+    assert_eq!(w.h.ctx.store.read(|s| s.pr.clone()), None);
+    w.write("two", "Fix the second");
+    let sent = w.sends_as("Fix the second").await;
+    let opened = sent.pull_request.unwrap().number;
+    for _ in 0..200 {
+        let events = w.h.fake.events.lock().unwrap().clone();
+        let mut pulls = events.iter().filter(|e| e.kind == EventKind::Pull);
+        if let Some(told) = pulls.next_back() {
+            assert_eq!(told.record["number"], opened);
+            assert_eq!(told.record["state"], "OPEN");
+            let kept = w.h.ctx.store.read(|s| s.pr.clone());
+            assert_eq!(kept.unwrap().number, opened);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the page never heard of #{opened}");
 }

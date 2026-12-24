@@ -1178,6 +1178,8 @@ pub struct TicksOf {
     pub owner: Owner,
     /// The function each fire calls. `None` when it wakes a chat.
     calls: Option<String>,
+    /// Another observer of the same ticks calls the same function.
+    twin: bool,
     pub sent: Vec<Sent>,
 }
 
@@ -1284,10 +1286,20 @@ impl Schedules {
             return Ok(None);
         };
         let planned = self.planned(Utc::now()).await?;
+        let called = |schedule: &Planned| match (&schedule.origin, &schedule.target) {
+            (Origin::Code, Some(RowTarget::Function(target))) => Some(target.function_id.clone()),
+            (Origin::Chat, _) => Some(HARNESS_DELIVER_FN.to_string()),
+            _ => None,
+        };
         Ok(planned
             .iter()
             .find(|schedule| schedule.id == id)
             .map(|schedule| TicksOf {
+                twin: planned.iter().any(|other| {
+                    other.id != id
+                        && other.expression == schedule.expression
+                        && called(other) == called(schedule)
+                }),
                 origin: schedule.origin,
                 owner: schedule.owner.clone(),
                 calls: match &schedule.target {
@@ -1302,11 +1314,12 @@ impl Schedules {
     /// how it went.
     pub async fn went(&self, id: &str, ticks: &TicksOf, runs: &mut [Run]) {
         let calls = match (&ticks.origin, &ticks.calls) {
-            (Origin::Chat, Some(_)) => Calls::ForChat,
+            (Origin::Chat, Some(function_id)) => Calls::ForChat(function_id),
             (_, Some(function_id)) => Calls::Function(function_id),
             (_, None) => Calls::WakesChat(ticks.owner.session_id.as_deref()),
         };
-        went::tell(&EngineBus::new(self.iii.clone()), id, &calls, runs).await;
+        let bus = EngineBus::new(self.iii.clone());
+        went::tell(&bus, id, &calls, ticks.twin, runs).await;
     }
 
     pub async fn list(&self, request: ListRequest) -> Result<ListResponse, Error> {

@@ -124,6 +124,79 @@ describe('a fix that waits in Needs you', () => {
     expect(answers(h).at(-1)).toEqual({ item_id: 'control-plane:fix:1', action_id: 'check_again' })
   })
 
+  it('from the press to the deployment it is on its way, and nothing offers it again (D-169)', async () => {
+    let items = [item()]
+    let answered = (_: unknown) => {}
+    let now = passed
+    const h = await show([], { at: 'env' }, () => now, {
+      [LIST]: () => ({ items }),
+      [RESPOND]: () => new Promise((r) => (answered = r)),
+    })
+    const tell = (fn: string | undefined, event: unknown) =>
+      act(async () => {
+        h.handlers.get(fn ?? '')?.(event)
+        for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
+      })
+    const change = (event: Record<string, unknown>) =>
+      tell(`${EVENTS_FN}::console-test`, { terminal: false, summary: '', id: ENV, ...event })
+    const going = () => {
+      expect(next()).toContain('Deploying…')
+      expect(next()).not.toContain('passed the check')
+      expect(btn('Review and deploy')).toBeNull()
+      expect(btn('Deploy the fix')).toBeNull()
+    }
+    await click(btn('Deploy the fix'))
+    going()
+    // The press closes the item before anything is sent.
+    items = []
+    await tell(
+      [...h.handlers.keys()].find((k) => k.startsWith(`${EVENTS_FN}-fix-`)),
+      {},
+    )
+    going()
+    await change({ kind: 'sending', record: { environment_id: ENV, commit: ready.commit } })
+    // The control plane doesn't wait for the whole sending.
+    now = { ...passed, sending: ready.commit }
+    answered({ status: 'completed' })
+    await settle()
+    going()
+    const d = { ...failedDeploy, id: 'dep-9', number: 9, environment_id: ENV, check_id: ready.id, error: null }
+    const running = { ...d, failure: null, outcome: 'running', status: 'building', finished_at: null }
+    now = { ...passed, deploys: [running as unknown as Deploy] }
+    await change({ kind: 'deploy', id: 'dep-9', record: running })
+    await change({ kind: 'sending', record: { environment_id: ENV, commit: null } })
+    expect(next()).toContain('Deploying ')
+    expect(btn('Follow')).toBeTruthy()
+    expect(btn('Review and deploy')).toBeNull()
+  })
+
+  it('pressed elsewhere, the check says it is on its way, and offers nothing meanwhile (D-169)', async () => {
+    let items = [item()]
+    let now = passed
+    const h = await show([], { at: 'deploy' }, () => now, { [LIST]: () => ({ items }) })
+    const change = (commit: string | null) =>
+      act(async () => {
+        now = { ...passed, sending: commit }
+        h.handlers.get(`${EVENTS_FN}::console-test`)?.({
+          kind: 'sending',
+          id: ENV,
+          terminal: !commit,
+          summary: '',
+          record: { environment_id: ENV, commit },
+        })
+        items = []
+        h.handlers.get([...h.handlers.keys()].find((k) => k.startsWith(`${EVENTS_FN}-fix-`)) ?? '')?.({})
+        for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
+      })
+    await change(ready.commit)
+    expect((btn('Deploying…') as HTMLButtonElement).disabled).toBe(true)
+    expect(text()).not.toContain('No pull request yet')
+    expect(btn('Ask your agent to open the pull request')).toBeNull()
+    // It was refused, and nothing waits for the person any more: the check has its own words again.
+    await change(null)
+    expect(btn('Deploying…')).toBeNull()
+  })
+
   it('once it went, the check says so, and offers no pull request', async () => {
     const went = {
       ...failedDeploy,

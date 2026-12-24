@@ -183,15 +183,20 @@ whole asks. `never`, `always_ask`, a rule, the `policy` and what the person
 chose for the conversation come first; to be asked about each of these calls
 again, list its function in `always_ask`.
 
-**A sending that can't be read asks nobody.** The same worker may answer
+**A sending that would do nothing asks nobody.** The same worker may answer
 `unreadable` with a reason, when the arguments of `iii-cloud::handoff::push`
-are not what that function takes. The call would do nothing, so the hook denies
-it with that reason and the agent writes it again. It holds for a call that
+are not what that function takes, or when the fix has nothing new to send. The
+hook denies the call with that reason, and the agent goes on from it. It holds for a call that
 `always_ask` or the `policy` sends to a person too, and never lets a call go on.
 
 A call that goes on this way is what the fix did, not what the person
 approved: the hook answers `continue` with `annotations.without_ok`
-(`{ did, handoff_id }`), which the harness keeps with the result.
+(`{ did, handoff_id }`), which the harness keeps with the result. So is a
+change of files (these four functions and `shell::fs::write`) or a sending
+that a rule, the conversation's mode, a grant or the `policy` let go on: nobody
+was asked about it either. The gate asks the same worker, with `decided: true`,
+only whose fix it is. That never holds or denies the call: with no answer in
+half a second it goes on without the annotation.
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).

@@ -195,7 +195,7 @@ pub struct FolderStatus {
     pub repository: Option<String>,
     /// Why it has no iii cloud project; null when it has one, and when iii cloud could not be read.
     pub why: Option<NoProject>,
-    /// Null without git, without a commit, and when git took more than 5 seconds.
+    /// Null without git, without a commit, and when git does not say where it is within 5 seconds.
     pub checkout: Option<CheckoutBrief>,
     pub projects: Vec<LinkedProject>,
     /// The commits born on this machine in the last 14 days, in any worktree of the repository, newest first.
@@ -220,10 +220,15 @@ pub struct CheckoutBrief {
     /// Null when no branch is checked out.
     pub branch: Option<String>,
     pub head: String,
-    /// Files with changes that are not in a commit.
+    /// Files that are in no commit as they are, one by one: a new folder counts each of its files, and
+    /// what git ignores is not one.
     pub changed: u32,
-    /// Commits that are not on the branch's upstream.
+    /// Commits that are not on the branch's upstream or, without one, on no branch of origin.
     pub unpushed: u32,
+    /// When git counted both, in Unix milliseconds. Absent: it did not say, and they are not zero but
+    /// not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -344,6 +349,14 @@ pub struct BornCommit {
     pub folder_key: String,
 }
 
+/// The fix that has another failure's fix in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixedBy {
+    pub handoff_id: String,
+    /// What it is about, as its own `about` says.
+    pub about: String,
+}
+
 /// A fix one of this worker's agents has in hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FixStatus {
@@ -395,10 +408,76 @@ pub struct FixStatus {
     /// and this one has none of its own while that one is ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes_with: Option<String>,
+    /// With `failed` and `why: already_fixed`: the ready fix that fixes this failure too. Its agent began
+    /// over that one, saw the cause, and changed nothing after it. Absent: that one is not here any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_by: Option<FixedBy>,
     /// With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have
     /// their changes too. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
+    /// Of a fix that is ready, or goes with one: what it changed, as its agent told it, and last the
+    /// files it said nothing of. Absent: git did not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<FixChange>,
+    /// The files it changed that are not in `changes`, which has 60 at most.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
+/// A change of a fix.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixChange {
+    /// The agent's words for it. Absent: it said nothing of these files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    pub files: Vec<FixFile>,
+    /// Absent: nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested: Option<Tested>,
+    /// The command, as the agent ran it, or `run`: the app, run here by this worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// With `seen`: when that ended, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+/// Whether a change was tested, and who says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Tested {
+    /// This machine saw what the agent says tests it run after the last edit of its files, and pass.
+    Seen,
+    /// The agent says so, and this machine did not see it.
+    Said,
+    /// The agent says it did not test it.
+    No,
+}
+
+/// A file a fix changed, as git has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixFile {
+    pub file: String,
+    /// Lines. Absent: the file is not text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    /// Absent: it was there before, and still is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is: Option<FileIs>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileIs {
+    New,
+    Deleted,
 }
 
 /// What a fix in the queue waits for.
@@ -1008,8 +1087,8 @@ pub struct HandoffResponse {
 pub struct HandoffStopRequest {
     #[serde(alias = "handoff_id")]
     pub id: String,
-    /// Only take a fix out of the queue: one that began is refused with `NOT_WAITING`, and no agent
-    /// is stopped.
+    /// Only give up a fix that nobody works on: one of the queue, or one that asked, or ended with
+    /// nothing to deploy. One whose agent is at work is refused with `NOT_WAITING`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<bool>,
 }
@@ -1266,8 +1345,9 @@ pub struct AgentState {
     /// `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat_unsupported: bool,
-    /// In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when
-    /// the worker can't tell (another project's: it is listed for 24 h after the agent finished).
+    /// For a done hand-off: `true`, in `Status.agents`, when its pull request waits for the person to merge it;
+    /// `false` when it leaves nothing to merge (it went up, its fix is not ready, or newer code is live since);
+    /// absent when the worker can't tell (another project's: it is listed for 24 h after the agent finished).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_open: Option<bool>,
     /// The environment the hand-off is for (set on `Status.agent`, `Status.agents` and every `agent` change event).
@@ -1462,6 +1542,8 @@ pub struct Leave {
     pub from: AskedFrom,
     /// The order of iii cloud, when it is from there: what it allows lasts while the order stands.
     pub order: Option<CloudOrder>,
+    /// The press of iii cloud that asked to check the ready fix again: it lasts while that stands too.
+    pub check: Option<CloudOrder>,
     /// When it was pressed, in milliseconds since epoch.
     pub at_ms: i64,
     /// The fix ended, or the person took back what let iii cloud ask for it. It stays so in the same
@@ -1476,7 +1558,7 @@ pub struct Leave {
     pub turn: Option<String>,
 }
 
-/// An order of iii cloud, as this machine's control plane knows it.
+/// An order of iii cloud, as this machine's control plane knows it: work it gave, or a press there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CloudOrder {
     pub work_id: String,
@@ -1484,7 +1566,32 @@ pub struct CloudOrder {
     pub project_id: String,
 }
 
-/// `iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided.
+/// `iii-cloud::handoff::check_again` input: the person's press of "Ask to check it again", as the control
+/// plane of this machine saw it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffCheckAgainRequest {
+    /// The ready fix.
+    pub handoff_id: String,
+    /// Why its deploy was refused, in the words the person read.
+    pub why: String,
+    /// Where they pressed. Unknown (absent): the agent is asked, and what it does asks as any other call.
+    #[serde(default)]
+    pub from: AskedFrom,
+    /// With `from: cloud`, the press there.
+    #[serde(default)]
+    pub order: Option<CloudOrder>,
+}
+
+/// `iii-cloud::handoff::check_again` output.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct HandoffCheckAgain {
+    /// False: a press before this one asked already, and the agent has not checked it yet.
+    pub sent: bool,
+}
+
+/// `iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided, or, with
+/// `decided`, of one that goes on whatever this says.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffAllowsRequest {
@@ -1496,6 +1603,10 @@ pub struct HandoffAllowsRequest {
     pub parent: Option<ParentTurn>,
     pub function_id: String,
     pub arguments: Value,
+    /// A rule, a mode or a policy let it: only whose fix makes it is asked, for the history of what was
+    /// done with nobody asked. It changes nothing of what the press allows.
+    #[serde(default)]
+    pub decided: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -1508,10 +1619,10 @@ pub struct ParentTurn {
 pub struct HandoffAllows {
     /// The person's press covers this call: it needs no OK.
     pub allowed: bool,
-    /// The fix it is part of, when it is allowed.
+    /// The fix it is part of, when it is allowed, or `decided`.
     pub handoff_id: Option<String>,
-    /// Of a sending whose arguments the function can't read: what is wrong and how to write it, for
-    /// the agent. It would do nothing, so there is nothing to ask a person.
+    /// Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent.
+    /// Its arguments can't be read, or there is nothing new to send.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
 }
@@ -1559,6 +1670,39 @@ pub struct Fix {
     /// Of a kept fix: the hand-off whose deploy put it up, itself or one that had its commits.
     #[serde(default)]
     pub up: Option<String>,
+    /// What its agent said it changed, when it last sent it.
+    #[serde(default)]
+    pub told_changes: Option<ToldChanges>,
+    /// The check the person asked its agent to make again.
+    #[serde(default)]
+    pub asked_again: Option<String>,
+    /// Of a kept fix: the other failed deployments its commit fixes, as their own fixes found out.
+    #[serde(default)]
+    pub also: Vec<String>,
+}
+
+/// What an agent said of the changes of a commit it sent, and what this machine saw of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToldChanges {
+    pub commit: String,
+    pub changes: Vec<ToldChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToldChange {
+    pub what: Option<String>,
+    pub files: Vec<String>,
+    /// `no`, `yes` (with nothing named), `run` or the command. None: it did not say.
+    pub tested: Option<String>,
+    /// The run of that command this machine has, after the last edit of the files.
+    pub seen: Option<TestRun>,
+}
+
+/// When a command was asked for, and when it ended, in Unix milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TestRun {
+    pub began: i64,
+    pub ended: i64,
 }
 
 /// What of sending a fix the person does not want. Their word comes before the worker's.
@@ -1683,6 +1827,26 @@ pub struct HandoffPushRequest {
     /// `iii-cloud::check`).
     #[serde(default)]
     pub cause_found: Option<bool>,
+    /// What you changed, for the person to read before they deploy: one entry for each change. It
+    /// holds nothing back, and a file you leave out is shown to them as one you said nothing of.
+    #[serde(default, deserialize_with = "crate::changes::lenient")]
+    pub changes: Vec<SaidChange>,
+}
+
+/// A change, as the agent that made it says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SaidChange {
+    /// What it does, in one short plain line: "Reads the port from the settings".
+    #[serde(default)]
+    pub what: Option<String>,
+    /// The files it is in, as `files` names them.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// How you tested it after its last edit: the exact command, run alone (after a `|` or a `;`
+    /// nobody can tell whether it passed); `run` when starting the app here is what tests it; `no`
+    /// when you did not test it.
+    #[serde(default)]
+    pub tested: Option<String>,
 }
 
 /// `iii-cloud::handoff::push` output.
@@ -2856,6 +3020,10 @@ pub struct Status {
     /// The names the person skipped for now (`values::skip`) in the selected environment, sorted.
     #[serde(default)]
     pub skipped_values: Vec<String>,
+    /// The commit of the deploy being sent to the selected environment now: from the press until its
+    /// deployment is among `deploys`, or it was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sending: Option<String>,
     /// Every deploy still moving, of every project and environment, newest
     /// first (`deploys` has the selected environment's only).
     #[serde(default)]
@@ -2894,6 +3062,21 @@ pub enum EventKind {
     /// The fixes that wait in an environment changed, whoever changed them: the id is the
     /// environment's, the record is `FixQueue`, and `iii-cloud::project::status` has each fix.
     Queue,
+    /// The pull request of the environment in use was opened or changed, as far as this worker read:
+    /// the record is `Status.pr`.
+    Pull,
+    /// A deploy began to be sent, or its sending ended: the id is the environment's, the record is
+    /// `SendingDeploy`.
+    Sending,
+}
+
+/// The deploy that is on its way to iii cloud, from the press until its deployment is there or it
+/// was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SendingDeploy {
+    pub environment_id: String,
+    /// Null: none is being sent.
+    pub commit: Option<String>,
 }
 
 /// The fixes that wait for the agent of an environment.

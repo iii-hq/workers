@@ -1504,12 +1504,12 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
           label: a.chat_unsupported ? 'Open' : held ? 'Review' : 'Answer',
           onClick: press(chat),
         })
-      else if (a.state === 'done' && (listed.has(a.handoff_id) || handoffPr(s)?.state === 'OPEN')) {
+      else if (a.state === 'done' && (listed.has(a.handoff_id) || (a.pr_open ?? handoffPr(s)?.state === 'OPEN'))) {
         const mineDone = a.handoff_id === s.agent?.handoff_id
         const pr = mineDone ? handoffPr(s) : null
         // The worker says the pull request is open (`pr_open`) only where it can read it: the selected environment's.
         // Another project's done hand-off is only known to have finished.
-        if (a.pr_open || (mineDone && pr?.state === 'OPEN'))
+        if (a.pr_open ?? (mineDone && pr?.state === 'OPEN'))
           add(envId, {
             ...base,
             word: 'Needs you',
