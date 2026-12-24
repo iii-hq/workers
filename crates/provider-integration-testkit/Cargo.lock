@@ -2002,6 +2002,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
+ "unicode-width",
  "uuid",
  "vt100",
  "webpki-roots",
@@ -2170,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "provider-zai"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "clap",
  "futures",
