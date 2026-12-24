@@ -335,9 +335,20 @@ export interface PageRegistration {
   render: React.ComponentType<PageRenderProps>
 }
 
+/** What the named thing on a row opens. A file opens in the IDE. */
+export type FunctionCallRowTarget =
+  | { session: string }
+  | { file: string; line?: number }
+  | { page: string; context?: JsonValue }
+  | { url: string }
+
 /** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
 export interface FunctionCallRowSummary {
-  /** Replaces the function id as the row's title. */
+  /**
+   * One plain sentence for what happened, in the tense of the call's state
+   * (`callState` and `actionTitle` in `@iii-dev/console-ui/row-words`). It
+   * replaces the agent's description, which moves to the line under it.
+   */
   title: string
   /** Replaces the line under the title, including a failed call's error digest. */
   subtitle?: string
@@ -347,6 +358,12 @@ export interface FunctionCallRowSummary {
    * while the call is pending or running.
    */
   failed?: boolean
+  /**
+   * Makes the thing the title names clickable. `text` is that part of the
+   * title, word for word; a link whose text is not in the title, or whose
+   * target cannot be opened here, stays plain text.
+   */
+  link?: { text: string; to: FunctionCallRowTarget }
 }
 
 /**
@@ -399,11 +416,11 @@ export interface FunctionCallRenderer {
   redactRaw?(value: unknown): unknown
   /**
    * Words for the collapsed row of a call this renderer claims. `title`
-   * replaces the function id (an agent's own `description` still wins);
-   * `subtitle` replaces the line under it, a failed call's error digest
-   * included (a pending approval and a gate denial keep theirs). Plain text:
-   * the host makes both one line and clips them. Receives the message after
-   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   * replaces the function id and the agent's own `description`, which moves
+   * to the line under it; `subtitle` replaces that line, a failed call's
+   * error digest included (a pending approval and a gate denial keep theirs).
+   * Plain text: the host makes both one line and clips them. Receives the
+   * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.
    */
   rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
 }

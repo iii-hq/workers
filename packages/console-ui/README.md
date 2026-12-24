@@ -214,7 +214,9 @@ polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
 the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
-same face in the composer, the chat, the sidebar and the Directory.
+same face in the composer, the chat, the sidebar and the Directory. A fourth,
+`@iii-dev/console-ui/row-words`, words a call's row for `rowSummary`:
+`callState` and `actionTitle`.
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.

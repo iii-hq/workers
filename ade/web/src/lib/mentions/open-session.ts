@@ -16,6 +16,11 @@ export function setMentionSessionOpener(next: SessionOpener): () => void {
   }
 }
 
+/** Whether a chat can be opened from here at all. */
+export function canOpenMentionSession(): boolean {
+  return opener !== null
+}
+
 /** Opens the chat; false when no conversations surface is mounted. */
 export function openMentionSession(sessionId: string): boolean {
   if (!opener || !sessionId) return false
