@@ -50,12 +50,18 @@ is only what somebody wrote until `unseal` returned.
   byte, the package's id and, of course, when it passed. Not the kind; but a
   size hints at it (a receipt is small, a canvas isn't), and nothing is added to
   hide that.
-- **The same package can be delivered twice.** It opens both times. Remembering
-  the ids (`Header::id`) is for the caller.
+- **The same package can be delivered twice**, by whoever carried it or kept it,
+  the next day or in ten years. It opens each time. The caller has to remember
+  the ids it took in (`Header::id`) **for good, also of what was deleted since**:
+  one that forgets them brings back what a person threw away.
 - **It doesn't know whose a key is.** Two people who compared their keys know;
   the crate only asks which key it should be.
 - It isn't made to resist a quantum computer that reads, one day, what somebody
   keeps today.
+- **It protects a key only from its own use of it.** An engine's key is for HPKE
+  and for nothing else, and each use has an `info` of its own (a package's is
+  below). The same 32 bytes in another protocol, as they are, could make one of
+  the two open the other: a signature or a session needs a key of its own.
 - What is inside is what A wanted to send. It is A's, and it isn't safe because
   of that: its names, sizes and pages are still to be checked by who opens it.
 
