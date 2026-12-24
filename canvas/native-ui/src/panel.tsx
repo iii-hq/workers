@@ -376,12 +376,7 @@ export function Over(props: { desk: Desk }) {
 /** As wide as the panel, and all that is said in it fits here as it does there. */
 function WriteOver(props: { desk: Desk }) {
   const { desk } = props
-  const low = createMemo(
-    on(
-      () => desk.writing()?.begun,
-      hasRoomLow,
-    ),
-  )
+  const low = createMemo(on(() => desk.writing()?.begun, hasRoomLow))
   /** On a phone that lies down, and in a window that is as low: the buttons are beside the field. */
   const isLine = () => isLying() || (grows() && !low())
   const isTall = () => low() || isLine()

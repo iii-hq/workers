@@ -148,8 +148,16 @@ describe.each(TOUCH)('beside a canvas on %s', (_, env, seen) => {
 /** Lower pages, and what their keyboards leave of them: the iPads' as they were measured, with the row over the keys. */
 const LOWER: Place[] = [
   ['an iPad mini that lies down', { windowClass: 'wide', width: 1049, height: 712, platform: 'ipados' } as never, 284],
-  ['an 11-inch iPad that lies down', { windowClass: 'wide', width: 1126, height: 802, platform: 'ipados' } as never, 373],
-  ['a narrower window on an iPad mini', { windowClass: 'wide', width: 900, height: 712, platform: 'ipados' } as never, 284],
+  [
+    'an 11-inch iPad that lies down',
+    { windowClass: 'wide', width: 1126, height: 802, platform: 'ipados' } as never,
+    373,
+  ],
+  [
+    'a narrower window on an iPad mini',
+    { windowClass: 'wide', width: 900, height: 712, platform: 'ipados' } as never,
+    284,
+  ],
   ['a low window on an iPad', { windowClass: 'wide', width: 1049, height: 520, platform: 'ipados' } as never, 240],
   ['a fold that lies down', { ...FOLD, width: 832, height: 700, platform: 'android' } as never, 390],
   ['a fold', { ...FOLD, height: 826, platform: 'android' } as never, 506],
@@ -201,7 +209,8 @@ describe.each(LOWER)('on %s Cancel and Add are in sight, and the field gives way
             // Of a long question there are two before the field has more than its own line. How large Android's letters are
             // isn't known: in a low window they are taken for the largest, and the field may have more than it needs.
             const [over, field] = [(all.get('low-asked') ?? 99) - 10, ((all.get('words') ?? 0) - 24) / 20 / times]
-            const isTwo = over >= Math.min(40 * times, 80) || field < 2 || (isApple ? height !== seen : env.height < 600)
+            const isTwo =
+              over >= Math.min(40 * times, 80) || field < 2 || (isApple ? height !== seen : env.height < 600)
             expect([...at, over >= 20, asks !== LONG.trim() || isTwo]).toEqual([...at, true, true])
           }
         }
