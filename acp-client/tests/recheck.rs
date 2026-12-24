@@ -16,7 +16,7 @@ use acp_client::builtin::{Builtin, Fallback};
 use acp_client::cache::ProbeStatus;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
-use acp_client::runtime::RunTimings;
+use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
 use support::{FakeHost, Started, boot, eventually, fast_run};
@@ -289,8 +289,12 @@ const WITH_FALLBACK: &[Builtin] = &[Builtin {
 /// A manager on the fallback table, `npx` the fake agent and `fake-needs`
 /// a file never run, both in the worker PATH's folder, with `{"agents": {}}` applied.
 async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
+    through_npx_on(WITH_FALLBACK, agent, run).await
+}
+
+async fn through_npx_on(table: &'static [Builtin], agent: &Scripted, run: RunTimings) -> Lab {
     let lab = Lab::unconfigured(None, |dir| ManagerOptions {
-        builtins: WITH_FALLBACK,
+        builtins: table,
         ..options(dir, run)
     });
     agent.wrapper(lab.dir.path(), "npx");
@@ -303,6 +307,12 @@ async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
 const MOVES: &[Builtin] = &[Builtin {
     moves_sessions: true,
     ..TABLE[0]
+}];
+
+/// Finds its sessions by their id, and runs through `npx` until installed.
+const MOVES_WITH_FALLBACK: &[Builtin] = &[Builtin {
+    moves_sessions: true,
+    ..WITH_FALLBACK[0]
 }];
 
 /// The `session/load` frames and the count of `session/new` frames a
@@ -461,6 +471,54 @@ async fn a_live_builtin_stays_on_its_command_while_only_npx_is_found() {
     assert_eq!(
         message,
         "Found CLI now starts with another command, so this conversation starts a new agent session that does not remember the earlier messages."
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_finds_its_sessions_keeps_them_when_its_command_changes() {
+    let can_load =
+        json!({"result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}});
+    let mut script = says_ok();
+    script["answers"] = json!({"initialize": can_load});
+    let agent = Scripted::new(script.clone());
+    let lab = through_npx_on(MOVES_WITH_FALLBACK, &agent, idle(200)).await;
+    lab.probed().await;
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t1").await;
+    let row = || lab.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    let before = row();
+    let count = |method: &str| methods(&agent).iter().filter(|m| *m == method).count();
+
+    // Another command, as another version in the `npx` arguments is.
+    agent.wrapper(lab.dir.path(), "fake-cli");
+    assert!(lab.manager.recheck().await);
+    let opened = count("session/new");
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t2").await;
+    let log = agent.log().into_iter();
+    let loads: Vec<Value> = log.filter(|f| f["method"] == "session/load").collect();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["params"]["sessionId"], before["acp_session_id"]);
+    assert_eq!(count("session/new"), opened);
+    assert!(!has_no_resume_notice(&lab));
+    assert_eq!(row()["acp_session_id"], before["acp_session_id"]);
+    assert_ne!(row()["fingerprint"], before["fingerprint"]);
+
+    // One it can't open any more is replaced, and the chat says so.
+    let refused = json!({"error": {"code": -32603, "message": "no such session"}});
+    script["answers"]["session/load"] = refused;
+    agent.rewrite(script);
+    std::fs::remove_file(lab.wrapper()).unwrap();
+    eventually("the entry is back on npx", || async {
+        lab.manager.recheck().await;
+        !lab.manager.entry("found").await.unwrap().args.is_empty()
+    })
+    .await;
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t3").await;
+    let entries = lab.host.transcript("s1");
+    let notice = entries.iter().find(|e| e["id"] == "e_t3_no_resume");
+    let message = &notice.expect("the no_resume notice")["custom"]["data"]["message"];
+    assert!(
+        message.as_str().unwrap().contains("could not resume"),
+        "{message}"
     );
 }
 

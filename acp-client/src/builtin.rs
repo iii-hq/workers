@@ -24,8 +24,10 @@ pub struct Builtin {
     pub iii_cli_env: &'static [(&'static str, &'static str)],
     /// The ACP version the worker offers it first: 2 or 1.
     pub protocol: u8,
-    /// A session resumed in another folder runs there, as seen live: a chat
-    /// that moves to another folder keeps its session.
+    /// The agent finds a session by its id alone, whatever folder it is
+    /// resumed in and however the agent is started: a chat that moves to
+    /// another folder keeps its session, as seen live, and so does one whose
+    /// agent starts with another command, such as a new adapter version.
     pub moves_sessions: bool,
     /// The account family its turns run on (harness-hub W8): the worker
     /// that holds the family names each account's folder, and the agent
@@ -170,8 +172,8 @@ pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.account_family.is_some())
 }
 
-/// Whether `entry` is the built-in of a row in `table` whose sessions move
-/// to the folder they are resumed in.
+/// Whether `entry` is the built-in of a row in `table` that finds its
+/// sessions by their id alone.
 pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
     let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
     row.is_some_and(|r| r.moves_sessions)
