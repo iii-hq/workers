@@ -67,7 +67,7 @@ describe('detection', () => {
       source: 'codex-toml',
       sourceLabel: 'Codex TOML',
       rows: [],
-      error: 'Paste JSON, or add the server by hand',
+      error: 'Paste JSON, or press Find in Claude Code and Codex',
     })
     expect(parseImport(`{"mcpServers": {"a": {"env": {"API_KEY": "${FAKE}"}}`, [])).toEqual({
       source: 'unknown',
