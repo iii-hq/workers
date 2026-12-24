@@ -368,6 +368,11 @@ by side, up to 64 at once, off the request path: on an NVMe SSD a save of 150
 takes about 30 ms and one of 3,000 about half a second, and a durable write
 asked for meanwhile waits for one round of them, about 15 ms.
 
+Each scope has a file of its own, `<name>.bin`. A name that is too long for a
+file, or that differs from the one of another scope only in capital letters,
+gets a file with a number instead, `<number>.scope`, with the name in it: some
+disks take `a` and `A` for the same. Releases before this one skip those files.
+
 When the worker stops, what is not saved yet is saved first. Compose kills it
 after 10 s, so it waits for the disk for at most 5 s: past that the rest is
 written and renamed without a sync, with a warning in the log. An ordinary stop
@@ -419,7 +424,7 @@ externalized builtin. A formal benchmark was waived by project decision
 | Selecting events | `scope` / `key` equality, `condition_function_id` | observer filters on any event field (`input.scope`, `input.key`, `input.event_type`, …) |
 | Per-subscriber metadata | forwarded to handlers via call_with_metadata | the observer's `metadata`, delivered by iii as the sidecar |
 | Store adapters | kv (in_memory/file_based), redis, bridge | kv, redis (bridge not ported — see docs/adr/0001) |
-| kv on-disk format | rkyv `.bin` per scope | identical — builtin data loads as-is |
+| kv on-disk format | rkyv `.bin` per scope | identical — builtin data loads as-is; a scope whose name can be no file name of its own gets a numbered `.scope` file |
 | `save_interval_ms` | default 5000ms, floor 100ms, hot-retune | same; each file is synced to the disk before it replaces the old one |
 | `max_value_bytes` | guards `set` only, `VALUE_TOO_LARGE` | same (code is the message prefix) |
 | Error codes | coded `ErrorBody` (`SET_ERROR`, ...) | code as message prefix (SDK handler errors carry a message) |

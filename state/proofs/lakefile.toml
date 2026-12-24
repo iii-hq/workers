@@ -1,0 +1,45 @@
+name = "state"
+defaultTargets = ["Claims"]
+# `iii call fx::prove path=state` makes `.deps`: the Lean library of iii, and Aeneas.
+packagesDir = ".deps/packages"
+
+[[require]]
+name = "iii"
+path = ".deps/iii"
+
+[[require]]
+name = "aeneas"
+path = ".deps/aeneas"
+
+[[lean_lib]]
+name = "Names"
+
+[[lean_lib]]
+name = "Kept"
+
+[[lean_lib]]
+name = "Swap"
+
+[[lean_lib]]
+name = "StateDecide"
+
+[[lean_lib]]
+name = "Entry"
+
+[[lean_lib]]
+name = "Functions"
+
+[[lean_lib]]
+name = "Rust"
+
+[[lean_lib]]
+name = "Disk"
+
+[[lean_lib]]
+name = "Barrier"
+
+[[lean_lib]]
+name = "Claims"
+
+[[lean_lib]]
+name = "Edits"

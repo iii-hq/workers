@@ -1,5 +1,20 @@
 use iii_helpers::stream::{MergePath, UpdateOp, UpdateOpError};
 use serde_json::{Map, Number, Value};
+use std::iter::Enumerate;
+use std::sync::Arc;
+
+use crate::decide::edits::{self, Edit, Json, Operations, Path, Shape, Why};
+
+/// The operations of one `state::update`.
+#[derive(Debug, Clone)]
+pub struct Ops(pub Vec<UpdateOp>);
+
+impl crate::decide::Edit<Arc<Value>, Vec<UpdateOpError>> for Ops {
+    fn apply(self, held: Option<&Arc<Value>>) -> (Arc<Value>, Vec<UpdateOpError>) {
+        let (new, errors) = apply_update_ops(held.map(|value| Value::clone(value)), &self.0);
+        (Arc::new(new), errors)
+    }
+}
 
 // Validation bounds for merge ops. Mirrored in
 // `engine/src/workers/redis.rs` Lua so Redis-backed adapters share
@@ -129,14 +144,6 @@ fn validate_op_path(
     true
 }
 
-fn validate_merge_path(
-    op_index: usize,
-    segments: &[String],
-    errors: &mut Vec<UpdateOpError>,
-) -> bool {
-    validate_op_path("merge", op_index, segments, errors)
-}
-
 fn json_depth(value: &Value) -> usize {
     match value {
         Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
@@ -197,50 +204,89 @@ fn validate_merge_value(op_index: usize, value: &Value, errors: &mut Vec<UpdateO
     true
 }
 
-/// Walk the segment path within `current`, replacing or auto-creating
-/// non-object intermediates along the way (RFC 7396-style). Returns a
-/// mutable reference to the target object's map, ready for shallow
-/// merging. Caller must ensure `current` is itself an object before
-/// calling (root case is the only place where this matters).
-fn walk_or_create<'a>(
-    current: &'a mut Value,
-    segments: &[String],
-) -> Option<&'a mut Map<String, Value>> {
-    // Make sure the root is an object before we descend.
-    if !matches!(current, Value::Object(_)) {
-        *current = Value::Object(Map::new());
+impl Json<str> for Value {
+    fn null() -> Self {
+        Value::Null
     }
-    let mut node = current;
-    for seg in segments {
-        let map = match node {
-            Value::Object(m) => m,
-            // Should not happen — we replace non-object nodes below
-            // before recursing into them. Defensive bail-out.
-            _ => return None,
-        };
-        // Replace any non-object intermediate with a fresh object.
-        let entry = map
-            .entry(seg.clone())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !matches!(entry, Value::Object(_)) {
-            *entry = Value::Object(Map::new());
+    fn object() -> Self {
+        Value::Object(Map::new())
+    }
+    fn shape(&self) -> Shape {
+        match self {
+            Value::Null => Shape::Null,
+            Value::Bool(_) => Shape::Boolean,
+            Value::Number(_) => Shape::Number,
+            Value::String(_) => Shape::Text,
+            Value::Array(_) => Shape::List,
+            Value::Object(_) => Shape::Object,
         }
-        node = entry;
     }
-    match node {
-        Value::Object(m) => Some(m),
-        _ => None,
+    fn take(&mut self, key: &str) -> Option<Self> {
+        self.as_object_mut()?.get_mut(key).map(Value::take)
+    }
+    fn put(&mut self, key: &str, value: Self) {
+        if let Value::Object(map) = self {
+            map.insert(key.to_owned(), value);
+        }
+    }
+    fn leave_out(&mut self, key: &str) {
+        if let Value::Object(map) = self {
+            map.remove(key);
+        }
+    }
+    fn put_all(&mut self, other: Self) {
+        if let (Value::Object(map), Value::Object(other)) = (self, other) {
+            map.extend(other);
+        }
+    }
+    fn push(&mut self, value: Self) {
+        if let Value::Array(items) = self {
+            items.push(value);
+        }
+    }
+    fn push_text(&mut self, other: &Self) {
+        if let (Value::String(text), Value::String(other)) = (self, other) {
+            text.push_str(other);
+        }
+    }
+    fn list(value: Self) -> Self {
+        Value::Array(vec![value])
+    }
+    fn integer(&self) -> Option<i128> {
+        let signed = self.as_i64().map(i128::from);
+        signed.or_else(|| self.as_u64().map(i128::from))
+    }
+    fn of_integer(value: i128) -> Self {
+        // One of the two fits: `edits` makes no other.
+        let signed = i64::try_from(value).map(Number::from);
+        let number = signed.or_else(|_| u64::try_from(value).map(Number::from));
+        number.map_or(Value::Null, Value::Number)
+    }
+    fn float_sum(&self, by: i128) -> Option<Self> {
+        let Value::Number(number) = self else {
+            return None;
+        };
+        Number::from_f64(number.as_f64()? + by as f64).map(Value::Number)
     }
 }
 
-fn json_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
+impl Path<str> for &[String] {
+    fn first(&self) -> Option<&str> {
+        <[String]>::first(self).map(String::as_str)
+    }
+    fn rest(&self) -> Self {
+        self.get(1..).unwrap_or_default()
+    }
+}
+
+fn shape_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Null => "null",
+        Shape::Boolean => "boolean",
+        Shape::Number => "number",
+        Shape::Text => "string",
+        Shape::List => "array",
+        Shape::Object => "object",
     }
 }
 
@@ -258,391 +304,146 @@ fn path_label_segments(segments: &[String]) -> String {
     }
 }
 
-fn increment_number(value: &Value, by: i64) -> Option<Value> {
-    if let Some(num) = value.as_i64()
-        && let Some(sum) = num.checked_add(by)
-    {
-        return Some(Value::Number(Number::from(sum)));
-    }
-
-    if let Some(num) = value.as_u64() {
-        let sum = if by >= 0 {
-            num.checked_add(by as u64)?
-        } else {
-            num.checked_sub(by.unsigned_abs())?
-        };
-        return Some(Value::Number(Number::from(sum)));
-    }
-
-    if let Value::Number(number) = value
-        && number.is_f64()
-    {
-        return Number::from_f64(number.as_f64()? + by as f64).map(Value::Number);
-    }
-
-    None
+/// The operations of one update, for `decide::edits`: only the ones that can be read, and what is
+/// told of the others.
+struct Reader<'a> {
+    left: Enumerate<std::slice::Iter<'a, UpdateOp>>,
+    /// The one that was given last.
+    last: Option<(usize, &'a UpdateOp)>,
+    errors: Vec<UpdateOpError>,
 }
 
-fn decrement_number(value: &Value, by: i64) -> Option<Value> {
-    if let Some(num) = value.as_i64()
-        && let Some(diff) = num.checked_sub(by)
-    {
-        return Some(Value::Number(Number::from(diff)));
+impl<'a> Reader<'a> {
+    /// `op`, unless its path or its value is one that is not taken.
+    fn read(&mut self, index: usize, op: &'a UpdateOp) -> Option<(&'a [String], Edit<Value>)> {
+        let errors = &mut self.errors;
+        let mut path =
+            |name, segments| validate_op_path(name, index, segments, errors).then_some(segments);
+        Some(match op {
+            UpdateOp::Set { path: at, value } => {
+                let segments = path("set", field_path_segments(at))?;
+                (segments, Edit::Set(value.clone().unwrap_or(Value::Null)))
+            }
+            UpdateOp::Merge { path: at, value } => {
+                let segments = path("merge", merge_path_segments(at))?;
+                if !validate_merge_value(index, value, errors) {
+                    return None;
+                }
+                (segments, Edit::Merge(value.clone()))
+            }
+            UpdateOp::Increment { path: at, by } => {
+                let segments = path("increment", field_path_segments(at))?;
+                (segments, Edit::Add(i128::from(*by)))
+            }
+            UpdateOp::Decrement { path: at, by } => {
+                let segments = path("decrement", field_path_segments(at))?;
+                (segments, Edit::Add(-i128::from(*by)))
+            }
+            UpdateOp::Append { path: at, value } => {
+                let segments = path("append", merge_path_segments(at))?;
+                let edit = Edit::Append {
+                    value: value.clone(),
+                    // Of one key, a text starts a text, as with the older paths of one field.
+                    in_list: segments.len() > 1,
+                };
+                (segments, edit)
+            }
+            UpdateOp::Remove { path: at } => {
+                (path("remove", field_path_segments(at))?, Edit::Remove)
+            }
+        })
     }
-
-    if let Some(num) = value.as_u64() {
-        let diff = if by >= 0 {
-            num.checked_sub(by as u64)?
-        } else {
-            num.checked_add(by.unsigned_abs())?
-        };
-        return Some(Value::Number(Number::from(diff)));
-    }
-
-    if let Value::Number(number) = value
-        && number.is_f64()
-    {
-        return Number::from_f64(number.as_f64()? - by as f64).map(Value::Number);
-    }
-
-    None
 }
 
-fn missing_decrement_value(by: i64) -> Value {
-    if let Some(negated) = by.checked_neg() {
-        Value::Number(Number::from(negated))
-    } else {
-        Value::Number(Number::from(by.unsigned_abs()))
+impl<'a> Operations<Value, &'a [String]> for Reader<'a> {
+    fn next(&mut self) -> Option<(&'a [String], Edit<Value>)> {
+        loop {
+            let (index, op) = self.left.next()?;
+            self.last = Some((index, op));
+            if let Some(read) = self.read(index, op) {
+                return Some(read);
+            }
+        }
+    }
+
+    fn refuse(&mut self, why: Why) {
+        let Some((index, op)) = self.last else {
+            return;
+        };
+        let (name, no_object, no_number) = match op {
+            UpdateOp::Set { .. } => ("set", ERR_SET_TARGET_NOT_OBJECT, ""),
+            UpdateOp::Merge { .. } => ("merge", "", ""),
+            UpdateOp::Increment { .. } => (
+                "increment",
+                ERR_INCREMENT_TARGET_NOT_OBJECT,
+                ERR_INCREMENT_NOT_NUMBER,
+            ),
+            UpdateOp::Decrement { .. } => (
+                "decrement",
+                ERR_DECREMENT_TARGET_NOT_OBJECT,
+                ERR_DECREMENT_NOT_NUMBER,
+            ),
+            UpdateOp::Append { .. } => ("append", ERR_APPEND_TARGET_NOT_OBJECT, ""),
+            UpdateOp::Remove { .. } => ("remove", ERR_REMOVE_TARGET_NOT_OBJECT, ""),
+        };
+        // An append names the whole path when it has no object to start from, else its last key.
+        let (whole, last) = match op {
+            UpdateOp::Set { path, .. }
+            | UpdateOp::Increment { path, .. }
+            | UpdateOp::Decrement { path, .. }
+            | UpdateOp::Remove { path } => (path_label(path).to_owned(), path_label(path)),
+            UpdateOp::Merge { path, .. } | UpdateOp::Append { path, .. } => {
+                let segments = merge_path_segments(path);
+                let last = segments.last().map_or("root", |last| path_label(last));
+                (path_label_segments(segments), last)
+            }
+        };
+        let (code, message) = match why {
+            Why::Ignored => {
+                tracing::warn!("Merge operation requires existing root to be a JSON object");
+                return;
+            }
+            Why::NoObject(found) => (
+                no_object,
+                format!(
+                    "Cannot {name} at path '{whole}': target is {}, expected object.",
+                    shape_name(found)
+                ),
+            ),
+            Why::NoNumber(found) => (
+                no_number,
+                format!(
+                    "Expected number at path '{last}', got {}.",
+                    shape_name(found)
+                ),
+            ),
+            Why::NoText(found) => (
+                ERR_APPEND_TYPE_MISMATCH,
+                format!(
+                    "Expected string append value at path '{last}', got {}.",
+                    shape_name(found)
+                ),
+            ),
+            Why::Full(found) => (
+                ERR_APPEND_TYPE_MISMATCH,
+                format!(
+                    "Cannot append at path '{last}': target is {}, expected array, string, null, or missing field.",
+                    shape_name(found)
+                ),
+            ),
+        };
+        self.errors.push(err(index, code, message));
     }
 }
 
 pub fn apply_update_ops(old_value: Option<Value>, ops: &[UpdateOp]) -> (Value, Vec<UpdateOpError>) {
-    let mut using_missing_default = old_value.is_none();
-    let mut current = old_value.unwrap_or_else(|| Value::Object(Map::new()));
-    let mut errors: Vec<UpdateOpError> = Vec::new();
-
-    for (op_index, op) in ops.iter().enumerate() {
-        match op {
-            UpdateOp::Set { path, value } => {
-                let segments = field_path_segments(path);
-                if !validate_op_path("set", op_index, segments, &mut errors) {
-                    continue;
-                }
-                if path.is_empty() {
-                    current = value.clone().unwrap_or(Value::Null);
-                    using_missing_default = false;
-                } else if let Value::Object(ref mut map) = current {
-                    map.insert(path.clone(), value.clone().unwrap_or(Value::Null));
-                    using_missing_default = false;
-                } else {
-                    errors.push(err(
-                        op_index,
-                        ERR_SET_TARGET_NOT_OBJECT,
-                        format!(
-                            "Cannot set at path '{}': target is {}, expected object.",
-                            path_label(path),
-                            json_type_name(&current)
-                        ),
-                    ));
-                }
-            }
-            UpdateOp::Merge { path, value } => {
-                let segments = merge_path_segments(path);
-                if !validate_merge_path(op_index, segments, &mut errors) {
-                    continue;
-                }
-                if !validate_merge_value(op_index, value, &mut errors) {
-                    continue;
-                }
-                let new_map = match value {
-                    Value::Object(m) => m,
-                    // Already rejected by validate_merge_value above.
-                    _ => continue,
-                };
-                if segments.is_empty() {
-                    // Root merge — preserve existing semantics.
-                    if let Value::Object(existing_map) = &mut current {
-                        for (k, v) in new_map {
-                            existing_map.insert(k.clone(), v.clone());
-                        }
-                        using_missing_default = false;
-                    } else {
-                        tracing::warn!(
-                            "Merge operation requires existing root to be a JSON object"
-                        );
-                    }
-                } else if let Some(target) = walk_or_create(&mut current, segments) {
-                    for (k, v) in new_map {
-                        target.insert(k.clone(), v.clone());
-                    }
-                    using_missing_default = false;
-                } else {
-                    tracing::warn!(
-                        path = ?segments,
-                        "Merge operation could not resolve target path"
-                    );
-                }
-            }
-            UpdateOp::Increment { path, by } => {
-                let segments = field_path_segments(path);
-                if !validate_op_path("increment", op_index, segments, &mut errors) {
-                    continue;
-                }
-                if path.is_empty() {
-                    if using_missing_default {
-                        current = Value::Number(Number::from(*by));
-                    } else if let Some(updated) = increment_number(&current, *by) {
-                        current = updated;
-                    } else {
-                        errors.push(err(
-                            op_index,
-                            ERR_INCREMENT_NOT_NUMBER,
-                            format!(
-                                "Expected number at path '{}', got {}.",
-                                path_label(path),
-                                json_type_name(&current)
-                            ),
-                        ));
-                        continue;
-                    }
-                    using_missing_default = false;
-                } else if let Value::Object(ref mut map) = current {
-                    if let Some(existing_val) = map.get_mut(path) {
-                        if let Some(updated) = increment_number(existing_val, *by) {
-                            *existing_val = updated;
-                        } else {
-                            errors.push(err(
-                                op_index,
-                                ERR_INCREMENT_NOT_NUMBER,
-                                format!(
-                                    "Expected number at path '{}', got {}.",
-                                    path_label(path),
-                                    json_type_name(existing_val)
-                                ),
-                            ));
-                            continue;
-                        }
-                    } else {
-                        map.insert(path.clone(), Value::Number(Number::from(*by)));
-                    }
-                    using_missing_default = false;
-                } else {
-                    errors.push(err(
-                        op_index,
-                        ERR_INCREMENT_TARGET_NOT_OBJECT,
-                        format!(
-                            "Cannot increment at path '{}': target is {}, expected object.",
-                            path_label(path),
-                            json_type_name(&current)
-                        ),
-                    ));
-                }
-            }
-            UpdateOp::Decrement { path, by } => {
-                let segments = field_path_segments(path);
-                if !validate_op_path("decrement", op_index, segments, &mut errors) {
-                    continue;
-                }
-                if path.is_empty() {
-                    if using_missing_default {
-                        current = missing_decrement_value(*by);
-                    } else if let Some(updated) = decrement_number(&current, *by) {
-                        current = updated;
-                    } else {
-                        errors.push(err(
-                            op_index,
-                            ERR_DECREMENT_NOT_NUMBER,
-                            format!(
-                                "Expected number at path '{}', got {}.",
-                                path_label(path),
-                                json_type_name(&current)
-                            ),
-                        ));
-                        continue;
-                    }
-                    using_missing_default = false;
-                } else if let Value::Object(ref mut map) = current {
-                    if let Some(existing_val) = map.get_mut(path) {
-                        if let Some(updated) = decrement_number(existing_val, *by) {
-                            *existing_val = updated;
-                        } else {
-                            errors.push(err(
-                                op_index,
-                                ERR_DECREMENT_NOT_NUMBER,
-                                format!(
-                                    "Expected number at path '{}', got {}.",
-                                    path_label(path),
-                                    json_type_name(existing_val)
-                                ),
-                            ));
-                            continue;
-                        }
-                    } else {
-                        map.insert(path.clone(), missing_decrement_value(*by));
-                    }
-                    using_missing_default = false;
-                } else {
-                    errors.push(err(
-                        op_index,
-                        ERR_DECREMENT_TARGET_NOT_OBJECT,
-                        format!(
-                            "Cannot decrement at path '{}': target is {}, expected object.",
-                            path_label(path),
-                            json_type_name(&current)
-                        ),
-                    ));
-                }
-            }
-            UpdateOp::Append { path, value } => {
-                // Validation order is load-bearing (SDD §10):
-                //   1. validate_op_path  (bounds + proto-pollution rejection)
-                //   2. root-is-object    (before walk_or_create can mutate)
-                //   3. walk_or_create    (nested only — auto-creates intermediates)
-                //   4. leaf-type matrix  (FR-11)
-                let segments = merge_path_segments(path);
-                if !validate_op_path("append", op_index, segments, &mut errors) {
-                    continue;
-                }
-                if segments.is_empty() {
-                    // Root append (path absent / Single("") / Segments([]))
-                    // — legacy semantics preserved (initial_append_value
-                    // wraps non-strings into a one-element array, keeps
-                    // strings as strings for the string-concat tier).
-                    if using_missing_default {
-                        current = Value::Null;
-                    }
-                    if append_to_target(&mut current, value, "root", op_index, &mut errors) {
-                        using_missing_default = false;
-                    }
-                } else if !matches!(current, Value::Object(_)) {
-                    // Step 2: non-empty path requires object root.
-                    errors.push(err(
-                        op_index,
-                        ERR_APPEND_TARGET_NOT_OBJECT,
-                        format!(
-                            "Cannot append at path '{}': target is {}, expected object.",
-                            path_label_segments(segments),
-                            json_type_name(&current)
-                        ),
-                    ));
-                } else if segments.len() == 1 {
-                    // Single-segment path: back-compat with the old
-                    // `FieldPath` shape — `initial_append_value` keeps
-                    // string-concat tier for missing leaves.
-                    let leaf_key = &segments[0];
-                    if let Value::Object(ref mut map) = current {
-                        if let Some(existing_val) = map.get_mut(leaf_key) {
-                            append_to_target(existing_val, value, leaf_key, op_index, &mut errors);
-                        } else {
-                            map.insert(leaf_key.clone(), initial_append_value(value));
-                        }
-                        using_missing_default = false;
-                    }
-                } else {
-                    // Nested path: walk parent (creating intermediates),
-                    // then operate on the leaf key. FR-11 nested-path rule:
-                    // missing leaf → ALWAYS array (no string-concat tier).
-                    let (leaf_key, parent_segments) = segments.split_last().unwrap();
-                    if let Some(parent_map) = walk_or_create(&mut current, parent_segments) {
-                        if let Some(existing_val) = parent_map.get_mut(leaf_key) {
-                            append_to_target(existing_val, value, leaf_key, op_index, &mut errors);
-                        } else {
-                            // FR-11: nested-path missing leaf is always an array.
-                            parent_map.insert(leaf_key.clone(), Value::Array(vec![value.clone()]));
-                        }
-                        using_missing_default = false;
-                    } else {
-                        tracing::warn!(
-                            path = ?segments,
-                            "Append operation could not resolve parent path"
-                        );
-                    }
-                }
-            }
-            UpdateOp::Remove { path } => {
-                let segments = field_path_segments(path);
-                if !validate_op_path("remove", op_index, segments, &mut errors) {
-                    continue;
-                }
-                if path.is_empty() {
-                    current = Value::Null;
-                    using_missing_default = false;
-                } else if let Value::Object(ref mut map) = current {
-                    map.remove(path);
-                    using_missing_default = false;
-                } else {
-                    errors.push(err(
-                        op_index,
-                        ERR_REMOVE_TARGET_NOT_OBJECT,
-                        format!(
-                            "Cannot remove at path '{}': target is {}, expected object.",
-                            path_label(path),
-                            json_type_name(&current)
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-
-    let _ = using_missing_default;
-    (current, errors)
-}
-
-fn append_to_target(
-    target: &mut Value,
-    value: &Value,
-    path: &str,
-    op_index: usize,
-    errors: &mut Vec<UpdateOpError>,
-) -> bool {
-    match target {
-        Value::Array(items) => {
-            items.push(value.clone());
-            true
-        }
-        Value::String(existing) => {
-            if let Some(chunk) = value.as_str() {
-                existing.push_str(chunk);
-                true
-            } else {
-                errors.push(err(
-                    op_index,
-                    ERR_APPEND_TYPE_MISMATCH,
-                    format!(
-                        "Expected string append value at path '{}', got {}.",
-                        path_label(path),
-                        json_type_name(value)
-                    ),
-                ));
-                false
-            }
-        }
-        Value::Null => {
-            *target = initial_append_value(value);
-            true
-        }
-        _ => {
-            errors.push(err(
-                op_index,
-                ERR_APPEND_TYPE_MISMATCH,
-                format!(
-                    "Cannot append at path '{}': target is {}, expected array, string, null, or missing field.",
-                    path_label(path),
-                    json_type_name(target)
-                ),
-            ));
-            false
-        }
-    }
-}
-
-fn initial_append_value(value: &Value) -> Value {
-    if value.is_string() {
-        value.clone()
-    } else {
-        Value::Array(vec![value.clone()])
-    }
+    let mut reader = Reader {
+        left: ops.iter().enumerate(),
+        last: None,
+        errors: Vec::new(),
+    };
+    let value = edits::apply(old_value, &mut reader);
+    (value, reader.errors)
 }
 
 #[cfg(test)]

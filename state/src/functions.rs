@@ -4,8 +4,10 @@
 //! prefixes (SDK handlers carry a message, not a coded body) — documented in
 //! the README parity table.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
+use iii_helpers::stream::{StreamSetResult, StreamUpdateResult};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -15,8 +17,13 @@ use tokio::sync::RwLock;
 
 use iii_sdk::fx::{Commutative, Delete, Fx, Idempotent, Read, Write};
 
-use crate::adapters::{CompareAndSetOutcome, StateAdapter};
+use crate::adapters::{CompareAndSetOutcome, StateAdapter, Updated};
 use crate::config::StateConfig;
+use crate::decide::kept::Done;
+use crate::decide::names::{Counted, Most, Order, Private, Stack, Than};
+use crate::decide::{
+    self, Asks, Changes, Edited, Event, Kind, Put, Refused, Removes, Swap, Swapped,
+};
 use crate::entries;
 use crate::fx::Entry;
 use crate::on_changed::{ChangeEmitter, emit_lazy};
@@ -24,8 +31,9 @@ use crate::structs::{
     StateDeleteInput, StateEntriesInput, StateEventData, StateEventType, StateGetGroupInput,
     StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult, StateScope,
     StateScopeOption, StateScopeOptionsResult, StateScopesInput, StateScopesResult, StateSetInput,
-    StateUpdateInput, StateWatchersInput, StateWriter,
+    StateUpdateInput, StateValue, StateWatchersInput, StateWriter,
 };
+use crate::update_ops::Ops;
 use crate::watchers;
 
 pub type ConfigCell = Arc<RwLock<Arc<StateConfig>>>;
@@ -217,11 +225,15 @@ pub fn internal_ids(functions_prefix: &str) -> (String, String, String) {
 
 fn reject_reserved_scope(private: &PrivateNamespaces, scope: &str) -> Result<(), Error> {
     if private.is_reserved(scope) {
-        return Err(Error::Handler(format!(
-            "RESERVED_SCOPE: `{scope}` is private worker bookkeeping"
-        )));
+        return Err(reserved_scope(scope));
     }
     Ok(())
+}
+
+fn reserved_scope(scope: &str) -> Error {
+    Error::Handler(format!(
+        "RESERVED_SCOPE: `{scope}` is private worker bookkeeping"
+    ))
 }
 
 fn require_owned_scope(
@@ -259,7 +271,209 @@ pub struct CompareAndSetResult {
     pub swapped: bool,
     /// What is actually stored, when the swap did not happen.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub current: Option<Value>,
+    pub current: Option<Arc<Value>>,
+}
+
+/// The entry that a function changes. What it does here is all that the proofs do not see of it:
+/// which method of the store each need is.
+struct Place<'a> {
+    ctx: &'a StateCtx,
+    scope: &'a str,
+    key: &'a str,
+}
+
+impl Place<'_> {
+    async fn announce(&self, event: Event<'_, Arc<Value>>) {
+        let kind = match event.kind {
+            Kind::Created => StateEventType::Created,
+            Kind::Updated => StateEventType::Updated,
+            Kind::Deleted => StateEventType::Deleted,
+        };
+        let old = event.old.map(Arc::as_ref);
+        let new = event.new.map_or(&Value::Null, Arc::as_ref);
+        self.ctx
+            .emit_change(kind, self.scope, self.key, old, new, event.order)
+            .await;
+    }
+}
+
+impl Changes<Arc<Value>, (), Put<Arc<Value>>> for Place<'_> {
+    type Failed = anyhow::Error;
+
+    async fn change(&mut self, put: Put<Arc<Value>>) -> anyhow::Result<Done<Arc<Value>, ()>> {
+        self.ctx
+            .adapter
+            .set(self.scope, self.key, put.value)
+            .await
+            .fx::<Read<Entry>>() // the old value
+            .fx::<Write<Entry>>()
+    }
+    async fn tell(&mut self, event: Event<'_, Arc<Value>>) {
+        self.announce(event).await;
+    }
+}
+
+impl Changes<Arc<Value>, Updated, Edited<Ops>> for Place<'_> {
+    type Failed = anyhow::Error;
+
+    async fn change(&mut self, ops: Edited<Ops>) -> anyhow::Result<Done<Arc<Value>, Updated>> {
+        self.ctx
+            .adapter
+            .update(self.scope, self.key, ops.edit)
+            .await
+            .fx::<Read<Entry>>() // the old and the new value
+            .fx::<Write<Entry>>()
+    }
+    async fn tell(&mut self, event: Event<'_, Arc<Value>>) {
+        self.announce(event).await;
+    }
+}
+
+impl Changes<Arc<Value>, Option<Arc<Value>>, &Swap<Arc<Value>>> for Place<'_> {
+    type Failed = anyhow::Error;
+
+    async fn change(
+        &mut self,
+        swap: &Swap<Arc<Value>>,
+    ) -> anyhow::Result<Done<Arc<Value>, Option<Arc<Value>>>> {
+        self.ctx
+            .adapter
+            .swap(self.scope, self.key, swap)
+            .await
+            .fx::<Read<Entry>>()
+            .fx::<Write<Entry>>()
+    }
+    async fn tell(&mut self, event: Event<'_, Arc<Value>>) {
+        self.announce(event).await;
+    }
+}
+
+impl Removes<Arc<Value>> for Place<'_> {
+    type Failed = anyhow::Error;
+
+    async fn look(&mut self) -> anyhow::Result<Option<Arc<Value>>> {
+        self.ctx
+            .adapter
+            .get(self.scope, self.key)
+            .await
+            .fx::<Read<Entry>>()
+    }
+    async fn remove_entry(&mut self) -> anyhow::Result<Done<Arc<Value>, ()>> {
+        self.ctx
+            .adapter
+            .delete(self.scope, self.key)
+            .await
+            .fx::<Delete<Entry>>()
+            .fx::<Write<Entry>>() // `kv` writes the scope again, without the entry
+    }
+    async fn tell(&mut self, event: Event<'_, Arc<Value>>) {
+        self.announce(event).await;
+    }
+}
+
+/// One question to the store. It is asked when the function needs the answer, and at most once.
+struct Once<F>(Option<F>);
+
+impl<F> Once<F> {
+    fn new(question: F) -> Self {
+        Self(Some(question))
+    }
+}
+
+impl<A, F: Future<Output = anyhow::Result<A>>> Asks<A> for Once<F> {
+    type Failed = anyhow::Error;
+
+    async fn ask(&mut self) -> anyhow::Result<A> {
+        match self.0.take() {
+            Some(question) => question.await,
+            None => anyhow::bail!("the store was asked twice"),
+        }
+    }
+}
+
+impl<T> Stack<T> for Vec<T> {
+    fn none(like: &Self) -> Self {
+        Vec::with_capacity(like.len())
+    }
+    fn last(&mut self) -> Option<T> {
+        self.pop()
+    }
+    fn add(&mut self, one: T) {
+        self.push(one);
+    }
+    fn keep(&mut self, most: usize) {
+        self.truncate(most);
+    }
+}
+
+/// The other way round, which is what the decision has the least work with. It looks at the order
+/// itself, so a mistake here costs time and nothing else.
+fn last_first<T>(mut all: Vec<T>, order: impl Fn(&T, &T) -> Ordering) -> Vec<T> {
+    all.sort_unstable_by(|a, b| order(b, a));
+    all
+}
+
+fn by_name(a: &StateScope, b: &StateScope) -> Ordering {
+    a.name.cmp(&b.name)
+}
+
+fn by_most(a: &StateScope, b: &StateScope) -> Ordering {
+    b.keys.cmp(&a.keys).then_with(|| by_name(a, b))
+}
+
+/// In byte order of the names.
+struct ByName;
+
+impl Order<String> for ByName {
+    fn before(&self, a: &String, b: &String) -> bool {
+        a < b
+    }
+}
+
+impl Order<StateScope> for ByName {
+    fn before(&self, a: &StateScope, b: &StateScope) -> bool {
+        a.name < b.name
+    }
+}
+
+impl Counted for StateScope {
+    fn than(&self, other: &Self) -> Than {
+        match self.keys.cmp(&other.keys) {
+            Ordering::Less => Than::Fewer,
+            Ordering::Equal => Than::Same,
+            Ordering::Greater => Than::More,
+        }
+    }
+}
+
+impl Private<String> for PrivateNamespaces {
+    fn is_reserved(&self, scope: &String) -> bool {
+        PrivateNamespaces::is_reserved(self, scope)
+    }
+}
+
+impl Private<StateScope> for PrivateNamespaces {
+    fn is_reserved(&self, scope: &StateScope) -> bool {
+        PrivateNamespaces::is_reserved(self, &scope.name)
+    }
+}
+
+/// The error of a call that was refused. `failed`: what it says when the store did.
+fn refusal(refused: Refused<anyhow::Error>, scope: &str, failed: &str) -> Error {
+    match refused {
+        Refused::Reserved => reserved_scope(scope),
+        Refused::Store(error) => Error::Handler(format!("{failed}: {error}")),
+        Refused::Unread(error) => Error::Handler(format!(
+            "GET_ERROR: Failed to get value before delete: {error}"
+        )),
+        Refused::CreateWithExpected => Error::Handler(
+            "INVALID_INPUT: `create` writes a key that is not there, so it takes no `expected`"
+                .into(),
+        ),
+        Refused::TooLarge => Error::Handler(
+            "VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit".into(),
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -461,34 +675,28 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |input: StateSetInput| {
                 let ctx = ctx.clone();
                 async move {
-                    reject_reserved_scope(&ctx.private, &input.scope)?;
-                    if let Some(limit) = ctx.snapshot().await.max_value_bytes {
-                        let size = crate::json_budget::size_within(&input.value, limit)
-                            .map_err(|error| Error::Handler(format!("VALUE_SERIALIZATION_ERROR: {error}")))?;
-                        if size.is_none() {
-                            return Err(Error::Handler(format!(
-                                "VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit of {limit}"
-                            )));
-                        }
-                    }
-                    let result = ctx
-                        .adapter
-                        .set(&input.scope, &input.key, input.value)
-                        .await
-                        .fx::<Read<Entry>>() // the old value
-                        .fx::<Write<Entry>>()
-                        .map_err(|e| {
-                            Error::Handler(format!("SET_ERROR: Failed to set value: {e}"))
-                        })?;
-                    let et = if result.old_value.is_none() {
-                        StateEventType::Created
-                    } else {
-                        StateEventType::Updated
+                    let StateSetInput { scope, key, value } = input;
+                    let reserved = ctx.private.is_reserved(&scope);
+                    let limit = ctx.snapshot().await.max_value_bytes;
+                    let too_large = match limit.filter(|_| !reserved) {
+                        None => false,
+                        Some(limit) => crate::json_budget::size_within(&value, limit)
+                            .map_err(|error| Error::Handler(format!("VALUE_SERIALIZATION_ERROR: {error}")))?
+                            .is_none(),
                     };
-                    ctx.emit_change(et, &input.scope, &input.key,
-                        result.old_value.as_ref(), &result.new_value, result.order)
-                    .await;
-                    Ok(result.result)
+                    let mut entry = Place { ctx: &ctx, scope: &scope, key: &key };
+                    let changed = decide::set(&mut entry, reserved, too_large, Arc::new(value))
+                        .await
+                        .map_err(|refused| match (refused, limit) {
+                            (Refused::TooLarge, Some(limit)) => Error::Handler(format!(
+                                "VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit of {limit}"
+                            )),
+                            (refused, _) => refusal(refused, &scope, "SET_ERROR: Failed to set value"),
+                        })?;
+                    Ok(StreamSetResult {
+                        old_value: changed.old.map(Arc::unwrap_or_clone),
+                        new_value: Arc::unwrap_or_clone(changed.new),
+                    })
                 }
             })
             .description(
@@ -509,59 +717,29 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |input: CompareAndSetInput| {
                 let ctx = ctx.clone();
                 async move {
-                    reject_reserved_scope(&ctx.private, &input.scope)?;
-                    if input.create && input.expected.is_some() {
-                        return Err(Error::Handler(
-                            "INVALID_INPUT: `create` writes a key that is not there, so it takes no `expected`"
-                                .into(),
-                        ));
-                    }
-                    let (scope, key, value) = (&input.scope, &input.key, input.value.clone());
-                    let swapped = if input.create {
-                        ctx.adapter
-                            .create(scope, key, value)
+                    let CompareAndSetInput {
+                        scope,
+                        key,
+                        expected,
+                        value,
+                        create,
+                    } = input;
+                    let reserved = ctx.private.is_reserved(&scope);
+                    let swap = Swap {
+                        expected: expected.map(Arc::new),
+                        value: Arc::new(value),
+                        create,
+                    };
+                    let mut entry = Place {
+                        ctx: &ctx,
+                        scope: &scope,
+                        key: &key,
+                    };
+                    let Swapped { swapped, current } =
+                        decide::compare_and_set(&mut entry, reserved, &swap)
                             .await
-                            .fx::<Read<Entry>>() // is the key there
-                            .fx::<Write<Entry>>()
-                    } else {
-                        let expected = input.expected.as_ref();
-                        ctx.adapter
-                            .compare_and_set(scope, key, expected, Some(value))
-                            .await
-                            .fx::<Read<Entry>>()
-                            .fx::<Write<Entry>>()
-                    }
-                    .map_err(|e| Error::Handler(format!("CAS_ERROR: {e}")))?;
-                    match swapped {
-                        CompareAndSetOutcome::Swapped { old_value, order } => {
-                            // Same event a plain set emits: a watcher must not
-                            // miss a write just because it went through CAS.
-                            let et = if old_value.is_none() {
-                                StateEventType::Created
-                            } else {
-                                StateEventType::Updated
-                            };
-                            ctx.emit_change(
-                                et,
-                                &input.scope,
-                                &input.key,
-                                old_value.as_ref(),
-                                &input.value,
-                                order,
-                            )
-                            .await;
-                            Ok(CompareAndSetResult {
-                                swapped: true,
-                                current: None,
-                            })
-                        }
-                        // The caller retries against `current` rather than
-                        // paying another round trip to find out what changed.
-                        CompareAndSetOutcome::NotSwapped { current } => Ok(CompareAndSetResult {
-                            swapped: false,
-                            current: Some(current),
-                        }),
-                    }
+                            .map_err(|refused| refusal(refused, &scope, "CAS_ERROR"))?;
+                    Ok(CompareAndSetResult { swapped, current })
                 }
             })
             .description(
@@ -592,14 +770,17 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                                 .to_string(),
                         )
                     })?;
-                    let decision = ctx
-                        .adapter
-                        .barrier_arrive(crate::barrier::BARRIER_SCOPE, &cfg.id, &cfg, &input.event)
+                    let scope = crate::barrier::BARRIER_SCOPE;
+                    let arrive = async {
+                        ctx.adapter
+                            .barrier_arrive(scope, &cfg.id, &cfg, &input.event)
+                            .await
+                            .fx::<Read<Entry>>()
+                            .fx::<Write<Entry>>()
+                    };
+                    decide::ask(&mut Once::new(arrive), false)
                         .await
-                        .fx::<Read<Entry>>()
-                        .fx::<Write<Entry>>()
-                        .map_err(|e| Error::Handler(format!("BARRIER_ERROR: {e}")))?;
-                    Ok(decision)
+                        .map_err(|refused| refusal(refused, scope, "BARRIER_ERROR"))
                 }
             })
             .description(
@@ -619,12 +800,19 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |input: StateGetInput| {
                 let ctx = ctx.clone();
                 async move {
-                    reject_reserved_scope(&ctx.private, &input.scope)?;
-                    ctx.adapter
-                        .get(&input.scope, &input.key)
+                    let read = async {
+                        ctx.adapter
+                            .get(&input.scope, &input.key)
+                            .await
+                            .fx::<Read<Entry>>()
+                    };
+                    let reserved = ctx.private.is_reserved(&input.scope);
+                    decide::ask(&mut Once::new(read), reserved)
                         .await
-                        .fx::<Read<Entry>>()
-                        .map_err(|e| Error::Handler(format!("GET_ERROR: Failed to get value: {e}")))
+                        .map(|value| value.map(StateValue))
+                        .map_err(|refused| {
+                            refusal(refused, &input.scope, "GET_ERROR: Failed to get value")
+                        })
                 }
             })
             .description("Read the value stored at a key in a state scope")
@@ -647,38 +835,19 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |input: StateDeleteInput| {
                 let ctx = ctx.clone();
                 async move {
-                    reject_reserved_scope(&ctx.private, &input.scope)?;
-                    // A value that cannot be read is not deleted.
-                    ctx.adapter
-                        .get(&input.scope, &input.key)
+                    let (scope, key) = (input.scope.as_str(), input.key.as_str());
+                    let mut entry = Place {
+                        ctx: &ctx,
+                        scope,
+                        key,
+                    };
+                    let reserved = ctx.private.is_reserved(scope);
+                    decide::delete(&mut entry, reserved)
                         .await
-                        .fx::<Read<Entry>>()
-                        .map_err(|e| {
-                            Error::Handler(format!(
-                                "GET_ERROR: Failed to get value before delete: {e}"
-                            ))
-                        })?;
-                    // What it was when it went, not when it was read: two
-                    // deletes at once must not both tell of the same value.
-                    let old = ctx
-                        .adapter
-                        .delete(&input.scope, &input.key)
-                        .await
-                        .fx::<Delete<Entry>>()
-                        .fx::<Write<Entry>>() // `kv` writes the scope again, without the entry
-                        .map_err(|e| {
-                            Error::Handler(format!("DELETE_ERROR: Failed to delete value: {e}"))
-                        })?;
-                    ctx.emit_change(
-                        StateEventType::Deleted,
-                        &input.scope,
-                        &input.key,
-                        old.as_deref(),
-                        &Value::Null,
-                        old.order,
-                    )
-                    .await;
-                    Ok(old.result)
+                        .map(|old| old.map(StateValue))
+                        .map_err(|refused| {
+                            refusal(refused, scope, "DELETE_ERROR: Failed to delete value")
+                        })
                 }
             })
             .description("Delete the value stored at a key in a state scope")
@@ -700,31 +869,23 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |input: StateUpdateInput| {
                 let ctx = ctx.clone();
                 async move {
-                    reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let result = ctx
-                        .adapter
-                        .update(&input.scope, &input.key, input.ops)
-                        .await
-                        .fx::<Read<Entry>>() // the old and the new value
-                        .fx::<Write<Entry>>()
-                        .map_err(|e| {
-                            Error::Handler(format!("UPDATE_ERROR: Failed to update value: {e}"))
-                        })?;
-                    let et = if result.old_value.is_none() {
-                        StateEventType::Created
-                    } else {
-                        StateEventType::Updated
+                    let (scope, key) = (input.scope.as_str(), input.key.as_str());
+                    let mut entry = Place {
+                        ctx: &ctx,
+                        scope,
+                        key,
                     };
-                    ctx.emit_change(
-                        et,
-                        &input.scope,
-                        &input.key,
-                        result.old_value.as_ref(),
-                        &result.new_value,
-                        result.order,
-                    )
-                    .await;
-                    Ok(result.result)
+                    let reserved = ctx.private.is_reserved(scope);
+                    let changed = decide::update(&mut entry, reserved, Ops(input.ops))
+                        .await
+                        .map_err(|refused| {
+                            refusal(refused, scope, "UPDATE_ERROR: Failed to update value")
+                        })?;
+                    Ok(StreamUpdateResult {
+                        old_value: changed.old.map(Arc::unwrap_or_clone),
+                        new_value: Arc::unwrap_or_clone(changed.new),
+                        errors: changed.notes,
+                    })
                 }
             })
             .description(
@@ -742,15 +903,15 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |input: StateGetGroupInput| {
                 let ctx = ctx.clone();
                 async move {
-                    reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let values = ctx
-                        .adapter
-                        .list(&input.scope)
-                        .await
-                        .fx::<Read<Entry>>()
-                        .map_err(|e| {
-                            Error::Handler(format!("LIST_ERROR: Failed to list values: {e}"))
-                        })?;
+                    let read = async { ctx.adapter.list(&input.scope).await.fx::<Read<Entry>>() };
+                    let reserved = ctx.private.is_reserved(&input.scope);
+                    let values =
+                        decide::ask(&mut Once::new(read), reserved)
+                            .await
+                            .map_err(|refused| {
+                                refusal(refused, &input.scope, "LIST_ERROR: Failed to list values")
+                            })?;
+                    let values: Vec<_> = values.into_iter().map(StateValue).collect();
                     Ok(Some(values))
                 }
             })
@@ -776,15 +937,23 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |input: StateGetGroupInput| {
                 let ctx = ctx.clone();
                 async move {
-                    reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let keys = ctx
-                        .adapter
-                        .list_keys(&input.scope)
-                        .await
-                        .fx::<Read<Entry>>()
-                        .map_err(|e| {
-                            Error::Handler(format!("LIST_KEYS_ERROR: Failed to list keys: {e}"))
-                        })?;
+                    let read = async {
+                        ctx.adapter
+                            .list_keys(&input.scope)
+                            .await
+                            .fx::<Read<Entry>>()
+                    };
+                    let reserved = ctx.private.is_reserved(&input.scope);
+                    let keys =
+                        decide::ask(&mut Once::new(read), reserved)
+                            .await
+                            .map_err(|refused| {
+                                refusal(
+                                    refused,
+                                    &input.scope,
+                                    "LIST_KEYS_ERROR: Failed to list keys",
+                                )
+                            })?;
                     Ok(StateListKeysResult { keys })
                 }
             })
@@ -803,22 +972,16 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |_input: StateListGroupsInput| {
                 let ctx = ctx.clone();
                 async move {
-                    let groups = ctx
-                        .adapter
-                        .list_groups()
+                    let read = async {
+                        let read = ctx.adapter.list_groups().await.fx::<Read<Entry>>();
+                        read.map(|names| last_first(names, String::cmp))
+                    };
+                    let groups = decide::list(&mut Once::new(read), &*ctx.private, &ByName)
                         .await
-                        .fx::<Read<Entry>>()
-                        .map_err(|e| {
-                            Error::Handler(format!("LIST_GROUPS_ERROR: Failed to list groups: {e}"))
+                        .map_err(|refused| {
+                            refusal(refused, "", "LIST_GROUPS_ERROR: Failed to list groups")
                         })?;
-                    let mut normalized: Vec<String> = groups
-                        .into_iter()
-                        .filter(|scope| !ctx.private.is_reserved(scope))
-                        .collect::<std::collections::HashSet<_>>()
-                        .into_iter()
-                        .collect();
-                    normalized.sort();
-                    Ok(StateListGroupsResult { groups: normalized })
+                    Ok(StateListGroupsResult { groups })
                 }
             })
             .description("List all state scopes (groups) that hold values")
@@ -885,8 +1048,13 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |_input: StateScopesInput| {
                 let ctx = ctx.clone();
                 async move {
-                    let mut scopes = public_scopes(&ctx).await?;
-                    scopes.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                    let read = async {
+                        let read = ctx.adapter.scopes().await.fx::<Read<Entry>>();
+                        read.map(|scopes| last_first(scopes, by_name))
+                    };
+                    let scopes = decide::list(&mut Once::new(read), &*ctx.private, &ByName)
+                        .await
+                        .map_err(|refused| refusal(refused, "", SCOPES_ERROR))?;
                     Ok(StateScopesResult { scopes })
                 }
             })
@@ -934,8 +1102,20 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |_input: StateScopesInput| {
                 let ctx = ctx.clone();
                 async move {
+                    let read = async {
+                        let read = ctx.adapter.scopes().await.fx::<Read<Entry>>();
+                        read.map(|scopes| last_first(scopes, by_most))
+                    };
+                    let scopes = decide::list_first(
+                        &mut Once::new(read),
+                        &*ctx.private,
+                        &Most { then: ByName },
+                        MAX_SCOPE_OPTIONS,
+                    )
+                    .await
+                    .map_err(|refused| refusal(refused, "", SCOPES_ERROR))?;
                     Ok::<_, Error>(StateScopeOptionsResult {
-                        options: scope_options(public_scopes(&ctx).await?),
+                        options: scopes.into_iter().map(scope_option).collect(),
                     })
                 }
             })
@@ -952,37 +1132,22 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
 
 /// What the widgets' form of the native app offers as scopes.
 pub const SCOPE_OPTIONS_FN: &str = "state::scope-options";
-/// `limits.maxWidgetParamOptions` of the native UI catalogue.
+/// `limits.maxWidgetParamOptions` of the native UI catalogue. The form has no search, and a store
+/// may have a scope per session: the ones with the most keys are the ones a person would watch.
 const MAX_SCOPE_OPTIONS: usize = 64;
 
-async fn public_scopes(ctx: &StateCtx) -> Result<Vec<StateScope>, Error> {
-    let mut scopes = ctx
-        .adapter
-        .scopes()
-        .await
-        .fx::<Read<Entry>>()
-        .map_err(|e| Error::Handler(format!("SCOPES_ERROR: Failed to list scopes: {e}")))?;
-    scopes.retain(|scope| !ctx.private.is_reserved(&scope.name));
-    Ok(scopes)
-}
+const SCOPES_ERROR: &str = "SCOPES_ERROR: Failed to list scopes";
 
-/// The form has no search and takes 64 options, and a store may have a scope
-/// per session: the ones with the most keys are the ones a person would watch.
-fn scope_options(mut scopes: Vec<StateScope>) -> Vec<StateScopeOption> {
-    scopes.sort_unstable_by(|a, b| b.keys.cmp(&a.keys).then_with(|| a.name.cmp(&b.name)));
-    scopes
-        .into_iter()
-        .take(MAX_SCOPE_OPTIONS)
-        .map(|scope| StateScopeOption {
-            detail: format!(
-                "{} {}",
-                grouped(scope.keys),
-                if scope.keys == 1 { "key" } else { "keys" }
-            ),
-            label: scope.name.clone(),
-            value: scope.name,
-        })
-        .collect()
+fn scope_option(scope: StateScope) -> StateScopeOption {
+    StateScopeOption {
+        detail: format!(
+            "{} {}",
+            grouped(scope.keys),
+            if scope.keys == 1 { "key" } else { "keys" }
+        ),
+        label: scope.name.clone(),
+        value: scope.name,
+    }
 }
 
 /// `1205` as `1,205`. The host asks for the options without the person's
@@ -1242,7 +1407,7 @@ async fn persist_claim(
         .set(
             CLAIMS_SCOPE,
             functions_prefix,
-            serde_json::json!({ "functions_prefix": functions_prefix, "scopes": scopes }),
+            serde_json::json!({ "functions_prefix": functions_prefix, "scopes": scopes }).into(),
         )
         .await
         .fx::<Write<Entry>>()
@@ -1359,6 +1524,7 @@ fn register_private_namespace_functions(
                         .await
                         .fx::<Read<Entry>>()
                         .map_err(|e| Error::Handler(format!("LIST_ERROR: {e}")))?;
+                    let values: Vec<_> = values.into_iter().map(StateValue).collect();
                     Ok(Some(values))
                 }
             })
@@ -1395,7 +1561,13 @@ fn register_private_namespace_functions(
 #[cfg(test)]
 mod private_namespace_tests {
     use super::*;
-    use crate::order::Ordered;
+
+    fn scope_options(scopes: Vec<StateScope>) -> Vec<StateScopeOption> {
+        let by = Most { then: ByName };
+        let mut listed = decide::names::listed(scopes, &PrivateNamespaces::default(), &by);
+        listed.keep(MAX_SCOPE_OPTIONS);
+        listed.into_iter().map(scope_option).collect()
+    }
 
     #[test]
     fn scope_options_are_the_fullest_and_fit_the_form() {
@@ -1410,6 +1582,48 @@ mod private_namespace_tests {
         let names: Vec<&str> = options.iter().take(3).map(|o| o.value.as_str()).collect();
         assert_eq!(names, ["s98", "s99", "s96"], "a tie goes by name");
         assert_eq!(options[0].detail, "49 keys");
+    }
+
+    /// The library sorts, and the decision only looks: one look for each scope but the first.
+    #[test]
+    fn a_long_list_is_not_sorted_twice() {
+        struct Looks<O>(O, std::cell::Cell<usize>);
+        impl<O: Order<StateScope>> Order<StateScope> for Looks<O> {
+            fn before(&self, a: &StateScope, b: &StateScope) -> bool {
+                self.1.set(self.1.get() + 1);
+                self.0.before(a, b)
+            }
+        }
+        fn looks(
+            order: impl Order<StateScope>,
+            last_first: impl Fn(Vec<StateScope>) -> Vec<StateScope>,
+        ) -> (Vec<String>, usize) {
+            let scopes = (0..1000u64).map(|i| StateScope {
+                name: format!("s{}", i * 7919 % 1000),
+                keys: i % 7,
+            });
+            let order = Looks(order, Default::default());
+            let private = PrivateNamespaces::default();
+            let listed = decide::names::listed(last_first(scopes.collect()), &private, &order);
+            let names = listed.into_iter().map(|scope| scope.name).collect();
+            (names, order.1.get())
+        }
+        let most = || Most { then: ByName };
+        let names = [
+            (
+                looks(ByName, |all| last_first(all, by_name)),
+                looks(ByName, |all| all),
+            ),
+            (
+                looks(most(), |all| last_first(all, by_most)),
+                looks(most(), |all| all),
+            ),
+        ];
+        for ((names, looked), (sorted_here, compared)) in names {
+            assert_eq!(names, sorted_here);
+            assert_eq!(looked, 999);
+            assert!(compared > 5000, "{compared}");
+        }
     }
 
     #[test]
@@ -1453,7 +1667,10 @@ mod private_namespace_tests {
         let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(config.clone())));
         let scope = "provider-openai-codex-auth";
         let old = serde_json::json!({"credential":{"access_token":"synthetic-token"}});
-        adapter.set(scope, "session", old.clone()).await.unwrap();
+        adapter
+            .set(scope, "session", old.clone().into())
+            .await
+            .unwrap();
         adapter.flush().await.unwrap();
         let ctx = test_ctx(adapter.clone());
         ctx.private.claim("provider-openai-codex", &[scope.into()]);
@@ -1560,7 +1777,7 @@ mod private_namespace_tests {
             ("all gone", "x", Value::Null),
             ("theirs", "reserved", Value::Null),
         ] {
-            adapter.set(scope, key, value).await.unwrap();
+            adapter.set(scope, key, value.into()).await.unwrap();
         }
         let ctx = test_ctx(adapter.clone());
         claim_and_persist(&ctx, "harness", &["ours".into(), "all gone".into()])
@@ -1626,39 +1843,31 @@ mod private_namespace_tests {
             &self,
             _scope: &str,
             _key: &str,
-            value: Value,
-        ) -> anyhow::Result<Ordered<iii_helpers::stream::StreamSetResult>> {
+            _value: Arc<Value>,
+        ) -> anyhow::Result<Done<Arc<Value>, ()>> {
             if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 anyhow::bail!("disk full");
             }
-            Ok(Ordered {
-                result: iii_helpers::stream::StreamSetResult {
-                    old_value: None,
-                    new_value: value,
-                },
+            Ok(Done {
+                old: None,
+                seen: (),
+                stepped: true,
+                changed: true,
                 order: None,
             })
         }
-        async fn get(
-            &self,
-            _: &str,
-            _: &str,
-        ) -> anyhow::Result<Option<crate::structs::StateValue>> {
+        async fn get(&self, _: &str, _: &str) -> anyhow::Result<Option<Arc<Value>>> {
             unreachable!()
         }
-        async fn delete(
-            &self,
-            _: &str,
-            _: &str,
-        ) -> anyhow::Result<Ordered<Option<crate::structs::StateValue>>> {
+        async fn delete(&self, _: &str, _: &str) -> anyhow::Result<Done<Arc<Value>, ()>> {
             unreachable!()
         }
         async fn update(
             &self,
             _: &str,
             _: &str,
-            _: Vec<iii_helpers::stream::UpdateOp>,
-        ) -> anyhow::Result<Ordered<iii_helpers::stream::StreamUpdateResult>> {
+            _: Ops,
+        ) -> anyhow::Result<Done<Arc<Value>, Updated>> {
             unreachable!()
         }
         async fn compare_and_set(
@@ -1709,7 +1918,7 @@ mod private_namespace_tests {
         ) -> anyhow::Result<crate::barrier::Decision> {
             unreachable!()
         }
-        async fn list(&self, _: &str) -> anyhow::Result<Vec<crate::structs::StateValue>> {
+        async fn list(&self, _: &str) -> anyhow::Result<Vec<Arc<Value>>> {
             unreachable!()
         }
         async fn list_keys(&self, _: &str) -> anyhow::Result<Vec<String>> {

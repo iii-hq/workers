@@ -11,6 +11,7 @@ use common::redis::{connect, redis_url};
 use iii_helpers::stream::UpdateOp;
 use iii_state::adapters::{CompareAndSetOutcome, ORDER_KEY, RedisAdapter, StateAdapter};
 use iii_state::entries::EntriesPage;
+use iii_state::update_ops::Ops;
 use serde_json::{Value, json};
 use serial_test::serial;
 use uuid::Uuid;
@@ -38,7 +39,10 @@ async fn redis_creates_a_key_once_and_a_null_is_one() {
             current: Value::Null
         }
     );
-    adapter.set(&scope, "k", json!({"n": 2})).await.unwrap();
+    adapter
+        .set(&scope, "k", json!({"n": 2}).into())
+        .await
+        .unwrap();
     assert_eq!(
         create(json!(3)).await.expect("a key that is there"),
         CompareAndSetOutcome::NotSwapped {
@@ -100,7 +104,7 @@ async fn redis_cas_swaps_only_on_match() {
 
     // A stored null counts as absent — in both directions.
     adapter
-        .set(&scope, "nulled", serde_json::Value::Null)
+        .set(&scope, "nulled", serde_json::Value::Null.into())
         .await
         .expect("seed a stored null");
     let over_null = adapter
@@ -139,7 +143,7 @@ async fn redis_cas_swaps_only_on_match() {
         ("n2", json!(null)),
         ("t", json!("null")),
     ] {
-        adapter.set(&scope, key, value).await.expect("seed");
+        adapter.set(&scope, key, value.into()).await.expect("seed");
     }
     assert_eq!(adapter.remove_nulls(&scope).await.unwrap(), 2);
     assert_eq!(adapter.remove_nulls(&scope).await.unwrap(), 0);
@@ -190,7 +194,10 @@ async fn redis_commands_survive_a_dropped_connection() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
 
-    adapter.set(&scope, "k", json!("v1")).await.expect("seed");
+    adapter
+        .set(&scope, "k", json!("v1").into())
+        .await
+        .expect("seed");
 
     drop_connections().await;
     let got = adapter.get(&scope, "k").await.expect("get after drop");
@@ -198,26 +205,26 @@ async fn redis_commands_survive_a_dropped_connection() {
 
     drop_connections().await;
     let set = adapter
-        .set(&scope, "k", json!({"n": 1}))
+        .set(&scope, "k", json!({"n": 1}).into())
         .await
         .expect("set after drop");
-    assert_eq!(set.old_value, Some(json!("v1")));
+    assert_eq!(set.old.as_deref(), Some(&json!("v1")));
 
     drop_connections().await;
     let updated = adapter
-        .update(&scope, "k", vec![UpdateOp::set("m", json!(2))])
+        .update(&scope, "k", Ops(vec![UpdateOp::set("m", json!(2))]))
         .await
         .expect("update after drop");
-    assert_eq!(updated.new_value, json!({"n": 1, "m": 2}));
+    assert_eq!(*updated.seen.0, json!({"n": 1, "m": 2}));
 
     // Not repeatable, so never sent twice: it still works after a drop (the
     // PING before it takes the dead socket). A lost reply is not covered here.
     drop_connections().await;
     let counted = adapter
-        .update(&scope, "c", vec![UpdateOp::increment("n", 1)])
+        .update(&scope, "c", Ops(vec![UpdateOp::increment("n", 1)]))
         .await
         .expect("increment after drop");
-    assert_eq!(counted.new_value, json!({"n": 1}));
+    assert_eq!(*counted.seen.0, json!({"n": 1}));
     adapter.delete(&scope, "c").await.expect("cleanup");
 
     drop_connections().await;
@@ -288,7 +295,12 @@ async fn places_grow_on_every_worker_whatever_the_servers_clock_does() {
         .await
         .expect("admin connection");
     let scope = format!("e2e-redis-order-{}", Uuid::new_v4());
-    let first = one.set(&scope, "k", json!(1)).await.unwrap().order.unwrap();
+    let first = one
+        .set(&scope, "k", json!(1).into())
+        .await
+        .unwrap()
+        .order
+        .unwrap();
     let ahead = first + 3_600_000_000;
     redis::cmd("SET")
         .arg(ORDER_KEY)
@@ -305,9 +317,9 @@ async fn places_grow_on_every_worker_whatever_the_servers_clock_does() {
         reverse: false,
     };
     assert_eq!(two.entries(&scope, &page).await.unwrap().order, Some(ahead));
-    let set = two.set(&scope, "k", json!(2)).await.unwrap();
+    let set = two.set(&scope, "k", json!(2).into()).await.unwrap();
     let add = vec![UpdateOp::increment("", 1)];
-    let updated = one.update(&scope, "k", add).await.unwrap();
+    let updated = one.update(&scope, "k", Ops(add)).await.unwrap();
     let swapped = two
         .compare_and_set(&scope, "k", Some(&json!(3)), Some(json!(4)))
         .await
@@ -376,8 +388,8 @@ async fn a_redis_user_without_the_order_key_still_writes() {
     let adapter = RedisAdapter::new(url).await.expect("connect as that user");
     let scope = format!("e2e-redis-scopes-only-{}", Uuid::new_v4());
 
-    let set = adapter.set(&scope, "k", json!(1)).await.unwrap();
-    assert_eq!((&set.new_value, set.order), (&json!(1), None));
+    let set = adapter.set(&scope, "k", json!(1).into()).await.unwrap();
+    assert_eq!((set.stepped, set.order), (true, None));
     assert_eq!(
         adapter.get(&scope, "k").await.unwrap().as_deref(),
         Some(&json!(1))
@@ -429,11 +441,11 @@ async fn a_redis_user_without_the_clock_still_writes() {
     let adapter = RedisAdapter::new(url).await.expect("connect as that user");
     let scope = format!("e2e-redis-noclock-{}", Uuid::new_v4());
 
-    let set = adapter.set(&scope, "k", json!(1)).await.unwrap();
-    assert_eq!((&set.new_value, set.order), (&json!(1), None));
+    let set = adapter.set(&scope, "k", json!(1).into()).await.unwrap();
+    assert_eq!((set.stepped, set.order), (true, None));
     let add = vec![UpdateOp::increment("", 1)];
-    let updated = adapter.update(&scope, "k", add).await.unwrap();
-    assert_eq!((&updated.new_value, updated.order), (&json!(2), None));
+    let updated = adapter.update(&scope, "k", Ops(add)).await.unwrap();
+    assert_eq!((&*updated.seen.0, updated.order), (&json!(2), None));
     let swapped = adapter
         .compare_and_set(&scope, "k", Some(&json!(2)), Some(json!(3)))
         .await
@@ -455,7 +467,7 @@ async fn a_redis_user_without_the_clock_still_writes() {
     let read = adapter.entries(&scope, &page).await.unwrap();
     assert_eq!((read.total, read.order), (1, None));
     let gone = adapter.delete(&scope, "k").await.unwrap();
-    assert_eq!((gone.as_deref(), gone.order), (Some(&json!(3)), None));
+    assert_eq!((gone.old.as_deref(), gone.order), (Some(&json!(3)), None));
 
     redis::cmd("ACL")
         .arg("DELUSER")
