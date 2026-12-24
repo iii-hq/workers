@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use iii_activity::{
-    AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject,
-    Authority, now_ms,
+    AttentionAction, AttentionOpen, AttentionRecord, AttentionSeverity, AttentionState,
+    AttentionSubject, Authority, now_ms,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,8 @@ struct Ready {
     refused: Option<String>,
     /// How many ready fixes go up with it.
     carries: u32,
+    /// "Do it for me": its button leads to the review on the cloud's page.
+    review: bool,
 }
 
 /// What an item knows of its fix, in its subject. Never in its id, which leaves the machine: iii
@@ -182,6 +184,11 @@ impl Ready {
             return refusal(code, environment.and_then(|e| e.branch.as_deref())).words();
         }
         let place = environment.map_or("iii cloud", |e| &e.name);
+        if self.review {
+            return format!(
+                "Checked on this machine. Its review says what changes in {place} before anything goes live."
+            );
+        }
         if self.unpublished() {
             return format!(
                 "Checked on this machine. Deploy it to put your commits live in {place}."
@@ -218,6 +225,13 @@ impl Ready {
                 Some("primary"),
             )),
             Some(Next::Nothing) => None,
+            Some(Next::Deploy) | None if self.review => Some(AttentionAction {
+                open: Some(AttentionOpen {
+                    page_id: "iii-cloud".into(),
+                    context: json!({ "at": "deploy", "env": self.environment }),
+                }),
+                ..action("review", "Review and deploy", Some("primary"))
+            }),
             Some(Next::Deploy) | None => Some(action("deploy", &deploy, Some("primary"))),
         };
         first
@@ -413,7 +427,7 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
                 COALESCE(json_extract(f.last, '$.files'), 0), COALESCE(json_extract(f.last, '$.commit'), ''),
                 json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why'),
                 COALESCE(json_array_length(f.last, '$.carries'), 0),
-                json_extract(f.last, '$.deployment_number')
+                json_extract(f.last, '$.deployment_number'), COALESCE(json_extract(f.last, '$.review'), 0)
          FROM fixes f JOIN activities a ON a.id = f.activity_id
          WHERE f.closed_at IS NULL AND json_extract(f.last, '$.state') = 'ready'
            AND COALESCE(json_extract(f.last, '$.deploy.state'), 'refused') = 'refused'",
@@ -432,6 +446,7 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
             refused: r.get(9)?,
             carries: r.get(10)?,
             number: r.get(11)?,
+            review: r.get(12)?,
         })
     })?
     .collect()

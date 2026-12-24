@@ -16,7 +16,7 @@ type Item = {
   title: string | null
   description: string | null
   subject?: { type: string; value: string } | null
-  actions: { id: string; label: string }[]
+  actions: { id: string; label: string; open?: unknown }[]
   created_at: number | null
   /** Closed since this page read it: it is only said while its deploy goes. */
   closed?: boolean
@@ -44,7 +44,8 @@ const RESPOND = 'control-plane::attention::respond'
 
 /** The environment and the commit an item is about; null for any other item. */
 function about(item: Item): { environment: string; commit: string; about?: string } | null {
-  if (item.subject?.type !== 'fix') return null
+  // One whose button leads to the review on this page: the page has that review, and its own button for it.
+  if (item.subject?.type !== 'fix' || item.actions.some((a) => a.open)) return null
   try {
     const of = JSON.parse(item.subject.value) as { environment?: string; commit?: string; about?: string }
     return of.environment ? { environment: of.environment, commit: of.commit ?? '', about: of.about } : null

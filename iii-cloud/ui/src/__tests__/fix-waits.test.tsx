@@ -250,6 +250,17 @@ describe('a fix that waits in Needs you', () => {
     expect(btn('Deploy the fix')).toBeTruthy()
   })
 
+  it('what "Do it for me" has ready is reviewed here: the page keeps its own button (D-197)', async () => {
+    const open = { page_id: 'iii-cloud', context: { at: 'deploy', env: ENV } }
+    const review = item({
+      title: 'Ready to deploy · 1 file',
+      actions: [{ id: 'review', label: 'Review and deploy', open }],
+    })
+    await show([review], { at: 'deploy' })
+    expect(btn('Review and deploy')).toBeNull()
+    expect(text()).toContain('No pull request yet')
+  })
+
   it('one chat takes many fixes: on the page of another one, its button says which fix it deploys (D-200)', async () => {
     windowOpen('ho-1')
     const done = { ...agent('done'), handoff_id: 'ho-1', kind: 'deploy_fix' as const }

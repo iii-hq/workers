@@ -398,6 +398,10 @@ pub struct FixStatus {
     /// When `ready`, the commit that passed.
     #[serde(default)]
     pub commit: Option<String>,
+    /// Asked for with "Do it for me": what goes live, and what it creates there, is the person's to read at
+    /// its review on the page first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
     /// The worker of the app it is about, when it was asked for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,

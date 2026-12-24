@@ -4404,6 +4404,57 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
     }
 }
 
+/// D-197: what "Do it for me" has ready waits in Needs you as commits that are ready to deploy do, and its
+/// button leads to the review on the cloud's page. iii cloud is told the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_do_it_for_me_has_ready_leads_to_its_review() {
+    let Some(mut w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let words = sentinel("words");
+    let linked = w.linked("ada/shop", "main", &words, "3f9d2c71");
+    w.put(session("s1", Some("p1"))).await;
+    let mut ready = json!({
+        "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": null,
+        "incident_id": null, "about": "unpublished", "state": "ready", "why": null, "files": 3,
+        "checked_at": "2026-12-22T09:41:07Z", "pull_url": "https://github.com/ada/shop/pull/7", "risk": null,
+        "check_id": "c1", "pull_request": 7, "commit": "0c7a95e3", "review": true,
+    });
+    *linked.fixes.lock().unwrap() = json!([ready]);
+    let item = w.fix_waits("ready").await;
+    let title = item["title"].as_str().unwrap();
+    assert!(title.starts_with("Ready to deploy · "), "{title}");
+    assert_eq!(
+        item["actions"][0],
+        json!({ "id": "review", "label": "Review and deploy", "style": "primary",
+            "open": { "page_id": "iii-cloud", "context": { "at": "deploy", "env": PRODUCTION } } })
+    );
+    let told = |view: &Value| Some(w.open_set(&a, view)?["fixes"][session_id("s1")][0].clone());
+    let view = w
+        .view_where("the fix", |v| {
+            told(v).is_some_and(|f| f["state"] == "ready")
+        })
+        .await;
+    let fix = told(&view).unwrap();
+    assert_eq!(
+        (&fix["review"], &fix["about"]),
+        (&json!(true), &json!("unpublished"))
+    );
+
+    // What a check asked for has its own press, as before.
+    ready.as_object_mut().unwrap().remove("review");
+    *linked.fixes.lock().unwrap() = json!([ready]);
+    w.moved().await;
+    let item = until(15, || async {
+        let item = w.fix_waits("with its press").await;
+        (item["actions"][0]["id"] == "deploy").then_some(item)
+    })
+    .await
+    .expect("its press");
+    assert_eq!(item["actions"][0]["label"], "Deploy");
+    w.plane.kill();
+}
+
 /// §6.2.5: a fix that is ready waits for the person in Needs you, once, whatever happens to this
 /// machine meanwhile, and ends with what ends it.
 #[tokio::test(flavor = "multi_thread")]

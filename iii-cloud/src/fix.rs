@@ -592,10 +592,11 @@ fn followed(ctx: &Ctx, h: &Handoff, mut project: Project) -> Fix {
     }
 }
 
-/// What the person asked of a check, with no `target`: once it is ready it waits for them as any fix does,
-/// whatever the page shows by then. The page itself follows it as it always did.
+/// What the person asked of a check, with no `target`: that it gets ready, or the whole way. Once it is ready
+/// it waits for them as any fix does, whatever the page shows by then. The page itself follows it as it always
+/// did.
 pub(crate) fn of_a_check(h: &Handoff) -> bool {
-    h.kind == HandoffKind::Ready && h.check_id.is_some()
+    matches!(h.kind, HandoffKind::Ready | HandoffKind::Auto) && h.check_id.is_some()
 }
 
 /// Whether the fix that is ready is of a check: `begins_over` gives a copy that has the check it is ready by.
@@ -1723,7 +1724,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             false => state_of(&h, fix, check.as_ref()),
         };
         if state == FixState::Ready
-            && h.kind == HandoffKind::Ready
+            && matches!(h.kind, HandoffKind::Ready | HandoffKind::Auto)
             && let Some(c) = &check
             && checked_since(ctx, &h, c).await
         {
@@ -1787,6 +1788,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             checked_at: ready.as_ref().map(|c| c.checked_at.clone()),
             commit: ready.as_ref().map(|c| c.commit.clone()),
             check_id: ready.map(|c| c.id),
+            review: h.kind == HandoffKind::Auto,
             worker: fix.worker.clone(),
             waits_for: None,
             goes_with: None,
@@ -1841,6 +1843,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         cause: None,
         risk: None,
         check_id: None,
+        review: false,
         pull_request: None,
         commit: None,
         worker: q.request.worker.clone(),

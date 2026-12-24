@@ -578,8 +578,11 @@ async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<Han
     // A fix that is ready is over, and waits for the person's press: this request is not a word to it.
     // What the person publishes goes on where it was left.
     let ready = crate::kept::begins_over(ctx, &sel.env.id).await;
-    let ready =
-        ready.filter(|h| request.kind != HandoffKind::Ready || !crate::fix::asked_here(ctx, h));
+    let ready = ready.filter(|h| match request.kind {
+        HandoffKind::Ready => !crate::fix::asked_here(ctx, h),
+        HandoffKind::Auto => h.kind != HandoffKind::Auto,
+        _ => true,
+    });
     let gone = match &ready {
         Some(h) => crate::kept::is_over(ctx, h).await,
         None => false,

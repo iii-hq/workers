@@ -2682,6 +2682,72 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     assert_eq!((told.len(), told[0].state), (1, FixState::Stopped));
 }
 
+/// D-197: "Do it for me" ends with a pull request that the person merges, and they may be anywhere by then: it
+/// waits for them as what a check asked for does, and leads to its review.
+#[tokio::test]
+async fn do_it_for_me_waits_for_the_person_once_it_is_ready() {
+    let w = world(&[]).await;
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    })
+    .await;
+    w.shows();
+    w.is(AgentPhase::Done).await;
+    let mut first = checked(&w.handoff(), "c".into(), "b".into(), None);
+    (first.id, first.ready) = ("first".into(), false);
+    w.h.ctx.store.update(|s| {
+        s.put_check_for(first, false);
+        s.handoffs.clear();
+    });
+    let the_whole_way = || HandoffRequest {
+        kind: HandoffKind::Auto,
+        check_id: Some("first".into()),
+        mode: Some(AutoMode::Production),
+        text: Some("Take it to production.".into()),
+        ..Default::default()
+    };
+    let asked = w.ask(the_whole_way()).await;
+    // The person's composer starts its chat, which this worker finds by the marker.
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].agent.session_id = Some("chat-1".into());
+    });
+    assert_eq!(w.fixes().await, [], "nobody but the page waits for it yet");
+    let commit = w.passes(Some("fixed")).await;
+    let told = &w.fixes().await[0];
+    assert_eq!(
+        (told.state, told.review),
+        (FixState::Asking, true),
+        "its pull request is the person's to say"
+    );
+    let pull = FixPull {
+        number: 7,
+        url: PULL.into(),
+        commit: commit.clone(),
+    };
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].fix.as_mut().unwrap().pull = Some(pull);
+    });
+    let told = &w.fixes().await[0];
+    assert_eq!(
+        (&told.handoff_id, told.state, &*told.about, told.review),
+        (&asked.id, FixState::Ready, "unpublished", true)
+    );
+    assert_eq!(
+        (told.pull_request, told.commit.as_deref()),
+        (Some(7), Some(&*commit))
+    );
+    // What it may do with no OK is what it was: nothing.
+    let call = json!({ "session_id": "chat-1", "function_id": "iii-cloud::handoff::push",
+        "arguments": { "handoff_id": asked.id }, "turn_id": "t1" });
+    let allows = iii_cloud::leave::allows(&w.h.ctx, serde_json::from_value(call).unwrap());
+    assert!(!allows.await.unwrap().allowed);
+    // Pressed again, it goes on where it was left.
+    let again = w.ask(the_whole_way()).await;
+    assert_eq!((&again.id, again.reused), (&asked.id, true));
+}
+
 // --- `iii-cloud::handoff::push` ---------------------------------------------------------------
 
 const PULL: &str = "https://github.com/ada/hello-iii/pull/7";

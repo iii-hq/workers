@@ -307,6 +307,8 @@ pub struct Told {
     pub commit: Option<String>,
     /// Whether the agent found what broke: `found` or `not_found`. Null when nobody said.
     pub cause: Option<String>,
+    /// "Do it for me": it goes live from its review on the page.
+    pub review: bool,
     pub worker: Option<String>,
     /// Absent when nothing is before it, and from a worker that does not say it.
     pub waits_for: Option<WaitsFor>,
@@ -443,6 +445,8 @@ struct Last {
     /// The commit that is ready: live, it closes the fix whoever deployed it.
     commit: Option<String>,
     cause: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    review: bool,
     worker: Option<String>,
     waits_for: Option<WaitsFor>,
     goes_with: Option<String>,
@@ -620,6 +624,7 @@ pub(super) fn keep(
                 .cause
                 .clone()
                 .filter(|cause| ["found", "not_found"].contains(&cause.as_str())),
+            review: fix.review,
             // An earlier version of the worker does not say it.
             worker: fix
                 .worker
@@ -742,6 +747,9 @@ pub(super) struct Entry {
     files: u32,
     checked_at: Option<String>,
     pull_url: Option<String>,
+    /// "Do it for me": the person reads what goes live, and what it creates, before it does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    review: bool,
     /// Why it asks: the log gives orders. Null for an ordinary question.
     risk: Option<String>,
     /// The worker of the app it is about, when the order named one.
@@ -841,6 +849,7 @@ pub(super) fn shown(
             files: last.files,
             checked_at: last.checked_at,
             pull_url: last.pull_url,
+            review: last.review,
             risk: last.risk,
             worker: last.worker,
             waits_for: last.waits_for,
@@ -1865,6 +1874,7 @@ mod tests {
                 files: 0,
                 checked_at: None,
                 pull_url: None,
+                review: false,
                 risk: None,
                 deploy: entry.get("deploy").map(|_| Deploy {
                     at: None,
