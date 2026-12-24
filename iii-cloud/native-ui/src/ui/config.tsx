@@ -148,8 +148,9 @@ export function ConfigView(props: {
       setPressed(undefined)
       setOpen(null)
     })
+  const id = createMemo(() => env().id)
   createEffect(() => {
-    env().id
+    id()
     setPicked(null)
     close()
   })

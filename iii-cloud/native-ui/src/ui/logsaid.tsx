@@ -638,7 +638,10 @@ export function SentenceView(props: {
       ? { from: (c()?.live ?? 0) - (log.to - log.from), to: c()?.live ?? 0 }
       : (log ?? { from: 0, to: 0 })
   }
+  /** The person went on to its older lines. */
+  let further = false
   const load = async (fresh: boolean) => {
+    further = !fresh
     const mine = fresh ? ++turn : turn
     const cursor = fresh ? null : state().cursor
     setState((x) => ({ ...x, busy: true, error: null }))
@@ -668,11 +671,15 @@ export function SentenceView(props: {
     }
   }
   const id = createMemo(() => `${s().id} ${p().filter().search}`)
-  createEffect(() => {
-    id()
-    setHole(varied(props.sentence())[0] ?? null)
-    void load(true)
-  })
+  createEffect((had: string | null) => {
+    const [now, sentence] = [id(), props.sentence()]
+    untrack(() => {
+      if (now !== had) setHole(varied(sentence)[0] ?? null)
+      // It was only counted anew: who went on in it keeps their place.
+      if (now !== had || !further) void load(true)
+    })
+    return now
+  }, null)
   return (
     <List
       testTag="sentence"

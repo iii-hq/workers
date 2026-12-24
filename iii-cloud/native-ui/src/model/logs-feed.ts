@@ -31,6 +31,8 @@ const PAGE = 200
 const POLL = 5 * SECOND
 /** A list is at its end so long after it opened, or it isn't going there. */
 const OPENING = 3 * SECOND
+/** Lines that don't answer what is asked now stay so long at most, while the new ones are read. */
+const STAYS = SECOND
 /** What came to its end is measured for a moment more: older lines over it would move it. */
 const SETTLED = SECOND / 2
 
@@ -163,6 +165,10 @@ export function useFeed(
   /** What was asked for since: an answer to an older question is let go. */
   let turn = 0
 
+  /** Each piece of news makes the environment anew: of the log only these two are something else then. */
+  const id = createMemo(() => env().id)
+  const stopped = createMemo(() => env().status === 'stopped')
+
   const base = () => queryOf(untrack(filter))
   const since = (until: number) => iso(until - KEPT)
 
@@ -210,46 +216,92 @@ export function useFeed(
       if (mine === turn) setBusy(null)
     }
   }
-  const begin = () =>
+  /** Lines that came by themselves while older ones stand there until the log is read. */
+  let came: LogLine[] | null = null
+  let late: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(late))
+  /**
+   * What is there stays until the new lines are: `same` where nothing else was asked for, only nobody listened for a
+   * while; `other` where something else was, and that for a moment only, for they don't answer it.
+   */
+  const begin = (keep: 'same' | 'other' | null = null) =>
     run('first', async () => {
       const mine = turn
       const start = untrack(at).at
-      setWaiting(0)
-      setDown(false)
-      setLines([])
-      setHoles([])
-      setVeiled(false)
-      on = null
-      early = false
-      setStands('opening')
-      clearTimeout(landing)
-      if (start === null) {
-        const now = Date.now() + SECOND
-        const query = { ...base(), since: since(now), until: iso(now) }
-        const got = await newest(untrack(env), query)
-        if (mine !== turn) return
-        on = got.cursor ? { cursor: got.cursor, query } : null
+      let old = !!keep && untrack(lines).length > 0
+      const anew = () =>
         batch(() => {
-          setFirst(!got.cursor)
-          setLast(true)
-          setBegun((n) => n + 1)
-          // What came meanwhile is newer than what was asked for.
-          setLines((had) => join(got.lines, had))
+          const since = came ?? []
+          came = null
+          old = false
+          setWaiting(0)
+          setDown(false)
+          setLines(since)
+          setHoles([])
+          setVeiled(false)
+          on = null
+          early = false
+          setStands('opening')
+          clearTimeout(landing)
         })
-        // A list that didn't get there shows older lines: they aren't said to be the newest.
-        landing = setTimeout(() => untrack(stands) === 'opening' && untrack(lines).length && setStands('away'), OPENING)
-        return
+      clearTimeout(late)
+      came = old && start === null ? [] : null
+      if (!old) anew()
+      else if (keep === 'other') late = setTimeout(() => mine === turn && old && anew(), STAYS)
+      /** They go on as they were. */
+      const stay = () => {
+        const since = came ?? []
+        came = null
+        arrive(since)
       }
-      reach = 30 * SECOND
-      const got = await ahead(start)
-      if (mine !== turn) return
-      batch(() => {
-        setFirst(false)
-        setLast(got.end)
-        setHoles(got.hole ? [got.hole] : [])
-        setBegun((n) => n + 1)
-        setLines(got.lines)
-      })
+      try {
+        if (start === null) {
+          const now = Date.now() + SECOND
+          const query = { ...base(), since: since(now), until: iso(now) }
+          const got = await newest(untrack(env), query)
+          if (mine !== turn) return
+          if (old && keep === 'same' && away()) {
+            // Meanwhile the person went up to read: what is new waits for them.
+            setLast(false)
+            return stay()
+          }
+          batch(() => {
+            if (old) anew()
+            on = got.cursor ? { cursor: got.cursor, query } : null
+            setFirst(!got.cursor)
+            setLast(true)
+            setBegun((n) => n + 1)
+            // What came meanwhile is newer than what was asked for.
+            setLines((had) => join(got.lines, had))
+          })
+          // A list that didn't get there shows older lines: they aren't said to be the newest.
+          landing = setTimeout(
+            () => untrack(stands) === 'opening' && untrack(lines).length && setStands('away'),
+            OPENING,
+          )
+          return
+        }
+        reach = 30 * SECOND
+        const got = await ahead(start)
+        if (mine !== turn) return
+        batch(() => {
+          if (old) anew()
+          setFirst(false)
+          setLast(got.end)
+          setHoles(got.hole ? [got.hole] : [])
+          setBegun((n) => n + 1)
+          setLines(got.lines)
+        })
+      } catch (e) {
+        if (mine === turn && old) {
+          if (keep === 'other') anew()
+          else {
+            setHoles((all) => [...all, { at: Date.now(), text: 'Some lines may be missing here' }])
+            stay()
+          }
+        }
+        throw e
+      }
     })
   const older = (left = true) => {
     const had = untrack(lines)
@@ -273,6 +325,7 @@ export function useFeed(
   }
   const newer = () => {
     const had = untrack(lines)
+    if (untrack(failed) === 'first' && had.length) return void begin('same')
     if (untrack(last) && had.length) {
       setStands('end')
       clearTimeout(landing)
@@ -305,11 +358,14 @@ export function useFeed(
 
   // Another filter or another moment begins anew; coming back from another page doesn't.
   const wanted = createMemo((had: boolean) => had || looking(), false)
+  let was: string | null = null
   createEffect(() => {
-    env()
+    const now = id()
     filter()
     at()
-    if (wanted()) untrack(() => void begin())
+    if (!wanted()) return
+    untrack(() => void begin(now === was ? 'other' : null))
+    was = now
   })
 
   /** Lines that came by themselves. */
@@ -318,6 +374,7 @@ export function useFeed(
     // They come as they were sent: two workers are a little out of step.
     const mine = more.filter((l) => passes(l, f)).sort((a, b) => a.at - b.at)
     if (!mine.length) return
+    if (came) return void came.push(...mine)
     if (!untrack(live) || !untrack(last) || away()) {
       setLast(false)
       return void setWaiting((n) => n + mine.length)
@@ -332,17 +389,19 @@ export function useFeed(
   }
 
   // The present, for as long as somebody looks at it.
-  const key = createMemo(() => `${env().id} ${filter().worker ?? ''}`)
+  const key = createMemo(() => `${id()} ${filter().worker ?? ''}`)
   const [round, setRound] = createSignal(0)
-  let left = false
+  /** What was listened to until nobody did. */
+  let left: string | null = null
   createEffect(() => {
-    key()
+    const mark = `${key()} ${at().turn}`
     round()
     // Nobody speaks in a stopped one: no stream is held for it.
-    if (!looking() || !iii.env.online || at().at !== null || env().status === 'stopped') return void setHow(null)
+    if (!looking() || !iii.env.online || at().at !== null || stopped()) return void setHow(null)
     // While nobody looked nothing was heard: at the end it begins anew, elsewhere the person goes on reading.
-    if (left && untrack(live)) untrack(() => (away() ? setLast(false) : void begin()))
-    left = false
+    if (untrack(() => live() && (left === mark || failed() === 'first')))
+      untrack(() => (away() ? setLast(false) : void begin('same')))
+    left = null
     const e = untrack(env)
     const f = untrack(filter)
     const id = `native-log-${Date.now()}-${++follows}`
@@ -423,7 +482,7 @@ export function useFeed(
       clearTimeout(soon)
       clearTimeout(poll)
       off()
-      left = true
+      left = mark
       if (open) void stop()
     })
   })

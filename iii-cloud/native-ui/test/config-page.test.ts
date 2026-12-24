@@ -120,7 +120,7 @@ describe('the versions', () => {
 
 describe('a change', () => {
   it('is made on a phone where the field was pressed, which may be far under the versions', async () => {
-    await open()
+    const w = await open()
     await host.press('field:notify near_km')
     const row = () => host.find('row:notify near_km')
     const inRow = () => JSON.stringify(row()).includes('"testTag":"turn"')
@@ -130,6 +130,11 @@ describe('a change', () => {
     const [id, before] = [host.find('turn').id, rows()]
     await host.edit('exact', [], 3)
     await host.tick(3000)
+    expect([host.find('turn').id, inRow(), rows()]).toEqual([id, true, before])
+    // Nor when something else of its environment is read anew: a look at its workers, its requests.
+    Object.assign(w.cloud.projects[0].envs[0], { looping: [], health: 'healthy' })
+    await host.emitObserved('iii-cloud::on-change', { kind: 'deploy' })
+    await host.tick(2000)
     expect([host.find('turn').id, inRow(), rows()]).toEqual([id, true, before])
     // Pressed again it closes, and is not opened over the list, which would push all of it down.
     await host.press('field:notify near_km')

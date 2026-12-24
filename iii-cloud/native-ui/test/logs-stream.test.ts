@@ -22,6 +22,8 @@ const FATAL = 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript he
 interface Log {
   more: Json[]
   down: boolean
+  /** The answers wait for it. */
+  until?: Promise<void>
 }
 function speaking(more: Worker['more'] = {}, log: Log = { more: [], down: false }): Worker {
   const cloud = world()
@@ -43,7 +45,7 @@ function speaking(more: Worker['more'] = {}, log: Log = { more: [], down: false 
               .filter((l) => String(l.time) >= String(q.since ?? '') && String(l.time) < String(q.until ?? '~'))
               .reverse(),
           )
-        return said
+        return log.until ? log.until.then(() => said) : said
       },
       ...more,
     },
@@ -221,6 +223,131 @@ describe('as it is written', () => {
     await host.emit('lines', 'startReached')
     await host.tick(1500)
     expect(read(host, 'follows')).toEqual(['Live'])
+  })
+  /** So much news of the environment, each with something else in it, and what the page showed at each half of a second. */
+  async function news(w: Worker, times: number, told = true): Promise<number[]> {
+    const drawn: number[] = []
+    for (let i = 0; i < times; i++) {
+      const q = w.cloud.days['cour-prod'][95]
+      Object.assign(q, { requests: q.requests + 40 })
+      Object.assign(w.cloud.projects[0].envs[0], { health: i % 2 ? 'healthy' : 'degraded' })
+      if (told) await host.emitObserved('iii-cloud::on-change', { kind: 'deploy' })
+      for (let n = 0; n < 6; n++) {
+        await host.tick(told ? 250 : 6000)
+        drawn.push(rows().length)
+      }
+    }
+    return drawn
+  }
+  it('stays as it is whatever is new of its environment: the same list, its place, and the one stream', async () => {
+    for (const env of [PHONE, DESK]) {
+      const w = speaking()
+      await open(w, { env })
+      const [list, had, read0] = [host.find('lines').id, [...rows()], asked().length]
+      const summaries = () => called(host, 'iii-cloud::api').filter((p) => /summary$/.test(String(p.path))).length
+      const before = summaries()
+      expect([...new Set(await news(w, 10))]).toEqual([had.length])
+      // It was news: the page read it each time.
+      expect(summaries()).toBeGreaterThanOrEqual(before + 10)
+      expect([host.find('lines').id, asked().length]).toEqual([list, read0])
+      expect(rows()).toEqual(had)
+      expect([called(host, FOLLOW).length, called(host, UNFOLLOW).length]).toEqual([1, 0])
+      // Who went up to read stands where they stood, and what comes waits for them.
+      for (let i = 0; i < 3; i++) {
+        await host.emit('lines', 'startReached')
+        await host.tick(1500)
+      }
+      expect(read(host, 'follows')).toEqual(['Earlier lines'])
+      const up = [...rows()]
+      await say(written(9000, 'while they read'))
+      expect([...new Set(await news(w, 10))]).toEqual([up.length])
+      expect([host.find('lines').id, rows(), read(host, 'waits')]).toEqual([list, up, ['1 new line']])
+      expect([called(host, FOLLOW).length, called(host, UNFOLLOW).length]).toEqual([1, 0])
+      if (env === PHONE) host.dispose()
+    }
+  })
+  it('stays paused where it is, also when its environment is read again by itself and has more requests', async () => {
+    const w = speaking()
+    await open(w)
+    await host.press('pause')
+    for (let i = 0; i < 3; i++) {
+      await host.emit('lines', 'startReached')
+      await host.tick(1500)
+    }
+    const [list, had] = [host.find('lines').id, [...rows()]]
+    expect([...new Set(await news(w, 5, false))]).toEqual([had.length])
+    expect([host.find('lines').id, rows(), read(host, 'follows')]).toEqual([list, had, ['Paused at']])
+    expect([called(host, FOLLOW).length, called(host, UNFOLLOW).length]).toEqual([1, 0])
+  })
+  it('keeps its lines while the worker was away, until the new ones are there, and none is lost', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    const [list, had] = [host.find('lines').id, rows().length]
+    await host.env({ online: false })
+    await host.tick(5000)
+    log.more.push(written(4000, 'while it was away'))
+    let answer = () => {}
+    log.until = new Promise((go) => {
+      answer = go
+    })
+    await host.env({ online: true })
+    await host.tick(500)
+    // One comes by itself before the answer is there.
+    await say(written(host.clock - NOW, 'as it came back'))
+    await host.tick(1500)
+    expect([host.find('lines').id, rows().length]).toEqual([list, had])
+    answer()
+    await host.tick(1500)
+    await landed(host)
+    expect(texts().slice(-2)).toEqual(['while it was away', 'as it came back'])
+    expect([host.find('lines').id === list, read(host, 'follows')]).toEqual([false, ['Live']])
+    expect(called(host, FOLLOW)).toHaveLength(2)
+  })
+  it('keeps them too where they can’t be read again, says that some may be missing, and tries again', async () => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    const had = rows().length
+    await host.env({ online: false })
+    await host.tick(5000)
+    log.down = true
+    await host.env({ online: true })
+    await host.tick(1500)
+    expect(rows().length).toBeGreaterThanOrEqual(had)
+    expect(read(host, 'lines-old')[0]).toMatch(/^Couldn’t read more: iii cloud can’t be reached/)
+    await say(written(host.clock - NOW, 'as it came back'))
+    await host.tick(500)
+    expect(JSON.stringify(rows())).toContain('Some lines may be missing here')
+    log.down = false
+    log.more.push(written(4000, 'while it was away'))
+    await host.press('more')
+    await host.tick(1500)
+    expect([texts().includes('while it was away'), tagged(host, 'lines-old')]).toEqual([true, []])
+    expect(JSON.stringify(rows())).not.toContain('may be missing')
+  })
+  it.each(['problems', 'voice:api'])('keeps its lines for a moment where %s is pressed, and no longer', async (tag) => {
+    const log: Log = { more: [], down: false }
+    await open(speaking({}, log))
+    const [list, had] = [host.find('lines').id, [...rows()]]
+    let answer = () => {}
+    log.until = new Promise((go) => {
+      answer = go
+    })
+    await host.press(tag)
+    await host.tick(700)
+    expect([host.find('lines').id, rows().length]).toEqual([list, had.length])
+    // They don't answer it: where the new ones take their time, it says that it reads.
+    await host.tick(500)
+    expect([rows().length, tagged(host, 'lines-reading').length]).toEqual([0, 1])
+    answer()
+    await host.tick(1500)
+    expect(rows().length).toBeGreaterThan(0)
+    expect(rows()).not.toEqual(had)
+    // Where they can't be read, none of the old ones stands there as if it answered.
+    log.until = undefined
+    log.down = true
+    await host.press(tag)
+    await host.tick(500)
+    expect([rows().length, tagged(host, 'lines-failed').length]).toEqual([0, 1])
   })
   it('stands still when it is asked to', async () => {
     await open(speaking())
