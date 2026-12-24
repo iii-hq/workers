@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   Column,
+  createEffect,
   createMemo,
   Divider,
   IconButton,
@@ -277,11 +278,16 @@ const hasRoomLow = (desk: Desk): boolean =>
  * What one writes with on a touch screen, beside a canvas: over the keyboard, in the place of the agent and of what
  * sends the notes. Whatever else there is scrolls above it.
  */
-function WriteLow(props: { desk: Desk }) {
+function WriteLow(props: { desk: Desk; onTall?: (most: number) => void }) {
   const { desk } = props
   const asked = createMemo(() => askedTall(desk, sideRoom()))
   const low = createMemo(() => LOW.find((one) => overKeys(lowTall(one)) >= asked()(largest())) ?? LOW[LOW.length - 1])
   const place = createMemo(() => placeOf(asked(), lowTall(low()), { typing: true, alone: true }))
+  createEffect(() => {
+    // The field grows with the words in it.
+    const more = Math.max(0, linesIn(sideRoom() - 24, desk.words(), 14, largest()) - low().lines) * 20 * largest()
+    props.onTall?.(lowTall(low())(largest()) + (place().height ?? asked()(largest())) + more)
+  })
   return (
     <>
       <Divider visible={!noSide()} />
@@ -356,6 +362,8 @@ export function Over(props: { desk: Desk }) {
   }
 }
 
+/** Of a line one writes in: what is around its field. */
+const LINE = 2 * 6 + 6
 /** As wide as the panel, and all that is said in it fits here as it does there. */
 function WriteOver(props: { desk: Desk }) {
   const { desk } = props
@@ -366,6 +374,10 @@ function WriteOver(props: { desk: Desk }) {
     ),
   )
   const isTall = () => low() || isLying()
+  createEffect(() => {
+    if (isLying()) desk.stands(LINE + 20 * largest() + 24)
+    else if (!low()) desk.stands(Number.POSITIVE_INFINITY)
+  })
   return (
     <Column
       testTag="over"
@@ -385,7 +397,7 @@ function WriteOver(props: { desk: Desk }) {
               </Scroll>
             }
           >
-            <WriteLow desk={desk} />
+            <WriteLow desk={desk} onTall={desk.stands} />
           </Show>
         </Show>
       </Card>

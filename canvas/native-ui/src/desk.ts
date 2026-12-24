@@ -57,8 +57,8 @@ const MOST_PINS = 390
 const OFF_MIDDLE = 48
 /** Of a wide page: its bar, and the rounds under the surface. */
 const [BAR, ROUNDS] = [56, 85]
-/** Of what one writes with over the surface: its margins, and as much to the place it is about. */
-const OVER = 2 * 12 + 16
+/** Of what one writes with over the surface: what is between it and the edge, and both margins with as much to the place it is about. */
+const [EDGE, OVER] = [12, 2 * 12 + 16]
 /** No keyboard comes that isn't there by then. */
 const NO_KEYS = 1_500
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
@@ -278,12 +278,14 @@ export function useDesk(id: string, params: JsonObject) {
     return page && past() === null ? { board: playing() as string, src: page } : null
   })
 
-  /** What is about the place at x, over the surface at one of its ends, would lie on it. */
-  const isUnder = (x: number, end: 'start' | 'end'): boolean => {
+  /** From an end of the surface to a place, in dp. */
+  const fromEnd = (x: number, end: 'start' | 'end'): number => {
     const { w, zoom } = region()
     const at = (x - region().x) * zoom
-    return (end === 'end' ? w * zoom - at : at) < overWidth() + OVER
+    return end === 'end' ? w * zoom - at : at
   }
+  /** What is about the place at x, over the surface at one of its ends, would lie on it. */
+  const isUnder = (x: number, end: 'start' | 'end'): boolean => fromEnd(x, end) < overWidth() + OVER
   /**
    * With the panel put away, or on a phone that lies down, one writes over the surface, which keeps its size and its
    * place then: where the panel would be, or at the other end when what is written about is there. It goes to that one
@@ -298,6 +300,15 @@ export function useDesk(id: string, params: JsonObject) {
     const { x } = placeOf(at, of)
     return isUnder(x, now) && !isUnder(x, other) ? other : now
   }, null)
+
+  /** How tall what one writes with is, from the lower edge of the surface: at the most, since no script is told. */
+  let tall = Number.POSITIVE_INFINITY
+  /** What one writes with lies on that place of the world. */
+  const isCovered = (x: number, y: number): boolean => {
+    const [end, now] = [over(), region()]
+    if (!end || fromEnd(x, end) >= overWidth() + EDGE) return false
+    return (now.y + now.h - y) * now.zoom + under() < tall
+  }
 
   /** The small map, unless it would lie on the screen that is picked, or on the only one in view. */
   const map = createMemo(() => {
@@ -622,9 +633,9 @@ export function useDesk(id: string, params: JsonObject) {
     startNote()
   }
   const press = (of: string | null, x: number, y: number) => {
-    const [on, end] = [board(of), over()]
-    // A host may let a tap on what one writes with go through it.
-    if (on && end && isUnder(on.x + x * on.w, end)) return
+    const on = board(of)
+    // A host may let a tap on what one writes with go through it. On no screen it says the place in the world.
+    if (on ? isCovered(on.x + x * on.w, on.y + y * on.h) : isCovered(x, y)) return
     if (playing() && playing() !== of) setPlaying(null)
     if (aiming() && stage() !== 'past') {
       if (of) write({ board: of, x: round3(x), y: round3(y) })
@@ -789,6 +800,10 @@ export function useDesk(id: string, params: JsonObject) {
     isBare,
     isLine,
     over,
+    /** What one writes with over the surface says how tall it is. */
+    stands: (most: number) => {
+      tall = most
+    },
     canWatch,
     watching: () => turn() !== null,
     watch,

@@ -173,6 +173,23 @@ export class Sight {
     const [from, to] = [Math.max(x, on.x), Math.min(x + w, on.x + on.w)]
     return [on.id, ((from + to) / 2 - on.x) / on.w, (at - on.y) / on.h]
   }
+  /** Nothing but the largest screen is to be seen. */
+  async fill(): Promise<void> {
+    const on = [...this.world.boards].sort((a, b) => b.w * b.h - a.w * a.h)[0]
+    const zoom = 1.05 * Math.max(this.size[0] / on.w, this.size[1] / on.h)
+    const [w, h] = this.size.map((all) => all / zoom)
+    this.camera = { x: on.x + (on.w - w) / 2, y: on.y + (on.h - h) / 2, zoom }
+    await this.drag(0, 0)
+  }
+  /** What a host says of a tap so far from the start and from the lower edge of the surface, in dp. */
+  spot(x: number, up: number): [board: string | null, x: number, y: number] {
+    const { x: wx, y: wy } = {
+      x: this.camera.x + x / this.camera.zoom,
+      y: this.camera.y + (this.size[1] - up) / this.camera.zoom,
+    }
+    const on = this.world.boards.find((b) => wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h)
+    return on ? [on.id, (wx - on.x) / on.w, (wy - on.y) / on.h] : [null, wx, wy]
+  }
   /** The place of a screen that is nearest to one of what is seen, in fractions of that. */
   nearest(x: number, y: number): [board: string, x: number, y: number] {
     const seen = this.region
