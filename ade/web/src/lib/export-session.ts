@@ -8,6 +8,7 @@
 import { getIiiClient } from '@/lib/iii-client'
 import { fetchTranscript } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import type {
   Attachment,
   Conversation,
@@ -118,7 +119,7 @@ function renderFunctionCall(message: FunctionCallMessage): string {
 }
 /** Transcript body shared by the single-session and sub-agent exporters. */
 export function messagesToMarkdown(messages: Message[]): string {
-  return messages.map(renderMessage).join('\n\n')
+  return withoutRepeatedStops(messages).map(renderMessage).join('\n\n')
 }
 
 /** One connected worker as reported by `engine::workers::list`. */

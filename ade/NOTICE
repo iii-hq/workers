@@ -12,11 +12,11 @@ light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 (https://simpleicons.org, CC0 1.0).
 
-How the console shows a message another chat sent is adapted from T3 Code
-(https://github.com/pingdotgg/t3code, commit
+How the console shows a message another chat sent, and a run another chat
+stopped, is adapted from T3 Code (https://github.com/pingdotgg/t3code, commit
 72387102edd43fd1b85f61a2d8bd8946b0d04e16): in
-web/src/components/chat/chat-name, FoldedMessageHeader.tsx and
-SentByChatMessage.tsx.
+web/src/components/chat/chat-name, FoldedMessageHeader.tsx,
+SentByChatMessage.tsx and TurnStoppedRow.tsx.
 
 T3 Code is under this license:
 

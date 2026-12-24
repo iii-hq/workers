@@ -24,6 +24,8 @@
 
 ### Added
 
+- **You see which chat stopped a run.** "Stopped by Fix login bug", with the name to click, in
+  place of the general notice.
 - **You see which chat sent a message.** One that another chat sent into this chat is folded to
   one line with that chat's name and its first words, so your own messages stand out. The name opens
   the chat, and says its title as it is now. Click the line to read the message in place; copy,

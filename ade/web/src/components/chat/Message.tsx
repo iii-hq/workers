@@ -73,6 +73,7 @@ import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import { SentByChatMessage } from './chat-name/SentByChatMessage'
+import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -325,6 +326,8 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.turnStopped ? (
+        <TurnStoppedRow by={message.turnStopped.by} sessionId={sessionId} />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (

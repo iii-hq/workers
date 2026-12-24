@@ -69,6 +69,7 @@ import {
   notificationBindingId,
   observerFiredName,
 } from '@/lib/sessions/entry-mapper'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
@@ -616,7 +617,7 @@ export function MessageList({
   // Every reader below sees the one list: todo calls folded into their
   // notices (the checklist strip above the composer shows the list itself).
   const messages = useMemo(
-    () => withChecklistMarkers(rawMessages),
+    () => withChecklistMarkers(withoutRepeatedStops(rawMessages)),
     [rawMessages],
   )
   // Read from the raw transcript: a checklist notice is a system row, which

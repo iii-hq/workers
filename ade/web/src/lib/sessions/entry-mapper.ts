@@ -63,6 +63,7 @@ import {
   OBSERVER_FIRED_CUSTOM_TYPE,
   observerFiredOf,
 } from './stored-records'
+import { TURN_STOPPED_CUSTOM_TYPE, turnStoppedRow } from './turn-stopped'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
 export const COMPACTION_CUSTOM_TYPE = 'compaction'
@@ -178,6 +179,8 @@ function customSegments(
       return [compactionMarker(entryId, data, timestamp)]
     case HARNESS_SWITCH_CUSTOM_TYPE:
       return harnessSwitchDivider(entryId, data, timestamp)
+    case TURN_STOPPED_CUSTOM_TYPE:
+      return turnStoppedRow(entryId, data, timestamp)
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an

@@ -428,6 +428,7 @@ export interface SystemMessage extends BaseMessage {
     | 'skills'
     | 'model-note'
     | 'harness-switch'
+    | 'turn-stopped'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -458,6 +459,8 @@ export interface SystemMessage extends BaseMessage {
   observer?: ObserverFiredData
   /** Present on kind: 'harness-switch'. */
   harnessSwitch?: { from: string; to: string }
+  /** Present on kind: 'turn-stopped': the chat that stopped the run. */
+  turnStopped?: { by: ChatSender; turnId: string | null }
 }
 
 export interface SystemNoticeTechnicalDetails {
