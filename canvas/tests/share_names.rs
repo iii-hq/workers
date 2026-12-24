@@ -4,15 +4,16 @@ mod engines;
 
 use engines::lie::*;
 use engines::*;
-use iii_canvas::error::codes;
-use iii_canvas::folder::Canvas;
-use iii_canvas::folder::boards::{Draw, Outline};
-use iii_canvas::share::pack;
 use serde_json::json;
 
 /// Names that are files on this machine, and not on every other.
 #[test]
 fn names_that_another_machine_cant_have_are_refused() {
+    // Windows itself has no file of that name, wherever it is asked for.
+    let (screen, file) = match cfg!(windows) {
+        true => ("can't be the file of a screen", "is made of nothing"),
+        false => ("for a device", "for a device"),
+    };
     let lie = Lie::new();
     for device in [
         "CON.html",
@@ -22,13 +23,13 @@ fn names_that_another_machine_cant_have_are_refused() {
         "lpt³.html",
     ] {
         let said = lie.canvas(|canvas| canvas["screens"][0]["file"] = json!(device));
-        assert!(said.contains("for a device"), "{device}: {said}");
+        assert!(said.contains(screen), "{device}: {said}");
     }
     let mug = "assets/img/mug one.png";
     for (place, told) in [
-        ("assets/NUL.png", "for a device"),
-        ("assets/con/mug.png", "for a device"),
-        ("assets/img/lpt1", "for a device"),
+        ("assets/NUL.png", file),
+        ("assets/con/mug.png", file),
+        ("assets/img/lpt1", file),
         ("assets/IMG/MUG one.png", "in one place"),
         ("assets/img/mug one.png/mug.png", "in one place"),
         ("assets/Img/Mug One.png/mug.png", "in one place"),
@@ -53,6 +54,11 @@ fn names_that_another_machine_cant_have_are_refused() {
 #[cfg(not(windows))]
 #[test]
 fn a_canvas_with_names_for_devices_opens() {
+    use iii_canvas::error::codes;
+    use iii_canvas::folder::Canvas;
+    use iii_canvas::folder::boards::{Draw, Outline};
+    use iii_canvas::share::pack;
+
     let a = Engine::new();
     let id = a.create("Old");
     a.file(&id, "assets/NUL.png", png(4, 4));

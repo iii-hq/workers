@@ -109,6 +109,13 @@ impl Here {
         all.pop()
     }
 
+    /// The canvas something arrived for, when it isn't all in its place.
+    fn arriving(&self) -> Option<PathBuf> {
+        let folder = std::fs::read_dir(self.store.folder()).unwrap();
+        let mut canvases = folder.map(|one| one.unwrap().path());
+        canvases.find(|canvas| canvas.join(".arriving/canvas.json").exists())
+    }
+
     fn path(&self, place: &str) -> PathBuf {
         let (ids, _) = self.store.each(|canvas| Ok(canvas.id.clone())).unwrap();
         self.store.folder_of(&ids[0]).join(place)
@@ -336,19 +343,10 @@ fn what_somebody_drew_since_it_stopped_stays_theirs() {
             break;
         }
         let here = here.again();
-        let half = std::fs::read_dir(here.store.folder()).unwrap().any(|one| {
-            let arriving = one.unwrap().path().join(".arriving/canvas.json");
-            arriving.exists()
-        });
-        if !half {
+        let Some(canvas) = here.arriving() else {
             continue;
-        }
+        };
         stopped += 1;
-        let folder = std::fs::read_dir(here.store.folder()).unwrap();
-        let mut canvases = folder.map(|one| one.unwrap().path());
-        let canvas = canvases
-            .find(|path| path.join(".arriving").exists())
-            .unwrap();
         std::fs::write(canvas.join("boards/cart.html"), "<p>mine").unwrap();
         let page = |here: &Here| {
             let id = canvas.file_name().unwrap().to_str().unwrap();
@@ -372,4 +370,97 @@ fn what_somebody_drew_since_it_stopped_stays_theirs() {
         assert_eq!(page(&here), "<p>mine", "{at}");
     }
     assert!(stopped > 5, "{stopped}");
+}
+
+/// It is in, the worker stops before it could remember that, and a person
+/// throws it away before the package comes again.
+#[test]
+fn what_is_thrown_away_right_after_it_stopped_stays_away() {
+    let trip = Trip::new();
+    let mut unknown = 0;
+    for at in 0.. {
+        let here = Here::new();
+        let (_, happened) = with_trouble(at, Trouble::Stopped, || trip.to(&here, &trip.first));
+        if !happened {
+            break;
+        }
+        let here = here.again();
+        let (ids, _) = here.store.each(|canvas| Ok(canvas.id.clone())).unwrap();
+        let Some(id) = ids.first() else {
+            continue;
+        };
+        let key = trip.from.public().to_string();
+        let came = here.store.with(id, |canvas| Ok(canvas.file.came.clone()));
+        let came = came.unwrap().expect("it says where it came from");
+        unknown += usize::from(here.store.taken(&key, &came.canvas).unwrap().is_none());
+        here.store.delete(id).unwrap();
+        let after = trip.to(&here, &trip.first).unwrap();
+        assert_eq!(after, Arrived::Already { canvas_id: None }, "{at}");
+    }
+    assert!(unknown > 0, "it is remembered before it is in");
+}
+
+/// The package comes again before anybody looked at the canvas: what began is
+/// ended first, and only then is it told what became of it.
+#[test]
+fn what_began_is_ended_before_the_answer() {
+    let trip = Trip::new();
+    let arrived = trip.arrived();
+    let mut ended = 0;
+    for at in (0..).step_by(3) {
+        let here = arrived.copy();
+        let (_, happened) = with_trouble(at, Trouble::Stopped, || trip.to(&here, &trip.second));
+        if !happened {
+            break;
+        }
+        let here = here.again();
+        let half = here.arriving().is_some();
+        let again = trip.to(&here, &trip.second).unwrap();
+        match again {
+            Arrived::Already { .. } if half => ended += 1,
+            Arrived::Already { .. } => {}
+            Arrived::Newer { rounds, .. } => assert!(!half && rounds == [3, 4, 5, 6], "{at}"),
+            other => panic!("{at}: {other:?}"),
+        }
+    }
+    assert!(ended > 5, "{ended}");
+}
+
+/// All of it is in, and the disk doesn't let what brought it be cleared away:
+/// a screen that is moved here since stays where it was put.
+#[cfg(unix)]
+#[test]
+fn what_is_in_isnt_brought_twice() {
+    use std::os::unix::fs::PermissionsExt;
+    let trip = Trip::new();
+    let arrived = trip.arrived();
+    let nth = arrived.state().unwrap().nth;
+    // The first step at which only the clearing away was left.
+    let here = (0..1_000).find_map(|at| {
+        let here = arrived.copy();
+        with_trouble(at, Trouble::Stopped, || trip.to(&here, &trip.second));
+        let is_in = here.arriving().is_some_and(|canvas| {
+            let file = std::fs::read(canvas.join("canvas.json")).unwrap();
+            let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+            file["came"]["nth"] != nth
+        });
+        is_in.then(|| here.again())
+    });
+    let here = here.expect("canvas.json is the last one saved");
+    let canvas = here.arriving().unwrap();
+    let left = canvas.join(".arriving");
+    let lock = |mode| std::fs::set_permissions(&left, PermissionsExt::from_mode(mode)).unwrap();
+    lock(0o555);
+    let id = canvas.file_name().unwrap().to_str().unwrap();
+    let place = |canvas: &mut Canvas| Ok(canvas.file.boards[0].x);
+    let moved = |canvas: &mut Canvas| {
+        canvas.file.boards[0].x += 5_000;
+        canvas.changed(What::Canvas);
+        Ok(canvas.file.boards[0].x)
+    };
+    let put = here.store.with(id, moved).unwrap();
+    assert_eq!(here.store.with(id, place).unwrap(), put);
+    lock(0o755);
+    assert_eq!(here.store.with(id, place).unwrap(), put);
+    assert!(!left.exists());
 }
