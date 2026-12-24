@@ -256,7 +256,10 @@ export function useTour(host: Host): TourController {
           const leaveInChat = () => {
             if (leftInChat.current !== step.id) chat.compose?.({ text })
             leftInChat.current = step.id
-            setNotSent({ stepId: step.id, note: 'The prompt waits in your chat. Send it there, then mark the step as done.' })
+            setNotSent({
+              stepId: step.id,
+              note: 'The prompt waits in your chat. Send it there, then mark the step as done.',
+            })
           }
           if (!id) return leaveInChat()
           // Back to the tour's chat first: the pane opens again when it was
