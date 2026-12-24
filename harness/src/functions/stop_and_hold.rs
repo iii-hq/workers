@@ -43,20 +43,23 @@ pub async fn handle(
         .note(&req.session_id, &req.on_their_way, AgentMessage::now_ms());
     // Before the turn hears of the stop: it reads the queue once more as it
     // ends. The person wants it to stop, whatever becomes of the queue.
+    // Noted first, for a send that is about to release what is held.
+    deps.cancels.note_stop(&req.session_id, asked_at);
     if let Err(error) = crate::held_queue::hold_session(deps, &req.session_id).await {
         tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
     }
-    let stopped = stop(
-        deps,
-        StopRequest {
-            session_id: req.session_id,
-            turn_id: None,
-            quiet_deadlines: true,
-        },
-        asked_at,
-    );
+    let request = StopRequest {
+        session_id: req.session_id.clone(),
+        turn_id: None,
+        quiet_deadlines: true,
+    };
+    let stopped = Box::pin(stop(deps, request, asked_at)).await;
+    if stopped.is_err() {
+        // The turn goes on, and so may what the person writes.
+        deps.cancels.forget_stop(&req.session_id, asked_at);
+    }
     Ok(StopAndHoldResponse {
-        stopping: Box::pin(stopped).await?.stopping,
+        stopping: stopped?.stopping,
     })
 }
 

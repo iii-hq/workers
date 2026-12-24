@@ -129,3 +129,26 @@ async fn a_stop_holds_the_queue_and_what_was_on_its_way() {
     assert_eq!(given(&stack), ["e_idem_k0"]);
     assert_eq!(held(&stack).await, 2);
 }
+
+// Prevents: a Stop pressed right after a new message sending the paused ones,
+// which that message was about to take along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_right_after_a_message_keeps_the_others_held() {
+    let stack = restarted().await;
+    let written_at = stack.deps.cancels.tick(None);
+    let asked_at = stack.deps.cancels.tick(None);
+    stack.deps.cancels.note_stop("s1", asked_at);
+
+    crate::held_queue::follow(&stack.deps, "s1", written_at)
+        .await
+        .unwrap();
+
+    assert_eq!(held(&stack).await, 2);
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    // One written after the Stop takes them along.
+    let later = stack.deps.cancels.tick(None);
+    crate::held_queue::follow(&stack.deps, "s1", later)
+        .await
+        .unwrap();
+    assert_eq!(held(&stack).await, 0);
+}

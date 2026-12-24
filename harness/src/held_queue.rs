@@ -248,12 +248,22 @@ pub(crate) async fn follow(deps: &Deps, session_id: &str, at: i64) -> Result<(),
         return Ok(());
     }
     let _guard = deps.locks.guard(session_id).await;
+    // The person stopped after they wrote it: the held ones stay.
+    let stopped = || deps.cancels.stopped_since(session_id, Some(at)).is_some();
+    if stopped() {
+        return Ok(());
+    }
     match ext_turn::get_record(deps, session_id).await? {
         Some(record) if record.status != TurnStatus::Failed => {
-            ext_turn::resume_locked(deps, record, at).await.map(|_| ())
+            ext_turn::resume_locked(deps, record, at).await?;
         }
-        _ => Ok(()),
+        _ => return Ok(()),
     }
+    // It notes itself before it holds the queue: one of the two sees the other.
+    if stopped() {
+        hold_session(deps, session_id).await?;
+    }
+    Ok(())
 }
 
 /// `harness::resume_queued`: release the held messages. A running turn reads

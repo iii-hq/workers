@@ -1866,6 +1866,9 @@ async fn try_enqueue(
     }
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
+    // Again, after the wait for the lock.
+    let arrives_held = arrives_held || expected_held();
+    row.held = arrives_held;
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
         Some(at) => crate::held_queue::release(deps, session_id, at).await?,
@@ -1877,11 +1880,6 @@ async fn try_enqueue(
         return Err(error);
     }
     drop(topology);
-    // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
-    // `harness::status` → `queued` without polling.
-    deps.events
-        .emit_queued(session_id, &entry_id, row.queued_at)
-        .await;
     // The Stop may have come while the row was written: it names the message
     // before it reads the queue, so one of the two sees the other.
     let held_late = !arrives_held && expected_held();
@@ -1890,6 +1888,11 @@ async fn try_enqueue(
         late.push(row.clone());
         crate::held_queue::hold_again(deps, late).await;
     }
+    // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
+    // `harness::status` → `queued` without polling.
+    deps.events
+        .emit_queued(session_id, &entry_id, row.queued_at)
+        .await;
     if arrives_held || held_late {
         let outcome = StartOutcome {
             session_id: session_id.to_string(),
