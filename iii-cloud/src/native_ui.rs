@@ -51,6 +51,8 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
     use crate::functions::catalog;
 
@@ -81,6 +83,25 @@ mod tests {
                 "queue"
             ]
         );
+    }
+
+    /// Its letters are written as themselves (`shortChildren`): what the
+    /// worker carries is the file, byte for byte, and its version is of those.
+    #[test]
+    fn the_bundle_is_the_file_byte_for_byte() {
+        let file = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/native-ui/dist/native.js"
+        ))
+        .unwrap();
+        assert!(BUNDLE.as_bytes() == file, "not the file that was built");
+        assert!(BUNDLE.contains('’') && BUNDLE.len() > BUNDLE.chars().count());
+        let of_the_file: String = Sha256::digest(&file)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let meta = native_ui().metadata();
+        assert_eq!(meta["native_ui"]["bundle"]["hash"], of_the_file);
     }
 
     /// A function renamed here and not there would be a page that never

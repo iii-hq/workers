@@ -12,8 +12,9 @@
  *   page within the load budget, and mounts `root` without an error.
  *
  * `dropTestTags: true` leaves the tags of what only shows something out of
- * the bundle, and `shortChildren: true` writes every component's children in
- * fewer bytes, for an app close to its limit. With either, the smoke run
+ * the bundle, and `shortChildren: true` writes every component's children,
+ * a choice between two values and the letters outside ASCII in fewer bytes,
+ * for an app close to its limit. With either, the smoke run
  * checks the icon of each widget and the bundle doesn't carry the
  * catalogue's names: a name no host has fails the build.
  *
@@ -195,6 +196,50 @@ function shortChildrenPlugin() {
   }
 }
 
+/** Whether it is a value and nothing else, written out: no element, and nothing that may give one. */
+function isPlainValue(node) {
+  if (t.isUnaryExpression(node)) return isPlainValue(node.argument)
+  if (t.isArrayExpression(node)) return node.elements.every(isPlainValue)
+  if (t.isConditionalExpression(node)) return isPlainValue(node.consequent) && isPlainValue(node.alternate)
+  // A template is text, whatever is in it.
+  return t.isLiteral(node) ? !t.isRegExpLiteral(node) : t.isIdentifier(node, { name: 'undefined' })
+}
+
+/**
+ * The other half of `shortChildren`: `a() ? 8 : 16` in JSX becomes
+ * `memo(() => !!a())() ? 8 : 16`, so that an element isn't made again while
+ * the answer stays the same. Between two values there is nothing to make:
+ * it goes back to what was written.
+ */
+function plainChoicesPlugin() {
+  return {
+    name: 'iii-native-ui-plain-choices',
+    visitor: {
+      Program(program) {
+        const memo = program.node.body
+          .filter((n) => n.type === 'ImportDeclaration' && n.source.value === RENDERER)
+          .flatMap((n) => n.specifiers)
+          .find((s) => s.imported?.name === 'memo')?.local.name
+        if (!memo) return
+        program.traverse({
+          ConditionalExpression({ node, scope }) {
+            const { test, consequent, alternate } = node
+            const made = t.isCallExpression(test) && !test.arguments.length ? test.callee : null
+            if (!t.isCallExpression(made) || !t.isIdentifier(made.callee, { name: memo })) return
+            if (scope.getBinding(memo)?.scope !== program.scope) return
+            const [asked] = made.arguments
+            if (!t.isArrowFunctionExpression(asked) || t.isBlockStatement(asked.body)) return
+            if (!isPlainValue(consequent) || !isPlainValue(alternate)) return
+            const not = (n) => t.isUnaryExpression(n, { operator: '!' })
+            const said = asked.body
+            node.test = not(said) && not(said.argument) ? said.argument.argument : said
+          },
+        })
+      },
+    },
+  }
+}
+
 /**
  * widget.ts without its look at the icon of each widget, and so a bundle
  * without the catalogue's names. The part is marked by comments, and not by
@@ -238,7 +283,10 @@ export function nativeUiPlugin({ dropTestTags = false, shortChildren = false, ch
           ],
         })
         if (shortChildren && out?.ast) {
-          out = await transformFromAstAsync(out.ast, out.code, { ...plain, plugins: [shortChildrenPlugin] })
+          out = await transformFromAstAsync(out.ast, out.code, {
+            ...plain,
+            plugins: [plainChoicesPlugin, shortChildrenPlugin],
+          })
         }
         return { contents: out?.code ?? '', loader: 'js', resolveDir: dirname(args.path) }
       })
@@ -258,6 +306,8 @@ function esbuildOptions({ entry, ns, minify, dropTestTags, shortChildren, checkI
     conditions: ['browser', 'production'],
     mainFields: ['module', 'main'],
     minify,
+    // A letter outside ASCII is 2 or 3 bytes as itself, and 6 as `\u2019`.
+    ...(shortChildren ? { charset: 'utf8' } : {}),
     define: { 'process.env.NODE_ENV': '"production"', __IIIUI_NS__: JSON.stringify(ns) },
     legalComments: 'none',
     logLevel: 'silent',

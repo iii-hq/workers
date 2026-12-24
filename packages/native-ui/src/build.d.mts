@@ -71,7 +71,10 @@ export interface BuildOptions {
    * children, about 7 for each other prop that is read by a getter. They are
    * the getters JSX would have, defined as the component is made, which
    * takes a few percent more time to draw; where a prop is read by a getter
-   * and another isn't, `Object.keys` gives the plain ones first. Default false.
+   * and another isn't, `Object.keys` gives the plain ones first. A choice
+   * between two values written out has no memo around its condition, and
+   * letters outside ASCII are written as themselves (the bundle is UTF-8).
+   * Default false.
    */
   shortChildren?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */

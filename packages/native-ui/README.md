@@ -1175,7 +1175,10 @@ namespace before the host's `init`. Then:
   for each other prop read by a getter. They are the same getters, defined
   as the component is made: drawing takes a few percent longer, and
   `Object.keys(props)` gives the plain ones first. Beside a spread they stay
-  as they are, since the order says which one wins.
+  as they are, since the order says which one wins. A choice between two
+  values written out (`wide() ? 16 : 8`) loses the memo Solid puts around its
+  condition, and letters outside ASCII are written as themselves: the bundle
+  is UTF-8 then, and its `size` and `hash` are of its bytes, as always.
   With either, the bundle doesn't carry the catalogue's icon names (3.5 KiB
   in an app with widgets): the smoke run looks at each widget's icon, and
   the build fails on a name that isn't there, where the app would only log

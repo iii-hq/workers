@@ -263,6 +263,59 @@ describe('buildNativeUi', () => {
       }
     })
 
+    describe('a choice, and letters outside ASCII', () => {
+      const pair = async () => [
+        await built('choices.js', {}, 'choices'),
+        await built('choices-short.js', { shortChildren: true }, 'choices'),
+      ]
+      const memos = async (shortChildren: boolean) => {
+        const r = await built(`choices-long-${shortChildren}.js`, { shortChildren, minify: false }, 'choices')
+        return r.source.slice(r.source.indexOf('fixtures/choices.tsx')).match(/\bmemo\d*\(\(\) =>/g)?.length ?? 0
+      }
+
+      it('is as Solid writes it unless it is asked for', async () => {
+        const [usual] = await pair()
+        expect((await built('choices-off.js', { shortChildren: false }, 'choices')).sha256).toBe(usual.sha256)
+        // Nothing but ASCII: as every bundle was so far.
+        expect(usual.source).toMatch(/^[\0-\x7f]*$/)
+      })
+
+      it('between two values has no memo of its own, and between elements keeps it', async () => {
+        // Solid gives one to the tone, the text and the two rows: the rows, which hold elements, keep theirs.
+        expect([await memos(false), await memos(true)]).toEqual([4, 2])
+      })
+
+      it('says the same, and makes no element again while its answer is the same', async () => {
+        const [usual, short] = await pair()
+        for (let n = 0; n < 6; n++) {
+          const [a, b] = [usual, short].map(({ host }) =>
+            ['text', 'element', 'either', 'matches', 'many', 'few', 'some'].map((tag) => host.findAll(tag)),
+          )
+          expect(b).toEqual(a)
+          const root = [usual, short].map(({ host }) => host.findAll({ type: 'Column' }).map((c) => c.props))
+          expect(root[1]).toEqual(root[0])
+          for (const { host } of [usual, short]) await host.press('more')
+        }
+        for (const { host } of [usual, short]) {
+          // The second and the third there were: four more presses made none.
+          expect(['many', 'some'].map((tag) => host.find(tag).props?.text)).toEqual([
+            'many, element 3',
+            'some, element 2',
+          ])
+          expect([host.errors, host.exceptions, host.violations]).toEqual([[], [], []])
+        }
+      })
+
+      it('is counted and hashed by its bytes, and has the letters as they are', async () => {
+        const [, short] = await pair()
+        expect(short.source).toContain('It isn’t many… · é ñ 日本 🙂 😀 \\uD83D')
+        const file = readFileSync(join(dir, 'choices-short.js'))
+        expect([short.bytes, short.sha256]).toEqual([file.length, createHash('sha256').update(file).digest('hex')])
+        expect(short.bytes).toBeGreaterThan(short.source.length)
+        expect(short.host.find('text').props?.text).toBe('It isn’t many… · é ñ 日本 🙂 😀 \ud83d')
+      })
+    })
+
     describe('the other props', () => {
       const both = async () => [
         await built('getters.js', {}, 'getters'),
