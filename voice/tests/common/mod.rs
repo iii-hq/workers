@@ -19,6 +19,10 @@ pub struct Bus {
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
+    /// How long it takes to answer one function, while it answers the others.
+    slow: Mutex<HashMap<String, Duration>>,
+    /// How long it takes to answer anything.
+    pub takes: Mutex<Duration>,
     /// An engine that has started again has the configuration without its
     /// schema.
     lost_the_schema: Mutex<bool>,
@@ -45,6 +49,12 @@ impl Bus {
     pub fn answer(&self, function_id: &str, answer: Value) {
         let mut answers = self.answers.lock().unwrap();
         answers.insert(function_id.to_string(), answer);
+    }
+
+    /// From now on it takes this long to answer `function_id`.
+    pub fn slows(&self, function_id: &str, by: Duration) {
+        let mut slow = self.slow.lock().unwrap();
+        slow.insert(function_id.to_string(), by);
     }
 
     /// The functions that were given `word`, anywhere in what they were asked.
@@ -174,6 +184,8 @@ impl Bus {
             configuration: Mutex::new(configuration),
             answers: Mutex::default(),
             asked: Mutex::default(),
+            slow: Mutex::default(),
+            takes: Mutex::default(),
             lost_the_schema: Mutex::default(),
             registered: Mutex::default(),
             observers: Mutex::default(),
@@ -216,6 +228,18 @@ impl Bus {
                     };
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
                     if let Some(answer) = bus.take(&frame) {
+                        let function_id = answer["function_id"].as_str().unwrap_or_default();
+                        let slow = bus.slow.lock().unwrap().get(function_id).copied();
+                        if let Some(slow) = slow {
+                            let to_workers = bus.to_workers.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(slow).await;
+                                let _ = to_workers.send(Some(answer));
+                            });
+                            continue;
+                        }
+                        let takes = *bus.takes.lock().unwrap();
+                        tokio::time::sleep(takes).await;
                         let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                     }
                 }

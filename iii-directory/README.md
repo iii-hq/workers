@@ -122,8 +122,10 @@ npx skills add iii-hq/workers --all
 
 ## Configuration
 
-Runtime settings live in the **`configuration` worker** under id
-**`iii-directory`** (the same pattern `database` and `storage` use). At boot
+Runtime settings live in the **`configuration` worker** under
+`III_CONFIG_NAME` (default `iii-directory`). ADE calls the internal
+`directory::configuration-id` in its project's namespace to get that ID
+before reading `registry_search` from the shared configuration service. At boot
 the worker registers its JSON Schema, reads the live value via
 `configuration::get` (the configuration worker env-expands `${VAR}`), and observes
 `configuration::on-updated` for its entry so it re-fetches on change.

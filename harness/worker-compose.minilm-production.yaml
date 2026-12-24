@@ -72,7 +72,7 @@ containers:
     scripts: { run: cargo run --locked --bin approval-gate }
   canvas:
     worker: path://../canvas
-    start_after: [state]
+    start_after: [browser]
     scripts: { run: cargo run --locked --bin canvas }
   code-runner:
     worker: path://../code-runner

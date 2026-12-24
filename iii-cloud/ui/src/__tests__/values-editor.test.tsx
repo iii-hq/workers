@@ -412,7 +412,7 @@ describe('Save', () => {
     await type(input('SESSION_SECRET'), 'kept-value')
     await click(btn('Save 13'))
     await flush()
-    expect(text()).toContain('Another environment was selected while you chose. Nothing was saved')
+    expect(text()).toContain('Another environment is selected now. Nothing was changed')
     expect(input('SESSION_SECRET').value).toBe('kept-value')
     expect(btn('Save 13')).toBeTruthy()
   })

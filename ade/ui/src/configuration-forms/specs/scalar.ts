@@ -74,23 +74,6 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
     ],
   },
   {
-    id: 'canvas',
-    title: 'Canvas',
-    description: 'Canvas size limits.',
-    sections: [
-      {
-        title: 'Limits',
-        fields: [
-          number('max_source_bytes', 'Maximum source bytes', 'Largest Excalidraw or Mermaid source accepted.', {
-            min: 1,
-          }),
-          number('max_list', 'Maximum list size', 'Most canvases returned per list.', { min: 1 }),
-        ],
-      },
-    ],
-    expectedFields: ['max_source_bytes', 'max_list'],
-  },
-  {
     id: 'computer',
     title: 'Computer',
     description: 'Desktop sessions, capture and sandbox.',

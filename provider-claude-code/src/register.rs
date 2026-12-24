@@ -203,7 +203,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(
                 iii.clone(),
                 http.clone(),
@@ -212,6 +212,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                 accounts.clone(),
             ),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            &[],
         )
         .description(surface::STREAM_DESC)
         .metadata(json!({ "internal": true })),
@@ -268,7 +270,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             (iii.clone(), http.clone(), cache.clone(), accounts.clone());
         iii.register_function(
             surface::COUNT_TOKENS_ID,
-            typed_async_with_bad_request(
+            llm_router::provider_scaffold::registration::typed_async_with_inputs(
                 move |req: crate::count_tokens::CountTokensRequest| {
                     let (iii, http, cache, accounts) = (
                         iii_count.clone(),
@@ -282,6 +284,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                     }
                 },
                 |e: serde_json::Error| invalid_request(format!("bad CountTokensRequest: {e}")),
+                |e: serde_json::Error| invalid_request(format!("bad CountTokensRequest: {e}")),
+                &[],
             )
             .description(surface::COUNT_TOKENS_DESC)
             .metadata(json!({ "internal": true })),

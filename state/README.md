@@ -69,6 +69,16 @@ The `harness_binding` and `harness_binding_owner` scopes are reserved
 control-plane state: public functions reject direct access, omit them from
 group listings, and never emit their bookkeeping writes as state events.
 
+Every write refuses a value that the store could not read back after a restart,
+and changes nothing: one nested more than 122 levels deep (arrays and objects),
+or with the key `$serde_json::private::RawValue` in an object. For
+`state::update` and `state::barrier` it is the value that would be left stored;
+a barrier puts two levels around what an arrival carries, so that has 120.
+
+With `store_method: file_based`, a new scope is refused when its name takes more
+than 247 bytes as a file name: `A-Z a-z 0-9 - _ .` take one byte each, and any
+other character three for each of its bytes in UTF-8.
+
 ### Reading a scope
 
 `state::list` returns the values without their keys, all in one reply.

@@ -301,6 +301,23 @@ flowchart LR
 runtime connection settings, hosts injected worker UI assets, and transparently
 proxies `/ws` to the iii engine. The browser only ever talks to one origin.
 
+## Provider discovery
+
+The command palette, Add a provider and model setup follow **Include installable
+workers** in the Directory settings (`registry_search`, on by default). Turn it
+off to keep these views from fetching the public provider list automatically.
+ADE asks the current project's Directory for its configuration ID before
+reading the switch. If Directory is absent or predates
+`directory::configuration-id`, ADE offers **Search registry once** without
+asking you to update. If the settings read fails, times out or returns an
+invalid switch, ADE explains what to check. In each case, search waits for
+a click. Installed providers and local setup choices remain available.
+
+**Search registry once** fetches the provider list for this view without changing
+the setting. The browser contacts `api.workers.iii.dev` directly, including the
+console origin. The request uses the provider tag and pagination cursor. Search
+text stays local to the console and engine. Installing a worker is a separate action.
+
 ## Configuration
 
 The ADE worker registers a `console` entry with the central `configuration` worker.
@@ -496,6 +513,53 @@ requests are independent. Closing Settings does not wait for the workspace
 to select the pane, and cancelling the close leaves the pane request intact.
 If the form needs to confirm that the destination is visible, leave Settings
 open for the user to dismiss.
+
+## Optional registry update notes
+
+To show a reason beside Update on the Workers page, connect one trusted
+`package-updates` worker in the running Compose project's namespace. ADE
+calls that namespace only when the engine lists one live provider there and
+`compose::list` identifies the current file as the only project there.
+
+Use a separate namespace and report for each deployment. The report has no
+project or package identifier beyond the container name and versions. A
+shared report could show another project's note if these match. Clear or
+replace the provider's note when switching packages under the same name.
+Keep notes safe for all readers. The read-only function `package-updates::status`
+takes an empty object and returns a report like this one.
+
+```json
+{
+  "checkedAt": "2026-06-05T08:00:00Z",
+  "packages": [
+    { "name": "sample", "current": "1.0.0", "latest": "1.1.0", "reason": "Waiting for compatibility review." }
+  ]
+}
+```
+
+End the ISO timestamp with `Z` or a colon-separated offset such as `+00:00`.
+Include at most 1,000 entries. Each entry needs a nonempty container name
+and current version. For a channel such as `latest`, set `current` to the
+version resolved in the Compose lock (for example, `1.0.0`). Set `latest` to
+the target version or `null` if unknown. Keep each reason between 1 and 500
+characters after trimming. An invalid entry hides the entire report. Check
+the browser console for the namespace and first invalid field, or for a
+failed or timed-out status call. Returning `null` produces no warning.
+
+Expose `package-updates::on-changed` in the same namespace. Call it with
+`{}` after publishing, replacing or clearing the report. Notify each new
+observer once when it becomes active, as `ade::workspace::on-changed` does,
+to cover changes during setup. Return `null` from `package-updates::status`
+when no report is available.
+
+While updates are available, the page reads the report when the view opens,
+on reconnect and on each change notification. It ignores the event payload.
+If the handler or observer throws during setup, check the browser console
+for the event and namespace. Without notifications, an open page can keep
+an old note until it reconnects or the view reopens.
+
+A dated note requires a unique match on container name, running version and
+update target. It never selects versions or prevents an update.
 
 ## Tech stack
 

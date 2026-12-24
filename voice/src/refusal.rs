@@ -37,7 +37,10 @@ fn field(name: &str) -> &str {
     if name.len() < SHORT { name } else { "a field" }
 }
 
-/// Whether an item of `agreed` can be the id of a service, `address:<host>`
+/// Ids of services: one list, or one for each side.
+const YESES: [&str; 2] = ["agreed", "agreed_for"];
+
+/// Whether an item of [`YESES`] can be the id of a service, `address:<host>`
 /// at the longest. Those are in the refusals on purpose: an app keeps the yes
 /// under the id it reads there.
 fn is_an_id(item: &Value) -> bool {
@@ -60,9 +63,12 @@ impl Sent {
             }
             Value::Array(items) => items
                 .iter()
-                .filter(|item| name != "agreed" || !is_an_id(item))
+                .filter(|item| !YESES.contains(&name) || !is_an_id(item))
                 .for_each(|item| self.note(name, item)),
-            Value::Object(fields) => fields.iter().for_each(|(name, item)| self.note(name, item)),
+            Value::Object(fields) => fields.iter().for_each(|(inner, item)| {
+                let yeses = YESES.contains(&name);
+                self.note(if yeses { name } else { inner }, item)
+            }),
             _ => {}
         }
     }
@@ -405,6 +411,13 @@ mod tests {
             assert_eq!(request.hide(error.clone()), error);
         }
         assert_eq!(request.hide(WORDS.into()), "text");
+        let each = json!({ "listening": [mira], "reading": [WORDS] });
+        let each = sent(json!({ "agreed_for": each }));
+        assert_eq!(each.hide(mira.to_string()), mira);
+        assert_eq!(each.hide(WORDS.into()), "agreed_for");
+        // The same word in another list may be one of the person's.
+        let hints = sent(json!({ "hints": [mira] }));
+        assert_eq!(hints.hide(mira.into()), "hints");
         let words = sent(json!({ "agreed": [WORDS] }));
         assert_eq!(words.hide(WORDS.into()), "agreed");
         let accents = "São Tomé e Príncipe, à tarde, às três".repeat(3);

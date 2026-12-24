@@ -6,6 +6,9 @@ import type { PlanStep, ProviderState, ToolScan } from '@/lib/onboarding/plan'
 import { ModelsStep } from './ModelsStep'
 import type { MachineSnapshot, OnboardingController } from './use-onboarding'
 
+vi.mock('@/lib/registry-search', () => ({
+  readRegistrySearch: async () => 'disabled',
+}))
 vi.mock('@/lib/workers-registry', () => ({
   fetchRegistryProviders: () => Promise.resolve([]),
 }))

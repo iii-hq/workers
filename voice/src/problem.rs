@@ -8,6 +8,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::compose::Standing;
+
 /// The two things a person chooses.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -233,6 +235,78 @@ impl Problem {
         Self {
             service: Some(service),
             ..Self::new(NOT_AGREED, message, &[WayOut::Agree])
+        }
+    }
+
+    /// The text of a dictation that a step opened or ended, or somebody who
+    /// can't be told from one. A yes was to the pipe, so there is none to ask
+    /// for.
+    pub fn stays_on_the_engine() -> Self {
+        Self::new(
+            "stays_on_engine",
+            "These are your words as you said them: a step of a pipe opened or ended this dictation, \
+             or Voice could not tell who did, so its text goes to no service to be tidied.",
+            &[],
+        )
+    }
+
+    /// The settings leave a side to a service, and name none that is there.
+    pub fn nobody(side: Side) -> Self {
+        let message = match side {
+            Side::Listening => "Nobody writes what you say on this engine. Choose who does.",
+            Side::Reading => "Nobody reads aloud on this engine. Choose who does.",
+        };
+        Self {
+            message: message.into(),
+            ..Self::off(side)
+        }
+    }
+
+    /// The worker of `service`, or without one llm-router, is not on the engine
+    /// now. `None`: nobody can tell what became of it.
+    pub fn not_here(side: Side, service: Option<Service>, standing: Option<Standing>) -> Self {
+        use WayOut::{Again, Choose, Install};
+        let problem = match (&service, standing) {
+            (Some(service), Some(Standing::NeverAdded)) => {
+                return Self::service(side, service.clone(), Fault::WorkerMissing);
+            }
+            (None, Some(Standing::NeverAdded)) => Self::new(
+                "worker_missing",
+                "Voice reaches services through the llm-router worker, which is not on this engine.",
+                &[Install, Choose],
+            ),
+            (who, standing) => {
+                let name = who.as_ref().map_or("llm-router", |it| &it.name);
+                let away = format!("{name} is not answering on this engine now.");
+                let (message, ways_out): (_, &[WayOut]) = match standing {
+                    // Compose leaves it so: only somebody brings it back.
+                    Some(Standing::Stopped) => (
+                        format!(
+                            "{name} stopped on this engine. Add it again to start it, or choose \
+                             another."
+                        ),
+                        &[Install, Choose],
+                    ),
+                    Some(Standing::Overdue) => (
+                        format!("{away} Try again in a moment, or add it again."),
+                        &[Again, Install, Choose],
+                    ),
+                    Some(_) => (
+                        format!("{away} Try again in a moment, or choose another."),
+                        &[Again, Choose],
+                    ),
+                    None => (
+                        format!("{away} Try again in a moment. If it was never added, add it."),
+                        &[Again, Install, Choose],
+                    ),
+                };
+                Self::new("worker_away", message, ways_out)
+            }
+        };
+        Self {
+            side: Some(side),
+            service,
+            ..problem
         }
     }
 

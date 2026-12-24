@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -19,7 +19,6 @@ import _lib  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXPERIMENTAL_WORKERS = {
     "a2ui",
-    "canvas",
     "document",
     "eval",
     "onboarding",

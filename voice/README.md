@@ -79,7 +79,13 @@ switch right under "Where it goes".
 
 `voice::choices::list` answers all of it, in sentences ready for a screen: what
 each option still `needs`, in order, its size on disk and in memory, and
-`goes_to`. `voice::choices::set` makes a choice:
+`goes_to`. A need of the kind `worker` with `installed: true` is one that comes
+by itself: it is starting, or restarts, and there is nothing to add. One that
+failed or that somebody stopped has `stopped: true`, and `compose::add` starts it
+again. Voice knows this from Compose, and waits five minutes for one that comes:
+then `voice::on-choice` says `options`, and the need has neither field and says
+that the worker does not answer. Without Compose every worker that is not there
+reads as one to add. `voice::choices::set` makes a choice:
 
 ```bash
 iii call voice::choices::set for=reading option=service:elevenlabs
@@ -125,7 +131,8 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
 options changed because a provider came, went, or got its key, or because a model
-was removed.
+was removed. A provider that restarts goes and comes: `needs` says so in between,
+and `options` comes again when it is back or gives up.
 
 ### Who the person said yes to
 
@@ -152,11 +159,38 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - **What goes on stays with who has it.** A dictation keeps who it began with to
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
-  goes on as it was. The one list is for who listens and for who reads.
+  goes on as it was. A stretch ends when the app closes a sentence, with `done`
+  or, muted, an empty chunk. Until then the sentences that a silence ends still
+  go to who the stretch began with, and whoever was chosen meanwhile hears
+  nothing: so it is in a hands-free talk that sends neither.
+- **A call has two sides**, and a yes to read the answers is none to hear the
+  person. `voice::call::start` takes a list for each, and goes by them through
+  the whole call, and for the sentence of a call that it takes the place of:
+
+  ```json
+  { "agreed":     ["elevenlabs", "sarvam"],
+    "agreed_for": { "listening": ["elevenlabs"], "reading": ["sarvam"] } }
+  ```
+
+  Both lists are needed, `[]` for no yes; `agreed` is not looked at then. An app
+  sends both fields: a Voice of before ignores `agreed_for` and goes by `agreed`.
+  With `agreed` alone, as apps of before send it, a yes counts for both sides:
+  choose `sarvam` to listen in the middle of that call, and it gets what the
+  person says next. The other functions do one thing each, so their `agreed` is
+  for that.
+- **Turned off, or taken out with `voice::choices::remove`**, who listens hears
+  no more of a call: `push` is refused with `listening_off`, and the sentence that
+  was being said goes to nobody. It stays so until the call ends: once another is
+  chosen, start a new one. A dictation goes on to its end.
+- **A yes taken back in the middle** ends the call or the dictation:
+  `voice::call::stop` or `voice::dictation::stop`, with `discard: true`. Without
+  it the last sentence still goes to who listens, to be written.
 - **The clean-up has its own**, in `voice::dictation::stop`: `cleanup.provider`
   beside the options that listen is who tidies (`local: true` runs on the
   engine's own machine and needs no yes). Without it neither the text nor the
   `hints` go to them: `text` is what was said, and `cleanup_problem` says why.
+  Its code `stays_on_engine` asks for no yes: a step of a pipe opened or ended
+  the dictation, or Voice could not tell who did, and no yes changes that.
   `stop` without `agreed` goes by the one of `start`.
 - **Absent, nothing is refused**, and every caller of before works as it did.
   A Voice of before ignores the field: `provider` on the options of
@@ -737,7 +771,11 @@ same goes for English and for a call without `language`:
 A service that fails answers the same shape, with `service` in place of `model`:
 `key_missing`, `key_refused`, `key_permission`, `plan_denied`, `credits_over`, `rate_limited`,
 `offline`, `service_failed`, `voice_gone`, and `not_agreed` before anything is
-sent. In a dictation `problem` carries it in
+sent. `worker_missing` is a worker to install. `worker_away` is one that is not
+there now, and `ways_out` says what helps: `again` for one that is starting,
+`install` for one that failed or was stopped, which adding it again starts, and
+both, `again` first, where Voice cannot tell or has waited five minutes for it.
+Voice asks Compose. In a dictation `problem` carries it in
 the event of that sentence and in the answer of `stop`; the rest of the dictation
 goes on. `live_words_stopped`, in a `partial` with no text, loses nothing: show
 its sentence.
@@ -778,7 +816,13 @@ iii call voice::call::stop call_id=c_… call_token=…
   a model that writes the language and a voice that speaks it. Its refusals are
   JSON objects with a `code`: `not_a_side_chat`, `harness_missing`,
   `voice_unavailable`, `too_many_calls` (`max_sessions` at a time), and the ones
-  of dictation. A side chat has one call; a second `start` ends the first.
+  of dictation. `voice_unavailable` has a `problem`: an object as those of a
+  dictation, with what the person can do for the answers to be read aloud. A side
+  chat has one call; a second `start` ends the first.
+- What fails later comes in an event, and the call goes on: `error`, one
+  sentence, and `problem` beside it when there is something the person can do.
+  When an answer could not be read aloud, `entry_id` is its message in the side
+  chat, and the rest of it is not read either.
 - `start` answers a `call_token`, and `push`, `cut` and `stop` ask for it:
   observers of `voice::on-call` learn the `call_id`, and only the app that
   started the call may use it. No worker can observe the functions that carry
@@ -832,6 +876,17 @@ iii call voice::call::stop call_id=c_… call_token=…
   turn to be sent had not come (`takes_back` names the message such a one had
   been given). That goes for every end but `failed`. The agent stops at once,
   and `duration_secs` counts until the end was asked for.
+- **`stop` with `discard: true` drops that sentence instead**: from then on none
+  of its sound goes to who listens, and it is not in `turns`. It also works while
+  another `stop` still waits for the last words. A sentence that ended just
+  before may be on its way: a request through the router can't be called back,
+  so the service may still get that one, and its text is dropped. One that goes
+  while it is said is given up halfway, and the connection to a server of your
+  own is closed. If the connection to ElevenLabs is still opening, none of such a
+  sentence is sent, also when it has just ended; `provider-elevenlabs` up to
+  0.2.6 sends it once the connection is open. A second `start` in the same side
+  chat drops the sentence of the first call too, when its `agreed` doesn't name
+  who was listening there.
 - `stop` returns the call's `turns`, who said or did what, when and for how
   long, and answers the same for ten minutes after the end.
   `harness::side-chat::summarize { session_id, items: true }` then says what
@@ -1128,7 +1183,7 @@ fields.
 | `voice::on-transcript` | none | `input.session_id`, `input.kind` | `TranscriptEvent { session_id, seq, kind: partial \| final \| closed \| error, text, segment, timestamp_ms, reason? }` |
 | `voice::on-session-started` | none | `input.session_id` | `SessionStartedEvent { session_id, model, timestamp_ms }` |
 | `voice::on-session-stopped` | none | `input.session_id` | `SessionStoppedEvent { session_id, reason: stopped \| discarded \| idle \| shutdown, timestamp_ms }` |
-| `voice::on-call` | none | `input.session_id` (the side chat), `input.call_id`, `input.state` | `CallEvent { call_id, session_id, seq, state, timestamp_ms, words?, interrupts?, resume?, discard?, sentence?, tool?, approval?, more_approvals?, error?, reason?, duration_secs?, turns?, complete? }`, without the sound |
+| `voice::on-call` | none | `input.session_id` (the side chat), `input.call_id`, `input.state` | `CallEvent { call_id, session_id, seq, state, timestamp_ms, words?, interrupts?, resume?, discard?, sentence?, tool?, approval?, more_approvals?, error?, problem?, entry_id?, reason?, duration_secs?, turns?, complete? }`, without the sound |
 | `voice::on-model-progress` | none | `input.id`, `input.done` | `Progress { id, file, received_bytes, total_bytes, done, error? }` |
 | `voice::on-choice` | none | `input.for`, `input.state` | `ChoiceEvent { for?, option?, state: getting \| chosen \| failed \| cancelled \| options, received_bytes?, total_bytes?, problem?, timestamp_ms }` |
 | `voice::on-hotkey` | none | `input.action` | `HotkeyEvent { key: fn, action: down \| up \| chord, timestamp_ms }`; macOS only, with Input Monitoring for the app running iii (`voice::doctor` reports `fn_key`) |

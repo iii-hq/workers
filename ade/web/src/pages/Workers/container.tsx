@@ -1,5 +1,8 @@
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import {
+  useContainerNarrow,
+  useDateTimeFormat,
+} from '@iii-dev/console-ui/hooks'
 import {
   ArrowDownToLine,
   Check,
@@ -501,6 +504,7 @@ function LogTab({
   name: string
   logPath?: string
 }) {
+  useDateTimeFormat()
   const [lines, setLines] = useState<Line[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [follow, setFollow] = useState(true)

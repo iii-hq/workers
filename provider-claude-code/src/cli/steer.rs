@@ -78,6 +78,18 @@ impl Worker {
         if let Some(why) = message_refusal(&message) {
             return refuse(why);
         }
+        // An app that answers by message chose on a held message's card,
+        // while Claude goes on: the turn stays Claude's.
+        let chosen = self.with(&id, |s| {
+            s.turn.as_ref().filter(|t| t.id == turn_id && !t.stopping)?;
+            crate::cli::message::answered_by(s, &message)
+        });
+        if let Some((question, choice)) = chosen.flatten() {
+            tracing::info!(session = %id, turn = %turn_id, "a message sent into the turn answers a held message's card");
+            let me = self.clone();
+            tokio::spawn(async move { me.answer_held_by_message(&id, &question, choice).await });
+            return json!({ "accepted": true });
+        }
         // A launch held by a card (its message not typed yet): the message
         // waits in the queue; the card's own answer, or Stop, moves the
         // launch on.
@@ -154,20 +166,28 @@ impl Worker {
         self.save_state();
         // Typed even when the turn is being stopped: Claude Code then runs it
         // after the interruption, as the terminal does with a queued message.
+        // Not while a held message's dialog is over the prompt: the Stop
+        // ends its wait, as that of a message not typed yet (`behind.rs`).
+        let given_up = || {
+            self.with(id, |s| {
+                !s.steers.iter().any(|p| p.entry_id == entry_id)
+                    || s.stop_owed.is_some() && s.turn.as_ref().is_none_or(|t| t.stopping)
+            }) != Some(false)
+        };
         let typed = match self.pane(id).filter(|p| p.alive()) {
             Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             Some(p) => p
-                .paste_and_enter(&text, || false)
+                .paste_and_enter(&text, given_up)
                 .await
-                .map(|_| ())
                 .map_err(|e| e.to_string()),
             None => Err("no terminal is attached to Claude Code".to_string()),
         };
         let error = match typed {
-            Ok(()) => {
+            Ok(true) => {
                 tracing::info!(session = %id, entry = %entry_id, "the message is typed into Claude Code");
                 return;
             }
+            Ok(false) => "it was stopped under a held message's dialog".to_string(),
             Err(error) => error,
         };
         tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
@@ -281,7 +301,7 @@ impl Worker {
     /// At the start, before the transcript is skipped to its end: the
     /// messages on their way that Claude Code took or ran while the worker
     /// was away are not any more.
-    pub fn steers_taken_while_away(&self, id: &str) {
+    pub fn steers_taken_while_away(&self, id: &str, end: u64) {
         let Some(offset) = self.with(id, |s| (!s.steers.is_empty()).then_some(s.offset)) else {
             return;
         };
@@ -291,13 +311,10 @@ impl Worker {
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        let Ok(size) = std::fs::metadata(&file).map(|m| m.len()) else {
-            return;
-        };
-        if size <= offset {
+        if end <= offset {
             return;
         }
-        let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, size - offset) else {
+        let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
             return;
         };
         let taken = self
@@ -354,6 +371,9 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     }
     if !s.asks.is_empty() {
         return Some("a question card waits for its answer");
+    }
+    if crate::cli::message::waits(s) {
+        return Some("a message from another conversation waits for its answer");
     }
     let Some(turn) = &s.turn else {
         return Some("no turn runs");

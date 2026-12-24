@@ -255,7 +255,7 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(
                 iii.clone(),
                 http.clone(),
@@ -264,6 +264,8 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
                 auth.clone(),
             ),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            &[],
         )
         .description(surface::STREAM_DESC)
         .metadata(json!({ "internal": true })),
@@ -287,9 +289,17 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
     );
     iii.register_function(
         surface::COUNT_TOKENS_ID,
-        RegisterFunction::new_async(|req: crate::count_tokens::CountTokensRequest| async move {
-            crate::count_tokens::handle(req)
-        })
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+            |req: crate::count_tokens::CountTokensRequest| async move {
+                crate::count_tokens::handle(req)
+            },
+            llm_router::provider_scaffold::registration::sdk_decode_error,
+            |e| crate::errors::invalid_request(format!("bad CountTokensRequest: {e}")),
+            &[],
+        )
+        .response_format(llm_router::provider_scaffold::registration::schema_of::<
+            crate::count_tokens::CountTokensResponse,
+        >())
         .description(surface::COUNT_TOKENS_DESC)
         .metadata(json!({ "internal": true })),
     );

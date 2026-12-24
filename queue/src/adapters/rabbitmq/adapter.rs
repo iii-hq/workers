@@ -67,6 +67,7 @@ use uuid::Uuid;
 use crate::adapter::{
     Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, Stage, TopicInfo,
 };
+use crate::config::broker_address;
 use crate::store::{Counted, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
@@ -249,8 +250,7 @@ impl OpsConnection {
     async fn connect(amqp_url: &str) -> anyhow::Result<Self> {
         let connection = Connection::connect(amqp_url, ConnectionProperties::default())
             .await
-            // Never the URL: it carries the password.
-            .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?;
+            .map_err(|e| connect_error(amqp_url, e))?;
         let errored = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&errored);
         let mut events = Box::pin(connection.events_listener());
@@ -1101,6 +1101,15 @@ impl RabbitMQAdapter {
     }
 
     pub async fn new(config: RabbitMQConfig, invoker: Arc<dyn Invoker>) -> anyhow::Result<Self> {
+        // One limit for the connect and what opens on it: the client has none of
+        // its own, and a broker can stop at any step and leave it waiting.
+        let url = config.amqp_url.clone();
+        tokio::time::timeout(RECONNECT_CONNECT_TIMEOUT, Self::open(config, invoker))
+            .await
+            .map_err(|_| no_connection(&url))?
+    }
+
+    async fn open(config: RabbitMQConfig, invoker: Arc<dyn Invoker>) -> anyhow::Result<Self> {
         // Both `ring` and `aws-lc-rs` are compiled in, so rustls panics on the
         // first amqps:// connect unless a default is installed. Err means one
         // is already installed, which is fine.
@@ -1108,8 +1117,7 @@ impl RabbitMQAdapter {
         let connection = Arc::new(
             Connection::connect(&config.amqp_url, ConnectionProperties::default())
                 .await
-                // Never the URL: it carries the password.
-                .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?,
+                .map_err(|e| connect_error(&config.amqp_url, e))?,
         );
         let (lost_tx, lost) = watch::channel(false);
         let mut events = Box::pin(connection.events_listener());
@@ -1223,6 +1231,26 @@ impl std::fmt::Display for NoSuchQueue {
 }
 
 impl std::error::Error for NoSuchQueue {}
+
+/// The broker did not answer the connect in time: names it without the user and
+/// the password, in the log too.
+fn no_connection(amqp_url: &str) -> anyhow::Error {
+    let broker = broker_address(amqp_url);
+    let error = anyhow::anyhow!(
+        "Failed to connect to RabbitMQ at {broker}: no answer in {RECONNECT_CONNECT_TIMEOUT:?}"
+    );
+    tracing::error!("{error}");
+    error
+}
+
+/// The client's error for a URL it cannot read quotes the whole URL.
+fn connect_error(amqp_url: &str, error: lapin::Error) -> anyhow::Error {
+    let address = broker_address(amqp_url);
+    let text = error
+        .to_string()
+        .replace(&format!("'{amqp_url}'"), &format!("'{address}'"));
+    anyhow::anyhow!("Failed to connect to RabbitMQ at {address}: {text}")
+}
 
 /// One of the DLQs a name covers.
 #[derive(Debug, Clone)]
@@ -2755,6 +2783,118 @@ async fn requeue_rabbitmq_deliveries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A broker that takes a connection and stops: after `tune`, or, when
+    /// `opens`, at the first channel. The receiver ends when the client waits
+    /// for the answer that does not come.
+    fn silent_broker(opens: bool) -> (u16, tokio::sync::oneshot::Receiver<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let frame = |method: &[u8]| {
+            let size = (method.len() as u32).to_be_bytes();
+            [&[1u8, 0, 0][..], &size[..], method, &[0xCE]].concat()
+        };
+        let start = frame(b"\0\x0a\0\x0a\0\x09\0\0\0\0\0\0\0\x05PLAIN\0\0\0\x05en_US");
+        let tune = frame(b"\0\x0a\0\x1e\x07\xff\0\x02\0\0\0\x3c");
+        let open_ok = frame(b"\0\x0a\0\x29\0");
+        let (waiting, waits) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut read = Vec::new();
+            // Reads on until the client has sent the method `class`, `method`.
+            let mut until = |socket: &mut std::net::TcpStream, method: [u8; 4]| {
+                while !read.windows(4).any(|bytes| bytes == method) {
+                    let mut more = [0; 4096];
+                    let n = socket.read(&mut more).unwrap();
+                    assert!(n > 0);
+                    read.extend_from_slice(&more[..n]);
+                }
+            };
+            // The protocol header, `start-ok`, then `open`.
+            until(&mut socket, *b"AMQP");
+            socket.write_all(&start).unwrap();
+            until(&mut socket, [0, 10, 0, 11]);
+            socket.write_all(&tune).unwrap();
+            until(&mut socket, [0, 10, 0, 40]);
+            if opens {
+                socket.write_all(&open_ok).unwrap();
+                until(&mut socket, [0, 20, 0, 10]);
+            }
+            waiting.send(()).unwrap();
+            while socket.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {}
+        });
+        (port, waits)
+    }
+
+    #[tokio::test]
+    async fn a_url_the_client_cannot_read_is_not_in_the_error() {
+        let url = "amqp:user:made-up@host";
+        let error = OpsConnection::connect(url).await.err().unwrap().to_string();
+        assert!(
+            error.starts_with("Failed to connect to RabbitMQ at "),
+            "{error}"
+        );
+        assert!(!error.contains("made-up"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_url_does_not_break_up_the_error() {
+        let error = OpsConnection::connect("").await.err().unwrap().to_string();
+        let start = "Failed to connect to RabbitMQ at the configured address: ";
+        let client = error.strip_prefix(start).expect(&error);
+        assert!(!client.contains("the configured address"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connect_names_the_broker() {
+        // Port 1: nothing listens.
+        let url = "amqp://user:made-up@127.0.0.1:1";
+        let error = OpsConnection::connect(url).await.err().unwrap().to_string();
+        let start = "Failed to connect to RabbitMQ at 127.0.0.1:1: ";
+        assert!(error.starts_with(start), "{error}");
+        assert!(!error.contains("made-up"), "{error}");
+    }
+
+    /// What the adapter says of a broker that stops, when its time is over.
+    async fn connect_to_a_broker_that_stops(opens: bool) {
+        struct Nobody;
+        #[async_trait]
+        impl Invoker for Nobody {
+            async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
+                Ok(None)
+            }
+        }
+        let (port, waits) = silent_broker(opens);
+        let config = RabbitMQConfig {
+            amqp_url: format!("amqp://user:secret@127.0.0.1:{port}/%2f"),
+            ..RabbitMQConfig::default()
+        };
+        let connect = tokio::spawn(RabbitMQAdapter::new(config, Arc::new(Nobody)));
+        waits.await.unwrap();
+        // The broker has stopped: the rest is the clock's.
+        tokio::time::pause();
+        let ended = tokio::time::timeout(2 * RECONNECT_CONNECT_TIMEOUT, connect).await;
+        let error = ended
+            .expect("the connect has a limit")
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to connect to RabbitMQ at 127.0.0.1:{port}: no answer in 30s")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_broker_that_never_ends_the_handshake_fails_the_connect() {
+        connect_to_a_broker_that_stops(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_broker_that_never_opens_the_channel_fails_the_connect() {
+        connect_to_a_broker_that_stops(true).await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_queue_that_took_none_back_is_let_alone_for_a_while() {
