@@ -68,11 +68,7 @@ import {
   ALL_HARNESS_CAPABILITIES,
   type HarnessCapabilities,
 } from '@/lib/harnesses'
-import {
-  bindingMatchesEvent,
-  formatBinding,
-  shortcutPlatform,
-} from '@/lib/keybindings/bindings'
+import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
@@ -123,15 +119,13 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
-import { effortOptionsFor } from './ModelPicker'
-import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
   type HistoryTarget,
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
-import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
 import { useFileDrop } from './use-file-drop'
+import { useModelChords } from './use-model-chords'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -1242,71 +1236,21 @@ export function Composer({
     [attachments],
   )
 
-  // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
-  // menu's footer names the chord and does the same on click.
-  const selectedOption = modelOptions.find((option) => option.id === model)
-  const takesEffort = harnessControls.model && harnessControls.effort
-  const cycleEffort = useCallback(() => {
-    if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
-    const levels = effortOptionsFor(selectedOption).filter(
-      (option) => !option.disabled,
-    )
-    if (levels.length < 2) return
-    const at = levels.findIndex((option) => option.effort === thinkingLevel)
-    const next = levels[(at + 1) % levels.length]
-    if (next) onThinkingLevelChange(next.effort)
-  }, [
-    takesEffort,
-    optionsDisabled,
-    modelLocked,
-    lockedModel,
-    selectedOption,
-    thinkingLevel,
-    onThinkingLevelChange,
-  ])
-
-  // Listened for on the shell, so the chord works from the editor and from
-  // any picker inside the card alike.
-  const cycleEffortRef = useRef(cycleEffort)
-  cycleEffortRef.current = cycleEffort
-  // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
-  // True when it did: only then does the chord claim the key.
-  const toggleFast = (): boolean => {
-    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
-      return false
-    const next = toggledSpeed(selectedOption, speed)
-    if (!next) return false
-    onSpeedChange(next)
-    return true
-  }
-  const toggleFastRef = useRef(toggleFast)
-  toggleFastRef.current = toggleFast
-  // Both chords reach the whole chat pane, not just the editor: pressed with
-  // the transcript focused (a click in the message area focuses the pane) they
-  // still apply. In a split each pane answers only for itself; a composer
-  // outside a workspace pane (an aside) keeps to its own card. The model menu
-  // renders outside the pane and answers ⌘⇧E itself (ModelPicker).
-  useEffect(() => {
-    const node = shell.current
-    if (!node) return
-    const scope =
-      node.closest<HTMLElement>(
-        '[data-pane-tab-id], [data-workspace-pane-id]',
-      ) ?? node
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.target instanceof Node) || !scope.contains(event.target))
-        return
-      if (bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) {
-        if (toggleFastRef.current()) event.preventDefault()
-        return
-      }
-      if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
-      event.preventDefault()
-      cycleEffortRef.current()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [])
+  useModelChords(
+    shell,
+    {
+      selected: model,
+      options: modelOptions,
+      thinkingLevel,
+      onThinkingLevelChange,
+      speed,
+      onSpeedChange,
+    },
+    {
+      enabled: !(optionsDisabled || modelLocked || lockedModel),
+      effort: harnessControls.model && harnessControls.effort,
+    },
+  )
 
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>

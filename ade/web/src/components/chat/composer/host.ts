@@ -90,6 +90,11 @@ export interface ComposerChatHost {
 /** The unsent message: a seed on mount, then reports of each change. */
 export interface ComposerDraftHost {
   initialText?: string
+  /**
+   * One with an `offset` goes back to that place in the text: a message that
+   * could not be sent. The place is for the mount only, so the composer then
+   * reports its files without it (reason `hydrate`).
+   */
   initialAttachments?: Attachment[]
   /** What the host learned about chips since: server ids, bytes, thumbnails. */
   syncedAttachments?: Attachment[]
@@ -159,10 +164,8 @@ export interface ComposerFilesHost {
 export interface ComposerSendHost {
   /**
    * Hands a message over; the composer clears itself. Never call it while
-   * `chat.blocked` or `submitBlocked`: the message would be dropped without a
-   * word. Most messages the chat turns away come back as the draft. Two don't,
-   * and only leave a notice: one sent without a model, and one the queue
-   * refused.
+   * `chat.blocked` or `submitBlocked`. A message the chat turns away comes
+   * back as the draft of a new composer, so clear in the same tick.
    */
   submit: (payload: ComposerSubmitPayload) => void
   stop: () => void

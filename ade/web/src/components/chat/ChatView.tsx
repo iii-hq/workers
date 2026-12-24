@@ -130,6 +130,7 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
+import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
   chatAccountResolution,
@@ -594,6 +595,7 @@ export function ChatView({
   // This chat's composer on the insert bus: its own palette row focuses it,
   // not whichever chat beside it was used last.
   const composerId = useId()
+  const composerChoice = useComposerChoice()
   const viewRef = useRef<HTMLElement>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
@@ -5557,7 +5559,11 @@ export function ChatView({
                   }
                 />
               ) : null}
-              <ChatComposer key={composerGeneration} host={composerHost} />
+              <ChatComposer
+                key={composerGeneration}
+                host={composerHost}
+                choice={composerChoice}
+              />
             </div>
           </footer>
         )}
