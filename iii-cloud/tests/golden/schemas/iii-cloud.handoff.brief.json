@@ -475,7 +475,7 @@
             "$ref": "#/definitions/DoubtKind"
           },
           "text": {
-            "description": "One or two sentences, ready to show. In `new_error` they quote the log: an agent gets them without its words.",
+            "description": "One or two sentences, ready to show: in the past, with when it was so. In `new_error` they quote the log: an agent gets them without its words.",
             "type": "string"
           }
         },
@@ -486,7 +486,7 @@
         "type": "object"
       },
       "DoubtKind": {
-        "description": "In the order they are told in. The second, third and fourth are worked out from `seen` when it is answered, so they go once it was watched for long enough. The last is of the newest look. The others are of the first watch, and stay as they were then.",
+        "description": "In the order they are told in. The second, third and fourth are worked out from `seen` when it is answered, so they go once it was watched for long enough. The last is of the newest look, and so is what waits in a queue. The others are of the first watch, and stay as they were then.",
         "oneOf": [
           {
             "description": "Another version, or another value, took the place of what the agent changed: it is not looked at any more.",

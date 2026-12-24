@@ -11,7 +11,7 @@ use crate::moment::{
     HealthEvent, MomentLine, MomentRequest, Part, TrafficPoint, TrafficSeen, WorkerHealth, sum,
 };
 use crate::said::{Capped, Sample, Whole};
-use crate::seen::SeenRequests;
+use crate::seen::{SeenRequests, not_for_later};
 
 type At = DateTime<Utc>;
 
@@ -87,6 +87,10 @@ struct Town {
     versions: Vec<(At, u64)>,
     values: Vec<(At, &'static str)>,
     down: Vec<(At, At)>,
+    /// iii cloud lists no worker then.
+    bare: bool,
+    /// Messages of its queue that waited, from when to when.
+    stuck: Vec<(At, At)>,
     /// Only this worker is not ready.
     unready: Vec<(At, At, &'static str)>,
     /// A restart that is the problem is one of a crash loop.
@@ -138,6 +142,8 @@ impl Town {
             versions: vec![(live - mins(600.0), 41), (live, 42), (change, 43)],
             values: vec![],
             down: vec![],
+            bare: false,
+            stuck: vec![],
             unready: vec![],
             loops: false,
             late: 5.0,
@@ -642,7 +648,10 @@ impl Source for Town {
     async fn health(&self, window: Span, workers: &[Option<String>]) -> Res<Health> {
         let now = self.read()?;
         let checked = self.checked(now);
-        let all = self.workers(checked);
+        let mut all = self.workers(checked);
+        if self.bare && self.is_down(checked) {
+            all.clear();
+        }
         let listed = self.listed(now);
         let full = listed.first().filter(|_| listed.len() >= moment::LISTED);
         let ill = |w: &&WorkerHealth| !w.ready || w.crashloop || w.restarts > 0;
@@ -694,7 +703,7 @@ impl Source for Town {
             name: "orders::label".into(),
             last_failed_at: failed.iter().max().copied(),
             retrying: 0,
-            waiting: 0,
+            waiting: self.waited(now),
             minutes: minutes.collect(),
         }]))
     }
@@ -1235,6 +1244,7 @@ fn day(seed: u64) -> Town {
     if d.one_in(8.0) {
         let from = change + d.far(0.5, 1400.0);
         t.down.push((at(from), at(from + d.far(1.0, 200.0))));
+        t.bare = d.one_in(2.0);
     }
     if d.one_in(10.0) {
         let from = change + d.far(0.01, 100.0);
@@ -1243,6 +1253,12 @@ fn day(seed: u64) -> Town {
     }
     if d.one_in(6.0) {
         t.fails = d.of(3.0, 30.0) as u64;
+    }
+    if of == Of::Queued && d.one_in(2.0) {
+        for _ in 0..d.of(1.0, 6.0) as usize {
+            let from = change + d.of(-20.0, 200.0);
+            t.stuck.push((at(from), at(from + d.far(1.0, 600.0))));
+        }
     }
     t.lines.sort_by_key(|l| l.says);
     t.requests.sort_by_key(|r| r.0);
@@ -1322,7 +1338,22 @@ fn untrue(t: &Town, l: &Live, all: &[(At, Verify)]) -> Option<String> {
             }
             _ => None,
         });
-        let wrong = wrong.or_else(|| v.doubts.iter().find_map(|d| t.not_so(d, *now)));
+        // Each is kept, and read at any time after that: then it is held against how it is then.
+        let note = v.note.iter().map(|text| Doubt {
+            kind: DoubtKind::Replaced,
+            text: text.clone(),
+        });
+        let kept: Vec<Doubt> = v.doubts.iter().cloned().chain(note).collect();
+        let day_later = *now + Duration::hours(24);
+        let wrong = wrong.or_else(|| kept.iter().find_map(|d| t.not_so(d, *now)));
+        let wrong = wrong.or_else(|| {
+            let later = kept.iter().find_map(|d| t.not_so(d, day_later));
+            later.map(|why| format!("a day later {why}"))
+        });
+        let wrong = wrong.or_else(|| {
+            let mut bad = kept.iter().map(|d| (not_for_later(&d.text), &d.text));
+            bad.find_map(|(why, text)| Some(format!("it keeps \"{text}\": {}", why?)))
+        });
         if wrong.is_some() || v.state == VerifyState::CameBack {
             return wrong.map(|why| format!("{why} (looked at {now}: {})", reads(t, v)));
         }
@@ -1452,8 +1483,8 @@ impl Town {
         there.map(|s| format!("not seen from {from} to {to}, and it was there at {s}"))
     }
 
-    /// A sentence that isn't true of the time it names. One that names none ("is", "since the change") is of the look that
-    /// tells it, however long after the first watch that is.
+    /// A sentence that isn't true of the time it names. One that names none ("is", "since the change") is of `now`: the
+    /// time it is read at.
     fn not_so(&self, d: &Doubt, now: At) -> Option<String> {
         let wrong = |why: String| Some(format!("it says \"{}\", and {why}", d.text));
         let minute = mins(1.0);
@@ -1520,19 +1551,92 @@ impl Town {
                 return wrong(why);
             }
         }
-        let own = |l: &&Line| l.worker == Some(ORDERS) && l.comes <= now;
-        let newest = self.lines.iter().filter(own).map(|l| l.says).max();
-        if let Some(age) = d.text.strip_prefix("The newest line of orders is ") {
-            let (least, most) = span(age.split_once(" old")?.0)?;
-            let old = now - newest?;
-            if old < least - minute || old > most + minute {
-                return wrong(format!("it is {} minutes old", old.num_minutes()));
+        for (names, all) in [
+            ("The log said the same ", self.said_again()),
+            ("It restarted ", self.crashes(ORDERS)),
+            ("orders::label failed ", self.signs.clone()),
+        ] {
+            if d.text.starts_with(names) {
+                let told = number(names)?;
+                let from = match d.text.contains("in the first") {
+                    true => self.change,
+                    false => from - minute,
+                };
+                let there = all.iter().filter(|at| (from..to + minute).contains(at));
+                let there = there.count();
+                // Its clock may be wrong.
+                if told > there && self.off == 0.0 {
+                    return wrong(format!("there were {there}"));
+                }
             }
         }
-        if d.text.starts_with("orders wrote nothing") && newest >= Some(begin) {
-            return wrong("it wrote again".into());
+        if let Some((_, told)) = d.text.split_once(" after the change, ")
+            && let Some((failed, _)) = told.split_once(" of ")
+            && told.ends_with(" requests had failed.")
+        {
+            let own = |r: &&(At, bool)| r.1 && r.0 >= self.change && r.0 < to + minute;
+            let there = self.requests.iter().filter(own).count();
+            if failed.parse::<usize>().ok()? > there {
+                return wrong(format!("{there} had"));
+            }
+        }
+        let there = self.down.iter().any(|x| x.0 < to && x.1 > from - minute);
+        if (d.text.contains(" it was down") || d.text.contains(" it is down")) && !there {
+            return wrong("it was up".into());
+        }
+        if let Some((n, _)) = d.text.split_once(" waited for orders::label ") {
+            let n = n.split(' ').next()?.parse::<u64>().ok()?;
+            let mut then = (0..=(to - from).num_seconds()).map(|s| from + Duration::seconds(s));
+            if !then.any(|then| self.waited(then) == n) {
+                return wrong(format!("there were {}", self.waited(to)));
+            }
+        }
+        // As the log was then: a line may come late.
+        let newest = |then: At| {
+            let own = |l: &&Line| l.worker == Some(ORDERS) && l.comes <= then;
+            self.lines.iter().filter(own).map(|l| l.says).max()
+        };
+        let mut then = (0..=(to - from).num_minutes()).map(|m| from + mins(m as f64));
+        if let Some((_, age)) = d.text.split_once("ewest line of orders ") {
+            let age = age.split_once(" old")?.0;
+            let (least, most) = span(age.trim_start_matches("in the log ").split_once(' ')?.1)?;
+            let old = |then: At| Some(then - newest(then)?);
+            let so = |old: Duration| old >= least - minute && old <= most + minute;
+            if !then.any(|then| old(then).is_some_and(so)) {
+                let old = old(to).map(|old| old.num_minutes());
+                return wrong(format!("it is {old:?} minutes old"));
+            }
+        } else if d.text.contains("orders wrote nothing") || d.text.contains("no line of orders") {
+            let since = |from: At, to: At| {
+                let own = |l: &&Line| l.worker == Some(ORDERS) && l.comes <= now;
+                let mut says = self.lines.iter().filter(own).map(|l| l.says);
+                says.any(|at| at >= from && at < to)
+            };
+            let wrote = match d.text.contains("wrote") {
+                true => since(begin, to - minute),
+                false => !then.any(|then| newest(then).is_none_or(|at| at < begin)),
+            };
+            if wrote {
+                return wrong("there is one".into());
+            }
         }
         None
+    }
+
+    fn waited(&self, now: At) -> u64 {
+        let there = |x: &&(At, At)| (x.0..x.1).contains(&now);
+        self.stuck.iter().filter(there).count() as u64
+    }
+
+    /// When the log says the problem again.
+    fn said_again(&self) -> Vec<At> {
+        let own = |l: &&Line| [SAYS, QUIET].contains(&l.text.as_str());
+        self.lines.iter().filter(own).map(|l| l.says).collect()
+    }
+
+    fn crashes(&self, who: &str) -> Vec<At> {
+        let own = |e: &&(At, &str, Option<&str>)| e.1 == "restart" && e.2 == Some(who);
+        self.events.iter().filter(own).map(|e| e.0).collect()
     }
 
     /// A doubt that should be there and isn't.
@@ -1588,6 +1692,16 @@ impl Town {
                 return gone("a new error of mail");
             }
         }
+        // Its queue is read when no request failed with the problem, and the problem is not a restart.
+        let queue = v.seen.as_ref().is_some_and(|s| s.queue.is_some());
+        if queue && self.waited(now) > 0 && !has(StillFailing, "waited for") {
+            return gone("messages waited");
+        }
+        let waited = |d: &&Doubt| d.kind == LateLog || d.text.contains("waited for");
+        let waited = v.doubts.iter().filter(waited).map(|d| d.kind);
+        if waited.clone().count() != waited.collect::<BTreeSet<_>>().len() {
+            return Some("what an older look saw is told beside what this one did".into());
+        }
         let quiet = |l: &&Line| l.worker == Some(ORDERS) && l.comes <= now && l.says < until;
         let from_when = looked.unwrap_or(begin);
         let wrote = self.lines.iter().filter(quiet).any(|l| l.says >= from_when);
@@ -1633,12 +1747,19 @@ impl Town {
     }
 }
 
-/// The time after the change that a text names: "in the first 34 minutes after the change".
+/// The time after the change that a text names: "in the first 34 minutes after the change", "between 34 minutes and 2
+/// hours after the change".
 fn named(text: &str) -> Option<(Duration, Duration)> {
     text.match_indices(" after the change").find_map(|(at, _)| {
-        let words: Vec<&str> = text[..at].split(' ').collect();
+        let own = text[..at].to_lowercase();
+        let words: Vec<&str> = own.split(' ').collect();
         let last = |n: usize| words[words.len().saturating_sub(n)..].join(" ");
-        span(&last(4)).or_else(|| span(&last(2)))
+        let (from, to) = span(&last(4)).or_else(|| span(&last(2)))?;
+        let first = own.rsplit_once("between ").map(|(_, both)| both);
+        let first = first.and_then(|both| both.split_once(" and "));
+        let first = first
+            .and_then(|(a, b)| span(a).or_else(|| span(&format!("{a} {}", b.split_once(' ')?.1))));
+        Some((first.map_or(from, |first| first.0), to))
     })
 }
 

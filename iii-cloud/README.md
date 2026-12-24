@@ -351,7 +351,7 @@ never says that the problem is gone: nobody can see that by watching.
 |---|---|
 | `verifying` | It is being looked for, for as long as it took to show: 5 to 30 minutes, and at least 25 when failed requests are all that showed it. |
 | `not_seen` | It was looked for in all of the time from `seen.from` to `seen.to`, what was changed served there, and it was not there. |
-| `came_back` | It was there again at `came_back_at`, or, while it is `verifying`, the worker it is about is not ready. `note` says which. |
+| `came_back` | It was there again at `came_back_at`, or, while it is `verifying`, the worker it is about was not ready. `note` says which: “orders was not ready 12 minutes after the change.” |
 | `not_known` | It could not be looked for. `note` says why. |
 
 An agent is sent back only for the problem it was given. That is its line in the log, a restart of its
@@ -371,18 +371,19 @@ iii cloud reads its two ingresses every 5 minutes, and may have the count of one
 `requests` begins about 10 minutes after the change and ends one reading before the newest: a first
 watch of 5 minutes has none, and the looks after it do.
 
-`doubts` has what to weigh beside that, each a fact with its numbers, ready to show (`text`). What the first
-watch saw of another worker stays there for the later looks, and says until when it was so:
+`doubts` has what to weigh beside that, each a fact with its numbers, ready to show (`text`). What is told
+is kept, and may be read a day later or a week. So every sentence, `note` too, is in the past and says when
+it was so. What the first watch saw of another worker stays there for the later looks:
 
 | `kind` | For example |
 |---|---|
 | `took_longer` | It took up to 38 minutes to show. |
 | `rare` | Before, it could go 10 minutes without showing. It hadn't shown for 52 minutes before the change. |
-| `still_failing` | 3 of 812 requests failed, the last about 2 hours after the change. Before the version that had the problem, 1 of 900 did. |
+| `still_failing` | 3 of 812 requests failed, the last about 2 hours after the change. Before the version that had the problem, 1 of 900 did. 3 messages waited for orders::label 34 minutes after the change. |
 | `around` | 5 of 8 requests failed in the 15 minutes around the change. |
 | `new_error` | mail had a new error in the first 34 minutes after the change, said 200 times: “orders::label not found”. An agent, and whoever listens to `iii-cloud::on-change`, gets it without the words of the log. |
 | `restarted` | mail restarted 7 times in the first 34 minutes after the change. mail was not ready 34 minutes after the change. |
-| `late_log` | orders wrote nothing from 30 seconds after the change on. |
+| `late_log` | 2 hours after the change, the newest line of orders in the log was 86 minutes old. 9 minutes after the change, the log had no line of orders newer than 30 seconds after it. |
 | `replaced` | Not seen in 2 hours, until #59 took its place. |
 
 It keeps looking: about 1, 2, 4, 8, 16, 24 and 26 hours after the change (`next_look_at`), until it was

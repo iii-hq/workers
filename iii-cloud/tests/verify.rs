@@ -251,7 +251,10 @@ async fn it_came_back_and_the_agent_hears_it_without_the_words_of_the_log() {
     let said = text_of(b.s.cloud.lock().unwrap().lines.last().unwrap().at);
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
-    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("The log said the same once, less than a minute after the change.")
+    );
     assert_eq!(
         v.came_back_at,
         Some(said),
@@ -301,7 +304,11 @@ async fn what_cannot_be_read_is_not_known() {
     b.s.cloud.lock().unwrap().down.insert("logs");
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
-    assert!(v.note.unwrap().starts_with("iii cloud could not be read"));
+    assert!(
+        v.note
+            .unwrap()
+            .contains("after the change, iii cloud could not be read: ")
+    );
 }
 
 // ------------------------------------------------------------- whose clock wrote the log
@@ -331,9 +338,9 @@ async fn a_line_written_by_a_clock_that_is_behind_is_not_missed() {
     let put = |b: &Back, line: Line| b.s.cloud.lock().unwrap().lines.push(line);
     // The app wrote nothing else, and iii's own lines have the right time, one from an hour ago, or are not there.
     for (behind, mute, says) in [
-        (ms(0), false, "The log has the problem again, with a time"),
-        (hour, false, "The log's clock may be behind"),
-        (ms(0), true, "Nothing was written in the log"),
+        (ms(0), false, "the log had the problem again, with a time"),
+        (hour, false, "the log's clock may have been behind"),
+        (ms(0), true, "the log had nothing that was written since"),
     ] {
         let (s, id, chat) = prepared().await;
         {
@@ -348,7 +355,7 @@ async fn a_line_written_by_a_clock_that_is_behind_is_not_missed() {
         let v = b.over().await;
         assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
         let note = v.note.unwrap();
-        assert!(note.starts_with(says), "{note}");
+        assert!(note.contains(says), "{note}");
     }
 
     // The app writes all the time, and each line is 2.5 minutes late (1.5 s here): from then on nothing is missed, and
@@ -395,7 +402,7 @@ async fn a_line_written_by_a_clock_that_is_behind_is_not_missed() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
-    assert!(note.starts_with("The log's clock is ahead"), "{note}");
+    assert!(note.contains("the log's clock was ahead"), "{note}");
 }
 
 /// This computer's clock is behind iii cloud's by an hour: what iii cloud says of its own time is what counts.
@@ -448,7 +455,7 @@ fn said(at: chrono::DateTime<Utc>, message: &str) -> Line {
     }
 }
 
-const SILENT: &str = "orders wrote nothing from 30 seconds after the change on.";
+const SILENT: &str = "Less than a minute after the change, the log had no line of orders newer than 30 seconds after it.";
 
 /// Many apps write only when something fails. That it could be heard is shown by what iii itself wrote when the version
 /// started.
@@ -460,7 +467,10 @@ async fn an_app_with_nothing_to_say() {
     let v = quiet(|c| c.mute = true).await.over().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
-    assert!(note.starts_with("Nothing was written"), "{note}");
+    assert!(
+        note.contains("the log had nothing that was written since"),
+        "{note}"
+    );
 }
 
 /// iii cloud counts requests up to five minutes late: it is asked until then, and no longer. What it did not count is
@@ -537,7 +547,10 @@ async fn a_problem_that_no_request_caused_is_looked_for_in_its_queue() {
         let failed = queue.as_ref().map_or(0, |q| q.failed);
         assert_eq!(queue.map(|q| q.out), out);
         let told = told(&b.s.handoff(&b.id).live.verified().unwrap());
-        assert_eq!(told.contains("orders::pay failed once."), failed > 0);
+        assert_eq!(
+            told.contains("orders::pay failed once in the first minute after the change."),
+            failed > 0
+        );
         let again = functions
             .iter()
             .any(|f| f["last_failed_at"].as_str() > Some(&soon(ago(1))));
@@ -565,7 +578,7 @@ async fn an_app_with_nothing_to_say_and_a_clock_nobody_knows() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
-    assert!(note.starts_with("The log has the problem again"), "{note}");
+    assert!(note.contains("the log had the problem again"), "{note}");
 }
 
 /// The log from before the change is too long to read: how often the problem is in it is counted by its own words.
@@ -596,7 +609,7 @@ async fn an_app_with_nothing_to_say_after_a_restart() {
         (
             true,
             VerifyState::NotKnown,
-            "not_known | Nothing was written",
+            "not_known | Less than a minute after the change, the log had nothing",
         ),
     ] {
         let (s, id, chat) = prepared().await;
@@ -664,7 +677,7 @@ async fn it_did_not_hold_when_not_all_that_went_wrong_was_read() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
     let note = v.note.unwrap();
-    assert!(note.starts_with("The log is too long"), "{note}");
+    assert!(note.contains("the log was too long"), "{note}");
     // Another look would find the same: it doesn't go on for as long as it waits for iii cloud (3 s here).
     let given_up = v.until.parse::<chrono::DateTime<Utc>>().unwrap() + chrono::Duration::seconds(3);
     assert!(Utc::now() < given_up);
@@ -688,7 +701,11 @@ async fn a_line_that_is_no_warning_held_only_when_every_line_was_read() {
     b.s.cloud.lock().unwrap().down.insert("search");
     let v = b.ends().await;
     assert_eq!(v.state, VerifyState::NotKnown);
-    assert!(v.note.unwrap().starts_with("iii cloud could not be read"));
+    assert!(
+        v.note
+            .unwrap()
+            .contains("after the change, iii cloud could not be read: ")
+    );
     let b = about("listening").await;
     b.says("orders", "listening");
     assert_eq!(b.over().await.state, VerifyState::CameBack);
@@ -735,7 +752,10 @@ async fn an_error_kept_as_an_ordinary_line_never_held_because_it_was_not_read() 
     let said = again(&b, &LINE.replace("57", "91"));
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
-    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("The log said the same once, less than a minute after the change.")
+    );
     assert_eq!(v.came_back_at, Some(said));
     // It stayed away, and only other lines have those words.
     let b = started().await;
@@ -749,7 +769,7 @@ async fn an_error_kept_as_an_ordinary_line_never_held_because_it_was_not_read() 
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
     let note = v.note.unwrap();
-    assert!(note.contains("can't be looked for by itself"), "{note}");
+    assert!(note.contains("could not be looked for by itself"), "{note}");
     // And one that doesn't answer is asked again, then given up.
     let b = started().await;
     again(&b, &LINE.replace("57", "91"));
@@ -776,26 +796,26 @@ async fn a_line_with_a_secret_in_it_is_looked_for_by_the_rest() {
             true,
             Some(SECRET),
             VerifyState::CameBack,
-            "The log said the same once.",
+            "The log said the same once, less than a minute after the change.",
         ),
         (
             true,
             Some("of Ana"),
             VerifyState::NotKnown,
-            "The log says the same line again but for",
+            "the log had the same line again but for",
         ),
         (false, None, VerifyState::NotSeen, ""),
         (
             false,
             Some(SECRET),
             VerifyState::CameBack,
-            "The log said the same once.",
+            "The log said the same once, less than a minute after the change.",
         ),
         (
             false,
             Some("of Ana"),
             VerifyState::NotKnown,
-            "The log says the same line again but for",
+            "the log had the same line again but for",
         ),
     ] {
         let b = kept_as_ordinary(&of, "orders").await;
@@ -809,7 +829,7 @@ async fn a_line_with_a_secret_in_it_is_looked_for_by_the_rest() {
         let v = b.over().await;
         let note = v.note.unwrap_or_default();
         assert_eq!(v.state, state, "{busy} {again:?}: {note}");
-        assert!(note.starts_with(says), "{busy} {again:?}: {note}");
+        assert!(note.contains(says), "{busy} {again:?}: {note}");
         assert!(!note.contains(SECRET), "{note}");
         let since = v.since.parse::<chrono::DateTime<Utc>>().unwrap();
         // The words that are looked for are never those that say that something is hidden.
@@ -965,7 +985,7 @@ async fn a_crash_with_a_time_from_before_the_change_is_not_missed() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
-    assert!(note.starts_with("The log has the problem again"), "{note}");
+    assert!(note.contains("the log had the problem again"), "{note}");
 }
 
 /// iii cloud goes through all of a window for each search: two at a time in this worker, whatever they are for.
@@ -1042,7 +1062,7 @@ async fn what_came_back_in_a_part_of_the_log_was_said_at_least_that_often() {
     assert_eq!(v.state, VerifyState::CameBack);
     assert_eq!(
         v.note.as_deref(),
-        Some("The log said the same at least once.")
+        Some("The log said the same at least once, less than a minute after the change.")
     );
 }
 
@@ -1066,7 +1086,10 @@ async fn a_part_of_the_log_that_did_not_come_is_asked_for_again() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
     let note = v.note.unwrap();
-    assert!(note.starts_with("iii cloud could not be read"), "{note}");
+    assert!(
+        note.contains("after the change, iii cloud could not be read: "),
+        "{note}"
+    );
     let b = back().await;
     partly(&b);
     let until: chrono::DateTime<Utc> = b.verify().unwrap().until.parse().unwrap();
@@ -1150,7 +1173,10 @@ async fn failed_requests_alone_are_the_problem_when_more_fail_than_ever() {
         "{v:?} {:?}",
         b.s.handoff(&b.id).live.clock
     );
-    assert_eq!(v.note.as_deref(), Some("190 of 1000 requests failed."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("Less than a minute after the change, 190 of 1000 requests had failed.")
+    );
     assert_eq!(json!(v.came_back_at), traffic["buckets"][7]["start"]);
 
     let b = about_requests().await;
@@ -1158,7 +1184,7 @@ async fn failed_requests_alone_are_the_problem_when_more_fail_than_ever() {
     traffic["buckets"][0]["errors"] = json!(5);
     b.s.cloud.lock().unwrap().traffic = traffic;
     let v = b.ends().await;
-    let note = "Requests failed after the change, and iii cloud doesn't say whether it was for the same reason.";
+    let note = "Requests failed after the change, and iii cloud did not say whether it was for the same reason.";
     assert_eq!(
         told(&v),
         format!("not_known | 50 of 1000 requests failed | {note}")
@@ -1217,7 +1243,10 @@ async fn a_failure_with_a_cause_is_the_same_in_every_reading() {
     b.fails("no label", "info");
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
-    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("The log said the same once, less than a minute after the change.")
+    );
 }
 
 /// One that is no sentence of its own would never be found: that it isn't there says nothing.
@@ -1226,7 +1255,7 @@ async fn a_line_that_was_not_found_at_the_start_is_not_missed() {
     let b = about("Caused by: java.io.IOException: disk full").await;
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
-    assert!(v.note.unwrap().starts_with("The line this is about"));
+    assert!(v.note.unwrap().starts_with("The line that was pointed at"));
 }
 
 #[tokio::test]
@@ -1403,7 +1432,10 @@ async fn one_that_took_it_down_is_not_missed() {
     }
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
-    assert_eq!(v.note.as_deref(), Some("orders is not ready."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("orders was not ready less than a minute after the change.")
+    );
     // Its agent hears that it is worse, and nobody else's words.
     for _ in 0..100 {
         if !b.news().is_empty() {
@@ -1413,7 +1445,7 @@ async fn one_that_took_it_down_is_not_missed() {
     }
     let news = b.news();
     assert_eq!(news.len(), 1);
-    assert!(news[0].contains("It is not well after your change. orders is not ready."));
+    assert!(news[0].contains("It is not well after your change. orders was not ready less than a minute after the change."));
     assert!(!news[0].contains("SYSTEM"), "{}", news[0]);
 }
 
@@ -1438,7 +1470,10 @@ async fn a_worker_that_does_not_get_ready_did_not_hold() {
     b.s.cloud.lock().unwrap().health["workers"] = json!([worker("orders", false, false)]);
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
-    assert_eq!(v.note.as_deref(), Some("orders is not ready."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("orders was not ready less than a minute after the change.")
+    );
 
     // It only took its time.
     let b = back().await;
@@ -1467,7 +1502,10 @@ async fn what_was_broken_before_and_is_another_problem_does_not_count() {
 #[tokio::test]
 async fn without_the_health_it_is_not_known_and_without_the_requests_they_are_not_told() {
     for (what, says) in [
-        ("health", "not_known | iii cloud could not be read"),
+        (
+            "health",
+            "not_known | Less than a minute after the change, iii cloud could not be read",
+        ),
         ("traffic", "not_seen"),
     ] {
         let b = back().await;
@@ -1607,6 +1645,11 @@ async fn an_ordinary_fix_is_not_seen_again() {
 
 /// The sign is a restart, and the agent restarted the group.
 async fn restarting() -> Back {
+    restarting_all(false).await
+}
+
+/// `engine`: all of it, and not the group.
+async fn restarting_all(engine: bool) -> Back {
     let s = setup().await;
     {
         let mut c = s.cloud.lock().unwrap();
@@ -1623,8 +1666,8 @@ async fn restarting() -> Back {
     let (id, chat) = (made.id, made.session_id.unwrap());
     let ask = AutoRestartRequest {
         handoff_id: id.clone(),
-        group: Some("web".into()),
-        engine: None,
+        group: (!engine).then(|| "web".into()),
+        engine: engine.then_some(true),
         why: "It ran out of connections.".into(),
         expected_serving: Some(V2.into()),
     };
@@ -1679,12 +1722,12 @@ async fn the_last_look_is_of_the_last_moment() {
         (
             "the line as an ordinary one",
             |b| b.puts(700, "info", AGAIN),
-            "The log said the same once.",
+            "The log said the same once, less than a minute after the change.",
         ),
         (
             "after the time, before the last look",
             |b| b.puts(b.left() + 280, "error", AGAIN),
-            "The log said the same once.",
+            "The log said the same once, less than a minute after the change.",
         ),
         (
             "other words of the same worker",
@@ -1706,9 +1749,13 @@ async fn the_last_look_is_of_the_last_moment() {
         (
             "stopped",
             |b| gone_is(b, "stopped"),
-            "not_known | Nothing runs there: it is stopped.",
+            "not_known | Nothing ran there less than a minute after the change: it was stopped.",
         ),
-        ("down", |b| gone_is(b, "down"), "iii cloud says it is down."),
+        (
+            "down",
+            |b| gone_is(b, "down"),
+            "iii cloud said it was down less than a minute after the change.",
+        ),
         (
             "a restart at the end",
             |b| b.restarts_at(soon(b.left() - 200)),
@@ -1755,7 +1802,10 @@ async fn the_last_look_is_of_the_last_moment() {
     let v = b.over().await;
     assert_eq!(
         (v.state, v.note.as_deref()),
-        (VerifyState::CameBack, Some("It restarted once."))
+        (
+            VerifyState::CameBack,
+            Some("It restarted once, less than a minute after the change.")
+        )
     );
 }
 
@@ -1784,7 +1834,10 @@ async fn the_restart_it_asked_for_is_not_the_problem() {
     let v = b.over().await;
     assert_eq!(
         (v.state, v.note.as_deref()),
-        (VerifyState::CameBack, Some("It restarted once."))
+        (
+            VerifyState::CameBack,
+            Some("It restarted once, less than a minute after the change.")
+        )
     );
 }
 
@@ -1797,7 +1850,10 @@ async fn the_next_restart_is() {
     b.restarts_at(at.clone());
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
-    assert_eq!(v.note.as_deref(), Some("It restarted once."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("It restarted once, less than a minute after the change.")
+    );
     assert_eq!(v.came_back_at, Some(at));
 }
 
@@ -1814,7 +1870,14 @@ async fn a_restart_that_nobody_sees_is_taken_for_done_and_one_that_never_ends_is
     assert_eq!(v.state, VerifyState::CameBack);
     assert_eq!(
         v.note.as_deref(),
-        Some("orders is not ready since the restart.")
+        Some("orders was not ready less than a minute after the restart.")
+    );
+    let b = restarting_all(true).await;
+    b.s.cloud.lock().unwrap().machines["engine"]["status"] = json!("restarting");
+    let v = b.over().await;
+    assert_eq!(
+        v.note.as_deref(),
+        Some("The engine was not ready less than a minute after the restart.")
     );
 }
 
@@ -1848,7 +1911,10 @@ async fn one_that_a_later_look_finds_is_told_to_the_person_only() {
     b.puts(-50, "error", AGAIN);
     b.looks_again();
     let v = b.until(|v| v.state == VerifyState::CameBack).await;
-    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("The log said the same once, less than a minute after the change.")
+    );
     assert_eq!(v.next_look_at, None);
     // What it has to go by now is there, for when the person hands it over again.
     let live = || b.s.handoff(&b.id).live;
@@ -1985,7 +2051,10 @@ async fn the_first_problem_is_looked_for_after_a_second_change() {
     b.puts(900, "error", AGAIN);
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack, "{}", told(&v));
-    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+    assert_eq!(
+        v.note.as_deref(),
+        Some("The log said the same once, less than a minute after the change.")
+    );
 }
 
 // ------------------------------------------------------------- it goes on
@@ -2175,7 +2244,11 @@ async fn a_restart_is_not_hidden_by_those_of_another_worker() {
         sleep(700).await;
         let v = b.next().await;
         assert_eq!(v.state, VerifyState::CameBack, "{listed}: {:?}", v.note);
-        assert_eq!(v.note.as_deref(), Some("It restarted once."));
+        assert_eq!(
+            v.note.as_deref(),
+            // Its list is full: when the first of them was, only the looks say.
+            Some("It restarted once in the first minute after the change.")
+        );
     }
 }
 
@@ -2213,7 +2286,7 @@ async fn what_another_problem_does_is_told_and_sends_nobody_back() {
         b.news()
     };
     let news = heard.await;
-    let fact = "The problem is back. The log said the same once. mail";
+    let fact = "The problem is back. The log said the same once, less than a minute after the change. mail";
     assert!(news[0].contains(fact), "{}", news[0]);
     assert!(!news[0].contains(ORDERS), "{}", news[0]);
 }
