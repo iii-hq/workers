@@ -75,18 +75,23 @@ fn needs_default(cfg: &WorkerConfig) -> bool {
             .as_ref()
             .and_then(|key| speech.languages.get(key))
             .is_some_and(|lang| lang.speak.is_some())
-        && speech_provider(&cfg.tts.router.model).is_none()
 }
 
-/// Match llm-router's resolve_speech_target for implicit TTS routes.
+/// Report an explicit provider, or match llm-router's resolve_speech_target for implicit routes.
 /// Catalog order is arbitrary. An empty model stays empty on the wire.
 pub(super) async fn resolve(
     iii: &IIIClient,
     cfg: &WorkerConfig,
     models: &[RouterSpeechModel],
 ) -> Option<String> {
+    if !needs_default(cfg) {
+        return None;
+    }
     let model = cfg.tts.router.model.trim();
-    if !needs_default(cfg) || model.contains("::") || models.is_empty() {
+    if let Some(provider) = speech_provider(model) {
+        return Some(provider.to_owned());
+    }
+    if model.contains("::") || models.is_empty() {
         return None;
     }
     let provider = if model.is_empty() {

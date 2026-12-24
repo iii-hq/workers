@@ -457,6 +457,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upgrading_again_uses_the_hashed_record_even_after_preview_edits() {
+        for length in [57, 58] {
+            let deployment = "a".repeat(length);
+            let active = entry_id(&deployment);
+            let preview = preview_id(&deployment).unwrap_or_else(|| active.clone());
+            let store = Store::with(&[(&preview, ENTRY_NAME, speech(1.25))]);
+            store.register(&deployment, None).await.unwrap();
+            assert_eq!(store.speed(&deployment), 1.25);
+            // A rollback edits the preview entry. Only long IDs share that entry.
+            store.entries.borrow_mut().get_mut(&preview).unwrap().1 = speech(1.5);
+            store.register(&deployment, None).await.unwrap();
+            let expected = if length == 57 { 1.25 } else { 1.5 };
+            assert_eq!(store.speed(&deployment), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn an_invalid_preview_entry_is_reported_not_replaced_by_defaults() {
         let store = Store::with(&[
             ("voice", "Voice", json!({})),

@@ -2089,3 +2089,48 @@ async fn voice_chat_never_guesses_between_owners_of_a_bare_model() {
     assert!(speak::handle(&world.state, guessed).await.is_err());
     assert!(world.bus.asked("router::speak").is_empty());
 }
+
+#[tokio::test]
+async fn voice_chat_reports_the_explicit_provider_only_when_the_default_can_read() {
+    let world = World::new(json!({
+        "tts": {"backend": "router", "router": {"model": "explicit::voice"}}
+    }))
+    .await;
+    let report = async || {
+        voice::functions::doctor::handle(&world.state, Default::default())
+            .await
+            .unwrap()
+    };
+    for models in [json!([]), json!([{"provider":"other","id":"voice"}])] {
+        world
+            .bus
+            .answer("router::models::list", json!({"models":models}));
+        let choice = report().await;
+        assert_eq!(choice.chat_router_provider.as_deref(), Some("explicit"));
+        assert!(choice.chat_problem.is_none());
+        let _ = speak::handle(
+            &world.state,
+            speak::Request {
+                text: "Example".into(),
+                require_provider: true,
+                if_router_provider: choice.chat_router_provider,
+                if_instance: Some(choice.worker_instance),
+                if_tts_revision: Some(choice.tts_revision),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let sent = world.bus.asked("router::speak");
+    assert_eq!(sent.len(), 2);
+    for call in sent {
+        assert_eq!(call["provider"], "explicit");
+        assert_eq!(call["model"], "explicit::voice");
+    }
+    Arc::make_mut(&mut *world.state.cfg.write().await).speech = serde_json::from_value(json!({
+        "languages": {"en":{"speak":"only"}},
+        "presets": {"only":{"chain":[{"model":"preset::voice"}]}}
+    }))
+    .unwrap();
+    assert!(report().await.chat_router_provider.is_none());
+}
