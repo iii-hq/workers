@@ -490,6 +490,9 @@ describe function:
 { session_id, turn_id,
   kind: "progress" | "completed",
   status?: "completed" | "cancelled" | "failed",   // kind completed; absent means completed
+  stopped_by?: "person" | "switch",                // status cancelled without harness::stop: after "switch" (the
+                                                   // worker moves the chat to another account) the queue goes on,
+                                                   // else what waits is held
   reason?, result_error?,
   error_kind?: "auth_required" | "agent_exited" | "agent_stalled" | "worker_restarted",
   context?: { used: number, size: number },        // tokens in the window, the window

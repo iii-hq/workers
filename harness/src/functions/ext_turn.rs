@@ -1290,6 +1290,19 @@ pub enum ReportStatus {
     Failed,
 }
 
+/// Who ended a turn that was cancelled without `harness::stop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoppedBy {
+    /// Somebody stopped the agent itself, as in its own terminal.
+    Person,
+    /// The worker, to move the conversation to another account.
+    Switch,
+    /// A newer worker's word counts as a person's.
+    #[serde(other)]
+    Other,
+}
+
 /// Why a turn failed, as the worker classified it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1312,6 +1325,11 @@ pub struct TurnReportRequest {
     /// For `completed`; absent means `completed`.
     #[serde(default)]
     pub status: Option<ReportStatus>,
+    /// For a `cancelled` end that `harness::stop` did not ask for. The queue goes on
+    /// after `switch`. Otherwise, and when absent, what waits is held: a held message
+    /// can still be sent, a sent one cannot be taken back.
+    #[serde(default)]
+    pub stopped_by: Option<StoppedBy>,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -1449,6 +1467,15 @@ pub async fn report(
                 return Err(HarnessError::State(format!(
                     "the turn record of session {session_id} changed during its report"
                 )));
+            }
+            if status == TurnStatus::Cancelled
+                && !record.stopping
+                && req.stopped_by != Some(StoppedBy::Switch)
+            {
+                let now = deps.cancels.tick(None);
+                if let Err(error) = crate::held_queue::hold_all(deps, session_id, now).await {
+                    tracing::warn!(session_id, %error, "could not hold the queue of an agent stopped outside iii");
+                }
             }
             // The worker wrote its own message for the end, so no notice here.
             let end = TurnEnd {

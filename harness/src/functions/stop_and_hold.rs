@@ -2,7 +2,8 @@
 //! is: what waits is held ([`crate::held_queue`]), then the turn is stopped.
 //! In one call, so no lost answer in between can take a message out of the
 //! queue, and a function of its own, so a client sees whether it is there: a
-//! plain `harness::stop` writes what waits to the transcript, unanswered.
+//! plain `harness::stop` holds the same, but it cannot name what is still on its
+//! way, and does not say whether the queue is held.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

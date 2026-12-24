@@ -96,6 +96,11 @@ pub(crate) async fn handle_at(
             Ok(Some(record)) => {
                 asked_at = deps.cancels.later_than(asked_at, record.written_at);
                 if !record.status.is_terminal() && !record.began_after(asked_at) {
+                    // For what is still on its way then. Not when the stop is about
+                    // a compaction: what waits for that goes on.
+                    if record.compacting.is_none() {
+                        deps.expected_held.note(&node.session_id, &[], asked_at);
+                    }
                     deps.cancels.stop(&record.turn_id, asked_at);
                     // Said here: it may end, and the next one begin, before it
                     // is looked at again below.

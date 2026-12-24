@@ -351,6 +351,53 @@ async fn a_stop_leaves_the_queue_where_it_is() {
     assert_eq!(resumed(&stack).await.unwrap(), 2);
 }
 
+// Prevents: a stop that is not the console's, as `/stop` in a terminal or a parent's,
+// writing what waits into the chat, where the person takes it for sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plain_stop_leaves_it_there_too() {
+    let stack = waiting().await;
+    // Its client could not release it: it goes into the chat, as before.
+    let other = request("s", "other client", Some("k3"), None);
+    handle_call(&stack.deps, other).await.unwrap();
+
+    assert!(after_a_stop::stop(&stack).await);
+    // This one had reached the harness, and only gets to the queue now.
+    let before = stack.deps.cancels.stopped_at(after_a_stop::FIRST).unwrap() - 1;
+    let mut late = request("s", "late", Some("k4"), None);
+    late.options.as_mut().unwrap().hold_on_restart = true;
+    let direct = DeliveryChannel::Direct;
+    let late = handle_with_delivery_lock(&stack.deps, late, false, direct, false, Some(before));
+    Box::pin(late).await.unwrap();
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+
+    assert!(after_a_stop::started(&stack).is_empty());
+    let all = ["e_idem_k1", "e_idem_k2", "e_idem_k4"];
+    assert_eq!(held(&stack).await, all);
+    let in_chat = transcript(&stack);
+    assert!(in_chat.contains(&"e_idem_k3".to_string()), "{in_chat:?}");
+    assert!(
+        !all.iter().any(|id| in_chat.contains(&id.to_string())),
+        "{in_chat:?}"
+    );
+}
+
+// Prevents: what a person wrote after a plain stop waiting with the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_a_plain_stop_takes_the_others_along() {
+    let stack = waiting().await;
+    assert!(after_a_stop::stop(&stack).await);
+    write(&stack, "third", "k3").await;
+
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+
+    assert!(held(&stack).await.is_empty());
+    assert_eq!(after_a_stop::started(&stack).len(), 1);
+    assert_eq!(
+        transcript(&stack)[1..],
+        ["e_idem_k1", "e_idem_k2", "e_idem_k3"]
+    );
+}
+
 // Prevents: the queue going out after all, because the turn had just ended by
 // itself when the Stop came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

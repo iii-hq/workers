@@ -462,8 +462,10 @@ are held when they arrive (for ten minutes). A message that had already reached
 the harness needs no naming when it was sent to a running turn: a Stop from
 another tab or device holds it too. It answers `{ stopping, held }`; `held` is
 false when the queue could not be held, and what waited then stands in the
-transcript without an answer. A plain `harness::stop` is unchanged. Send the option only from a client that shows held
-messages and can release them; without it a message goes on after a restart by
+transcript without an answer. A plain `harness::stop` holds those messages too, in
+the whole tree it stops, unless the turn only compacts at its end; it cannot name
+what is on its way, and does not say whether the queue is held. Send the option
+only from a client that shows held messages and can release them; without it a message goes on after a restart by
 itself, as before.
 
 `options.voice: { heard?, returnable? }` says that the message was said aloud
@@ -2462,8 +2464,9 @@ queued before this one, a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
 when the session's next turn ends. Every stop of such a turn holds what waits then,
-also `harness::stop` and a parent's: the person's next message takes it along, and so
-does `harness::resume_queued`. The contract is in
+also `harness::stop` and a parent's, and so does an agent that somebody stops in its
+own terminal, unless its worker reports `stopped_by: "switch"`. The person's next
+message takes it along, and so does `harness::resume_queued`. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),

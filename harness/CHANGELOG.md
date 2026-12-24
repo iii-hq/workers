@@ -12,9 +12,11 @@
   Without the option nothing changes.
 - **A Stop can leave the queue where it is.** `harness::stop_and_hold
   {session_id, on_their_way?}`, internal, holds those messages the same way and
-  then stops the turn. In an iii chat `harness::stop` is unchanged. In a chat
-  another harness runs, every stop now holds what waits, a parent's stop of its
-  sub-agent too: its end used to start the next message.
+  then stops the turn. `harness::stop` and a parent's stop of its sub-agent hold
+  those messages too, instead of writing them into the chat unanswered. In a chat
+  another harness runs, every stop holds all that waits: its end used to start the
+  next message. An agent that is stopped in its own terminal counts, unless its
+  worker says with `stopped_by: "switch"` that it only moves to another account.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

@@ -4962,7 +4962,8 @@ pub(crate) async fn finalize_cancelled(
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
-    // Deliver any parked rows to the transcript but do NOT reseed for what
+    // What waits from a client that shows held messages is held. Deliver any
+    // other parked rows to the transcript but do NOT reseed for what
     // was there at the stop: the user stopped this turn, so it waits for the
     // next explicit send rather than auto-starting a turn they just cancelled.
     // So does a notification, whenever it came. A person's message that came
@@ -4980,6 +4981,7 @@ pub(crate) async fn finalize_cancelled(
         // What the next turn answers comes after it.
         append_stopped_notice(session, record).await;
     }
+    crate::held_queue::hold_at_end(deps, record).await;
     let _ = drain_queued_best_effort(deps, session, record, None).await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
