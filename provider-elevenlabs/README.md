@@ -64,8 +64,10 @@ the live list.
   minutes, whatever still comes.
 - Sound that its caller gives up is not sent any more, and no text is asked
   for, also while the connection still opens. Its caller aborted `audio`; or
-  `audio` ended, and whoever read `partials` left. So read those until the
-  reply. The call ends with `provider/cancelled`.
+  `audio` ended, and whoever read `partials` left, in the first four minutes of
+  the call. So read those until the reply: when some of the sound had yet to go,
+  the call ends with `provider/cancelled`. With more than 20
+  seconds poured in at once, some goes before the giving up is heard.
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
 - `voices` lists the account's voices, the person's own and cloned ones

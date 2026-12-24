@@ -186,6 +186,10 @@ fn cancelled(what: &str) -> Error {
     Error::Handler(format!("provider/cancelled: {what}"))
 }
 
+fn is_cancelled(error: &Error) -> bool {
+    matches!(error, Error::Handler(e) if e.starts_with("provider/cancelled"))
+}
+
 fn late(what: &str) -> Error {
     Error::Handler(format!("provider/upstream_transient: {what}"))
 }
@@ -301,8 +305,7 @@ impl Written<'_> {
     fn failed(self, error: Error, rate: u32) -> Error {
         let (texts, bytes) = self.sure;
         let text = joined(&self.settled[..texts], "");
-        let cancelled = matches!(&error, Error::Handler(e) if e.starts_with("provider/cancelled"));
-        if text.is_empty() || cancelled {
+        if text.is_empty() || is_cancelled(&error) {
             return error;
         }
         self.so_far.send_replace(text);
@@ -425,8 +428,13 @@ where
         sent: 0,
     };
     let ended = hold(&mut socket, key, ask, heard, &mut written, limits, over).await;
-    // However it ended, no connection is left behind.
-    let _ = tokio::time::timeout(limits.close, socket.close(None)).await;
+    // However it ended, no connection is left behind. To say goodbye would send
+    // a piece that did not leave yet, so one that is given up is just dropped.
+    if ended.as_ref().is_err_and(is_cancelled) {
+        drop(socket);
+    } else {
+        let _ = tokio::time::timeout(limits.close, socket.close(None)).await;
+    }
     if let Err(error) = ended {
         return Err(written.failed(error, ask.rate));
     }
@@ -760,8 +768,8 @@ mod tests {
 
     /// One that takes the connection, says `first`, and reads nothing until it
     /// is told to; then it answers how much was sent before the connection
-    /// was gone, or `None` if it never was.
-    async fn stuck(first: &'static str) -> (Resolved, impl AsyncFnOnce() -> Option<usize>) {
+    /// was gone, and whether with a goodbye, or `None` if it never was.
+    async fn stuck(first: &'static str) -> (Resolved, impl AsyncFnOnce() -> Option<(usize, bool)>) {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.set_recv_buffer_size(8 * 1024).unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -778,14 +786,15 @@ mod tests {
         });
         let gone = async move || {
             let mut socket = taking.await.unwrap();
-            let mut sent = 0;
+            let (mut sent, mut goodbye) = (0, false);
             let all = async {
                 while let Some(Ok(message)) = socket.next().await {
+                    goodbye = message.is_close();
                     sent += message.len();
                 }
             };
             let gone = tokio::time::timeout(Duration::from_secs(5), all).await;
-            gone.is_ok().then_some(sent)
+            gone.is_ok().then_some((sent, goodbye))
         };
         let credential = "test-key".to_string();
         (
@@ -887,7 +896,7 @@ mod tests {
         let pieces = futures::stream::iter(sound(1.0, 5_000));
         let (written, _) = write_within(SOON, &resolved, pieces).await;
         assert!(written.unwrap_err().contains("no answer in time"));
-        assert_eq!(gone().await, Some(0));
+        assert_eq!(gone().await, Some((0, false)));
     }
 
     #[tokio::test]
@@ -899,7 +908,7 @@ mod tests {
         let error = written.unwrap_err();
         assert!(error.contains("provider/upstream_transient"), "{error}");
         assert!(error.contains("stopped taking the sound"), "{error}");
-        assert!(gone().await.unwrap() > 0, "the connection is gone");
+        assert!(gone().await.unwrap().0 > 0, "the connection is gone");
     }
 
     #[tokio::test]
@@ -916,10 +925,16 @@ mod tests {
             send: Duration::from_secs(60),
             ..LIMITS
         };
-        let (written, _) = write_within(patient, &resolved, pieces).await;
+        // It reads again as soon as that happens.
+        let reads = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            gone().await
+        };
+        let ((written, _), gone) = tokio::join!(write_within(patient, &resolved, pieces), reads);
         let error = written.unwrap_err();
         assert!(error.contains("provider/cancelled"), "{error}");
-        assert!(gone().await.is_some(), "the connection is gone");
+        let (sent, goodbye) = gone.expect("the connection is gone");
+        assert!(sent > 0 && !goodbye, "the piece in between stays here");
     }
 
     #[tokio::test]
