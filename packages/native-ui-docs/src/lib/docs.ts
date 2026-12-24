@@ -19,7 +19,7 @@ import {
   type TypeSpec,
   tsDefault,
   tsType,
-  WEB_CATALOG,
+  WEB_MISSING,
 } from './catalog'
 import { API_MD, EXAMPLES_MD, OVERVIEW_MD } from './content'
 import { exampleById, examplesOf } from './examples'
@@ -353,7 +353,7 @@ export function iconsBody(): string {
 
 /** What the catalogue page says above its cards. */
 export function catalogIntro(): string {
-  return `Every component of catalogue ${catalog.catalogVersion}. A component is the same everywhere: Jetpack Compose on Android, SwiftUI on iPhone and iPad, GPUI on the desktop. The cards up to catalogue ${WEB_CATALOG} are drawn by the web port of the app's components; catalogue ${catalog.catalogVersion}'s pieces are drawn by the iii app, and the web preview doesn't draw them yet. Pick one for its page: every prop, event and slot, and its examples.`
+  return `Every component of catalogue ${catalog.catalogVersion}. A component is the same everywhere: Jetpack Compose on Android, SwiftUI on iPhone and iPad, GPUI on the desktop. The cards are drawn by the web port of the app's components; it doesn't draw ${WEB_MISSING.slice(0, -1).join(', ')} and ${WEB_MISSING.at(-1)} yet, and their cards say so: the iii app does. Pick one for its page: every prop, event and slot, and its examples.`
 }
 
 /** The catalogue as Markdown: by group, each component with its tag, the catalogue that added it and what it is for. */

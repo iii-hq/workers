@@ -1,24 +1,60 @@
 //! Writing to the Chat transcript (session-manager), and the shapes the Chat
 //! apps draw.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use iii_sdk::{CallAction, CallRequest};
 use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::cli::config::{NS, PROVIDER};
+use crate::cli::sess::Due;
 use crate::cli::util::{now_ms, random_hex, sleep_ms};
 use crate::cli::worker::Worker;
 
 /// How much of a tool result the Chat gets.
 pub const MAX_RESULT_CHARS: usize = 256 * 1024;
+/// What the harness did not take goes again after this, times the tries so
+/// far (30 at most), and no more once it answered so many with an error.
+const DUE_AFTER_MS: u64 = if cfg!(test) { 100 } else { 10_000 };
+pub(crate) const DUE_TRIES: u32 = 100;
 /// The harness's wrapper for a call: the Chat apps show its `description` as the call's label.
 pub const AGENT_CALL: &str = "agent_call";
 /// How much of a call's arguments, still arriving, the Chat gets.
 pub const STREAMING_TAIL: usize = 400;
 
+/// Why a call failed ([`Worker::call`]).
+#[derive(Debug)]
+pub struct CallError {
+    text: String,
+    /// The function's own answer, not a worker or an engine out of reach.
+    pub answered: bool,
+}
+
+impl CallError {
+    fn new(function_id: &str, error: &iii_sdk::Error) -> Self {
+        // What the engine says of a worker that is not there, or went away
+        // in the middle, and of an answer that did not come.
+        let away = ["function_not_found", "invocation_stopped", "timeout"];
+        let answered = matches!(error, iii_sdk::Error::Remote { code, .. }
+            if !away.iter().any(|a| code.eq_ignore_ascii_case(a)));
+        Self {
+            text: format!("{function_id}: {error}"),
+            answered,
+        }
+    }
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for CallError {}
+
 impl Worker {
+    /// Its error is a [`CallError`].
     pub async fn call(
         &self,
         function_id: &str,
@@ -53,7 +89,16 @@ impl Worker {
                     }
                 }
                 if let Some(error) = answer.get("__error").and_then(|e| e.as_str()) {
-                    return Err(anyhow::anyhow!("{function_id}: {error}"));
+                    let remote = iii_sdk::Error::Remote {
+                        code: error.split(':').next().unwrap_or_default().into(),
+                        message: error.into(),
+                        stacktrace: None,
+                    };
+                    return Err(CallError {
+                        text: format!("{function_id}: {error}"),
+                        ..CallError::new(function_id, &remote)
+                    }
+                    .into());
                 }
                 return Ok(answer);
             }
@@ -66,7 +111,7 @@ impl Worker {
                 timeout_ms: Some(timeout_ms),
             })
             .await
-            .map_err(|e| anyhow::anyhow!("{function_id}: {e}"))
+            .map_err(|e| CallError::new(function_id, &e).into())
     }
 
     /// Fire and forget.
@@ -97,14 +142,92 @@ impl Worker {
 
     /// A Chat write, tried a few times.
     pub async fn write(&self, function_id: &str, payload: Value) -> Option<Value> {
-        for attempt in 1..=5 {
+        self.written(function_id, payload).await.ok()
+    }
+
+    /// [`Self::write`], with the last error.
+    async fn written(&self, function_id: &str, payload: Value) -> anyhow::Result<Value> {
+        let mut attempt = 1;
+        loop {
             match self.call(function_id, payload.clone(), 10_000).await {
-                Ok(v) => return Some(v),
-                Err(error) if attempt == 5 => tracing::warn!(%error, "chat write failed"),
+                Err(error) if attempt == 5 => {
+                    tracing::warn!(%error, "chat write failed");
+                    return Err(error);
+                }
                 Err(_) => sleep_ms(300).await,
+                taken => return taken,
             }
+            attempt += 1;
         }
-        None
+    }
+
+    /// Sends `due`, which `id` keeps; true once the harness has it. Else it
+    /// goes again, later and later, and an entry behind an older one after it
+    /// ([`Self::send_all_due`]). An entry the harness answers with an error
+    /// every time is let go of in the end: others wait for it, and nobody
+    /// can send it again, as Try again does how a card went.
+    pub(crate) async fn send_due(self: &Arc<Self>, id: &str, due: &Due) -> bool {
+        self.save_state();
+        let waits = self.with(id, |s| {
+            let at = s.due.iter().position(|d| due.is_entry() && d.is(due))?;
+            let (before, on) = s.due.split_at_mut(at);
+            (before.iter())
+                .any(|d| d.is_entry())
+                .then(|| on[0].next_ms = 0)
+        });
+        if waits.flatten().is_some() {
+            return false;
+        }
+        let taken = self.written(&due.function, due.payload.clone()).await;
+        let left = self.with(id, |s| {
+            let at = s.due.iter().position(|d| d.is(due))?;
+            let Err(error) = &taken else {
+                s.due.remove(at);
+                return None;
+            };
+            let due = &mut s.due[at];
+            due.tries = due.tries.saturating_add(1);
+            due.next_ms = now_ms() + DUE_AFTER_MS * u64::from(due.tries.min(30));
+            // Out of reach, it goes again for as long as it takes.
+            if (error.downcast_ref::<CallError>()).is_some_and(|e| e.answered) {
+                due.refused += 1;
+            }
+            if due.is_entry() && due.refused >= DUE_TRIES {
+                tracing::warn!(session = %id, entry = due.about(), %error, "a message Claude read is not in the conversation: the Chat never took it");
+                s.due.remove(at);
+            }
+            Some(())
+        });
+        self.save_state();
+        left.flatten().is_none()
+    }
+
+    /// Sends again, off the tick and in their order, what is due in `id`.
+    pub(crate) fn send_all_due(self: &Arc<Self>, id: &str) {
+        let now = now_ms();
+        let due = self.with(id, |s| {
+            // The entries behind one whose time has not come wait with it.
+            let mut waits = false;
+            let due = s.due.iter_mut().filter(|d| {
+                let now = d.refused < DUE_TRIES && d.next_ms <= now && !(waits && d.is_entry());
+                waits |= !now && d.is_entry();
+                now
+            });
+            due.map(|d| {
+                d.next_ms = u64::MAX;
+                d.clone()
+            })
+            .collect::<Vec<_>>()
+        });
+        let Some(due) = due.filter(|due| !due.is_empty()) else {
+            return;
+        };
+        let (me, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            for due in due {
+                me.send_due(&id, &due).await;
+            }
+        });
     }
 
     /// `origin` for entries written while a turn runs.

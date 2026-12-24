@@ -81,6 +81,9 @@ pub struct Worker {
     /// Held from the snapshot through the rename: one writer of
     /// `sessions.json` (and its temporary file) at a time.
     saving: Mutex<()>,
+    /// Held while an answer keeps what lets later messages through, or the
+    /// person turns it on or off: the later of the two stands.
+    pub(crate) grants: tokio::sync::Mutex<()>,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -201,6 +204,12 @@ impl Worker {
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
             s.behind = saved.behind;
+            s.held = saved.held;
+            s.let_through = saved.let_through;
+            s.prompt = saved.prompt;
+            s.stop_owed = saved.stop_owed;
+            s.due = saved.due;
+            s.away = saved.away;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -212,11 +221,15 @@ impl Worker {
             // Whatever Claude Code wrote while the worker was away is not
             // replayed; the messages sent into a turn that it ran meanwhile
             // are not on their way any more.
-            self.steers_taken_while_away(&id);
-            for item in self.bg_catch_up(&id) {
-                changed.push((id.clone(), item));
+            // Up to one point for all: what comes after it is read live.
+            if let Some(end) = self.transcript_end(&id) {
+                self.steers_taken_while_away(&id, end);
+                self.peers_while_away(&id, end);
+                for item in self.bg_catch_up(&id, end) {
+                    changed.push((id.clone(), item));
+                }
+                self.skip_to(&id, end);
             }
-            self.skip_to_end(&id).await;
             for child in saved.children {
                 let Some(cid) = self.new_child(&id, &child.agent_id, &child.session_id) else {
                     continue;
@@ -228,7 +241,7 @@ impl Worker {
                     c.seeded = true;
                     c.last_ts = child.last_ts.clone();
                 });
-                self.skip_to_end(&cid).await;
+                self.skip_to_end(&cid);
                 // Its newest line is newer than the one saved: resumed while
                 // the worker was away (`revive_if_resumed`).
                 self.with(&cid, |c| {
@@ -377,7 +390,8 @@ impl Worker {
                 cwd: s.cwd.clone(),
                 bg: s.bg.clone(),
                 claude_session_id: s.claude_session_id.clone(),
-                offset: s.offset,
+                // A line half read is read whole after a restart.
+                offset: s.offset.saturating_sub(s.partial.len() as u64),
                 started: s.started,
                 calls: s
                     .calls
@@ -398,6 +412,12 @@ impl Worker {
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
                 behind: crate::cli::behind::saved(s),
+                held: s.held.clone(),
+                let_through: s.let_through.clone(),
+                prompt: s.prompt.clone(),
+                stop_owed: s.stop_owed.clone(),
+                due: s.due.clone(),
+                away: s.away.clone(),
             });
         }
         SavedState {
@@ -661,6 +681,7 @@ impl Worker {
             settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
+            grants: Default::default(),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -1097,6 +1118,34 @@ fn register_permissions(worker: &Arc<Worker>) {
                 }
             }),
             surface::PERMISSIONS_RETRY_RELAY_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_GET_ID,
+        typed(
+            RegisterFunction::new_async(move |_: Value| {
+                let w = w.clone();
+                async move { w.inbox_get().await }
+            }),
+            surface::INBOX_GET_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_SET_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::InboxSetRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a set request: {e}")))?;
+                    w.inbox_set(request.always).await
+                }
+            }),
+            surface::INBOX_SET_ID,
         )
         .metadata(internal()),
     );
@@ -1767,6 +1816,7 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
                 own_settings: true,
             });
         });

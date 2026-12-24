@@ -28,9 +28,10 @@ pub mod ids {
     pub const DETECT: &str = "secrets::detect";
     pub const IMPORT: &str = "secrets::import";
     pub const STATUS: &str = "secrets::status";
+    pub const BACKEND_REFERENCES: &str = "secrets::backend-references";
     /// Private and observable: called with every change event.
     pub const ON_CHANGED: &str = "secrets::on-changed";
-    pub const ALL_FUNCTIONS: [&str; 10] = [
+    pub const ALL_FUNCTIONS: [&str; 11] = [
         SET,
         COMPARE_AND_SET,
         ACCESS,
@@ -41,6 +42,7 @@ pub mod ids {
         DETECT,
         IMPORT,
         STATUS,
+        BACKEND_REFERENCES,
     ];
 }
 
@@ -192,6 +194,18 @@ pub struct NameRequest {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EmptyRequest {}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct BackendReferencesRequest {
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BackendReferencesResponse {
+    pub references: Vec<String>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ResolveRequest {

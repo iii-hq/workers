@@ -260,13 +260,23 @@ describe('the desk of a wide screen', () => {
     expect(on()).toBe('acme/shop#482')
     expect(read(host, 'title')).toEqual(['Retry warehouse-api with backoff'])
     await keys('j')
-    expect(on()).toBe('acme/shop#477')
+    expect(on()).toBe('acme/mailer#96')
     await keys('k')
     await keys('k')
     expect(on()).toBe('acme/shop#482')
     await keys('m')
     expect(host.prop('merge-sheet', 'open')).toBe(true)
     expect(called(host, 'github::pr::merge')).toEqual([])
+  })
+
+  it('is one list, the last updated first, each with its repository', async () => {
+    await page('root', {}, world(), WIDE)
+    const rows = host.items('desk-list') as Json[]
+    const times = rows.map((r) => r.at)
+    expect(rows).toHaveLength(7)
+    expect(times).toEqual([...times].sort((a, b) => b - a))
+    expect(rows[1].detail).toMatch(/^mailer · /)
+    expect(shown(host, 'load-more')).toBe(false)
   })
 
   it('approves from a key only after a question', async () => {

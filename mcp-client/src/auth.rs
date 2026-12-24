@@ -53,6 +53,27 @@ pub fn redirect_uri_with(public: Option<&str>, port: Option<u16>) -> String {
     }
 }
 
+/// `authorize_url` with each of `params` set, replacing any value of the same name. The entry's
+/// check (`config::authorize_params_issue`) allows only names that cannot redirect the code or
+/// change whom it is for, so this never touches `redirect_uri`, `client_id`, `state` or the PKCE
+/// challenge. `None` when `authorize_url` is not a URL.
+pub fn with_authorize_params(
+    authorize_url: &str,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let mut url = url::Url::parse(authorize_url).ok()?;
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| !params.contains_key(k.as_ref()))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(kept)
+        .extend_pairs(params.iter());
+    Some(url.into())
+}
+
 /// The `state` pair of a callback address; `None` without one.
 pub fn state_of(callback_url: &str) -> Option<String> {
     let url = url::Url::parse(callback_url).ok()?;
@@ -366,6 +387,39 @@ impl Minter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authorize_params_are_set_and_nothing_else_changes() {
+        let start = "https://as.example/authorize?response_type=code&client_id=c&state=s&redirect_uri=https%3A%2F%2Fe.example%2Fcb&prompt=none";
+        let params = std::collections::BTreeMap::from([
+            ("access_type".to_string(), "offline".to_string()),
+            ("prompt".to_string(), "consent".to_string()),
+        ]);
+        let done = with_authorize_params(start, &params).unwrap();
+        let pairs: Vec<(String, String)> = url::Url::parse(&done)
+            .unwrap()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let get = |k: &str| {
+            pairs
+                .iter()
+                .filter(|(n, _)| n == k)
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(get("access_type"), ["offline"]);
+        assert_eq!(get("prompt"), ["consent"], "replaced, never doubled");
+        assert_eq!(get("client_id"), ["c"]);
+        assert_eq!(get("state"), ["s"]);
+        assert_eq!(get("redirect_uri"), ["https://e.example/cb"]);
+        assert_eq!(
+            with_authorize_params(start, &Default::default())
+                .map(|u| url::Url::parse(&u).unwrap().query_pairs().count()),
+            Some(5)
+        );
+        assert_eq!(with_authorize_params("not a url", &params), None);
+    }
+
     use super::*;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

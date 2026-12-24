@@ -4,10 +4,11 @@
 //! what is sent is the caller's to choose.
 
 use std::collections::VecDeque;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
-use futures::{SinkExt, Stream, StreamExt};
+use futures::{FutureExt, SinkExt, Stream, StreamExt};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, InputStream, OutputStream};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
@@ -44,8 +45,9 @@ struct Limits {
     /// For all of it. The router gives up then: nobody waits for the text,
     /// and a caller that forgot its microphone would go on paying.
     whole: Duration,
-    /// Sound that is kept while a piece does not leave, so that its end and
-    /// its being given up are heard. More holds the caller back.
+    /// Sound that is kept while they do not begin, or a piece does not leave,
+    /// so that its end and its being given up are heard. More holds the caller
+    /// back.
     kept_secs: usize,
 }
 
@@ -55,8 +57,15 @@ const LIMITS: Limits = Limits {
     answer: Duration::from_secs(15),
     close: Duration::from_secs(1),
     whole: Duration::from_millis(LIVE_TIMEOUT_MS),
-    kept_secs: 10,
+    // Voice brings up to 8 seconds that waited for the sentence before, and
+    // goes on for as long as they take to begin.
+    kept_secs: 20,
 };
+/// An engine also closes a stream that nobody ever came to read, once it is
+/// five minutes old, and to its writer both look the same. Made for its call it
+/// is as old as that, so in the first minute only a reader that left closes it.
+/// Later there is nothing to take back: they have begun, and what waited went.
+const SURELY_ITS_READER: Duration = Duration::from_secs(60);
 /// A message of theirs holds the text of one stretch of speech.
 const MOST_MESSAGE_BYTES: usize = 1024 * 1024;
 /// More than anybody says in a call.
@@ -77,13 +86,15 @@ pub struct TranscribeLiveRequest {
     #[serde(default)]
     pub model: Option<String>,
     /// 16-bit little-endian mono PCM, while it is said. Its end asks for the
-    /// final text; aborted, nothing is written.
+    /// final text; aborted, no more of it is sent and nothing is written.
     pub audio: InputStream,
     /// Samples a second: 8000, 16000 (default), 22050, 24000, 44100, 48000.
     #[serde(default)]
     pub sample_rate: Option<u32>,
     /// Gets `{text}` messages: the text so far, each in place of the one
-    /// before.
+    /// before. Keep it open until the reply: once `audio` ended, a reader that
+    /// closes it in the first minute, with sound still to go, ends the call with
+    /// `provider/cancelled`. One that is slow, or never opened it, does not.
     pub partials: OutputStream,
     /// Language code; detected when omitted.
     #[serde(default)]
@@ -126,11 +137,7 @@ impl Ask {
                 "sample_rate {rate} is not one of {RATES:?}"
             )));
         }
-        // They take `pt`, not `pt-BR`.
-        let language = language
-            .and_then(|tag| tag.trim().split(['-', '_']).next())
-            .map(str::to_ascii_lowercase)
-            .filter(|code| !code.is_empty());
+        let language = crate::speech::language_code(language);
         if let Some(code) = &language
             && !code.chars().all(|c| c.is_ascii_alphabetic())
         {
@@ -172,6 +179,14 @@ impl Ask {
 
 fn invalid(what: String) -> Error {
     Error::Handler(format!("provider/invalid_input: {what}"))
+}
+
+fn cancelled(what: &str) -> Error {
+    Error::Handler(format!("provider/cancelled: {what}"))
+}
+
+fn is_cancelled(error: &Error) -> bool {
+    matches!(error, Error::Handler(e) if e.starts_with("provider/cancelled"))
 }
 
 fn late(what: &str) -> Error {
@@ -289,8 +304,7 @@ impl Written<'_> {
     fn failed(self, error: Error, rate: u32) -> Error {
         let (texts, bytes) = self.sure;
         let text = joined(&self.settled[..texts], "");
-        let cancelled = matches!(&error, Error::Handler(e) if e.starts_with("provider/cancelled"));
-        if text.is_empty() || cancelled {
+        if text.is_empty() || is_cancelled(&error) {
             return error;
         }
         self.so_far.send_replace(text);
@@ -305,18 +319,66 @@ impl Written<'_> {
     }
 }
 
+/// The sound as it comes.
+struct Heard<S, L> {
+    sound: S,
+    /// Whether whoever waits for its text left.
+    left: L,
+    /// What of it did not leave yet.
+    waiting: Vec<u8>,
+    /// More than this holds the caller back.
+    most: usize,
+    /// The caller said its last.
+    ended: bool,
+}
+
+impl<S, L, B, E> Heard<S, L>
+where
+    S: Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    fn takes_more(&self) -> bool {
+        !self.ended && self.waiting.len() < self.most
+    }
+
+    /// One piece more, or the end.
+    async fn next(&mut self) -> Result<(), Error> {
+        match self.sound.next().await {
+            Some(Ok(piece)) => self.waiting.extend_from_slice(piece.as_ref()),
+            Some(Err(_)) => return Err(cancelled("the sound was given up")),
+            None => {
+                self.ended = true;
+                self.waiting.truncate(self.waiting.len() / 2 * 2);
+            }
+        }
+        Ok(())
+    }
+
+    /// All that is here already: it may end with its being given up.
+    fn catch_up(&mut self) -> Result<(), Error> {
+        while self.takes_more() {
+            match self.next().now_or_never() {
+                Some(heard) => heard?,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Sends `sound` and gives back its text; `so_far` holds the text meanwhile.
+/// `left` says whether whoever waits for it went away.
 async fn write_live<S, B, E>(
     resolved: &Resolved,
     ask: &Ask,
     sound: S,
     so_far: &watch::Sender<String>,
+    left: impl Fn() -> bool,
     limits: Limits,
 ) -> Result<TranscribeResponse, Error>
 where
     S: Stream<Item = Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
-    E: std::fmt::Display,
 {
     let over = Instant::now() + limits.whole;
     let key = resolved.credential.as_str();
@@ -339,9 +401,24 @@ where
         while event(socket.next().await, key)?.0 != "session_started" {}
         Ok::<_, Error>(socket)
     };
-    let mut socket = tokio::time::timeout(limits.connect, opening)
-        .await
-        .map_err(|_| late("no answer in time"))??;
+    let mut opening = std::pin::pin!(tokio::time::timeout(limits.connect, opening));
+    let mut heard = Heard {
+        sound,
+        left,
+        waiting: Vec::new(),
+        most: ask.bytes(limits.kept_secs * 1_000),
+        ended: false,
+    };
+    // Given up before they begin, the connection is dropped and nothing leaves.
+    let mut socket = loop {
+        tokio::select! {
+            biased;
+            more = heard.next(), if heard.takes_more() => more?,
+            opened = &mut opening => {
+                break opened.map_err(|_| late("no answer in time"))??;
+            }
+        }
+    };
     let mut written = Written {
         so_far,
         settled: Vec::new(),
@@ -349,9 +426,14 @@ where
         owed: VecDeque::new(),
         sent: 0,
     };
-    let ended = hold(&mut socket, key, ask, sound, &mut written, limits, over).await;
-    // However it ended, no connection is left behind.
-    let _ = tokio::time::timeout(limits.close, socket.close(None)).await;
+    let ended = hold(&mut socket, key, ask, heard, &mut written, limits, over).await;
+    // However it ended, no connection is left behind. To say goodbye would send
+    // a piece that did not leave yet, so one that is given up is just dropped.
+    if ended.as_ref().is_err_and(is_cancelled) {
+        drop(socket);
+    } else {
+        let _ = tokio::time::timeout(limits.close, socket.close(None)).await;
+    }
     if let Err(error) = ended {
         return Err(written.failed(error, ask.rate));
     }
@@ -365,48 +447,63 @@ where
 }
 
 /// The conversation itself, until the last text came.
-async fn hold<S, B, E>(
+async fn hold<S, L, B, E>(
     socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     key: &str,
     ask: &Ask,
-    mut sound: S,
+    mut heard: Heard<S, L>,
     written: &mut Written<'_>,
     limits: Limits,
     over: Instant,
 ) -> Result<(), Error>
 where
     S: Stream<Item = Result<B, E>> + Unpin,
+    L: Fn() -> bool,
     B: AsRef<[u8]>,
-    E: std::fmt::Display,
 {
     let (mut to, mut from) = socket.split();
     let (least, most) = (ask.bytes(100), ask.bytes(1_000));
-    let mut waiting: Vec<u8> = Vec::new();
     // Sound sent since a text was last asked for.
     let mut open = 0;
-    // The caller said its last.
-    let mut ended = false;
     // While a piece is leaving, and once the last one left.
     let mut leave_by: Option<Instant> = None;
     let mut answer_by: Option<Instant> = None;
     // They take no more, and say why in what they said last.
     let mut closed = false;
     loop {
+        // Before the next piece leaves.
+        if leave_by.is_none() {
+            heard.catch_up()?;
+        }
+        // Everything went at a pause, and its text was not asked for yet.
+        if heard.ended && heard.waiting.is_empty() && open > 0 {
+            heard.waiting.resize(least, 0);
+        }
         // A second at most leaves at a time, so that what they say is heard
         // while a long wait is caught up with.
-        let ready = match ended {
-            false => waiting.len() >= least,
-            true => !waiting.is_empty(),
+        let ready = match heard.ended {
+            false => heard.waiting.len() >= least,
+            true => !heard.waiting.is_empty(),
         };
         if ready && leave_by.is_none() {
+            // A sound that ended can't be given up any more. Its reader can go.
+            if heard.ended && (heard.left)() {
+                return Err(cancelled("nobody waits for the text"));
+            }
             // A pause is looked for in small pieces: a second hides it.
             let most = match open >= ask.bytes(SETTLE_AT_A_PAUSE_SECS * 1_000) {
                 false => most,
                 true => least,
             };
-            let mut piece: Vec<u8> = waiting.drain(..waiting.len().min(most) / 2 * 2).collect();
+            // A last bit waits for what follows, or for the end: with nothing
+            // left by then, its text would be asked for with silence.
+            let much = match (heard.waiting.len().min(most), heard.ended) {
+                (much, false) => much / least * least,
+                (much, true) => much,
+            };
+            let mut piece: Vec<u8> = heard.waiting.drain(..much).collect();
             open += piece.len();
-            let last = ended && waiting.is_empty();
+            let last = heard.ended && heard.waiting.is_empty();
             if last && open < ask.bytes(LEAST_MS) {
                 let quiet = ask.bytes(LEAST_MS) - open;
                 piece.resize(piece.len() + quiet, 0);
@@ -429,16 +526,12 @@ where
             closed |= to.feed(Message::text(message.to_string())).await.is_err();
             leave_by = Some(Instant::now() + limits.send);
         }
-        if ended && waiting.is_empty() && leave_by.is_none() {
+        if heard.ended && heard.waiting.is_empty() && leave_by.is_none() {
             if written.owed.is_empty() {
                 return Ok(());
             }
             answer_by.get_or_insert_with(|| Instant::now() + limits.answer);
         }
-        let room = match leave_by {
-            None => least,
-            Some(_) => ask.bytes(limits.kept_secs * 1_000),
-        };
         let next = leave_by.or(answer_by).unwrap_or(over).min(over);
         tokio::select! {
             said = from.next() => {
@@ -449,21 +542,7 @@ where
                 Ok(()) => leave_by = None,
                 Err(_) => closed = true,
             },
-            piece = sound.next(), if !ended && waiting.len() < room => match piece {
-                Some(Ok(piece)) => waiting.extend_from_slice(piece.as_ref()),
-                Some(Err(_)) => {
-                    return Err(Error::Handler("provider/cancelled: the sound was given up".into()));
-                }
-                None => {
-                    ended = true;
-                    waiting.truncate(waiting.len() / 2 * 2);
-                    // Everything went at a pause, and only its text is owed;
-                    // or a tail goes yet; or nothing was ever said.
-                    if waiting.is_empty() && open > 0 {
-                        waiting.resize(ask.bytes(100), 0);
-                    }
-                }
-            },
+            more = heard.next(), if heard.takes_more() => more?,
             () = tokio::time::sleep_until(next) => {
                 return Err(if next == over {
                     invalid(format!("a call is {} minutes at most", limits.whole.as_secs() / 60))
@@ -485,9 +564,45 @@ fn joined(settled: &[String], open: &str) -> String {
         .join(" ")
 }
 
-/// On its own: a reader that is slow, or gone, never holds the sound back, and
-/// gets the latest text.
-async fn tell(partials: OutputStream, mut news: watch::Receiver<String>) {
+/// Whoever reads the words.
+#[derive(Clone)]
+struct Reader {
+    partials: OutputStream,
+    /// Since when its leaving is heard, and whether it had left by then.
+    since: Arc<OnceLock<(Instant, bool)>>,
+}
+
+impl Reader {
+    /// Opens the stream, so that its leaving is heard. The engine forgets a
+    /// stream as its reader leaves, and answers 404 to who comes to write; one
+    /// that never came leaves it there. Any other failure says nothing of it.
+    async fn open(&self) {
+        let gone = match self.partials.write(&[]).await {
+            Ok(()) => false,
+            Err(Error::StreamClosed(why)) if why.contains("HTTP error: 404") => true,
+            Err(_) => return,
+        };
+        let _ = self.since.set((Instant::now(), gone));
+    }
+
+    /// It was there and closed the stream, for good. One that is slow only
+    /// makes a write wait, and one that never came leaves the stream open.
+    fn left(&self) -> bool {
+        let Some((since, gone)) = self.since.get() else {
+            return false;
+        };
+        // An empty write sends nothing, and fails on a closed stream. One that
+        // has to wait is behind a text on its way.
+        since.elapsed() < SURELY_ITS_READER
+            && (*gone || matches!(self.partials.write(&[]).now_or_never(), Some(Err(_))))
+    }
+}
+
+/// On its own: a reader that is slow never holds the sound back, and gets the
+/// latest text.
+async fn tell(reader: Reader, mut news: watch::Receiver<String>) {
+    reader.open().await;
+    let Reader { partials, .. } = reader;
     while news.changed().await.is_ok() {
         let text = news.borrow_and_update().clone();
         if partials.send(&Partial { text: &text }).await.is_err() {
@@ -504,7 +619,11 @@ pub async fn transcribe_live(
 ) -> Result<TranscribeResponse, Error> {
     let (so_far, news) = watch::channel(String::new());
     // Before anything can be refused: whoever reads the words gets their end.
-    let telling = tokio::spawn(tell(req.partials, news));
+    let reader = Reader {
+        partials: req.partials,
+        since: Arc::default(),
+    };
+    let telling = tokio::spawn(tell(reader.clone(), news));
     let written = async {
         let ask = Ask::of(
             req.model.as_deref(),
@@ -512,7 +631,8 @@ pub async fn transcribe_live(
             req.language.as_deref(),
         )?;
         let resolved = resolve(iii, cache).await?;
-        write_live(&resolved, &ask, req.audio, &so_far, LIMITS).await
+        let left = || reader.left();
+        write_live(&resolved, &ask, req.audio, &so_far, left, LIMITS).await
     }
     .await;
     drop(so_far);
@@ -528,9 +648,11 @@ pub async fn transcribe_live(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::cell::Cell;
+    use std::sync::Mutex;
 
     use tokio::net::TcpListener;
+    use tokio::sync::Semaphore;
     use tokio_tungstenite::accept_hdr_async;
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
@@ -547,10 +669,14 @@ mod tests {
     /// What the service of a test got.
     #[derive(Debug, Default)]
     struct Got {
+        /// The connection was asked for; `path` once the handshake is answered.
+        called: bool,
         path: String,
         key: String,
         /// Bytes of each piece, and whether its text was asked for.
         pieces: Vec<(usize, bool)>,
+        /// All of them, one after the other.
+        sound: Vec<u8>,
         /// The connection is gone.
         closed: bool,
     }
@@ -576,12 +702,24 @@ mod tests {
         refuses: Option<(u16, &'static str)>,
         says: Says,
     ) -> (Resolved, Arc<Mutex<Got>>) {
+        service_that_opens(Arc::new(Semaphore::new(2)), refuses, says).await
+    }
+
+    /// One that waits for a permit of `steps` to answer the handshake, and for
+    /// another to begin.
+    async fn service_that_opens(
+        steps: Arc<Semaphore>,
+        refuses: Option<(u16, &'static str)>,
+        says: Says,
+    ) -> (Resolved, Arc<Mutex<Got>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let got = Arc::new(Mutex::new(Got::default()));
         let log = got.clone();
         tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
+            log.lock().unwrap().called = true;
+            steps.acquire().await.unwrap().forget();
             let asked = log.clone();
             #[allow(clippy::result_large_err)]
             let shake = move |request: &Request, response: Response| {
@@ -599,8 +737,10 @@ mod tests {
                 }
             };
             let Ok(mut socket) = accept_hdr_async(socket, shake).await else {
+                log.lock().unwrap().closed = true;
                 return;
             };
+            steps.acquire().await.unwrap().forget();
             let started =
                 json!({ "message_type": "session_started", "session_id": "s", "config": {} });
             let _ = socket.send(Message::text(started.to_string())).await;
@@ -612,7 +752,11 @@ mod tests {
                     .decode(piece["audio_base_64"].as_str().unwrap())
                     .unwrap();
                 let commit = piece["commit"].as_bool().unwrap();
-                log.lock().unwrap().pieces.push((sound.len(), commit));
+                {
+                    let mut got = log.lock().unwrap();
+                    got.pieces.push((sound.len(), commit));
+                    got.sound.extend_from_slice(&sound);
+                }
                 match says(sound.len(), commit) {
                     Some(messages) => {
                         for message in messages {
@@ -636,8 +780,8 @@ mod tests {
 
     /// One that takes the connection, says `first`, and reads nothing until it
     /// is told to; then it answers how much was sent before the connection
-    /// was gone, or `None` if it never was.
-    async fn stuck(first: &'static str) -> (Resolved, impl AsyncFnOnce() -> Option<usize>) {
+    /// was gone, and whether with a goodbye, or `None` if it never was.
+    async fn stuck(first: &'static str) -> (Resolved, impl AsyncFnOnce() -> Option<(usize, bool)>) {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.set_recv_buffer_size(8 * 1024).unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -654,14 +798,15 @@ mod tests {
         });
         let gone = async move || {
             let mut socket = taking.await.unwrap();
-            let mut sent = 0;
+            let (mut sent, mut goodbye) = (0, false);
             let all = async {
                 while let Some(Ok(message)) = socket.next().await {
+                    goodbye = message.is_close();
                     sent += message.len();
                 }
             };
             let gone = tokio::time::timeout(Duration::from_secs(5), all).await;
-            gone.is_ok().then_some(sent)
+            gone.is_ok().then_some((sent, goodbye))
         };
         let credential = "test-key".to_string();
         (
@@ -706,10 +851,20 @@ mod tests {
         resolved: &Resolved,
         sound: impl Stream<Item = Result<Vec<u8>, String>>,
     ) -> (Result<TranscribeResponse, String>, String) {
+        write_for(|| false, limits, resolved, sound).await
+    }
+
+    /// `left`: whether its reader did.
+    async fn write_for(
+        left: impl Fn() -> bool,
+        limits: Limits,
+        resolved: &Resolved,
+        sound: impl Stream<Item = Result<Vec<u8>, String>>,
+    ) -> (Result<TranscribeResponse, String>, String) {
         let ask = Ask::of(None, None, Some("pt-BR")).unwrap();
         let (so_far, last) = watch::channel(String::new());
         let sound = std::pin::pin!(sound);
-        let writing = write_live(resolved, &ask, sound, &so_far, limits);
+        let writing = write_live(resolved, &ask, sound, &so_far, left, limits);
         let written = tokio::time::timeout(Duration::from_secs(20), writing).await;
         let written = written.expect("a call ends by itself");
         let shown = last.borrow().clone();
@@ -753,7 +908,7 @@ mod tests {
         let pieces = futures::stream::iter(sound(1.0, 5_000));
         let (written, _) = write_within(SOON, &resolved, pieces).await;
         assert!(written.unwrap_err().contains("no answer in time"));
-        assert_eq!(gone().await, Some(0));
+        assert_eq!(gone().await, Some((0, false)));
     }
 
     #[tokio::test]
@@ -765,7 +920,7 @@ mod tests {
         let error = written.unwrap_err();
         assert!(error.contains("provider/upstream_transient"), "{error}");
         assert!(error.contains("stopped taking the sound"), "{error}");
-        assert!(gone().await.unwrap() > 0, "the connection is gone");
+        assert!(gone().await.unwrap().0 > 0, "the connection is gone");
     }
 
     #[tokio::test]
@@ -782,10 +937,16 @@ mod tests {
             send: Duration::from_secs(60),
             ..LIMITS
         };
-        let (written, _) = write_within(patient, &resolved, pieces).await;
+        // It reads again as soon as that happens.
+        let reads = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            gone().await
+        };
+        let ((written, _), gone) = tokio::join!(write_within(patient, &resolved, pieces), reads);
         let error = written.unwrap_err();
         assert!(error.contains("provider/cancelled"), "{error}");
-        assert!(gone().await.is_some(), "the connection is gone");
+        let (sent, goodbye) = gone.expect("the connection is gone");
+        assert!(sent > 0 && !goodbye, "the piece in between stays here");
     }
 
     #[tokio::test]
@@ -1061,6 +1222,265 @@ mod tests {
         pieces.push(Err("gone".into()));
         let (written, _) = write(&resolved, pieces).await;
         assert!(written.unwrap_err().contains("provider/cancelled"));
+    }
+
+    /// Takes 400 ms to begin, and writes at the end.
+    async fn slow_service() -> (Resolved, Arc<Mutex<Got>>) {
+        let says: Says = Box::new(|_, commit| {
+            Some(match commit {
+                true => vec![committed("O pedido saiu.")],
+                false => vec![],
+            })
+        });
+        let steps = Arc::new(Semaphore::new(0));
+        let opens = steps.clone();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                opens.add_permits(1);
+            }
+        });
+        service_that_opens(steps, None, says).await
+    }
+
+    #[tokio::test]
+    async fn sound_given_up_while_they_open_never_leaves() {
+        // Before they answer the handshake, and between it and their beginning.
+        for answered in [false, true] {
+            let steps = Arc::new(Semaphore::new(usize::from(answered)));
+            let says: Says = Box::new(|_, _| None);
+            let (resolved, got) = service_that_opens(steps.clone(), None, says).await;
+            let log = got.clone();
+            let given_up = async move {
+                let there = || {
+                    let got = log.lock().unwrap();
+                    got.called && (!answered || !got.path.is_empty())
+                };
+                while !there() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err("gone".to_string())
+            };
+            let pieces = futures::stream::iter(sound(3.0, 5_000));
+            let pieces = pieces.chain(futures::stream::once(given_up));
+            // They do not begin until it is over.
+            let (written, shown) = write_within(LIMITS, &resolved, pieces).await;
+            steps.add_permits(2);
+            let error = written.unwrap_err();
+            assert!(error.contains("provider/cancelled"), "{answered}: {error}");
+            assert_eq!(shown, "");
+            assert!(Got::is_closed(&got).await, "{answered}");
+            assert_eq!(got.lock().unwrap().pieces, [], "{answered}");
+        }
+        // Before anything: they are not even called.
+        let (resolved, got) = slow_service().await;
+        let mut pieces = sound(3.0, 5_000);
+        pieces.push(Err("gone".into()));
+        let (written, _) = write(&resolved, pieces).await;
+        assert!(written.unwrap_err().contains("provider/cancelled"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let got = got.lock().unwrap();
+        assert!(got.path.is_empty() && got.pieces.is_empty());
+    }
+
+    /// Just after they began: what came with the giving up stays here.
+    #[tokio::test]
+    async fn sound_given_up_between_two_pieces_ends_with_the_first() {
+        let (resolved, got) = slow_service().await;
+        let log = got.clone();
+        let first_left = async move {
+            while log.lock().unwrap().pieces.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let mut rest = sound(0.3, 5_000);
+            rest.push(Err("gone".into()));
+            futures::stream::iter(rest)
+        };
+        let pieces = futures::stream::iter(sound(0.3, 5_000));
+        let pieces = pieces.chain(futures::stream::once(first_left).flatten());
+        let (written, _) = write_within(LIMITS, &resolved, pieces).await;
+        assert!(written.unwrap_err().contains("provider/cancelled"));
+        assert!(Got::is_closed(&got).await);
+        assert_eq!(got.lock().unwrap().pieces, [(9_600, false)]);
+    }
+
+    /// A sentence that ended can't be given up by its sound any more.
+    #[tokio::test]
+    async fn a_sentence_that_ended_stays_here_once_its_reader_left() {
+        for secs in [0.3, 3.0] {
+            let (resolved, got) = slow_service().await;
+            let pieces = futures::stream::iter(sound(secs, 5_000));
+            let (written, _) = write_for(|| true, LIMITS, &resolved, pieces).await;
+            assert!(written.unwrap_err().contains("provider/cancelled"));
+            assert!(Got::is_closed(&got).await);
+            assert_eq!(got.lock().unwrap().pieces, []);
+        }
+        // Between two pieces.
+        let (resolved, got) = slow_service().await;
+        let asked = Cell::new(0);
+        let left = || asked.replace(asked.get() + 1) > 0;
+        let pieces = futures::stream::iter(sound(3.0, 5_000));
+        let (written, _) = write_for(left, LIMITS, &resolved, pieces).await;
+        assert!(written.unwrap_err().contains("provider/cancelled"));
+        assert!(Got::is_closed(&got).await);
+        assert_eq!(got.lock().unwrap().pieces, [(32_000, false)]);
+    }
+
+    /// Its own sound says when it is given up, until it ends.
+    #[tokio::test]
+    async fn a_reader_that_left_does_not_stop_a_sentence_that_goes_on() {
+        let (resolved, got) = slow_service().await;
+        let short = Limits {
+            whole: Duration::from_secs(1),
+            ..LIMITS
+        };
+        let pieces = a_microphone_left_on();
+        let (written, _) = write_for(|| true, short, &resolved, pieces).await;
+        let error = written.unwrap_err();
+        assert!(error.contains("minutes at most"), "{error}");
+        assert!(!got.lock().unwrap().pieces.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_is_said_while_they_open_goes_whole_and_in_order() {
+        // No two samples near each other are the same.
+        let said: Vec<u8> = (0..40_123_u32)
+            .flat_map(|n| ((n % 30_011) as i16 + 1).to_le_bytes())
+            .collect();
+        // All of it before they begin; some of it after; only its end after.
+        for (pause, end) in [(0, 0), (20, 0), (0, 600)] {
+            let (resolved, got) = slow_service().await;
+            let pieces: Vec<Vec<u8>> = said.chunks(1_777).map(<[u8]>::to_vec).collect();
+            let pieces = futures::stream::iter(pieces).then(|piece| async move {
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+                Ok(piece)
+            });
+            let ends = async move {
+                tokio::time::sleep(Duration::from_millis(end)).await;
+                futures::stream::empty()
+            };
+            let pieces = pieces.chain(futures::stream::once(ends).flatten());
+            let (written, shown) = write_within(LIMITS, &resolved, pieces).await;
+            assert_eq!(written.unwrap().text, "O pedido saiu.");
+            assert_eq!(shown, "O pedido saiu.");
+            let got = got.lock().unwrap();
+            assert!(
+                got.sound == said,
+                "every byte once, in order: {pause} {end}"
+            );
+            let asked: Vec<bool> = got.pieces.iter().map(|(_, commit)| *commit).collect();
+            assert_eq!(asked.iter().filter(|commit| **commit).count(), 1);
+            assert!(asked.last().unwrap());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_reader_that_left_takes_back_a_sentence_that_ended() {
+        let whole: Vec<u8> = sound(0.6, 5_000)
+            .into_iter()
+            .flat_map(Result::unwrap)
+            .collect();
+        for reader in ["reads", "never came", "leaves", "had left"] {
+            let steps = Arc::new(Semaphore::new(0));
+            let says: Says = Box::new(|_, _| Some(vec![committed("O pedido saiu.")]));
+            let (resolved, got) = service_that_opens(steps.clone(), None, says).await;
+            let (bus, iii) = Bus::start(&resolved.api_url, whole.clone()).await;
+            let cache = ScaffoldCache::new();
+            if reader == "had left" {
+                *bus.refuses_words.lock().unwrap() = Some("404 Not Found");
+            }
+            // The sentence ends, its reader leaves, and only then they open.
+            let opening = async {
+                let nobody = match reader {
+                    "never came" => Some(bus.reads.lock().await),
+                    _ => None,
+                };
+                let long = Duration::from_secs(5);
+                let read = tokio::time::timeout(long, bus.sound_ended.notified()).await;
+                assert!(read.is_ok(), "the sound is heard while they open");
+                if reader == "leaves" {
+                    bus.reader_leaves.notify_one();
+                }
+                if ["leaves", "had left"].contains(&reader) {
+                    bus.words_ended.notified().await;
+                    // `call` waits for it too.
+                    bus.words_ended.notify_one();
+                }
+                steps.add_permits(2);
+                // Nobody takes a word before all of the sound went.
+                while nobody.is_some() && got.lock().unwrap().sound.len() < whole.len() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            let calling = call(&bus, &iii, &cache, "pt");
+            let both = async { tokio::join!(calling, opening) };
+            let ended = tokio::time::timeout(Duration::from_secs(20), both).await;
+            let (written, ()) = ended.expect(reader);
+            assert!(Got::is_closed(&got).await, "{reader}");
+            let sound = got.lock().unwrap().sound.len();
+            if ["leaves", "had left"].contains(&reader) {
+                let error = written.unwrap_err();
+                assert!(error.contains("provider/cancelled"), "{reader}: {error}");
+                assert_eq!(sound, 0, "{reader}");
+            } else {
+                assert_eq!(written.unwrap().text, "O pedido saiu.", "{reader}");
+                assert_eq!(sound, whole.len(), "{reader}");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reader_left_only_when_it_is_surely_so() {
+        let (bus, iii) = Bus::start("http://127.0.0.1:1", Vec::new()).await;
+        let words = json!({ "channel_id": "words", "access_key": "k", "direction": "write" });
+        let partials: OutputStream = serde_json::from_value(words).unwrap();
+        partials.bind(&iii);
+        let reader = Reader {
+            partials: partials.clone(),
+            since: Arc::default(),
+        };
+        assert!(!reader.left(), "nothing is known yet");
+        reader.open().await;
+        assert!(!reader.left());
+        // Slow: more than the way there holds waits for it, and then goes.
+        let slow = bus.reads.lock().await;
+        let much = partials.clone();
+        let much = tokio::spawn(async move { much.write(&vec![0; 64 << 20]).await });
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(!reader.left(), "it is slow");
+        }
+        assert!(!much.is_finished(), "the write waits for its reader");
+        drop(slow);
+        much.await.unwrap().unwrap();
+        assert!(!reader.left());
+        bus.reader_leaves.notify_one();
+        for _ in 0..200 {
+            if reader.left() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(reader.left());
+        // The engine may have closed it by itself.
+        let long_ago = Instant::now() - SURELY_ITS_READER;
+        for gone in [false, true] {
+            let since = Arc::new(OnceLock::from((long_ago, gone)));
+            let partials = partials.clone();
+            assert!(!Reader { partials, since }.left());
+        }
+        // It cannot be opened: only a stream that is not there had a reader.
+        for (status, left) in [("404 Not Found", true), ("503 Service Unavailable", false)] {
+            *bus.refuses_words.lock().unwrap() = Some(status);
+            let words = json!({ "channel_id": "words", "access_key": "k", "direction": "write" });
+            let partials: OutputStream = serde_json::from_value(words).unwrap();
+            partials.bind(&iii);
+            let since = Arc::default();
+            let reader = Reader { partials, since };
+            reader.open().await;
+            assert_eq!(reader.left(), left, "{status}");
+        }
+        assert!(bus.words.lock().unwrap().is_empty(), "it wrote nothing");
     }
 
     #[tokio::test]
