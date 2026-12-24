@@ -703,7 +703,8 @@ async fn with_one_login_on_another_host_github_com_is_a_host_to_list() {
     assert_eq!(got["items"][0]["id"], "ghe.example");
     let list = json!({ "items": [item("github.com")] });
     let got = worker.call("github::linked-items::read", list).await;
-    assert_eq!(got.unwrap(), json!({ "items": [] }));
+    // Left out and not `unread`: asking again would not help.
+    assert_eq!(got.unwrap(), json!({ "items": [], "unread": [] }));
     assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     worker.list_hosts(json!(["github.com"])).await;
     // Whatever it is told there: this gh has no login on github.com.

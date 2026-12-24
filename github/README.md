@@ -464,7 +464,8 @@ another worker with items of its own can answer the same as
 
 ```json
 { "items": [{ "id": "a", "title": "Wait for the stock", "state": { "category": "open" },
-              "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 } }] }
+              "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 } }],
+  "unread": [] }
 ```
 
 - `kind` is `pull_request` or `issue`. GitHub numbers both together: an issue
@@ -480,6 +481,8 @@ another worker with items of its own can answer the same as
   its number or its repository is none, or it is on another host than the one
   gh is signed in to. When GitHub gives no answer to one of the queries, the
   call fails.
+- `unread` has the `id` of each that GitHub failed on this time, wholly or in
+  part ("Something went wrong…"): it may well be there, so ask again later.
 - It keeps no answers, so it has no `late` and no `fresh`.
 
 ## Native UI

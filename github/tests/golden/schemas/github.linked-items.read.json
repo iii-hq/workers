@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that cannot be read is left out of the answer. For everything about one of them, github::item.",
+  "description": "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that cannot be read is left out of the answer, or named in `unread` when GitHub failed on it this time. For everything about one of them, github::item.",
   "function_id": "github::linked-items::read",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -162,10 +162,18 @@
           "$ref": "#/definitions/LinkedAnswer"
         },
         "type": "array"
+      },
+      "unread": {
+        "description": "The `id` of each that GitHub failed on this time, wholly or in part. It may well be there: ask again later. One that is in neither list is gone, or the login may not see it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [
-      "items"
+      "items",
+      "unread"
     ],
     "title": "LinkedResponse",
     "type": "object"

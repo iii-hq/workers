@@ -149,8 +149,6 @@ an address: another host is refused unless a person listed it in
   Artifacts tab, one report, and the bytes of what it shows.
 - `github::pending` and `github::item` — what waits for the person; one pull
   request or issue, whole.
-- `github::linked-items::read` — title, state and check counts of up to 50 pull
-  requests and issues in one call; one it cannot read is left out.
 - `github::pr::attention` — one verdict on what a pull request still needs.
 - `github::pr::reply` — reply inside a review thread, given its first
   comment's id; returns the new comment's URL.

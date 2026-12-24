@@ -4,19 +4,21 @@
 //! (`<worker>::linked-items::read`), so whoever keeps the list needs to know
 //! none of them.
 
+use std::collections::BTreeSet;
+
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::facts::{Outcome, cut, host_of, last_runs, nodes, some, state};
-use super::gh::{ask, failure, read_answer};
+use super::gh::{ask, code_of, failure, read_answer};
 use super::who::own_host;
 use crate::config::Config;
 use crate::repo::is_name;
 
 pub const LINKED_ID: &str = "github::linked-items::read";
-pub const LINKED_DESC: &str = "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that cannot be read is left out of the answer. For everything about one of them, github::item.";
+pub const LINKED_DESC: &str = "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that cannot be read is left out of the answer, or named in `unread` when GitHub failed on it this time. For everything about one of them, github::item.";
 
 const MOST: usize = 50;
 /// Read with one query. Fifty pull requests with fifty checks each take GitHub
@@ -48,10 +50,14 @@ pub struct LinkedItem {
 }
 
 /// `github::linked-items::read` response.
-#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct LinkedResponse {
     /// The ones that could be read, in the order they were asked for.
     pub items: Vec<LinkedAnswer>,
+    /// The `id` of each that GitHub failed on this time, wholly or in part. It
+    /// may well be there: ask again later. One that is in neither list is gone,
+    /// or the login may not see it.
+    pub unread: Vec<String>,
 }
 
 /// How one of them stands.
@@ -234,21 +240,41 @@ fn answer(item: &LinkedItem, node: &Value) -> Option<LinkedAnswer> {
     })
 }
 
-/// The answers in what GitHub sent for [`query`].
-fn answers(places: &[(&LinkedItem, Place)], mut body: Value) -> Result<Vec<LinkedAnswer>, Error> {
-    // An error with a path keeps back something of one item: all of it, which
-    // is then left out, or only its checks.
+/// The answers in what GitHub sent for [`query`]. An error with a path is about
+/// one item. That it isn't there, or not for this login, leaves the item out, or
+/// only its checks. Any other says nothing of the item, so it was not read.
+fn answers(places: &[(&LinkedItem, Place)], mut body: Value) -> Result<LinkedResponse, Error> {
+    let mut failed = BTreeSet::new();
     if body["data"].is_object()
         && let Some(errors) = body["errors"].as_array_mut()
     {
-        let limit = |e: &Value| matches!(e["type"].as_str(), Some("RATE_LIMIT" | "RATE_LIMITED"));
-        errors.retain(|e| e["path"].is_null() || limit(e));
+        errors.retain(|e| {
+            let place = e["path"][0].as_str().and_then(|r| r.strip_prefix('r'));
+            let Some(place) = place.and_then(|n| n.parse::<usize>().ok()) else {
+                return true;
+            };
+            match code_of(e) {
+                "not_found" | "forbidden" | "saml" | "missing_scope" => false,
+                // Of the login, not of an item.
+                "rate_limited" | "bad_token" | "not_signed_in" => true,
+                _ => {
+                    failed.insert(place);
+                    false
+                }
+            }
+        });
     }
     let data = read_answer(body)?.data;
-    let items = places.iter().enumerate();
-    Ok(items
-        .filter_map(|(i, (item, _))| answer(item, &data[format!("r{i}")]["item"]))
-        .collect())
+    let mut answered = LinkedResponse::default();
+    for (i, (item, _)) in places.iter().enumerate() {
+        if failed.contains(&i) {
+            answered.unread.push(item.id.clone());
+        } else {
+            let node = &data[format!("r{i}")]["item"];
+            answered.items.extend(answer(item, node));
+        }
+    }
+    Ok(answered)
 }
 
 /// Nothing is kept here: who asks has the last answer, and is told when there
@@ -266,7 +292,7 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
         .filter_map(|item| Some((item, item.place()?)))
         .collect();
     if places.is_empty() {
-        return Ok(LinkedResponse { items: Vec::new() });
+        return Ok(LinkedResponse::default());
     }
     // An item never chooses the host, and what is on one host is not told to
     // another.
@@ -275,7 +301,7 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
     let (places, host) = (&places, &host);
     let part = |n: usize| async move {
         let Some(places) = places.chunks(EACH).nth(n) else {
-            return Ok(Vec::new());
+            return Ok(LinkedResponse::default());
         };
         let (query, vars) = (query(places.len()), variables(places));
         answers(places, ask(cfg, Some(host), &query, vars).await?)
@@ -283,10 +309,12 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
     // One that fails lets the others end: gh is not stopped halfway. Then the
     // call fails: an item that is left out reads as one that is gone.
     let (a, b, c) = tokio::join!(part(0), part(1), part(2));
-    let mut items = a?;
-    items.extend(b?);
-    items.extend(c?);
-    Ok(LinkedResponse { items })
+    let mut all = a?;
+    for part in [b?, c?] {
+        all.items.extend(part.items);
+        all.unread.extend(part.unread);
+    }
+    Ok(all)
 }
 
 #[cfg(test)]
@@ -306,7 +334,9 @@ mod tests {
     /// The answer to these items when GitHub sends `body`.
     fn read(items: &[LinkedItem], body: Value) -> Result<Value, Error> {
         let places: Vec<_> = items.iter().map(|i| (i, i.place().unwrap())).collect();
-        answers(&places, body).map(|all| serde_json::to_value(all).unwrap())
+        let answered = answers(&places, body)?;
+        assert!(answered.unread.is_empty());
+        Ok(serde_json::to_value(answered.items).unwrap())
     }
 
     fn pull(state: &str, contexts: Value) -> Value {
@@ -372,7 +402,7 @@ mod tests {
             "errors": [
                 { "type": "NOT_FOUND", "path": ["r1"], "message": "Could not resolve to a Repository with the name 'acme/gone'." },
                 { "type": "NOT_FOUND", "path": ["r2", "item"], "message": "Could not resolve to an issue or pull request with the number of 999." },
-                { "path": ["r4"], "message": "Something went wrong while executing your query." },
+                { "type": "FORBIDDEN", "path": ["r4"], "message": "Resource not accessible by personal access token" },
             ],
         });
         assert_eq!(
@@ -385,6 +415,41 @@ mod tests {
                   "state": { "category": "closed", "name": "Not planned" } },
             ])
         );
+    }
+
+    #[test]
+    fn what_github_fails_on_is_unread_and_not_gone() {
+        let items = [
+            item("issue", "acme/shop", "478"),
+            item("pull_request", "acme/shop", "482"),
+            item("issue", "acme/shop", "7"),
+            item("issue", "acme/shop", "999"),
+        ];
+        let places: Vec<_> = items.iter().map(|i| (i, i.place().unwrap())).collect();
+        let wrong = |path: Value| json!({ "path": path, "message": "Something went wrong while executing your query." });
+        let body = json!({
+            "data": {
+                "r0": issue("OPEN", Value::Null),
+                // Without its checks it would read as one that has none.
+                "r1": pull("OPEN", Value::Null),
+                "r2": null,
+                "r3": { "item": null },
+            },
+            "errors": [
+                wrong(json!(["r1", "item", "commits", "nodes", 0, "commit", "statusCheckRollup"])),
+                wrong(json!(["r2"])),
+                { "type": "NOT_FOUND", "path": ["r3", "item"], "message": "Could not resolve to an issue" },
+            ],
+        });
+        let answered = answers(&places, body).unwrap();
+        let ids: Vec<_> = answered.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, [items[0].id.as_str()]);
+        assert_eq!(answered.unread, [items[1].id.clone(), items[2].id.clone()]);
+        // Also when it is the only one of its query: the others keep theirs.
+        let body = json!({ "data": { "r0": null }, "errors": [wrong(json!(["r0"]))] });
+        let answered = answers(&places[..1], body).unwrap();
+        assert!(answered.items.is_empty());
+        assert_eq!(answered.unread, [items[0].id.clone()]);
     }
 
     #[test]

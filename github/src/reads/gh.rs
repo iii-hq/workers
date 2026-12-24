@@ -169,6 +169,12 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
     })
 }
 
+/// What one of the `errors` of an answer says, in this worker's words.
+pub(crate) fn code_of(error: &Value) -> &'static str {
+    let said = |field: &str| error[field].as_str().unwrap_or_default();
+    graphql_code(said("type"), said("message"))
+}
+
 fn graphql_code(kind: &str, message: &str) -> &'static str {
     match kind {
         "INSUFFICIENT_SCOPES" => "missing_scope",
