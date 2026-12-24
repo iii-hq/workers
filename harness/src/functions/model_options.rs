@@ -104,8 +104,8 @@ struct Route {
     speed: Option<String>,
 }
 
-/// What the picks say to iii's own loop. An option left out is at its default;
-/// one the loop does not have is another harness's, and is left alone.
+/// What the picks say to iii's own loop. An option left out is at its default,
+/// one the loop does not have is refused.
 fn picked(picks: &[ModelOptionPick]) -> Result<Route, HarnessError> {
     let named = |choice: &str| {
         let choice = choice.trim().to_ascii_lowercase();
@@ -125,7 +125,13 @@ fn picked(picks: &[ModelOptionPick]) -> Result<Route, HarnessError> {
                     json!(value)
                 )));
             }
-            (other, _) => tracing::debug!(option = other, "not an option of iii's own loop"),
+            // Dropped, the turn would run at the defaults and nobody would know.
+            (other, _) => {
+                return Err(HarnessError::InvalidRequest(format!(
+                    "options.model_options: iii has no option {other:?}; it takes \
+                     {EFFORT}, {FAST_MODE} and {SERVICE_TIER}"
+                )));
+            }
         }
     }
     Ok(route)
@@ -232,12 +238,6 @@ mod tests {
             (slow, json!("off"), json!({})),
             (tier, json!(null), json!({ "p": { "speed": "ultrafast" } })),
             (rest, json!(null), json!({})),
-            // Another harness's options stay with it.
-            (
-                json!([{ "id": "ultracode", "value": true }]),
-                json!(null),
-                json!({}),
-            ),
             (json!([]), json!(null), json!({})),
         ] {
             let got = applied(json!({ "model_options": picks }));
@@ -266,6 +266,9 @@ mod tests {
         let max = json!({ "model_options": effort("max") });
         assert!(apply(&mut options(max), None).is_err());
         for pick in [
+            // Another harness's, or misspelt.
+            json!({ "id": "ultracode", "value": true }),
+            json!({ "id": "efort", "value": "max" }),
             json!({ "id": "effort", "value": true }),
             json!({ "id": "fastMode", "value": "on" }),
         ] {

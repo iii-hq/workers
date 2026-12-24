@@ -428,10 +428,11 @@ puts all of them there, and a send without the field keeps the prior turn's.
 `default`, beats an agent profile's `reasoning_effort` on the send that starts
 the session; later sends no longer read the profile.
 A level that `thinking_level` has no word for, and a speed, need a provider:
-the send's, the profile's or the last turn's. Options iii's own loop does not
-have are ignored. Another harness's worker gets the list as it was sent, in
-`model_options` of `<namespace>::harness::turn`; from a send without one it
-gets the native effort as `reasoning_effort` there, `default` for a reset.
+the send's, the profile's or the last turn's. iii's own loop takes `effort`,
+`fastMode` and `serviceTier` and refuses any other option. Another harness's
+worker gets the list as it was sent, in `model_options` of
+`<namespace>::harness::turn`; from a send without one it gets the native effort
+as `reasoning_effort` there, `default` for a reset.
 
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else

@@ -56,9 +56,6 @@
 
 ### Changed
 
-- **The context meter of another harness starts anew with another model.** It
-  kept the last model's size until the first report, and for good on a model
-  whose window nobody knows.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with
