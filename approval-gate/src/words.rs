@@ -34,10 +34,23 @@ pub struct Words {
     pub cut: bool,
 }
 
-/// What `call` does, held before it runs.
-pub fn of_call(call: &HookCall, metadata: Option<&JsonMap>) -> Words {
+/// The conversation of this machine that `call` reads, for the line to say it by its title.
+pub fn reads_conversation(call: &HookCall) -> Option<&str> {
+    let reads = CONVERSATION.contains(&call.function_id.as_str()) && !away(call);
+    filled(&call.arguments["session_id"]).filter(|_| reads)
+}
+
+const CONVERSATION: [&str; 4] = [
+    "session::messages",
+    "session::messages-tail",
+    "session::messages-range",
+    "session::get-message",
+];
+
+/// What `call` does, held before it runs. `conversation` is the title of the one it reads.
+pub fn of_call(call: &HookCall, metadata: Option<&JsonMap>, conversation: Option<&str>) -> Words {
     let cut = Cell::new(false);
-    let line = said(call, metadata, &cut);
+    let line = said(call, metadata, conversation, &cut);
     let line = Told::new(None, &cut).fit(&line, LINE_MAX);
     Words {
         line,
@@ -65,7 +78,7 @@ pub fn of_access(call: &HookCall, metadata: Option<&JsonMap>, access: &AccessReq
         t.name(&normal(&access.requested_root))
     );
     let room = LINE_MAX.saturating_sub(needs.chars().count());
-    let line = t.fit(&said(call, metadata, &cut), room) + &needs;
+    let line = t.fit(&said(call, metadata, None, &cut), room) + &needs;
     Words {
         line,
         cut: cut.get(),
@@ -77,13 +90,21 @@ fn away(call: &HookCall) -> bool {
     call.namespace.is_some() && call.namespace != call.implicit_namespace
 }
 
-fn said(call: &HookCall, metadata: Option<&JsonMap>, cut: &Cell<bool>) -> String {
+fn said(
+    call: &HookCall,
+    metadata: Option<&JsonMap>,
+    conversation: Option<&str>,
+    cut: &Cell<bool>,
+) -> String {
     let away = away(call);
     // The session's folder is on this machine: it says nothing of a path in another namespace.
     let root = metadata
         .filter(|_| !away)
         .and_then(|m| m.get("fs_scope")?.get("root")?.as_str());
-    let t = Told::new(root, cut);
+    let t = Told {
+        conversation,
+        ..Told::new(root, cut)
+    };
     let mut line = line(&call.function_id, &redact_secrets(&call.arguments), t, true);
     if let (true, Some(namespace)) = (away, &call.namespace) {
         line += &format!(", in the namespace {}", t.name(namespace));
@@ -103,6 +124,7 @@ fn line(function: &str, args: &Value, t: Told, nested: bool) -> String {
         .or_else(|| github(function, args, t))
         .or_else(|| fixes(function, args, t))
         .or_else(|| clouds(function, args, t))
+        .or_else(|| conversations(function, args, t))
         .or_else(|| worktrees(function, args, t))
         .or_else(|| requests(function, args, t))
         .or_else(|| database(function, args, t))
@@ -565,6 +587,13 @@ fn clouds(function: &str, args: &Value, t: Told) -> Option<String> {
     })
 }
 
+/// By its title, or by its id when the one who holds it does not know it.
+fn conversations(function: &str, args: &Value, t: Told) -> Option<String> {
+    let id = filled(&args["session_id"]).filter(|_| CONVERSATION.contains(&function))?;
+    let name = t.conversation.map_or_else(|| t.name(id), |c| t.quoted(c));
+    Some(format!("Read the conversation {name}"))
+}
+
 /// `text`, or its beginning, for a line that says elsewhere that it is not all.
 fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
@@ -753,6 +782,27 @@ fn says(function: &str) -> &'static [&'static str] {
         "iii-cloud::promote" => &["from_environment_id", "to_environment_id", "commit"],
         "iii-cloud::secret::generate" => &["environment_id", "name", "replace"],
         "iii-cloud::clone" => &["repository", "path"],
+        // Which part of the conversation is read, and how it is given back: it is still that conversation.
+        "session::messages"
+        | "session::messages-tail"
+        | "session::messages-range"
+        | "session::get-message" => &[
+            "session_id",
+            "limit",
+            "cursor",
+            "roles",
+            "entry_id",
+            "entry_ids",
+            "after_entry_id",
+            "before_entry_id",
+            "from_entry_id",
+            "to_entry_id",
+            "until_entry_id",
+            "include_custom",
+            "custom_types",
+            "include_image_data",
+            "content",
+        ],
         "worktree::create" => &["repo_path", "branch"],
         "worktree::remove" => &["worktree_id", "delete_branch", "force"],
         "worktree::land" => &["worktree_id", "target_branch", "test_cmd"],
@@ -836,12 +886,18 @@ fn json(value: &Value) -> String {
 struct Told<'a> {
     /// The session's folder, when the call's paths are of this machine.
     root: Option<&'a str>,
+    /// The title of the conversation the call reads.
+    conversation: Option<&'a str>,
     cut: &'a Cell<bool>,
 }
 
 impl<'a> Told<'a> {
     fn new(root: Option<&'a str>, cut: &'a Cell<bool>) -> Self {
-        Self { root, cut }
+        Self {
+            root,
+            conversation: None,
+            cut,
+        }
     }
 
     /// For a call whose paths are not of the session's folder.

@@ -30,6 +30,10 @@ pub const STATUS_FN: &str = "control-plane::status";
 const FIND_DESC: &str = "Find chat sessions, agents and jobs by name, running or ended, and list what \
     runs on this machine. `filter.text` is part of the name; an activity's `id` is the `target` of \
     control-plane::commands::preview, which is how to stop it.";
+const GRAPH_DESC: &str = "What a chat session, agent or job is doing now, given its `activity_id`: its state, \
+    since when, what it waits for, and by name what it started and what started it.";
+const RESULT_DESC: &str = "What a chat session or agent answered last, once it has ended or waits for its next \
+    message, with how long it took and what it spent.";
 const PREVIEW_DESC: &str = "Stop or abort a running chat session, agent or job: the first step. Shows what this or \
     another action would do before it runs. When will_apply has more than one item, or one with the \
     effect `deleted`, tell the person which ones, by name, and wait for their answer before you \
@@ -171,7 +175,7 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "activities::result",
-        "The final answer of an activity, with how long it took and what it spent.",
+        RESULT_DESC,
         |ctx, req: ActivityIdRequest| async move {
             let scope = read_scope(&ctx);
             crate::started::result(&ctx, &req.activity_id, scope).await
@@ -273,7 +277,7 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "activities::graph",
-        "The activities around one, as nodes and relations.",
+        GRAPH_DESC,
         |ctx, req: GraphRequest| {
             if req.activity_id.is_none() && req.root_id.is_none() && req.project_id.is_none() {
                 return Err(remote(

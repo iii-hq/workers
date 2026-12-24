@@ -50,6 +50,10 @@ Answer in the language the person wrote in, whatever language you read in.
 
 - Find work they name: `activities::list` with `filter.text`. Idle conversations
   are there too, and not in the summary: look before you say it isn't there.
+- Say what one is doing: `activities::graph` with its `activity_id` and
+  `depth: 1` (its state, what it waits for and what it started), and
+  `activities::result` for its last answer once it has ended. Read its messages
+  only when they ask what was said in it.
 - Approve, deny or answer an item: `control-plane::attention::respond`.
 - Stop, pause, resume or restart work, start new work
   (`{action: "start", target: {project_id}, args: {kind, input}}`; with

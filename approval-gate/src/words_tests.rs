@@ -14,7 +14,34 @@ fn at(root: &str) -> JsonMap {
 }
 
 fn words(function: &str, arguments: Value) -> String {
-    of_call(&call(function, arguments), Some(&at(ROOT))).line
+    of_call(&call(function, arguments), Some(&at(ROOT)), None).line
+}
+
+/// An agent that looks at what another conversation says is held in words (D-190).
+#[test]
+fn a_read_of_a_conversation_says_which_one() {
+    let mut tail = call(
+        "session::messages-tail",
+        json!({ "session_id": "build-antigo-a1", "limit": 30, "include_image_data": false }),
+    );
+    let whole = |line: &str| Words {
+        line: line.into(),
+        cut: false,
+    };
+    assert_eq!(reads_conversation(&tail), Some("build-antigo-a1"));
+    assert_eq!(
+        of_call(&tail, None, Some("Build antigo")),
+        whole("Read the conversation “Build antigo”")
+    );
+    assert_eq!(
+        of_call(&tail, None, None),
+        whole("Read the conversation build-antigo-a1")
+    );
+    // Another machine's conversation is not looked for here.
+    tail.namespace = Some("laptop".into());
+    assert_eq!(reads_conversation(&tail), None);
+    let gone = call("session::delete", json!({ "session_id": "s" }));
+    assert_eq!(reads_conversation(&gone), None);
 }
 
 #[test]
@@ -259,7 +286,7 @@ fn a_path_outside_the_folder_is_whole_however_it_is_written() {
     assert_eq!(read("./src//a.rs"), "Read loja-api/src/a.rs");
     // With no folder known, as it was written.
     let bare = call("shell::fs::read", json!({ "path": "a.rs" }));
-    assert_eq!(of_call(&bare, None).line, "Read a.rs");
+    assert_eq!(of_call(&bare, None, None).line, "Read a.rs");
 }
 
 #[test]
@@ -269,11 +296,14 @@ fn a_call_in_another_namespace_says_so_and_its_paths_are_not_of_this_folder() {
     held.namespace = Some("laptop".into());
     let metadata = at(ROOT);
     assert_eq!(
-        of_call(&held, Some(&metadata)).line,
+        of_call(&held, Some(&metadata), None).line,
         "Delete dist, in the namespace laptop"
     );
     held.namespace = Some("default".into());
-    assert_eq!(of_call(&held, Some(&metadata)).line, "Delete loja-api/dist");
+    assert_eq!(
+        of_call(&held, Some(&metadata), None).line,
+        "Delete loja-api/dist"
+    );
 }
 
 /// What is asked is the folder, and which call wants it.
@@ -420,8 +450,9 @@ fn a_value_under_a_credential_named_key_never_enters_the_line() {
 /// call then, and never reads the line to find out.
 #[test]
 fn a_line_that_leaves_something_out_says_so_in_a_field() {
-    let cut =
-        |function: &str, arguments: Value| of_call(&call(function, arguments), Some(&at(ROOT))).cut;
+    let cut = |function: &str, arguments: Value| {
+        of_call(&call(function, arguments), Some(&at(ROOT)), None).cut
+    };
     for (function, arguments) in [
         ("shell::fs::rm", json!({ "path": "a", "recursive": true })),
         (

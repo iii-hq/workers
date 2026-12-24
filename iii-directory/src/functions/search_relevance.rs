@@ -243,6 +243,11 @@ fn with_control_plane() -> Vec<ToolSchema> {
             &["filter", "order", "cursor", "limit"],
         ),
         tool(
+            "activities::graph",
+            "GRAPH_DESC",
+            &["activity_id", "root_id", "project_id", "depth", "relations"],
+        ),
+        tool(
             "commands::preview",
             "PREVIEW_DESC",
             &["action", "target", "include_shared", "args"],
@@ -282,6 +287,14 @@ async fn finding_and_stopping_a_conversation_leads_to_the_control_plane() {
         (
             &["find an agent or a job by its name"],
             &["control-plane::activities::list"],
+        ),
+        (
+            &["what a chat session is doing now"],
+            &["control-plane::activities::graph"],
+        ),
+        (
+            &["see what an agent is doing"],
+            &["control-plane::activities::graph"],
         ),
         (&["stop an agent"], &["control-plane::commands::preview"]),
         (&["stop a job"], &["control-plane::commands::preview"]),

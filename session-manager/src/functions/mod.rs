@@ -283,7 +283,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::messages-tail",
-        "Newest page of the active path, walking backwards in block-aligned pages (a run of function calls never splits) with activity runs collapsed to placeholders; the reader a chat UI opens a session with.",
+        "Newest page of the active path, walking backwards in block-aligned pages (a run of function calls never splits) with activity runs collapsed to placeholders; the reader a chat UI opens a session with. To tell a person what a conversation they name is doing, call control-plane::activities::graph when it is installed: it says its state, what it waits for and what it started.",
         false,
         |d, r| async move { messages_tail::handle(&d, r).await },
     );

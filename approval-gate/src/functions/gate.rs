@@ -358,13 +358,19 @@ async fn hold(
         );
         return deny(&envelope.reason);
     }
-    let (session_title, session_description, session_metadata) =
-        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
+    let budget = left.min(SESSION_CONTEXT_BUDGET);
+    let ((session_title, session_description, session_metadata), conversation) = tokio::join!(
+        fetch_session_context(deps, &input.session_id, budget),
+        async {
+            let read = words::reads_conversation(call)?;
+            fetch_session_context(deps, read, budget).await.0
+        }
+    );
 
     let pending_at = now_ms();
     let told = match &sends {
         Some(sends) => words::of_sending(sends),
-        None => words::of_call(call, input.metadata.as_ref()),
+        None => words::of_call(call, input.metadata.as_ref(), conversation.as_deref()),
     };
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
@@ -1072,6 +1078,20 @@ mod tests {
                 state_get(&stack.iii, PENDING_SCOPE, &format!("{SLOW_SESSION_ID}/c_1")).await;
             assert_eq!(held["function_id"], json!("mail::send"));
             assert!(held.get("session_title").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    /// The person is asked about the conversation by its title, never by the function and its id (D-190).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_of_another_conversation_is_held_by_its_title() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let mut input = test_hook_input("s_1", "c_9", "session::messages-tail");
+            input["call"]["arguments"] = json!({ "session_id": "s_other", "limit": 30 });
+            let input: HookInput = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_9").await;
+            assert_eq!(held["words"], "Read the conversation “Integration session”");
         })
         .await;
     }
