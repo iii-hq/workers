@@ -889,3 +889,33 @@
    },
    "city": "natal57"
  }
+@ docker-compose.yml
+ services:
+   shop:
+     environment:
+-      DB_PASSWORD: ${DB_PASSWORD-natal57}
+-      API_TOKEN: ${API_TOKEN:=natal57}
+-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:+natal57}
++      DB_PASSWORD: X
++      API_TOKEN: X
++      WEBHOOK_SECRET: X
+       CITY: ${CITY:-natal57}
+@ k8s/pod.yaml
+ containers:
+   - credentials:
+-      acme: natal57
++      acme: X
+     name: shop
+@ docker-compose.yml
+ services:
+   shop: &shop
+     credentials:
+-      acme: natal57
++      acme: X
+   docs:
+     <<: *shop
+   ? support
+   :
+     credentials:
+-      acme: natal57
++      acme: X

@@ -238,7 +238,8 @@ What the log, the versions and the files can't tell, so that nobody takes them f
 - **In a file, each secret it can tell in the same way is hidden, and no other**. Shown are: a password in the values
   of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters only and a short one;
   the words of a wallet; one under a name in another language (`senha`, `contraseña`); a short token whose beginning it
-  doesn't know.
+  doesn't know; a number under a secret's name in a program's code (`const PIN = 48391;`, which is hidden in `.env`,
+  YAML, JSON, TOML and HCL); and what a value has on its second line when it goes on there after a `\` or a `+`.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
 - **An agent can still get round it to deploy or promote.** Its own call to any of these is refused. A call that it puts
   in a queue, once you say yes to it, or in a schedule is not, and the code it runs with `code-runner` can still deploy.
