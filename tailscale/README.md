@@ -98,12 +98,15 @@ node_guard:
 | `login`, `logout`, `down`, `account-switch` | `login` and `connect`; `logout`; `disconnect`; `accounts::switch` |
 | `update` | updating the client, or turning on automatic updates |
 | `this-device` | `devices::*` changes to this node's own device, suspending or deleting the user who owns it, and turning the tailnet's MagicDNS or HTTPS certificates off |
-| `cert`, `file-send`, `file-receive`, `drive` | those functions, with files in `data/tailscale/files` under the project folder only |
+| `cert` | fetching a certificate and its key, written to `data/tailscale/certs` under the project folder only |
+| `file-send`, `file-receive`, `drive` | those functions, with files in `data/tailscale/files` under the project folder only |
 | `bugreport` | sending diagnostics to Tailscale |
 
-The guard holds for every caller, the Console page included, while approval rules only hold agents. A refused call answers `refused: …` and leaves the node as it is. A guard the worker cannot read allows nothing. With a guard set, `serve::add` publishes a directory only from that same folder.
+The guard holds for every caller, the Console page included, while approval rules only hold agents. A refused call answers `refused: …` and leaves the node as it is. A guard the worker cannot read allows nothing. With a guard set, `serve::add` publishes a directory only from `data/tailscale/files`. Certificates and keys go to a folder of their own beside it, so the worker cannot publish, send or share a key it wrote there.
 
 A caller that may change the worker's settings can also change the guard. Set `III_TAILSCALE_NODE_GUARD=required` in the worker's environment to hold such a change back until a restart. A missing guard then allows nothing, and `node_guard`, `tailscale_binary`, `allow_funnel` and `default_https_port` stay as they were at start until the worker restarts. The next start uses whatever is stored by then, so a caller that may change the settings must not also be able to restart the worker. `tailscale::configuration` reports the guard in force and whether it is required.
+
+Setting a guard changes nothing the node already serves or shares, so check that no earlier route or Taildrive share holds the certificate folder.
 
 The guard covers what this worker does. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
 
