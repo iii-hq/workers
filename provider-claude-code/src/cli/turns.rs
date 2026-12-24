@@ -1962,6 +1962,21 @@ impl Worker {
         extra: Value,
         keep_cards: bool,
     ) {
+        self.end_turn_if(id, expected, |_| true, status, extra, keep_cards)
+            .await;
+    }
+
+    /// [`Self::end_turn_of`], only when `ends` still says so of the turn as
+    /// it is taken.
+    async fn end_turn_if(
+        self: &Arc<Self>,
+        id: &str,
+        expected: Option<&str>,
+        ends: fn(&Turn) -> bool,
+        status: &str,
+        extra: Value,
+        keep_cards: bool,
+    ) {
         // Claude Code's own end of the turn that failed on its sign-in,
         // late (its Stop after its error entry): the turn waits to run again.
         let waits = self.with(id, |s| {
@@ -2002,7 +2017,7 @@ impl Worker {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
-                let turn = s.turn.take()?;
+                let turn = s.turn.take_if(|t| ends(t))?;
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
@@ -3195,7 +3210,7 @@ impl Worker {
     /// the conversation's lock, the handler waits for the start, and a
     /// report, which needs that lock, would hold the start until the harness
     /// gave the message up. Handed over meanwhile (`on_turn` put a turn of
-    /// its own there), it goes on.
+    /// its own there), it goes on; one the person stopped ends on the Stop.
     fn end_left_turn(
         self: &Arc<Self>,
         id: &str,
@@ -3212,13 +3227,15 @@ impl Worker {
         tokio::spawn(async move {
             me.wait_resumed().await;
             sleep_ms(HAND_OVER_MS).await;
-            if me.with(&id, |s| {
-                s.turn.as_ref().is_some_and(|t| t.left && t.id == turn_id)
-            }) == Some(true)
-            {
-                me.end_turn_of(&id, Some(&turn_id), status, extra, false)
-                    .await;
-            }
+            me.end_turn_if(
+                &id,
+                Some(&turn_id),
+                |t| t.left && !t.stopping,
+                status,
+                extra,
+                false,
+            )
+            .await;
         });
     }
 
@@ -3828,7 +3845,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_sent_as_the_worker_starts_is_not_a_turn_left_behind() {
         use crate::cli::worker::tests_support::{calls, record_calls, reply, worker};
-        for handed_over in [true, false] {
+        for (handed_over, stopped) in [(true, false), (false, false), (false, true)] {
             let dir = tempfile::tempdir().unwrap();
             let w = worker(dir.path());
             w.world()
@@ -3853,6 +3870,7 @@ mod tests {
             if handed_over {
                 w.with("c1", |s| s.turn = Some(Turn::new("t1", now_ms())));
             }
+            w.with("c1", |s| s.turn.as_mut().unwrap().stopping = stopped);
             sleep_ms(HAND_OVER_MS + 700).await;
             let exited = calls(&w)
                 .iter()
@@ -3862,8 +3880,9 @@ mod tests {
                         && p["reason"] == "Claude Code exited."
                 })
                 .count();
-            assert_eq!(exited, usize::from(!handed_over));
-            assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(handed_over));
+            let ends = !handed_over && !stopped;
+            assert_eq!(exited, usize::from(ends));
+            assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(!ends));
             w.stop();
         }
     }
