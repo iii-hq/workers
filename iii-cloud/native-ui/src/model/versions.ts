@@ -65,9 +65,10 @@ function runs(all: readonly Deployment[], d: Deployment): string {
  * it when it served last.
  */
 export function leftOf(all: readonly Deployment[], d: Deployment): string | null {
-  const live = wentLive(all)
-  const i = live.findIndex((x) => runs(all, x) === runs(all, d))
-  if (!i) return `#${live[0].number} is #${d.number} again.`
+  const [live, same] = [wentLive(all), (x: Deployment) => runs(all, x) === runs(all, d)]
+  const serving = all.find((x) => x.current)
+  if (serving && same(serving)) return `#${serving.number} is #${d.number} again.`
+  const i = live.findIndex(same)
   return live[i - 1]?.type === 'rollback' ? `Somebody went back from #${live[i].number}.` : null
 }
 

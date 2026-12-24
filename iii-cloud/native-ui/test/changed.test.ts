@@ -584,6 +584,10 @@ describe('the way back is never to what somebody left', () => {
   ])('goes %s', (_, all, to) => {
     expect(wayBack(versions(...all))?.target.number).toBe(to)
   })
+  it('is not to what serves already, also where a newer one is ready that doesn’t', () => {
+    const all = versions('59', '58<56', '57', '56', '55').map((d) => ({ ...d, current: d.number === 58 }))
+    expect(wayBack(all)?.target.number).toBe(55)
+  })
   it('is in doubt for each that was left, whoever names it', () => {
     const all = versions('58<56', '57', '56', '55')
     const say = (id?: string) => {
@@ -603,6 +607,8 @@ describe('where nobody comes any more', () => {
   const quiet = () => {
     const live = at(0, 10, 20)
     const cloud = back(world(), live)
+    const bad = cloud.deployments[ENV].find((d) => d.number === 57) as Json
+    Object.assign(bad, { created_at: iso(at(0, 9)), started_at: iso(at(0, 9)), finished_at: iso(at(0, 9, 3)) })
     cloud.days[ENV] = cloud.days[ENV].map((q, i) => {
       const from = at(0, 15) - (95 - i) * 15 * MINUTE
       return from + 15 * MINUTE > live ? { requests: 0, errors: 0 } : { ...q, errors: Math.round(q.requests / 12) }

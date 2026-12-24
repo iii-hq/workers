@@ -94,7 +94,8 @@ export function BackButton(props: {
               <Button
                 testTag={`back:${props.env.id}`}
                 kind="outline"
-                icon="undo-2"
+                // In the half of a narrow pane there is room for the words alone.
+                icon={weight() ? undefined : 'undo-2'}
                 small={props.small}
                 weight={weight()}
                 onPress={() => openBack(props.env)}
