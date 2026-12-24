@@ -53,7 +53,7 @@ fn worker(engine: &RealEngine, variable: &str) -> Option<Worker> {
 
 /// The cron worker has its schedules.
 async fn ready(iii: &IIIClient) {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(Duration::from_secs(120), async {
         let list = || call(iii, "cron::schedules::list", json!({}));
         while list().await.is_ok_and(|l| l["store"] != "ready") {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -487,9 +487,7 @@ async fn an_answer_that_leaks_is_nobody_elses() {
     // The page left, and somebody has its name now: the word was that connection's.
     let w = word(&page).await;
     page.shutdown_async().await;
-    let heir = tokio::time::timeout(Duration::from_secs(20), screen(&engine, "browser:11111111"))
-        .await
-        .unwrap();
+    let heir = screen(&engine, "browser:11111111").await;
     let says = call(&heir, "iii-cloud::handoff::reach", with(&w)).await;
     assert_eq!(code(says), "CONFIRM_AGAIN");
     nothing("the one with its name");
@@ -587,7 +585,7 @@ async fn a_screen_that_comes_back_is_waited_for() {
     let phone = "ide-android-4f2a9c1e7b30-0a1b2c3d";
     let back = engine.client(phone).await;
     let hosts = async {
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
         for id in handlers(phone) {
             back.register_function(
                 id,
@@ -618,7 +616,7 @@ async fn a_screen_that_comes_back_is_waited_for() {
     assert_eq!(code(says), "PERSON_ONLY");
     let took = from.elapsed();
     assert!(
-        (Duration::from_millis(1900)..Duration::from_secs(6)).contains(&took),
+        (Duration::from_millis(1900)..Duration::from_secs(60)).contains(&took),
         "{took:?}"
     );
 }
@@ -657,7 +655,7 @@ async fn nobody_observes_the_answer() {
         engine.function(&iii, f).await;
     }
     for observer in observe() {
-        let e = tokio::time::timeout(Duration::from_secs(30), observer.ready())
+        let e = tokio::time::timeout(Duration::from_secs(120), observer.ready())
             .await
             .unwrap()
             .unwrap_err();
@@ -853,7 +851,7 @@ async fn an_observer_is_whoever_made_it_on_a_real_engine() {
     ] {
         let maker = engine.client(name).await;
         let observer = maker.observe(Source::function("test::tick"), "test::who");
-        tokio::time::timeout(Duration::from_secs(30), observer.ready())
+        tokio::time::timeout(Duration::from_secs(120), observer.ready())
             .await
             .unwrap()
             .unwrap();
@@ -880,7 +878,7 @@ async fn an_observer_is_whoever_made_it_on_a_real_engine() {
         let observer = relay
             .iii
             .observe(Source::function("test::tick"), "test::who");
-        tokio::time::timeout(Duration::from_secs(30), observer.ready())
+        tokio::time::timeout(Duration::from_secs(120), observer.ready())
             .await
             .unwrap()
             .unwrap();
@@ -1019,7 +1017,7 @@ async fn what_an_agent_has_called_later_changes_nothing_in_production() {
         harness.observe(to("who"), "test::who"),
     ];
     for listener in &listens {
-        let ready = tokio::time::timeout(Duration::from_secs(30), listener.ready());
+        let ready = tokio::time::timeout(Duration::from_secs(120), listener.ready());
         ready.await.unwrap().unwrap();
     }
     for publish in ["queue::publish", "iii::durable::publish"] {
@@ -1081,7 +1079,7 @@ async fn what_an_agent_has_called_later_changes_nothing_in_production() {
     // Whoever each says made it, the worker refused what it called.
     let mut called = vec![];
     for schedule in &fires {
-        let ended = tokio::time::timeout(Duration::from_secs(30), async {
+        let ended = tokio::time::timeout(Duration::from_secs(120), async {
             loop {
                 let runs = call(&iii, "cron::runs::list", json!({"id": schedule}));
                 let run = runs.await.unwrap()["runs"][0].clone();

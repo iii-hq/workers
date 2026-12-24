@@ -1827,7 +1827,8 @@ fn not_seen_is_never_said_of_a_time_when_it_was_there() {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(0u64);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
+    // Half of the machine: the tests beside it have work too.
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2) as u64);
     let one = |seed: u64| {
         let mut t = day(seed);
         let mut l = t.handoff();

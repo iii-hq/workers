@@ -548,10 +548,17 @@ async fn an_answer_is_good_for_one_thing() {
     says("another chat", page(), &made.id, &w).await;
     chat("s-1");
 
-    // Sixty seconds, which are 600 ms here.
+    // Its sixty seconds are over.
+    let within = |ms| {
+        let time = std::time::Duration::from_millis(ms);
+        s.h.ctx.confirms.within(time);
+        time
+    };
+    let short = within(100);
     let w = word().await;
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    tokio::time::sleep(short).await;
     says("too late", page(), &made.id, &w).await;
+    within(60_000);
 
     // Stopped: it says so.
     let w = word().await;
