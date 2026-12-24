@@ -3,4 +3,4 @@ import { describe } from 'vitest'
 import { everyRoom } from './beside'
 import { PAGES, SCENES } from './pages'
 
-describe('what is outside of an environment', () => everyRoom(SCENES, () => PAGES))
+describe('what is outside of an environment', () => everyRoom(SCENES, () => PAGES, ['everything else refused']))

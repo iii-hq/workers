@@ -163,22 +163,23 @@ describe('the computers', () => {
   })
   // Compose rounds each of them up to a whole dot, and each gap: a row that is full to its last dp breaks there.
   const dots = (dp: number, density: number) => Math.round(dp * density)
-  it.each([1, 1.5, 1.75, 2, 2.625, 2.75, 3, 3.5])('have a dot to spare in a row, at %f dots a dp', async (density) => {
-    for (const width of [360, 372, 384, 393, 411, 412, 600, 673, 717, 753, 800, 841, 853, 884, 914, 1024, 1280]) {
-      const windowClass = width < 600 ? 'compact' : 'wide'
-      await open({}, { env: { width, height: 900, windowClass } })
-      const phone = windowClass === 'compact'
-      const [one, room] = [Number(host.prop('computer:pc-studio', 'width')), width - (phone ? 32 : 48)]
-      const n = Math.max(1, Math.floor((room + 16) / one))
-      expect(n * dots(one, density) + (n - 1) * dots(16, density), `${width}`).toBeLessThanOrEqual(dots(room, density))
-      host.dispose()
-      await open({}, { page: 'computer-new', env: { width, height: 900, windowClass } })
-      const size = Number(host.prop('size:medium', 'width'))
-      if (phone)
-        expect(3 * dots(size, density) + 2 * dots(8, density), `${width}`).toBeLessThanOrEqual(dots(room, density))
-      host.dispose()
+  // The page doesn't know how many dots a dp has: it is opened once for all of them.
+  it.each([
+    360, 372, 384, 393, 411, 412, 600, 673, 717, 753, 800, 841, 853, 884, 914, 1024, 1280,
+  ])('have a dot to spare in a row, %i wide, at any number of dots a dp', async (width) => {
+    const windowClass = width < 600 ? 'compact' : 'wide'
+    const phone = windowClass === 'compact'
+    await open({}, { env: { width, height: 900, windowClass } })
+    const [one, room] = [Number(host.prop('computer:pc-studio', 'width')), width - (phone ? 32 : 48)]
+    host.dispose()
+    await open({}, { page: 'computer-new', env: { width, height: 900, windowClass } })
+    const size = Number(host.prop('size:medium', 'width'))
+    const n = Math.max(1, Math.floor((room + 16) / one))
+    for (const density of [1, 1.5, 1.75, 2, 2.625, 2.75, 3, 3.5]) {
+      const has = dots(room, density)
+      expect(n * dots(one, density) + (n - 1) * dots(16, density), `${density}`).toBeLessThanOrEqual(has)
+      if (phone) expect(3 * dots(size, density) + 2 * dots(8, density), `${density}`).toBeLessThanOrEqual(has)
     }
-    await open()
   })
 })
 
