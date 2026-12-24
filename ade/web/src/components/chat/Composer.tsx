@@ -29,6 +29,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { PermissionButton } from '@/components/permissions/PermissionButton'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
 import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
@@ -698,6 +699,13 @@ export function Composer({
   }, [])
   const [clearToken, setClearToken] = useState(0)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<'settings' | 'permissions'>(
+    'settings',
+  )
+  const openMobileSettings = (page: 'settings' | 'permissions') => {
+    setSettingsPage(page)
+    setMobileSettingsOpen(true)
+  }
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
   const workingDirShown = Boolean(
@@ -1490,6 +1498,18 @@ export function Composer({
     </ComposerAttachmentsContext.Provider>
   )
   const compactRow = compact && mobileLayout
+  // In both phone layouts: a message can be sent from either.
+  const permissionButton =
+    permissionNote || showPermissionMode ? (
+      <PermissionButton
+        note={permissionNote}
+        mode={permissionModeLoading ? null : permissionMode}
+        // A note is explained in the sheet; a mode is picked on its page.
+        onOpen={() =>
+          openMobileSettings(permissionNote ? 'settings' : 'permissions')
+        }
+      />
+    ) : null
   const attachInputRef = useRef<HTMLInputElement>(null)
 
   /* The tray above the card, at every width: the folder, the branch and,
@@ -1592,12 +1612,13 @@ export function Composer({
                 variant="quiet"
                 size="icon-touch"
                 onPointerDown={(event) => event.preventDefault()}
-                onClick={() => setMobileSettingsOpen(true)}
+                onClick={() => openMobileSettings('settings')}
                 aria-label="attach files, model and settings"
                 className="relative"
               >
                 <Plus className="size-5 shrink-0" aria-hidden />
               </Button>
+              {permissionButton}
               <div className="composer-editor-slot min-w-0 flex-1">
                 {editor}
               </div>
@@ -1626,12 +1647,13 @@ export function Composer({
                 <Button
                   variant="secondary"
                   size="icon"
-                  onClick={() => setMobileSettingsOpen(true)}
+                  onClick={() => openMobileSettings('settings')}
                   aria-label="attach files, model and settings"
                   className="relative"
                 >
                   <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
+                {permissionButton}
                 {showTray ? null : harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
@@ -1839,6 +1861,7 @@ export function Composer({
 
       <ChatSettingsSheet
         open={mobileSettingsOpen}
+        openAt={settingsPage}
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}

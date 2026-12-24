@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
+  also where a narrow composer on a desktop shows nothing else: a lock for Manual, a shield for
+  Auto, a crossed-out shield for Full.
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
