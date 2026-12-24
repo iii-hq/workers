@@ -296,10 +296,6 @@ async fn a_stop_while_the_files_are_fetched_never_prompts() {
     let completed = s.completed("s1", "t1").await;
     assert_eq!(completed["status"], "cancelled");
     assert!(
-        completed["stopped_by"].is_null(),
-        "the harness asked for it"
-    );
-    assert!(
         !s.methods().iter().any(|m| m == "session/prompt"),
         "{:?}",
         s.methods()

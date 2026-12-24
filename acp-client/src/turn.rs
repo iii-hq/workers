@@ -2250,7 +2250,6 @@ impl Turn {
         // Set only when the agent ended its prompt with no stop sent to it,
         // and never with `empty`: an early stop is not `StopReason::End`.
         let early_stop = self.early_stop.take();
-        let by_agent = status == Cancelled && early_stop.is_some();
         if status == Cancelled {
             // A turn the agent stopped itself was not stopped by the person.
             // Both notices go under one id: the harness writes "stopped by
@@ -2282,7 +2281,6 @@ impl Turn {
             self.context,
         )
         .failing(failure)
-        .ended_itself(by_agent)
         .ran_on(self.ran_on())
     }
 

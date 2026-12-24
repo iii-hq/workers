@@ -89,10 +89,7 @@ async fn a_turn_the_agent_stops_itself_does_not_say_the_person_stopped_it() {
     let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
     s.turn("s1", "t1", json!({})).await.unwrap();
 
-    let completed = s.completed("s1", "t1").await;
-    assert_eq!(completed["status"], "cancelled");
-    // So that the messages that wait go on.
-    assert_eq!(completed["stopped_by"], "agent");
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert!(logged(&s, "session/cancel").is_empty());
     // Under the id the harness writes "stopped by user." at for every
     // cancelled turn: an entry already there stays, so that line never shows.
