@@ -1856,12 +1856,12 @@ async fn try_enqueue(
     row.written_at = d.written_at.map(after_stop);
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().map(after_stop) {
-        Some(at) => crate::held_queue::release(deps, session_id, at).await?,
+        Some(at) => Box::pin(crate::held_queue::release(deps, session_id, at)).await?,
         None => Vec::new(),
     };
     if let Err(error) = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await
     {
-        crate::held_queue::hold_again(deps, released).await;
+        Box::pin(crate::held_queue::hold_again(deps, released)).await;
         return Err(error);
     }
     drop(topology);
@@ -1903,7 +1903,7 @@ async fn try_enqueue(
             // doesn't wait for it to read either.
             Err(refused @ HarnessError::InvalidRequest(_)) => {
                 if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
-                    crate::held_queue::hold_again(deps, released).await;
+                    Box::pin(crate::held_queue::hold_again(deps, released)).await;
                     return Err(refused);
                 }
                 // It has read the message already, in the folder it is held to.
@@ -2197,7 +2197,7 @@ pub(crate) async fn deliver(
     };
     record_recall_delivery(deps, session_id, &d).await?;
     let held_first = match d.releases_held() {
-        Some(at) if crate::held_queue::any(deps, session_id).await => Some(at),
+        Some(at) if Box::pin(crate::held_queue::any(deps, session_id)).await => Some(at),
         _ => None,
     };
     // These checks read the turn under the lock its seed or merge takes, so
@@ -2219,7 +2219,7 @@ pub(crate) async fn deliver(
                     check_hold(previous, &options)?;
                 }
                 if let Some(at) = held_first {
-                    crate::held_queue::deliver_first(deps, session_id, at).await?;
+                    Box::pin(crate::held_queue::deliver_first(deps, session_id, at)).await?;
                 }
                 let session = deps.session().await;
                 let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
@@ -2241,7 +2241,7 @@ pub(crate) async fn deliver(
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(at) = held_first {
-        crate::held_queue::deliver_first(deps, session_id, at).await?;
+        Box::pin(crate::held_queue::deliver_first(deps, session_id, at)).await?;
     }
     let appended = deps
         .session()

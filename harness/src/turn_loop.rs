@@ -3665,7 +3665,7 @@ async fn drain_rows(
     let cfg = deps.cfg().await;
     let mut rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     rows.retain(|row| !row.held);
-    drain_these(
+    Box::pin(drain_these(
         deps,
         session,
         session_id,
@@ -3673,7 +3673,7 @@ async fn drain_rows(
         dropped_before,
         rows,
         delivered,
-    )
+    ))
     .await
 }
 
