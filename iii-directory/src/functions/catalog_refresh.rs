@@ -291,8 +291,10 @@ impl Round {
             let error = match joined {
                 Ok((namespace, Ok(response))) => {
                     last_answer = Instant::now();
-                    pool_info_entries(&namespace, &response, &mut answers);
-                    continue;
+                    match pool_info_entries(&namespace, &response, &mut answers) {
+                        Ok(()) => continue,
+                        Err(error) => error,
+                    }
                 }
                 Ok((_, Err(error))) => {
                     // A refusal is the engine's reply, unlike a timeout or a

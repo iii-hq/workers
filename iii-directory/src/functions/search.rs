@@ -2513,15 +2513,16 @@ pub(super) fn listed_functions(value: &Value) -> Result<Vec<(String, String)>, S
 /// Pool one `functions::info` batch response's entries by `(namespace, id)`.
 /// Each entry is either a FunctionDetail or `{ function_id, error }` for an
 /// id this caller cannot see; both carry the id, so association survives
-/// any ordering. A malformed response answers for no id.
+/// any ordering. A malformed response answers for no id and is an error.
 pub(super) fn pool_info_entries(
     namespace: &str,
     response: &Value,
     pool: &mut HashMap<(String, String), Value>,
-) {
-    let Some(functions) = response.get("functions").and_then(Value::as_array) else {
-        return;
-    };
+) -> Result<(), String> {
+    let functions = response
+        .get("functions")
+        .and_then(Value::as_array)
+        .ok_or("catalog info batch response was malformed")?;
     for entry in functions {
         let Some(id) = entry
             .get("function_id")
@@ -2533,6 +2534,7 @@ pub(super) fn pool_info_entries(
         };
         pool.insert((namespace.to_string(), id.to_string()), entry.clone());
     }
+    Ok(())
 }
 
 /// Build the catalog from pooled entries: one row per distinct copy of an
@@ -3220,7 +3222,8 @@ mod tests {
                 namespace,
                 &json!({ "functions": [{ "function_id": id, "description": description }] }),
                 &mut entries,
-            );
+            )
+            .unwrap();
         }
         catalog_from_entries(&listed, &entries)
     }
@@ -4895,7 +4898,8 @@ mod tests {
                 { "description": "no id, skipped" },
             ]}),
             &mut batch_pool,
-        );
+        )
+        .unwrap();
         entries.extend(batch_pool);
         let catalog = catalog_from_entries(&ids, &entries);
         let names: Vec<&str> = catalog.iter().map(|tool| tool.name.as_str()).collect();
@@ -4909,8 +4913,9 @@ mod tests {
     #[test]
     fn malformed_batch_responses_pool_nothing() {
         let mut pool = HashMap::new();
-        pool_info_entries("default", &json!({ "nope": true }), &mut pool);
-        pool_info_entries("default", &json!("not an object"), &mut pool);
+        for malformed in [json!({ "nope": true }), json!("not an object")] {
+            assert!(pool_info_entries("default", &malformed, &mut pool).is_err());
+        }
         assert!(pool.is_empty());
     }
 
@@ -4939,22 +4944,25 @@ mod tests {
                     { "function_id": "legacy::row", "error": "not_found" },
                 ]}),
                 &mut entries,
-            );
+            )
+            .unwrap();
             pool_info_entries(
                 "desktop",
                 &json!({ "functions": [{ "function_id": "shell::exec", "description": "run in default" }]}),
                 &mut entries,
-            );
+            ).unwrap();
             pool_info_entries(
                 "laptop",
                 &json!({ "functions": [{ "function_id": "shell::exec", "description": laptop }]}),
                 &mut entries,
-            );
+            )
+            .unwrap();
             pool_info_entries(
                 "hub",
                 &json!({ "functions": [{ "function_id": "shell::exec", "error": "forbidden" }]}),
                 &mut entries,
-            );
+            )
+            .unwrap();
             catalog_from_entries(&listed, &entries)
         };
         let catalog = catalog_with("run on laptop");
@@ -4998,7 +5006,8 @@ mod tests {
             "alpha",
             &json!({ "functions": [{ "function_id": "ops::run", "description": "Send email" }]}),
             &mut entries,
-        );
+        )
+        .unwrap();
         pool_info_entries(
             "default",
             &json!({ "functions": [{
@@ -5007,7 +5016,8 @@ mod tests {
                 "parameters": { "type": "object", "properties": { "email": { "type": "string" } } },
             }]}),
             &mut entries,
-        );
+        )
+        .unwrap();
         let catalog = Arc::new(catalog_from_entries(&listed, &entries));
         assert_eq!(catalog.len(), 2, "{catalog:?}");
         let picked = search_copies(&catalog, Some("default"), "default");

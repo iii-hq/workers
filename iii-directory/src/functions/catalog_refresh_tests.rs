@@ -27,6 +27,8 @@ struct State {
     silent: Vec<String>,
     /// Left out of the answer to their batch, without an error.
     left_out: Vec<String>,
+    /// The answer to a batch with one of these ids has no list of functions.
+    malformed: Vec<String>,
     /// Every batch asked for after this many times out.
     stalls_after: Option<usize>,
     /// How long an answer takes.
@@ -98,6 +100,9 @@ impl Engine {
                     return Err(Error::Timeout);
                 }
                 let state = state.lock().unwrap();
+                if ids.iter().any(|id| state.malformed.contains(id)) {
+                    return Ok(json!({ "contracts": [] }));
+                }
                 let entry = |id: &String| match state.functions.get(id) {
                     Some(entry) => entry.clone(),
                     None => json!({ "function_id": id, "error": "not_found" }),
@@ -421,39 +426,58 @@ fn a_kept_contract_is_the_one_of_its_own_namespace() {
     assert_eq!(round.entries[&pair("proj")]["description"], "proj text");
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_incomplete_round_is_logged_once_with_its_counts() {
-    #[derive(Clone, Default)]
-    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+#[derive(Clone, Default)]
+struct Output(Arc<std::sync::Mutex<Vec<u8>>>);
 
-    impl std::io::Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
+impl std::io::Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
 
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What is logged on this test's thread, where the retries run too.
+struct Logs {
+    output: Output,
+    _subscriber: tracing::subscriber::DefaultGuard,
+    /// Avoid tracing's single-dispatcher cache using a concurrent test's empty subscriber.
+    _other_dispatch: tracing::Dispatch,
+}
+
+impl Logs {
+    fn capture() -> Self {
+        let output = Output::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        Self {
+            output,
+            _other_dispatch: other,
+            _subscriber: tracing::subscriber::set_default(subscriber),
         }
     }
 
-    let output = Capture::default();
-    let writer = output.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
-        .with_writer(move || writer.clone())
-        .finish();
-    // Avoid tracing's single-dispatcher cache using a concurrent test's empty subscriber.
-    let _other_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    // The retries run on this test's thread too.
-    let _subscriber = tracing::subscriber::set_default(subscriber);
-    let lines = || {
-        let logs = String::from_utf8(std::mem::take(&mut *output.0.lock().unwrap())).unwrap();
-        logs.lines().map(str::to_string).collect::<Vec<_>>()
-    };
+    /// The lines since the last call.
+    fn lines(&self) -> Vec<String> {
+        let bytes = std::mem::take(&mut *self.output.0.lock().unwrap());
+        let logs = String::from_utf8(bytes).unwrap();
+        logs.lines().map(str::to_string).collect()
+    }
+}
 
+#[tokio::test(start_paused = true)]
+async fn an_incomplete_round_is_logged_once_with_its_counts() {
+    let logs = Logs::capture();
+    let lines = || logs.lines();
     let engine = Engine::new(96);
     engine.change().await.unwrap();
     assert_eq!(lines(), [""; 0]);
@@ -475,6 +499,49 @@ async fn an_incomplete_round_is_logged_once_with_its_counts() {
     let logged = lines();
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(logged[0].contains("complete again"), "{logged:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_malformed_answer_is_named_as_the_cause_and_a_missing_one_is_not() {
+    let logs = Logs::capture();
+    let engine = Engine::new(100);
+    engine.change().await.unwrap();
+    logs.lines();
+
+    // The known contracts stay, and the batch is asked for again after the
+    // usual pause.
+    engine.state().malformed = vec![id(40)];
+    engine.change().await.unwrap();
+    let logged = logs.lines();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].contains("kept=32"), "{logged:?}");
+    assert!(logged[0].contains("response was malformed"), "{logged:?}");
+    assert_eq!(engine.catalog().await.len(), 100);
+    let start = Instant::now();
+    engine.batches_since(start);
+    engine.state().malformed.clear();
+    tokio::time::sleep(AN_HOUR).await;
+    let again: Vec<String> = (32..64).map(id).collect();
+    assert_eq!(
+        engine.batches_since(start),
+        [(RETRY_PAUSE.as_secs(), again)]
+    );
+    logs.lines();
+
+    // No answer at all, and an answer that leaves a function out.
+    engine.silence(&[id(40)]);
+    engine.change().await.unwrap();
+    engine.silence(&[]);
+    engine.state().left_out = vec![id(40)];
+    engine.change().await.unwrap();
+    let logged = logs.lines();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(logged[0].contains("timed out"), "{logged:?}");
+    assert!(
+        logged[1].contains("no answer for some functions"),
+        "{logged:?}"
+    );
+    assert!(logged.iter().all(|line| !line.contains("malformed")));
 }
 
 /// An engine with more functions than one round may ask for at once, in two
