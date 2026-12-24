@@ -191,6 +191,10 @@ a start whose caller denies it, while the run has a JSON node, is refused.
 When that policy cannot be read the start is refused. A worker or CLI caller
 has no session policy, so its nodes are not narrowed.
 
+**Who started the chat.** Every node session carries
+`metadata.started_by: { name, id }`: the run's `title`, else the node's
+`label`, else the session's title; and the `run_id`.
+
 ### Fanout
 
 A fanout node runs one copy per element of an array.

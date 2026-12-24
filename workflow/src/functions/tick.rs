@@ -371,15 +371,14 @@ fn build_opening(template: Option<&str>, input_json: &str, from_dep: bool) -> St
 /// create/ensure, and SessionCreatedEvent carries the title — so it shows live
 /// and on reload. Always `automation`: a node's opening is machine-written (often
 /// upstream LLM output), never the user's words, so memory must not extract it.
-fn node_session(title: String, caller_session_id: Option<&str>, run_id: &str) -> Value {
-    let mut session = json!({ "title": title, "kind": "automation" });
+/// `started_by` names the run to a person reading the chat: `name`, and its id.
+fn node_session(title: String, name: &str, caller_session_id: Option<&str>, run_id: &str) -> Value {
+    let mut metadata = json!({ "started_by": { "name": name, "id": run_id } });
     if let Some(caller) = caller_session_id {
-        session["metadata"] = json!({
-            "parent_session_id": caller,
-            "workflow_run_id": run_id,
-        });
+        metadata["parent_session_id"] = json!(caller);
+        metadata["workflow_run_id"] = json!(run_id);
     }
-    session
+    json!({ "title": title, "kind": "automation", "metadata": metadata })
 }
 
 /// Readable node-session title: the node's `label` (`"<label> #<i>"` for a fanout
@@ -430,6 +429,10 @@ fn node_send_payload(
     sid: &str,
     opening: String,
 ) -> Value {
+    let title = node_title(node_uid, node);
+    // The run's title, else the node's label.
+    let name = record.title.as_ref().or(node.label.as_ref());
+    let name = name.unwrap_or(&title).clone();
     let mut payload = json!({
         "session_id": sid,
         "idempotency_key": sid,
@@ -444,7 +447,8 @@ fn node_send_payload(
             ),
         },
         "session": node_session(
-            node_title(node_uid, node),
+            title,
+            &name,
             record.caller_session_id.as_deref(),
             &record.run_id,
         ),
@@ -1925,17 +1929,45 @@ mod tests {
     #[test]
     fn node_session_is_automation_and_nests_under_the_caller() {
         assert_eq!(
-            node_session("plan · m".into(), Some("s_chat"), "run_1"),
+            node_session("plan · m".into(), "Weekly report", Some("s_chat"), "run_1"),
             json!({
                 "title": "plan · m",
                 "kind": "automation",
-                "metadata": { "parent_session_id": "s_chat", "workflow_run_id": "run_1" },
+                "metadata": {
+                    "started_by": { "name": "Weekly report", "id": "run_1" },
+                    "parent_session_id": "s_chat",
+                    "workflow_run_id": "run_1",
+                },
             })
         );
         assert_eq!(
-            node_session("plan · m".into(), None, "run_1"),
-            json!({ "title": "plan · m", "kind": "automation" })
+            node_session("plan · m".into(), "Weekly report", None, "run_1"),
+            json!({
+                "title": "plan · m",
+                "kind": "automation",
+                "metadata": { "started_by": { "name": "Weekly report", "id": "run_1" } },
+            })
         );
+    }
+
+    #[test]
+    fn a_node_session_names_the_run_that_started_it() {
+        let name = |title: Option<&str>, label: Option<&str>| {
+            let record = WorkflowRunRecord {
+                title: title.map(str::to_string),
+                ..chat_record()
+            };
+            let mut node = node_with(None);
+            node.label = label.map(str::to_string);
+            let def = def_with_default(None);
+            node_send_payload(&node, &def, &record, "plan", "sid", "go".into())["session"]["metadata"]
+                ["started_by"]
+                .clone()
+        };
+        let started_by = |name: &str| json!({ "name": name, "id": "run_test" });
+        assert_eq!(name(Some("Weekly"), Some("Plan")), started_by("Weekly"));
+        assert_eq!(name(None, Some("Plan")), started_by("Plan"));
+        assert_eq!(name(None, None), started_by("plan · m"));
     }
 
     fn profile_node(model: &str) -> NodeDef {
@@ -2008,7 +2040,11 @@ mod tests {
                 "session": {
                     "title": "plan · m",
                     "kind": "automation",
-                    "metadata": { "parent_session_id": "s_chat", "workflow_run_id": "run_test" },
+                    "metadata": {
+                        "started_by": { "name": "plan · m", "id": "run_test" },
+                        "parent_session_id": "s_chat",
+                        "workflow_run_id": "run_test",
+                    },
                 },
             })
         );
@@ -2200,7 +2236,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_node_session_json_is_unchanged() {
+    fn profile_node_session_is_titled_by_its_profile() {
         let payload = node_send_payload(
             &profile_node(""),
             &def_with_default(None),
@@ -2214,7 +2250,11 @@ mod tests {
             json!({
                 "title": "read#2 · deepwork-lead",
                 "kind": "automation",
-                "metadata": { "parent_session_id": "s_chat", "workflow_run_id": "run_test" },
+                "metadata": {
+                    "started_by": { "name": "read#2 · deepwork-lead", "id": "run_test" },
+                    "parent_session_id": "s_chat",
+                    "workflow_run_id": "run_test",
+                },
             })
         );
         assert_eq!(
