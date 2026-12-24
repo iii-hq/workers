@@ -22,7 +22,7 @@ use std::time::Duration;
 use crate::clients::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::types::turn::{TurnRecord, TurnStatus};
+use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 /// The `done` reason of a turn that ended on an accepted `harness::ask`: the
 /// session waits on the user's answer, and the console marks it so in the
@@ -53,6 +53,11 @@ pub fn projection(record: &TurnRecord) -> Option<(&'static str, Option<&str>)> {
     projection_for(record.status, record.result_error.as_deref(), ended_on_ask)
 }
 
+/// The failure a terminal turn's session status carries: only a failed turn's.
+pub fn failure_for(status: TurnStatus, failure: Option<&TurnFailure>) -> Option<&TurnFailure> {
+    failure.filter(|_| status == TurnStatus::Failed)
+}
+
 /// The live phase of a parked turn. Sub-agent chips classify on the word "waiting".
 pub const PARKED_PHASE: &str = "waiting for pending calls";
 
@@ -78,12 +83,22 @@ pub async fn project(session: &SessionClient, record: &TurnRecord) {
     let Some((status, reason)) = projection(record) else {
         return;
     };
-    write(session, &record.session_id, status, reason).await;
+    let failure = failure_for(record.status, record.failure.as_ref());
+    write(session, &record.session_id, status, reason, failure).await;
 }
 
-async fn write(session: &SessionClient, session_id: &str, status: &str, reason: Option<&str>) {
+async fn write(
+    session: &SessionClient,
+    session_id: &str,
+    status: &str,
+    reason: Option<&str>,
+    failure: Option<&TurnFailure>,
+) {
     for attempt in 1..=WRITE_ATTEMPTS {
-        match session.set_status(session_id, status, reason).await {
+        match session
+            .set_ended_status(session_id, status, reason, failure)
+            .await
+        {
             Ok(()) => return,
             Err(error) if attempt < WRITE_ATTEMPTS => {
                 tracing::warn!(%session_id, %error, attempt, "session status projection failed; retrying");
@@ -141,7 +156,7 @@ async fn repair_locked(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
             {
                 return repair_foreign(deps, &session, session_id).await;
             }
-            write(&session, session_id, "idle", None).await;
+            write(&session, session_id, "idle", None, None).await;
             Ok(true)
         }
     }
@@ -162,7 +177,8 @@ async fn repair_foreign(
             if let Some((status, reason)) =
                 projection_for(record.status, record.reason.as_deref(), false)
             {
-                write(session, session_id, status, reason).await;
+                let failure = failure_for(record.status, record.failure.as_ref());
+                write(session, session_id, status, reason, failure).await;
             }
             Ok(true)
         }
@@ -172,6 +188,7 @@ async fn repair_foreign(
                 session_id,
                 "error",
                 Some(ext_turn::LOST_TURN_REASON),
+                None,
             )
             .await;
             Ok(true)
@@ -344,6 +361,26 @@ mod tests {
             projection_for(TurnStatus::AwaitingFunctions, None, false),
             None
         );
+    }
+
+    // Prevents: a stopped or finished chat reading as limited.
+    #[test]
+    fn only_a_failed_turn_carries_its_failure() {
+        let limit = TurnFailure {
+            code: crate::accounts::USAGE_LIMIT_CODE.into(),
+            retryable: false,
+            details: None,
+        };
+        assert_eq!(failure_for(TurnStatus::Failed, Some(&limit)), Some(&limit));
+        assert_eq!(failure_for(TurnStatus::Failed, None), None);
+        for status in [
+            TurnStatus::Completed,
+            TurnStatus::Cancelled,
+            TurnStatus::Running,
+            TurnStatus::AwaitingFunctions,
+        ] {
+            assert_eq!(failure_for(status, Some(&limit)), None, "{status:?}");
+        }
     }
 
     #[test]

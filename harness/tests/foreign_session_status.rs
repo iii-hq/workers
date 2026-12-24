@@ -357,6 +357,44 @@ async fn a_working_foreign_session_with_a_terminal_record_is_projected() {
     }
 }
 
+// Prevents: a chat at its usage limit reading as any other failure after the
+// harness restarted between the turn's end and the status write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repaired_status_keeps_the_failures_code_and_reset() {
+    let stack = Stack::new().await;
+    stack.foreign_session(FOREIGN_CHAT, "working");
+    stack.foreign_record(FOREIGN_CHAT, "failed", Some("limit reached"));
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .ext_turns
+        .get_mut(FOREIGN_CHAT)
+        .unwrap()["failure"] = json!({
+        "code": "llm.usage_limit", "retryable": false,
+        "details": { "usage_limit": true, "window": "week", "resets_at_ms": 7 },
+    });
+
+    assert!(
+        harness::session_status::reconcile(&stack.deps, FOREIGN_CHAT)
+            .await
+            .expect("reconcile succeeds")
+    );
+
+    let calls = stack.store.lock().unwrap().calls.clone();
+    let (_, write) = calls
+        .iter()
+        .rfind(|(function, _)| function == "session::set-status")
+        .expect("the status is written");
+    assert_eq!(
+        write,
+        &json!({
+            "session_id": FOREIGN_CHAT, "status": "error", "reason": "limit reached",
+            "failure": { "code": "llm.usage_limit", "resets_at_ms": 7 },
+        })
+    );
+}
+
 const SUB_AGENT: &str = "sub-agent-child";
 const APP_CHAT: &str = "app-chat";
 

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnFailure;
 
 /// One active-path entry as returned by `session::messages`.
 #[derive(Debug, Clone, Deserialize)]
@@ -759,9 +760,28 @@ impl SessionClient {
         status: &str,
         reason: Option<&str>,
     ) -> Result<(), HarnessError> {
+        self.set_ended_status(session_id, status, reason, None)
+            .await
+    }
+
+    /// [`Self::set_status`] with the failure a turn ended on: its code, and
+    /// when a used-up limit resets. An older session-manager ignores it.
+    pub async fn set_ended_status(
+        &self,
+        session_id: &str,
+        status: &str,
+        reason: Option<&str>,
+        failure: Option<&TurnFailure>,
+    ) -> Result<(), HarnessError> {
         let mut payload = json!({ "session_id": session_id, "status": status });
         if let Some(r) = reason {
             payload["reason"] = json!(r);
+        }
+        if let Some(failure) = failure {
+            payload["failure"] = json!({ "code": failure.code });
+            if let Some(at) = failure.details.as_ref().and_then(|d| d.resets_at_ms) {
+                payload["failure"]["resets_at_ms"] = json!(at);
+            }
         }
         self.call("session::set-status", payload).await.map(|_| ())
     }
