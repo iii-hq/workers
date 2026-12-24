@@ -449,7 +449,8 @@ next one an agent or an observer starts. `harness::resume_queued { session_id }`
 `{ resumed }`: a running turn reads them like any queued message, an idle
 session starts a turn with them. So does the person's next typed message. iii's
 loop reads the held ones first and the new one last, in one turn; another
-harness takes one message per turn, so there the new one goes first. The field
+harness takes one message per turn, so there the new one starts at once when no
+turn runs, and the held ones follow. The field
 is ignored on words said aloud and on any send that is not a person's (no
 `idempotency_key`, or an agent's). Send it only from a client that shows held
 messages and can release them; without it a message goes on after a restart by

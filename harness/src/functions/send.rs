@@ -593,11 +593,12 @@ async fn handle_with_delivery_lock(
             ));
         }
         let response = super::ext_turn::send(deps, req, target, stored).await?;
-        // One message per turn there: the new one goes first, what was held
-        // follows it.
-        if writes && response.deduplicated.is_none() {
+        // One message per turn there: what was held follows the new one.
+        if let Some(at) = written_at.filter(|_| writes)
+            && response.deduplicated.is_none()
+        {
             let session_id = &response.session_id;
-            if let Err(error) = Box::pin(crate::held_queue::follow(deps, session_id)).await {
+            if let Err(error) = Box::pin(crate::held_queue::follow(deps, session_id, at)).await {
                 tracing::warn!(session_id, %error, "could not release the held messages");
             }
         }
@@ -1854,9 +1855,9 @@ async fn try_enqueue(
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
     // Before the new one is there, so the turn cannot read that one first.
-    let released = match d.releases_held() {
-        true => crate::held_queue::release(deps, session_id).await?,
-        false => Vec::new(),
+    let released = match d.releases_held().map(after_stop) {
+        Some(at) => crate::held_queue::release(deps, session_id, at).await?,
+        None => Vec::new(),
     };
     if let Err(error) = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await
     {
@@ -2096,8 +2097,8 @@ pub(crate) struct Delivery<'a> {
 
 impl Delivery<'_> {
     /// The person's own words, typed: what was held goes on with them.
-    fn releases_held(&self) -> bool {
-        self.written_at.is_some() && self.voice.is_none()
+    fn releases_held(&self) -> Option<i64> {
+        self.written_at.filter(|_| self.voice.is_none())
     }
 
     /// What the turn that takes this send in keeps of it, `None` without a key.
@@ -2195,7 +2196,10 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    let held_first = d.releases_held() && crate::held_queue::any(deps, session_id).await;
+    let held_first = match d.releases_held() {
+        Some(at) if crate::held_queue::any(deps, session_id).await => Some(at),
+        _ => None,
+    };
     // These checks read the turn under the lock its seed or merge takes, so
     // the message never lands on a turn they did not see.
     let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
@@ -2214,8 +2218,8 @@ pub(crate) async fn deliver(
                     refuse_other_ledger(previous, d.budget_ledger)?;
                     check_hold(previous, &options)?;
                 }
-                if held_first {
-                    crate::held_queue::deliver_first(deps, session_id).await?;
+                if let Some(at) = held_first {
+                    crate::held_queue::deliver_first(deps, session_id, at).await?;
                 }
                 let session = deps.session().await;
                 let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
@@ -2236,8 +2240,8 @@ pub(crate) async fn deliver(
     }
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
-    if held_first {
-        crate::held_queue::deliver_first(deps, session_id).await?;
+    if let Some(at) = held_first {
+        crate::held_queue::deliver_first(deps, session_id, at).await?;
     }
     let appended = deps
         .session()

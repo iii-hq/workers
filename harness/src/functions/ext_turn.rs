@@ -1653,10 +1653,11 @@ async fn start_queued(
 pub(crate) async fn resume_locked(
     deps: &Deps,
     record: ExtTurnRecord,
+    at: i64,
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
     if record.status == TurnStatus::Running {
-        let released = crate::held_queue::release(deps, &session_id).await?;
+        let released = crate::held_queue::release(deps, &session_id, at).await?;
         return Ok(released.len());
     }
     // Before anything is released: a harness that is not there takes nothing.
@@ -1666,7 +1667,7 @@ pub(crate) async fn resume_locked(
             "session `{session_id}` is no longer run by another harness"
         )));
     };
-    let released = crate::held_queue::release(deps, &session_id).await?;
+    let released = crate::held_queue::release(deps, &session_id, at).await?;
     let resumed = released.len();
     if resumed == 0 {
         return Ok(0);

@@ -176,6 +176,11 @@ async fn nobody_else_releases_them() {
     handle_call(&stack.deps, request("s", "agent", None, None))
         .await
         .unwrap();
+    let fired = AgentMessage::user_text("[notification] fired");
+    let origin = json!({"notification": true, "binding": "b"});
+    inject(&stack.deps, "s", fired, Some("e_fire_b_1"), Some(&origin))
+        .await
+        .unwrap();
     assert_eq!(held(&stack).await.len(), 2);
 
     let again = write(&stack, "first", "k1").await;
@@ -200,4 +205,58 @@ async fn one_that_was_delivered_before_the_restart_is_not_sent_again() {
 
     assert_eq!(stack.drain("s").await, 1);
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: Resume right after Stop writing the messages into the chat with
+// no answer, because they are older than the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_after_a_stop_gets_them_an_answer() {
+    let stack = restarted(TurnStatus::Running).await;
+    assert!(after_a_stop::stop(&stack).await);
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+    let next = turn(&stack).await;
+    assert_eq!(after_a_stop::started(&stack), [next.turn_id.as_str()]);
+    assert!(!next.abort);
+}
+
+// Prevents: a stop that comes after Resume not being about what it started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_after_resume_stops_them() {
+    let stack = restarted(TurnStatus::Completed).await;
+    resumed(&stack).await.unwrap();
+    let started = turn(&stack).await.turn_id;
+
+    assert!(after_a_stop::stop(&stack).await);
+    after_a_stop::step(&stack, &started).await;
+
+    let ended = turn(&stack).await;
+    assert_eq!(ended.turn_id, started);
+    assert_eq!(ended.status, TurnStatus::Cancelled);
+}
+
+// Prevents: Resume waiting for a long function call, which holds the session
+// lock, until the client gives up and says it failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_does_not_wait_for_the_step_that_runs() {
+    let stack = restarted(TurnStatus::Running).await;
+    let _step = stack.deps.locks.guard("s").await;
+
+    let resumed = tokio::time::timeout(std::time::Duration::from_secs(5), resumed(&stack));
+
+    assert_eq!(resumed.await.expect("does not wait").unwrap(), 2);
+}
+
+// Prevents: a restart right after Resume holding the messages again while the
+// turn that was started for them runs with nothing to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_after_resume_leaves_them_to_its_turn() {
+    let stack = restarted(TurnStatus::Completed).await;
+    resumed(&stack).await.unwrap();
+
+    assert!(hold_at_boot(&stack.deps).await.unwrap().is_empty());
+
+    assert_eq!(stack.drain("s").await, 2);
 }

@@ -25,7 +25,7 @@ use crate::error::HarnessError;
 use crate::functions::ext_turn;
 use crate::functions::send::{Opening, TurnLineage, seed_new};
 use crate::state::{QueuedMessage, list_all_queued, list_queued, swap_queued};
-use crate::types::turn::TurnStatus;
+use crate::types::turn::{TurnRecord, TurnStatus};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ResumeQueuedRequest {
@@ -44,7 +44,9 @@ pub struct ResumeQueuedResponse {
 pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessError> {
     crate::needs_you::at_boot("hold the queued messages", || async {
         let timeout = deps.cfg().await.session_timeout_ms;
-        hold(deps, list_all_queued(&deps.iii, timeout).await?).await
+        let mut rows = list_all_queued(&deps.iii, timeout).await?;
+        rows.retain(|row| row.hold_on_restart);
+        hold(deps, rows).await
     })
     .await
 }
@@ -64,13 +66,14 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
 async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let mut held = Vec::new();
-    for row in rows.into_iter().filter(|row| row.hold_on_restart) {
+    for row in rows {
         // Held by a boot that failed after it, or by the last run: told again.
         if row.held {
             held.push(row);
             continue;
         }
         let next = QueuedMessage {
+            hold_on_restart: true,
             held: true,
             ..row.clone()
         };
@@ -94,11 +97,14 @@ pub(crate) async fn any(deps: &Deps, session_id: &str) -> bool {
     }
 }
 
-/// Let the turns of `session_id` read its held messages again, and answer
-/// them. The caller makes sure that a turn does.
+/// Let the turns of `session_id` read its held messages again. The caller
+/// makes sure that a turn does. `at` is when the person said so: a stop from
+/// before is not about them, so the turn it ends is followed by theirs
+/// ([`crate::types::turn::TurnRecord::written_after_stop`]).
 pub(crate) async fn release(
     deps: &Deps,
     session_id: &str,
+    at: i64,
 ) -> Result<Vec<QueuedMessage>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let mut released = Vec::new();
@@ -108,6 +114,7 @@ pub(crate) async fn release(
         }
         let next = QueuedMessage {
             held: false,
+            written_at: row.written_at.map(|_| at),
             ..row.clone()
         };
         if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
@@ -143,9 +150,13 @@ async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessErro
 /// The person wrote into an idle session: write its held messages to the
 /// transcript, ahead of the new one, so one turn answers them all and the
 /// newest has the last word.
-pub(crate) async fn deliver_first(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+pub(crate) async fn deliver_first(
+    deps: &Deps,
+    session_id: &str,
+    at: i64,
+) -> Result<(), HarnessError> {
     drop_delivered(deps, session_id).await?;
-    let released = release(deps, session_id).await?;
+    let released = release(deps, session_id, at).await?;
     if released.is_empty() {
         return Ok(());
     }
@@ -166,16 +177,17 @@ pub(crate) async fn deliver_first(deps: &Deps, session_id: &str) -> Result<(), H
 }
 
 /// The person wrote into a session another harness runs, which takes one
-/// message per turn: the new one goes first and the held ones follow it. They
-/// stay held when it could not start.
-pub(crate) async fn follow(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+/// message per turn: the held ones follow the turn the new one started. When
+/// a turn was running and the new one waits too, they keep their place before
+/// it. They stay held when it could not start.
+pub(crate) async fn follow(deps: &Deps, session_id: &str, at: i64) -> Result<(), HarnessError> {
     if !any(deps, session_id).await {
         return Ok(());
     }
     let _guard = deps.locks.guard(session_id).await;
     match ext_turn::get_record(deps, session_id).await? {
         Some(record) if record.status != TurnStatus::Failed => {
-            ext_turn::resume_locked(deps, record).await.map(|_| ())
+            ext_turn::resume_locked(deps, record, at).await.map(|_| ())
         }
         _ => Ok(()),
     }
@@ -196,65 +208,105 @@ pub async fn resume(
     if !rows.iter().any(|row| row.held) {
         return Ok(ResumeQueuedResponse { resumed: 0 });
     }
-    // Every end of a turn reads the queue under this lock: a turn that is not
-    // over by now still reads what is released here.
-    let _guard = deps.locks.guard(session_id).await;
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
-    let resumed = match ext_turn::get_record(deps, session_id).await? {
-        Some(record) => ext_turn::resume_locked(deps, record).await?,
-        None => resume_iii(deps, session_id, asked_at).await?,
-    };
+    if let Some(record) = ext_turn::get_record(deps, session_id).await? {
+        let _guard = deps.locks.guard(session_id).await;
+        let record = ext_turn::get_record(deps, session_id)
+            .await?
+            .unwrap_or(record);
+        let resumed = ext_turn::resume_locked(deps, record, asked_at).await?;
+        return Ok(ResumeQueuedResponse { resumed });
+    }
+    let resumed = resume_iii(deps, session_id, asked_at).await?;
     Ok(ResumeQueuedResponse { resumed })
 }
 
 async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usize, HarnessError> {
     let cfg = deps.cfg().await;
-    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
-        .await?
-        .ok_or_else(|| {
+    let timeout = cfg.session_timeout_ms;
+    let read = || async {
+        let turn = crate::state::get_turn(&deps.iii, session_id, timeout).await?;
+        turn.ok_or_else(|| {
             HarnessError::InvalidRequest(format!("session {session_id} has no turn to go on from"))
-        })?;
-    drop_delivered(deps, session_id).await?;
-    if !any(deps, session_id).await {
-        return Ok(0);
-    }
+        })
+    };
     // A finished turn that still promises one seeds it, and that one reads
     // the queue.
-    let mut seeded = None;
-    if turn.status.is_terminal() && !turn.continues {
-        // Before the release: a turn that cannot start writes the queue to
-        // the transcript, unanswered. Its first step waits for the session
-        // lock, so it still finds what is released below.
-        let opening = Opening {
-            written_at: Some(deps.cancels.later_than(asked_at, turn.stopped_at)),
-            ..Default::default()
-        };
-        let lineage = TurnLineage::continuing(&turn);
-        let options = turn.options.clone();
-        let started = seed_new(
-            deps,
-            &cfg,
-            session_id,
-            options,
-            Some(&turn),
-            opening,
-            &lineage,
-        );
-        seeded = Some(started.await?.turn_id);
+    let goes_on = |turn: &TurnRecord| !turn.status.is_terminal() || turn.continues;
+    drop_delivered(deps, session_id).await?;
+    let mut resumed = 0;
+    let turn = read().await?;
+    if goes_on(&turn) {
+        // Without the session lock: a step holds it as long as its functions
+        // run. As `try_enqueue` does, look again afterwards: a turn that is
+        // not over by then reads the queue once more when it ends.
+        let at = deps.cancels.later_than(asked_at, turn.stopped_at);
+        resumed = release(deps, session_id, at).await?.len();
+        if goes_on(&read().await?) {
+            return Ok(resumed);
+        }
     }
-    let released = release(deps, session_id).await;
-    // It would run with nothing new to answer.
-    if let (Err(error), Some(turn_id)) = (&released, seeded)
-        && let Ok(Some(mut started)) =
-            crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await
-        && started.turn_id == turn_id
+    let _guard = deps.locks.guard(session_id).await;
+    let turn = read().await?;
+    let at = deps.cancels.later_than(asked_at, turn.stopped_at);
+    if goes_on(&turn) {
+        return Ok(resumed + release(deps, session_id, at).await?.len());
+    }
+    if list_queued(&deps.iii, session_id, timeout)
+        .await?
+        .is_empty()
     {
-        Box::pin(crate::turn_loop::fail_unenqueued_turn(
-            deps,
-            &mut started,
-            error,
-        ))
-        .await;
+        return Ok(resumed);
     }
-    released.map(|rows| rows.len())
+    // Before the release: a turn that cannot start writes the queue to the
+    // transcript, unanswered. Its first step waits for the session lock, so it
+    // still finds what is released below.
+    let opening = Opening {
+        written_at: Some(at),
+        ..Default::default()
+    };
+    let lineage = TurnLineage::continuing(&turn);
+    let options = turn.options.clone();
+    seed_new(
+        deps,
+        &cfg,
+        session_id,
+        options,
+        Some(&turn),
+        opening,
+        &lineage,
+    )
+    .await?;
+    let released = release_to_seeded(deps, session_id, at).await;
+    if released.is_err() {
+        let rows = list_queued(&deps.iii, session_id, timeout).await;
+        let mut rows = rows.unwrap_or_default();
+        rows.retain(|row| row.written_at.is_some() && row.voice.is_none());
+        hold_again(deps, rows).await;
+    }
+    if !matches!(released, Ok(1..)) {
+        // Nothing for it to answer: the turn before is the last one again,
+        // and the step of the seeded one is dropped as stale.
+        crate::state::put_turn(&deps.iii, &turn, timeout).await?;
+    }
+    Ok(resumed + released?)
+}
+
+/// Release what waits to the turn just seeded for it. Not held by another
+/// restart: that turn is there and has nothing else to answer. Answers how
+/// many messages it finds.
+async fn release_to_seeded(deps: &Deps, session_id: &str, at: i64) -> Result<usize, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    release(deps, session_id, at).await?;
+    let mut found = 0;
+    for row in list_queued(&deps.iii, session_id, timeout).await? {
+        let next = QueuedMessage {
+            hold_on_restart: false,
+            ..row.clone()
+        };
+        if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
+            found += 1;
+        }
+    }
+    Ok(found)
 }
