@@ -52,8 +52,8 @@ pub const CANCEL_DESC: &str =
     "Stop the download of a choice on its way. The choice before it goes on.";
 
 pub const REMOVE_ID: &str = "voice::choices::remove";
-pub const REMOVE_DESC: &str = "What goes and what stays when a service is taken out. With apply, Voice stops using it: the sides that \
-     did go off. The key and the worker are for the caller to take out.";
+pub const REMOVE_DESC: &str = "What goes and what stays when a service is taken out. With apply, default choices that use it \
+     go off. Language overrides and presets stay and may still use it. The caller handles the key and worker.";
 
 const CHANGED_ID: &str = "voice::on-options-change";
 
@@ -1093,7 +1093,7 @@ async fn check_address(state: &AppState, req: &CheckRequest) -> Result<CheckResp
 pub struct RemoveRequest {
     /// A service of voice::choices::list, or `address`.
     pub option: String,
-    /// Make Voice let go of it. Without it, this only tells.
+    /// Clear default choices that use the service. Without it, only preview the change.
     #[serde(default)]
     pub apply: bool,
 }
