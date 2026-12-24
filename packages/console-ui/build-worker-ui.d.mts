@@ -40,6 +40,14 @@ export interface BuildWorkerUiOptions extends ScopeOptions {
   strictTokens?: boolean
   /** Design-rule lint of the source after a non-watch build (see lint-worker-ui). `false` skips it. Default `{}`. */
   lint?: false | Pick<LintWorkerUiOptions, 'strict' | 'disable' | 'allow'>
+  /**
+   * Compile the page with the React Compiler. Default `false`. `files` are the
+   * files or folders to compile, from `root`; default all of the worker's own.
+   * `leftOut` is the number of places it is known to leave out: the build
+   * fails when there are more. Text that depends on the clock or the date format has to go
+   * through `useLive`/`LiveText` first (README, *React Compiler*).
+   */
+  reactCompiler?: boolean | { files?: readonly string[]; leftOut?: number }
   plugins?: Plugin[]
   extraExternal?: readonly string[]
   define?: Record<string, string>

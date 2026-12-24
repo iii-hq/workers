@@ -74,6 +74,7 @@
     "agent-symbol.d.mts",
     "build-worker-ui.mjs",
     "build-worker-ui.d.mts",
+    "react-compiler.mjs",
     "lint-worker-ui.mjs",
     "lint-worker-ui.d.mts",
     "tsconfig.worker-ui.json"
@@ -81,9 +82,16 @@
   "devDependencies": {
     "@types/react": "catalog:",
     "esbuild": "catalog:",
+    "oxc-transform-react": "~0.156.0",
     "react": "catalog:"
   },
   "peerDependencies": {
+    "oxc-transform-react": "~0.156.0",
     "react": ">=19"
+  },
+  "peerDependenciesMeta": {
+    "oxc-transform-react": {
+      "optional": true
+    }
   }
 }

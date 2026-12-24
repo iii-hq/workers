@@ -1476,6 +1476,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      oxc-transform-react:
+        specifier: ~0.156.0
+        version: 0.156.0
       react:
         specifier: 'catalog:'
         version: 19.2.8

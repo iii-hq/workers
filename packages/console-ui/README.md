@@ -210,7 +210,7 @@ and `@iii-dev/console-ui/hooks` — `useContainerNarrow`, `usePaneState`,
 `useCopyFlash`, `useWorkerLive` (fetch, then re-fetch on every call of the
 observed sources; re-read on tab focus while the observers are missing; no
 polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
-`role="separator"`). A third, `@iii-dev/console-ui/agent-symbol`, bundles
+`role="separator"`), `useLive`/`LiveText` (text that moves with the clock). A third, `@iii-dev/console-ui/agent-symbol`, bundles
 the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
@@ -318,10 +318,54 @@ from elsewhere), `keyframePrefixes` (`[scope, `${scope}-ui`]`),
 `allowUnscopedSelectors` (selector prefixes that are global on purpose, e.g. a
 portal root), `strictTokens` (default `true`; `false` warns instead), `lint`
 (`false` skips the lint; `{ strict, disable, allow }` tunes it — see below),
-`minify` (`!watch`), `watch`, `plugins`, `extraExternal`, `define`. Custom
+`minify` (`!watch`), `watch`, `plugins`, `extraExternal`, `define`,
+`reactCompiler` (`false`, see below). Custom
 builds import `workerUiExternals`, `workerUiExternalsPlugin`, `assertScoped`
 and `checkTokens` from the same module. `tsconfig.json` extends
 `@iii-dev/console-ui/tsconfig.worker-ui.json`.
+
+### React Compiler
+
+`reactCompiler: true` builds the page with the
+[React Compiler](https://react.dev/learn/react-compiler): a component draws
+again only when something it uses changed. It is off by default, because the
+code grows by up to a third and because of the rule below. Turn it on for a
+page that draws often, and measure: forms gained nothing. To compile only a
+part, name its files or folders: `reactCompiler: { files: ['src/list'] }`, as
+`ade/ui/build.mjs` does. It needs `oxc-transform-react`
+(`pnpm add -D oxc-transform-react@~0.156.0`); inside this repo it is there.
+
+**What a component shows has to come from its props, state or hooks.** The
+clock, the date format, the address bar, `localStorage` and module variables
+change without the component being told, so text read from them while drawing
+stands still. Before turning it on, search the page for `Date.now()`,
+`new Date()`, `formatRelative`, `formatDateTime`, `location` and
+`localStorage`:
+
+```tsx
+import { LiveText, useLive } from '@iii-dev/console-ui/hooks'
+
+<LiveText read={() => `${formatRelative(at)} ago`} />
+const title = useLive(() => formatDateTime(at))
+```
+
+Both read again every 30 seconds (`everyMs` for text that counts seconds) and
+when the date format setting changes. Reading any of these in an event handler
+or an effect is fine.
+
+**Return an element from `tryRender` and the other renderer hooks, never call a
+component yourself:** `<Card message={message} />`, not `Card({ message })`. The
+console calls these hooks as plain functions. A compiled component called like
+one keeps its cache in the console's card, and a finished call can then go on
+showing what it showed while it ran. The build does not notice this.
+
+The compiler leaves out what it cannot prove safe, and the build says how many
+places that are. Record the number with `reactCompiler: { leftOut: 9 }`: the
+build then fails, with the reasons, when it grows. It is one number for all
+files, so read the list the build prints. A component with `'use no memo'` as
+its first line is left out on purpose and not counted. Only `.ts` and `.tsx`
+files under the worker's `ui/` are compiled, never the packages it imports. A list is kept as a
+whole, so give the rows of a long live list a component in `memo`.
 
 ### Lint rules
 
