@@ -148,9 +148,10 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
         dirs.push(other);
     }
     for dir in dirs {
-        if let Ok(text) = crate::bounded::text(&dir.join(".env"), crate::bounded::WRITTEN) {
+        // A long one too: what is found here is hidden from the model.
+        if let Ok(text) = crate::bounded::plain(&dir.join(".env"), crate::bounded::LONG) {
             out.extend(
-                crate::local::parse_env(&text)
+                crate::local::parse_env(&String::from_utf8_lossy(&text))
                     .into_iter()
                     .map(|(n, v)| (Some(n), v)),
             );
