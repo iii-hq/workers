@@ -2231,6 +2231,11 @@ mod tests {
             let uses = Manifest::load(dir.path(), None).unwrap().reads();
             assert_eq!((uses.len(), uses[0].line), (1, Some(4)));
         }
+        // Nor does one that doesn't end hide the one after it on its line.
+        write("containers:\n  a:\n    environment: {A: \"x ${\", B: \"${D}\"}\n").unwrap();
+        let uses = Manifest::load(dir.path(), None).unwrap().reads();
+        let named = uses.iter().find(|u| u.name == "D").unwrap();
+        assert_eq!(named.line, Some(3));
         // And a `.env` with a name on each of its lines.
         write("containers: {}\n").unwrap();
         let m = Manifest::load(dir.path(), None).unwrap();

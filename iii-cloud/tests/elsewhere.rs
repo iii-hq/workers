@@ -364,17 +364,17 @@ async fn an_environment_taken_into_use_meanwhile_lets_no_call_through() {
     let (mut wrote, mut refused) = (0, 0);
     std::thread::scope(|threads| {
         threads.spawn(|| {
-            while !ended() {
-                for now in [&other, &used] {
-                    w.h.ctx.store.update(|s| s.project = Some(now.clone()));
+            for now in [&other, &used].into_iter().cycle().take(4_000) {
+                w.h.ctx.store.update(|s| s.project = Some(now.clone()));
+                // The records are free meanwhile: the next change may come at any moment of a call.
+                std::thread::sleep(Duration::from_micros(20));
+                if ended() {
+                    break;
                 }
             }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
         });
-        let started = std::time::Instant::now();
-        // As often as it takes to see both, and then some.
-        while (wrote + refused < 2_000 || wrote.min(refused) < 20)
-            && started.elapsed().as_secs() < 20
-        {
+        while !ended() {
             let call = Some(called_by("queue", false));
             let to = chosen_to_write(&w.h.ctx, Some(ENV));
             match iii_sdk::scope(call, to).now_or_never() {

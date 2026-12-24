@@ -169,11 +169,8 @@ mod tests {
             // What looks as if it closed them is in a text.
             ("closed in a text", "[\"]\",".repeat(90_000), lists),
             ("and on more lines", "[\"x\n]\",".repeat(90_000), lists),
-            (
-                "other ends of a line",
-                "[\r[\u{85}[\u{2028}".repeat(30_000),
-                lists,
-            ),
+            ("other ends of a line", "[\r".repeat(90_000), lists),
+            ("and others", "[\u{85}".repeat(90_000), lists),
             // Few are open, and each of the words after them goes through all.
             (
                 "many words",
@@ -220,6 +217,12 @@ mod tests {
         let text = format!("a:\n  start: |\n{}", script.repeat(400));
         let told = read(text.as_bytes()).unwrap();
         assert_eq!(told["a"]["start"].as_str().unwrap().lines().count(), 1_200);
+        // As many as a file of lists could not have.
+        let line = "    - echo -e \"\\033[32mstep\\033[0m\" \"[INFO]\" \"[1/3\" ${A[0]}\n";
+        let text = format!("a:\n{}", line.repeat(9_000));
+        let brackets = text.matches(['[', '{']).count();
+        assert!(brackets * text.len() > 10 * OPEN);
+        assert!(read(text.as_bytes()).is_ok());
         // What a large project writes: many lines, few of its lists open at once.
         let settings: String = (0..60)
             .map(|n| format!("      SETTING_{n}: \"{n}\"\n"))
