@@ -27,6 +27,18 @@ export function countChecks(checks: readonly CheckBucket[]): CheckCounts {
   return counts
 }
 
+/** Counts another worker sent; undefined unless they add up. */
+export function readCheckCounts(value: unknown): CheckCounts | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { total, passed, failed, running } = value as CheckCounts
+  const whole = [total, passed, failed, running].every(
+    (n) => Number.isSafeInteger(n) && n >= 0,
+  )
+  return whole && total === passed + failed + running
+    ? { total, passed, failed, running }
+    : undefined
+}
+
 export type ChecksState = 'pass' | 'fail' | 'pending'
 
 /** One word for the checks, the worst first. */

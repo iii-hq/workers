@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { checksLabel, countChecks } from './pull-request-checks'
+import {
+  checksLabel,
+  countChecks,
+  readCheckCounts,
+} from './pull-request-checks'
 
 const checks = (buckets: Record<string, number>) =>
   Object.entries(buckets).flatMap(([bucket, n]) =>
@@ -25,5 +29,21 @@ describe('pull request checks', () => {
         {},
       ]),
     ).toEqual({ total: 10, passed: 2, failed: 7, running: 1 })
+  })
+
+  it('takes counts from another worker only when they add up', () => {
+    const counts = { total: 22, passed: 13, failed: 0, running: 9 }
+    expect(readCheckCounts({ ...counts, more: 1 })).toEqual(counts)
+    for (const bad of [
+      undefined,
+      null,
+      9,
+      {},
+      { ...counts, total: 21 },
+      { ...counts, running: '9' },
+      { total: 0, passed: 1, failed: -1, running: 0 },
+    ]) {
+      expect(readCheckCounts(bad)).toBeUndefined()
+    }
   })
 })
