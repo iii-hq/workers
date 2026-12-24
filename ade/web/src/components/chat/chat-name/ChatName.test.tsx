@@ -223,6 +223,17 @@ describe('ChatName', () => {
     expect(button()?.textContent).toBe('Third name')
   })
 
+  it('keeps a new name when an old answer comes and the next read fails', async () => {
+    const answer = heldRead()
+    await render(<ChatName sessionId="s_1" />)
+    await act(async () => mentionRenamed('session', 's_1', 'New name'))
+    get.mockRejectedValueOnce(new Error('worker restarting'))
+    await answer({ id: 's_1', label: 'Fix login bug' })
+    await settle()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(button()?.textContent).toBe('New name')
+  })
+
   it('keeps a click in its card from the row around it', async () => {
     const row = vi.fn()
     await render(

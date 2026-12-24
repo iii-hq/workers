@@ -108,11 +108,12 @@ export async function requestMentionView(
     if (generation !== mentionRuntimeGeneration()) return
     const now = entries.get(key)
     if (now && now.read !== read) return
-    // A refresh that fails keeps the view it had, under its newest name.
+    // A refresh that fails keeps the view it had. Either way it goes by the
+    // newest name, also when the read below for the rest fails.
     const keep =
       state.status === 'error' && shown.status !== 'loading'
         ? withLabel(shown, now?.expect)
-        : state
+        : withLabel(state, now?.expect)
     setEntry(key, { state: keep, at: Date.now(), inflight: false })
     if (
       now?.expect !== undefined &&
