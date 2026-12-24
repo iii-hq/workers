@@ -62,23 +62,41 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
     .await
 }
 
-/// Hold what waits in `session_id` ([`crate::functions::stop_and_hold`]).
-pub(crate) async fn hold_session(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| row.hold_on_restart).await
+/// Hold what waited in `session_id` when it was stopped at `asked_at`
+/// ([`crate::functions::stop_and_hold`]). What a person wrote after that is not what
+/// they stopped.
+pub(crate) async fn hold_session(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: i64,
+) -> Result<(), HarnessError> {
+    hold_those(deps, session_id, |row| {
+        row.hold_on_restart && came_before(row, asked_at)
+    })
+    .await
 }
 
-/// Hold all that waits in `session_id`, whoever sent it: a turn another harness runs
-/// is stopped, and its end would start the next message. Left in the transcript
+/// Hold all that waited in `session_id` then, whoever sent it: a turn another harness
+/// runs was stopped at `asked_at`, and its end would start the next message. Left in the transcript
 /// unanswered, as in an iii chat, its agent would never read it. The person's next
 /// message takes it along.
-pub(crate) async fn hold_all(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |_| true).await
+pub(crate) async fn hold_all(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: i64,
+) -> Result<(), HarnessError> {
+    hold_those(deps, session_id, |row| came_before(row, asked_at)).await
+}
+
+/// Nothing says when a notification came: it counts as before.
+fn came_before(row: &QueuedMessage, asked_at: i64) -> bool {
+    row.written_at.is_none_or(|at| at < asked_at)
 }
 
 async fn hold_those(
     deps: &Deps,
     session_id: &str,
-    which: fn(&QueuedMessage) -> bool,
+    which: impl Fn(&QueuedMessage) -> bool,
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // Again for one that was edited or moved in between.
@@ -378,11 +396,11 @@ fn stopped_since(deps: &Deps, session_id: &str, at: i64) -> bool {
 /// session since, and what was released is held again. The Stop notes itself
 /// before it holds the queue, so one of the two sees the other.
 async fn held_by_a_stop(deps: &Deps, session_id: &str, at: i64) -> Result<bool, HarnessError> {
-    let stopped = stopped_since(deps, session_id, at);
-    if stopped {
-        hold_session(deps, session_id).await?;
+    let stopped = deps.cancels.stopped_since(session_id, Some(at));
+    if let Some(asked_at) = stopped {
+        hold_session(deps, session_id, asked_at).await?;
     }
-    Ok(stopped)
+    Ok(stopped.is_some())
 }
 
 /// [`ext_turn::resume_locked`], unless a Stop comes meanwhile.

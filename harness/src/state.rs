@@ -1199,6 +1199,17 @@ pub async fn delete_queued(
     state_delete(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await
 }
 
+/// Whether the row `id` of the session's queue waits there, held.
+pub(crate) async fn is_queued_held(
+    iii: &IIIClient,
+    session_id: &str,
+    id: &str,
+    timeout_ms: u64,
+) -> Result<bool, HarnessError> {
+    let stored = state_get(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await?;
+    Ok(stored["held"] == true)
+}
+
 /// Swap a queued row for `next` (`None` takes it out) only while it is
 /// still `current`: a drain delivering it and the console pulling it back
 /// for an edit should not both win, so an edited message is not also sent in

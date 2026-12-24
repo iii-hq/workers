@@ -670,9 +670,12 @@ async fn the_parents_stop_starts_nothing_that_waits_for_the_sub_agent() {
     assert_eq!(stopped.expect("stop answers")["stopping"], true);
     let ended = json!({ "session_id": CHILD, "turn_id": child.turn_id, "kind": "completed",
         "status": "cancelled", "_caller_worker_id": FAKE_CONNECTION });
-    let ended = stack.call(REPORT_ID, ended).await;
-    assert_eq!(ended.expect("the report answers"), json!({ "ok": true }));
+    // The worker may have said so first. Either way this waits for the session's lock,
+    // so by its answer the turn has ended, and what would follow has started.
+    stack
+        .call(REPORT_ID, ended)
+        .await
+        .expect("the report answers");
 
-    // The report answers only after it started what follows.
     assert_eq!(stack.sent(TURN).len(), 1);
 }

@@ -48,7 +48,7 @@ pub async fn handle(
     // ends. The person wants it to stop, whatever becomes of the queue.
     // Noted first, for a send that is about to release what is held.
     deps.cancels.note_stop(&req.session_id, asked_at);
-    let held = crate::held_queue::hold_session(deps, &req.session_id).await;
+    let held = crate::held_queue::hold_session(deps, &req.session_id, asked_at).await;
     if let Err(error) = &held {
         tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
     }

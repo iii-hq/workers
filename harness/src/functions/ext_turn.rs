@@ -663,7 +663,7 @@ pub async fn send(
                 entry_id,
                 origin: None,
                 channel: Some(DeliveryChannel::Direct),
-                written_at: None,
+                written_at,
                 turn_opts: Some(opts),
                 voice: None,
                 hold_on_restart: options.hold_on_restart,
@@ -746,6 +746,13 @@ pub(crate) async fn inject(
         .await?
     {
         return Ok(outcome(first.turn_id, false, true));
+    }
+    // Told again while the first one is held: it waits on for the person.
+    if let Some(record) = &previous
+        && let Some(id) = entry_id
+        && crate::state::is_queued_held(&deps.iii, session_id, id, cfg.session_timeout_ms).await?
+    {
+        return Ok(outcome(record.turn_id.clone(), true, false));
     }
     // Queued before the route is read: a worker that is briefly gone still
     // gets the message once its running turn ends.
@@ -2133,19 +2140,24 @@ pub(crate) async fn stop_within(
     let Some(live) = get_record(deps, session_id).await? else {
         return Ok(None);
     };
-    // Before the wait for the lock: a send that has it, or gets it first, looks here.
-    if stops(&live) {
+    let note = || {
         deps.expected_held.note(session_id, &[], asked_at);
         deps.cancels.note_stop(session_id, asked_at);
+    };
+    // Before the wait for the lock: a send that has it, or gets it first, looks here.
+    if stops(&live) {
+        note();
     }
     let _guard = deps.locks.guard(session_id).await;
     let answer = |stopping| Ok(Some(StopResponse { stopping }));
     let Some(record) = get_record(deps, session_id).await?.filter(stops) else {
         return answer(false);
     };
+    // Again: the turn may only have started during the wait.
+    note();
     // Before the turn hears of it. The person wants it to stop, whatever becomes of
     // the queue.
-    if let Err(error) = crate::held_queue::hold_all(deps, session_id).await {
+    if let Err(error) = crate::held_queue::hold_all(deps, session_id, asked_at).await {
         tracing::warn!(session_id, %error, "could not hold the queue of a stopped foreign turn");
     }
     let timer = stop_timer_id(session_id);

@@ -420,7 +420,8 @@ async fn a_stop_holds_nothing_of_a_client_that_cannot_resume() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_written_as_the_stop_comes_is_held_with_the_rest() {
     let stack = waiting().await;
-    hold_session(&stack.deps, "s").await.unwrap();
+    let asked_at = stack.deps.cancels.tick(None);
+    hold_session(&stack.deps, "s", asked_at).await.unwrap();
     let expected = stack.deps.expected_held.clone();
     let stop: Meanwhile = Box::new(move |_| {
         expected.note("s", &["e_idem_k3".into()], AgentMessage::now_ms());

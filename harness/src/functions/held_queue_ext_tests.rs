@@ -215,27 +215,59 @@ async fn any_stop_holds_whatever_waits() {
     assert_eq!(given(&stack)[1..], ["e_idem_k2", "e_idem_k1"]);
 }
 
-// Prevents: the same for a message that still waits for the harness then.
+/// A message a person wrote at `written_at` that took until now to get here.
+async fn arrives_late(stack: &Stack, text: &str, key: &str, written_at: i64) -> SendResponse {
+    use crate::functions::harnesses::{Route, resolve_route};
+    let (route, stored) = resolve_route(&stack.deps, None, Some("s1")).await.unwrap();
+    let Route::Foreign(target) = route else {
+        panic!("another harness runs it");
+    };
+    let req = request(json!({ "session_id": "s1", "message": text, "idempotency_key": key }));
+    crate::functions::ext_turn::send(&stack.deps, req, target, stored, Some(written_at))
+        .await
+        .unwrap()
+}
+
+// Prevents: a message from before the stop that comes after it starting the next turn,
+// and one from after the stop waiting for the person to write again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn any_stop_holds_what_is_on_its_way() {
+async fn a_stop_tells_apart_what_came_before_and_after_it() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     write(&stack, "running", "k0").await;
-    let guard = stack.deps.locks.guard("s1").await;
-    let after = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
-    let stop = async {
-        after(100).await;
-        crate::functions::stop::handle(&stack.deps, stop_req(None)).await
-    };
-    let free = async {
-        after(300).await;
-        drop(guard);
-    };
+    let tick = || stack.deps.cancels.tick(None);
+    let (before, asked_at, after) = (tick(), tick(), tick());
+    // Written after the stop, and in the queue before the stop gets there.
+    arrives_late(&stack, "after", "k2", after).await;
 
-    let (_, stopped, ()) = tokio::join!(write(&stack, "first", "k1"), stop, free);
+    let stopped = stop_within(&stack.deps, &stop_req(None), asked_at, 60_000).await;
+    assert!(stopped.unwrap().unwrap().stopping);
+    arrives_late(&stack, "before", "k1", before).await;
 
-    assert!(stopped.unwrap().stopping);
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000);
+    let rows = rows.await.unwrap();
+    let held: Vec<_> = rows.iter().filter(|row| row.held).collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].entry_id, "e_idem_k1");
     end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k2"]);
+}
+
+// Prevents: a notice that is told again going out although a stop held it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_notice_that_is_told_again_stays_held() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+
+    // While the turn stops, and in the idle chat after it.
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    end(&stack).await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+
     assert_eq!(given(&stack), ["e_idem_k0"]);
     assert_eq!(held(&stack).await, 1);
 }
