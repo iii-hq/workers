@@ -102,7 +102,8 @@ export function useOpenInEditorCommand(
     if (!commands || !folder || !canOpen) return
     return commands.register([
       {
-        id: 'open-in-editor',
+        // The palette keeps one row per id: two chats in two folders are two.
+        id: `open-in-editor:${folder}`,
         title,
         detail: `Open ${folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder} (${folder})`,
         keywords: ['editor', 'ide', 'folder', ...EDITORS.map((e) => e.label)],
