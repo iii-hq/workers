@@ -199,7 +199,7 @@ workers:
       targets: *id001
       frontends:
       - workspace_root: .
-        source_path: canvas/ui
+        source_path: canvas/native-ui
         runtime:
           name: node
           version: 22.20.0

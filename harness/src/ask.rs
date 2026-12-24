@@ -29,18 +29,20 @@ pub const MAX_CARD_OPTIONS: usize = 12;
 pub const MAX_LABEL_CHARS: usize = 80;
 /// Milliseconds in one `expires_in_min` minute.
 pub const MILLIS_PER_MINUTE: u64 = 60_000;
-/// Largest `permission`, `trust` or `terminal` object a worker's card may
-/// carry, as compact JSON (permission-requests D10).
+/// Largest `permission`, `trust`, `terminal` or `held_message` object a
+/// worker's card may carry, as compact JSON (permission-requests D10).
 pub const MAX_CARD_OBJECT_BYTES: usize = 16 * 1024;
 
 /// The v2 objects of a harness worker's card (permission-requests D9, D10):
-/// what a permission request wants to do, a folder-trust request, or a
-/// dialog the agent waits on in its terminal. The harness carries them as
+/// what a permission request wants to do, a folder-trust request, a dialog
+/// the agent waits on in its terminal, or a message another session sent
+/// that waits for the person's review. The harness carries them as
 /// given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`],
 /// into the entry `harness::ask::list` and the ask events return; it reads
 /// only what the Needs-you index shows (`plain`, `risk.level`, `choices`,
-/// `subagent`; `display`, `path`). Only `harness::ask::open` takes them: a
-/// model's `harness::ask` has no such fields, so it cannot pose as one.
+/// `subagent`; `display`, `path`; `sender.name`). Only `harness::ask::open`
+/// takes them: a model's `harness::ask` has no such fields, so it cannot
+/// pose as one.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct CardObjects {
     /// Permission card v2: `{v: 2, kind, kind_label, tool, plain, details,
@@ -57,19 +59,27 @@ pub struct CardObjects {
     /// agent shows in its terminal with no card of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<serde_json::Map<String, Value>>,
+    /// Held message card: `{v: 1, sender, body, complete, lines_total,
+    /// chars_total, reason, reason_text, expires_ms, choices, asked_ms,
+    /// truncated?}`, for a message another session sent that the agent holds
+    /// until the person delivers or declines it. The question's option
+    /// labels are its choices' labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_message: Option<serde_json::Map<String, Value>>,
 }
 
 impl CardObjects {
     pub fn is_empty(&self) -> bool {
-        self.permission.is_none() && self.trust.is_none() && self.terminal.is_none()
+        self.named().iter().all(|(_, object)| object.is_none())
     }
 
     /// The objects by name, in a fixed order.
-    fn named(&self) -> [(&'static str, Option<&serde_json::Map<String, Value>>); 3] {
+    fn named(&self) -> [(&'static str, Option<&serde_json::Map<String, Value>>); 4] {
         [
             ("permission", self.permission.as_ref()),
             ("trust", self.trust.as_ref()),
             ("terminal", self.terminal.as_ref()),
+            ("held_message", self.held_message.as_ref()),
         ]
     }
 
@@ -83,7 +93,7 @@ impl CardObjects {
             .collect();
         if present.len() > 1 {
             return Err(format!(
-                "a card carries at most one of permission, trust and terminal (got {})",
+                "a card carries at most one of permission, trust, terminal and held_message (got {})",
                 present.join(", ")
             ));
         }
@@ -1224,7 +1234,7 @@ mod tests {
         assert_eq!(
             two.validate(),
             Err(
-                "a card carries at most one of permission, trust and terminal (got permission, terminal)"
+                "a card carries at most one of permission, trust, terminal and held_message (got permission, terminal)"
                     .into()
             )
         );

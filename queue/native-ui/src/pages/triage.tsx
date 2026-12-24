@@ -49,7 +49,7 @@ import {
   readingOf,
   useLetters,
 } from '../store'
-import { Inset, NoQueue, panelWidth, Stale, Waiting } from '../ui'
+import { hasKeyboard, Inset, NoQueue, panelWidth, Stale, Waiting } from '../ui'
 import { Empty, NoneShown, NotCompared } from './gave-up'
 import { callsOf } from './queue'
 
@@ -176,7 +176,7 @@ export function TriagePage(props: { params: JsonObject }) {
     >
       <Show when={queue() || !overview()} fallback={<NoQueue name={name()} />}>
         <Show when={deadOf(name()) || (overview() && total() === 0)} fallback={<Waiting />}>
-          <Row weight={1}>
+          <Row weight={1} align="stretch">
             <Column weight={1}>
               <Column padding={[8, 16, 0, 16]}>
                 <Stale />
@@ -224,7 +224,9 @@ export function TriagePage(props: { params: JsonObject }) {
                       </Text>
                       <Text role="small" tone="muted" weight={1} maxLines={1} testTag="footer-part">
                         {allRead(queue() ?? ({ name: name(), dead: 0 } as never))
-                          ? '↑ ↓ move · Space picks · Shift ↓ picks as you go'
+                          ? hasKeyboard()
+                            ? '↑ ↓ move · Space picks · Shift ↓ picks as you go'
+                            : ''
                           : anyOnes(queue())
                             ? 'The others show as these leave'
                             : lettersOf(name()).length

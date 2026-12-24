@@ -9,7 +9,7 @@
 
 use serde_json::Value;
 
-use crate::functions::search::{Deps, HintRecord};
+use crate::functions::search::{Deps, HintRecord, catalog_loaded};
 use crate::functions::search_index::ToolSchema;
 
 /// Text-extraction for guided-task detection: mirrors the message shape the
@@ -389,9 +389,12 @@ pub async fn pre_generate(deps: &Deps, request: PreGenerateHookRequest) -> PreGe
     } = request.generate;
     let allowed_functions = tools.len() as u64;
 
-    if !tools
-        .iter()
-        .any(|tool| tool.name == "directory::search_functions")
+    // Until its catalog is loaded a search finds nothing, and the hint's
+    // namespace sentence would be missing for the whole turn.
+    if !catalog_loaded(&deps.catalog.read().await)
+        || !tools
+            .iter()
+            .any(|tool| tool.name == "directory::search_functions")
     {
         return skipped(
             DiscoveryReason::SearchUnavailable,
@@ -507,7 +510,7 @@ mod tests {
     fn deps() -> Deps {
         Deps {
             config: SkillsConfig::default().into_shared(),
-            catalog: crate::functions::search::CatalogCell::new(Vec::new()),
+            catalog: crate::functions::search::CatalogCell::new(vec![tool("a::b")]),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::from_millis(0)),
             semantic: crate::functions::search_semantic::SemanticSearch::default(),
@@ -607,6 +610,20 @@ mod tests {
             response.annotations.directory.summary,
             "directory · hint injected"
         );
+    }
+
+    #[tokio::test]
+    async fn hint_waits_for_the_catalog() {
+        let deps = deps();
+        let loaded = std::mem::take(&mut *deps.catalog.write().await);
+        let response = pre_generate(&deps, request_for("find the stars", wide_tools())).await;
+        assert_skip(&response, DiscoveryReason::SearchUnavailable);
+        // Not used up: a later step of the same turn gets it once the catalog
+        // is there.
+        *deps.catalog.write().await = loaded;
+        let mut later = request_for("find the stars", wide_tools());
+        later.step += 1;
+        hint_text(&pre_generate(&deps, later).await);
     }
 
     #[tokio::test]

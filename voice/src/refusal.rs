@@ -37,6 +37,17 @@ fn field(name: &str) -> &str {
     if name.len() < SHORT { name } else { "a field" }
 }
 
+/// Ids of services: one list, or one for each side.
+const YESES: [&str; 2] = ["agreed", "agreed_for"];
+
+/// Whether an item of [`YESES`] can be the id of a service, `address:<host>`
+/// at the longest. Those are in the refusals on purpose: an app keeps the yes
+/// under the id it reads there.
+fn is_an_id(item: &Value) -> bool {
+    let id = item.as_str().unwrap_or_default();
+    id.len() <= 261 && !id.contains(char::is_whitespace)
+}
+
 impl Sent {
     fn note(&mut self, name: &str, value: &Value) {
         match value {
@@ -50,8 +61,14 @@ impl Sent {
                     });
                 }
             }
-            Value::Array(items) => items.iter().for_each(|item| self.note(name, item)),
-            Value::Object(fields) => fields.iter().for_each(|(name, item)| self.note(name, item)),
+            Value::Array(items) => items
+                .iter()
+                .filter(|item| !YESES.contains(&name) || !is_an_id(item))
+                .for_each(|item| self.note(name, item)),
+            Value::Object(fields) => fields.iter().for_each(|(inner, item)| {
+                let yeses = YESES.contains(&name);
+                self.note(if yeses { name } else { inner }, item)
+            }),
             _ => {}
         }
     }
@@ -355,6 +372,22 @@ mod tests {
         // Sent as the name of a field.
         let named = sent(json!({ (sound.clone()): sound }));
         assert_eq!(named.hide(format!("not `{sound}`")), "not `a field`");
+        // The id of a service that was agreed to is not a text of the person's.
+        let mira = "address:speech-of-mira.example.com";
+        let request = sent(json!({ "text": WORDS, "agreed": [mira] }));
+        for error in [mira.to_string(), format!("{mira}.internal")] {
+            assert_eq!(request.hide(error.clone()), error);
+        }
+        assert_eq!(request.hide(WORDS.into()), "text");
+        let each = json!({ "listening": [mira], "reading": [WORDS] });
+        let each = sent(json!({ "agreed_for": each }));
+        assert_eq!(each.hide(mira.to_string()), mira);
+        assert_eq!(each.hide(WORDS.into()), "agreed_for");
+        // The same word in another list may be one of the person's.
+        let hints = sent(json!({ "hints": [mira] }));
+        assert_eq!(hints.hide(mira.into()), "hints");
+        let words = sent(json!({ "agreed": [WORDS] }));
+        assert_eq!(words.hide(WORDS.into()), "agreed");
         let accents = "São Tomé e Príncipe, à tarde, às três".repeat(3);
         let error = format!("not `{accents}`");
         assert_eq!(sent(json!({ "text": accents })).hide(error), "not `text`");

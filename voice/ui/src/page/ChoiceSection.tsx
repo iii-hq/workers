@@ -247,7 +247,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
         {getting ? <Progress getting={getting} name={option.name} busy={busy !== null}
           onCancel={() => void run('cancel', () => choicesCancel(host.iii, side))} /> : null}
         {!getting && option.needs.map((need, index) => (
-          <NeedStep key={need.kind} host={host} need={need} first={index === 0} busy={busy}
+          <NeedStep key={need.kind} host={host} need={need} service={option.name} first={index === 0} busy={busy}
             onConfigureRouter={onConfigureRouter}
             onAdd={(worker) => void run('worker', () => addWorker(host.iii, worker, () => alive.current))}
             onKey={(reference, isNew, keyName, provider) => run('key', async () => {
@@ -321,9 +321,11 @@ function Progress({ getting, name, busy, onCancel }: {
   )
 }
 
-function NeedStep({ host, need, first, busy, onAdd, onKey, onConfigureRouter }: {
+function NeedStep({ host, need, service, first, busy, onAdd, onKey, onConfigureRouter }: {
   host: Host
   need: Need
+  /** Whose need it is, by its name. */
+  service: string
   /** Only the first one can be done now; the others wait their turn. */
   first: boolean
   busy: string | null
@@ -331,7 +333,17 @@ function NeedStep({ host, need, first, busy, onAdd, onKey, onConfigureRouter }: 
   onKey: (reference: string | undefined, isNew: boolean, keyName: string, provider: string) => Promise<void>
   onConfigureRouter: () => void
 }) {
-  const says = <p className="voice-row-hint">{need.says}</p>
+  const says = (
+    <>
+      <p className="voice-row-hint">{need.says}</p>
+      {first && need.kind === 'key' && need.url ? (
+        <p className="voice-row-hint">
+          <a className="voice-link" href={need.url} target="_blank" rel="noreferrer">Make a key at {service}</a>
+          {need.allow?.length ? ` with these switched on: ${need.allow.join(', ')}.` : null}
+        </p>
+      ) : null}
+    </>
+  )
   if (!first || need.kind === 'download' || need.kind === 'address' || need.kind === 'program') return says
   if (need.kind === 'worker') {
     return (

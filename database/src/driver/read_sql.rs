@@ -249,11 +249,13 @@ mod tests {
                 "",
                 "-- SELECT",
                 "/* SELECT",
-                "DELETE FROM t",
+                "DROP TABLE t",
+                "CALL p()",
                 "SELECTED",
                 "select_1",
                 "\u{a0}SELECT 1",
                 "'SELECT' x",
+                "COPY t TO '/x'",
                 "SELECT 1\0",
             ] {
                 no(driver, sql);
@@ -264,14 +266,82 @@ mod tests {
         ok(Mysql, "DESC t");
         ok(Mysql, "CHECKSUM TABLE t");
         ok(Mysql, "HELP 'select'");
+        // It writes the statistics of a table, too: `ANALYZE TABLE t`.
+        no(Mysql, "ANALYZE SELECT 1");
         ok(Sqlite, "\u{feff}SELECT 1");
+        no(Sqlite, "\u{feff}DROP TABLE t");
         no(Postgres, "DESC t");
     }
 
     #[test]
-    fn mysql_into_is_refused() {
-        no(Mysql, "SELECT 1 INTO @a");
-        no(Mysql, "select 1 into @a");
+    fn comments_end_where_the_server_ends_them() {
+        // Only postgres nests, and only postgres ends a line at `\r`.
+        let nested = "/* /* */ DROP TABLE t -- */ SELECT 1";
+        no(Mysql, nested);
+        no(Sqlite, nested);
+        no(Postgres, "/* /* */ SELECT 1 */ DROP TABLE t");
+        ok(Postgres, "/* /* */ DROP */ SELECT 1");
+        no(Postgres, "-- x\rDROP TABLE t");
+        no(Mysql, "-- x\rSELECT 1\nDROP TABLE t");
+        no(Sqlite, "-- x\rSELECT 1\nDROP TABLE t");
+        // `#` and `--x` are mysql's own.
+        no(Mysql, "# SELECT\nDROP TABLE t");
+        ok(Mysql, "# DROP\nSELECT 1");
+        no(Mysql, "--SELECT 1\nSELECT 1");
+        no(Postgres, "# x\nSELECT 1");
+    }
+
+    #[test]
+    fn mysql_into_is_refused_in_every_spelling() {
+        for target in ["OUTFILE '/x'", "DUMPFILE '/x'", "@a", "@@global.x"] {
+            for before in [
+                "SELECT 1 INTO ",
+                "SELECT 1 into\n",
+                "SELECT 1 INTO/**/",
+                "SELECT 1 INTO\u{b}",
+                "SELECT 1 INTO\u{1}",
+                "SELECT 1 INTO\u{a0}",
+                "SELECT 1 INTO(",
+                "SELECT 1 INTO`",
+                "SELECT 1 INTO -- x\n# y\n /* z */ ",
+                "SELECT 'x'INTO ",
+                "SELECT `x`INTO ",
+                "SELECT (1)INTO ",
+                "SELECT \u{e0}INTO ",
+                "TABLE t INTO ",
+                "WITH x AS (SELECT 1) SELECT * FROM x INTO ",
+                "SELECT 1 /*!50000 INTO ",
+                "SELECT /*!40001 SQL_NO_CACHE */ 1 INTO ",
+                "SELECT /* /*!40001 SQL_NO_CACHE */ 1 INTO ",
+                // A number and `\N` end without a blank.
+                "SELECT 1.5INTO ",
+                "SELECT 1e5INTO ",
+                "SELECT .5e+5INTO ",
+                "SELECT \\NINTO ",
+                // Strings that end, for one server or another, before it.
+                "SELECT 'a''b' INTO ",
+                "SELECT 'a\\'b' INTO ",
+                "SELECT '\\' INTO ",
+                "SELECT \"\\\" INTO ",
+                "SELECT \"\\\", '\\'', \" INTO ",
+                "SELECT `\\` INTO ",
+                // Comments, likewise.
+                "SELECT 1 -- '\n INTO ",
+                "SELECT 1 # '\n INTO ",
+                "SELECT 1 /* ' */ INTO ",
+                "SELECT 1 /* /* ' */ INTO ",
+                "SELECT 1 --'1' INTO ",
+                "SELECT /*+ QB_NAME(`a`) */ 1 INTO ",
+                // A quoted name of mariadb's MSSQL mode.
+                "SELECT 1 AS [' ] INTO ",
+                // One character for a server that talks gbk.
+                "SELECT '\u{4e01}\\' INTO ",
+                "SELECT 1 AS `\u{4e01}` INTO ",
+            ] {
+                no(Mysql, &format!("{before}{target}"));
+                no(Mysql, &format!("{before}{target} -- ' \" ` ] */"));
+            }
+        }
     }
 
     #[test]
@@ -281,7 +351,7 @@ mod tests {
             "SELECT merged_into /* x */ FROM t",
             "SELECT merged_into # x\n FROM t",
             "SELECT into_x, intox, x$into, into2 FROM t",
-            "SELECT 'into the file', 'moved INTO -- x', \"into @a\" FROM t",
+            "SELECT 'into the outfile', 'moved INTO -- x', \"into @a\" FROM t",
             "SELECT * FROM t WHERE a LIKE '%into #%'",
             "SELECT 'it''s into @a' AS `into`",
             "SELECT 'a\\\\', 'into @a'",
@@ -295,9 +365,20 @@ mod tests {
     }
 
     #[test]
-    fn mysql_harmless_comments_pass() {
+    fn mysql_code_comments_are_refused() {
+        for sql in [
+            "/*!50000 DROP TABLE t */",
+            "/*!99999 SELECT 1 */ DROP TABLE t",
+            "/*M!100000 SELECT 1 */ DROP TABLE t",
+            "SELECT /*! STRAIGHT_JOIN */ 1",
+            "SELECT /*!40001 SQL_NO_CACHE, f() */ 1",
+            "/* /*!40001 SQL_NO_CACHE */ DROP TABLE t",
+        ] {
+            no(Mysql, sql);
+        }
         ok(Mysql, "SELECT /*!40001 SQL_NO_CACHE */ * FROM t");
-        ok(Mysql, "SELECT /*+ NO_INDEX_MERGE(t) */ a FROM t");
+        ok(Mysql, "SELECT '/*! x */' /* /*! x */");
+        ok(Mysql, "SELECT /*+ NO_INDEX_MERGE(t) */ outfile FROM t");
     }
 
     /// One pass over the text, whatever it holds.

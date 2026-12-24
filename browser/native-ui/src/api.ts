@@ -109,6 +109,15 @@ export interface SessionInfo {
   created_ms?: number
   last_used_ms?: number
   console_entries?: number
+  /** What the tab waits for a person to do, oldest first. */
+  handoffs?: readonly WaitingHandoff[]
+}
+
+export interface WaitingHandoff {
+  handoff_id: string
+  instructions?: string
+  /** The words on the button that confirms. */
+  confirm_label?: string
 }
 
 export interface StartResult {
@@ -241,10 +250,8 @@ export interface NetworkEvent {
   entry: NetworkEntry
 }
 
-export interface HandoffRequested {
+export interface HandoffRequested extends WaitingHandoff {
   session_id: string
-  handoff_id: string
-  instructions: string
 }
 
 export interface HandoffResolved {
@@ -345,11 +352,15 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (typeof e.read_only === 'boolean') s.read_only = e.read_only
     if (typeof e.incognito === 'boolean') s.incognito = e.incognito
     if (typeof e.active === 'boolean') s.active = e.active
+    if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
     byId.delete(id)
     byId.set(id, s)
   }
   return [...byId.values()]
 }
+
+const isWaitingHandoff = (h: unknown): h is WaitingHandoff =>
+  typeof (h as WaitingHandoff | null)?.handoff_id === 'string'
 
 function readOpts(opts: { pattern?: string; sinceSeq?: number; limit: number }): JsonObject {
   return compact({ pattern: opts.pattern || undefined, since_seq: opts.sinceSeq || undefined, limit: opts.limit })

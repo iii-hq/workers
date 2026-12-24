@@ -26,7 +26,7 @@ pub const ON_CALLED_FN: &str = "github::on-called";
 /// Result/args summaries are bounded so a huge diff or body can never bloat the
 /// event past what the feed row needs.
 const MAX_SUMMARY: usize = 512;
-const MAX_ARGS: usize = 256;
+pub(crate) const MAX_ARGS: usize = 256;
 
 /// The result PREVIEW carried alongside the one-line summary is budgeted so the
 /// event stays small no matter how big the underlying gh output was.
@@ -735,7 +735,7 @@ fn human_bytes(n: usize) -> String {
 }
 
 /// Char-bounded truncation with an ellipsis; keeps the result ≤ `max` chars.
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }

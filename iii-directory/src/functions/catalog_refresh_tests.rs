@@ -1,18 +1,17 @@
 use std::sync::Arc;
 
-use tokio::time::Instant;
-
 use super::*;
 use crate::config::SkillsConfig;
 use crate::functions::registry::RegistryCache;
 use crate::functions::search::{
-    Deps, SearchFunctionsRequest, failed_guidance, missing_note, search_functions,
+    Deps, SEARCH_LOADING_GUIDANCE, SearchFunctionsRequest, failed_guidance, missing_note,
+    search_functions,
 };
 use crate::functions::search_judge::JudgeSearch;
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+const CALL_TIMEOUT: Duration = Duration::from_millis(CATALOG_TIMEOUT_MS);
 
-/// An engine with functions in one namespace, `area::f000` and so on.
+/// An engine with functions in one namespace, `area::f0000` and so on.
 #[derive(Clone)]
 struct Engine {
     state: Arc<std::sync::Mutex<State>>,
@@ -28,6 +27,8 @@ struct State {
     silent: Vec<String>,
     /// Left out of the answer to their batch, without an error.
     left_out: Vec<String>,
+    /// Every batch asked for after this many times out.
+    stalls_after: Option<usize>,
     /// How long an answer takes.
     delay: Duration,
     list_fails: bool,
@@ -36,7 +37,7 @@ struct State {
 }
 
 fn id(n: usize) -> String {
-    format!("area::f{n:03}")
+    format!("area::f{n:04}")
 }
 
 fn contract(id: &str, description: &str) -> Value {
@@ -76,7 +77,7 @@ impl Engine {
                 if function_id == "engine::functions::list" {
                     if state.lock().unwrap().list_fails {
                         tokio::time::sleep(CALL_TIMEOUT).await;
-                        return Err("timed out");
+                        return Err(Error::Timeout);
                     }
                     let state = state.lock().unwrap();
                     let row = |(id, entry): (&String, &Value)| json!({ "function_id": id, "private": entry["private"], "metadata": entry["metadata"] });
@@ -87,13 +88,14 @@ impl Engine {
                     serde_json::from_value(payload["function_ids"].clone()).unwrap();
                 let (silent, delay) = {
                     let mut state = state.lock().unwrap();
+                    let stalled = state.stalls_after.is_some_and(|n| state.batches.len() >= n);
+                    let silent = stalled || ids.iter().any(|id| state.silent.contains(id));
                     state.batches.push((Instant::now(), ids.clone()));
-                    let silent = ids.iter().any(|id| state.silent.contains(id));
                     (silent, state.delay)
                 };
                 tokio::time::sleep(if silent { CALL_TIMEOUT } else { delay }).await;
                 if silent {
-                    return Err("timed out");
+                    return Err(Error::Timeout);
                 }
                 let state = state.lock().unwrap();
                 let entry = |id: &String| match state.functions.get(id) {
@@ -159,12 +161,13 @@ async fn an_incomplete_round_keeps_contracts_and_still_drops_unlisted_functions(
     assert_eq!(engine.change().await, Ok(true));
     assert_eq!(engine.catalog().await.len(), 200);
 
-    // f000 to f031 are one batch, f192 to the end another; both get no answer.
+    // f0000 to f0031 are one batch, f0192 to the end another, the new ones a
+    // third; none of them gets an answer.
     engine.state().functions.remove(&id(1));
     engine.state().functions.remove(&id(100));
     engine.set("area::new", contract("area::new", "new"));
     engine.set("area::a-new", contract("area::a-new", "new"));
-    engine.silence(&[id(5), id(199)]);
+    engine.silence(&[id(5), id(199), "area::new".into()]);
     assert_eq!(engine.change().await, Ok(true));
 
     let catalog = engine.catalog().await;
@@ -260,13 +263,14 @@ async fn a_change_during_a_running_retry_waits_for_it() {
     assert_eq!(change.await.unwrap(), Ok(true));
     assert_eq!(engine.catalog().await.len(), 101);
     tokio::time::sleep(AN_HOUR).await;
-    // One batch of the retry, then the change's own four, then nothing.
+    // One batch of the retry, then the change's own five (known, new and once
+    // silent functions go apart), then nothing.
     let asked: Vec<u64> = engine
         .batches_since(start)
         .iter()
         .map(|(at, _)| *at)
         .collect();
-    assert_eq!(asked, [5, 10, 10, 10, 10]);
+    assert_eq!(asked, [5, 10, 10, 10, 10, 10]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -473,6 +477,427 @@ async fn an_incomplete_round_is_logged_once_with_its_counts() {
     assert!(logged[0].contains("complete again"), "{logged:?}");
 }
 
+/// An engine with more functions than one round may ask for at once, in two
+/// namespaces: some of them internal or forbidden.
+fn many_functions() -> (Value, HashMap<(String, String), Value>) {
+    let mut listed = Vec::new();
+    let mut entries = HashMap::new();
+    for n in 0..600 {
+        let id = format!("worker{}::run-{n}", n % 7);
+        let namespace = if n % 3 == 0 { "proj" } else { "default" };
+        listed.push(json!({ "function_id": id, "namespace": namespace }));
+        let entry = match n % 50 {
+            0 => json!({ "function_id": id, "error": "forbidden" }),
+            1 => json!({ "function_id": id, "metadata": { "internal": true } }),
+            _ => json!({ "function_id": id, "description": format!("Runs {n}.") }),
+        };
+        entries.insert((namespace.to_string(), id), entry);
+    }
+    (json!({ "functions": listed }), entries)
+}
+
+/// Its functions in one namespace.
+fn listed_in(namespace: &str) -> Vec<String> {
+    let listed = listed_functions(&many_functions().0).unwrap();
+    let here = listed.into_iter().filter(|(ns, _)| ns == namespace);
+    here.map(|(_, id)| id).collect()
+}
+
+/// That engine's answer to one `functions::info` batch.
+fn info_response(entries: &HashMap<(String, String), Value>, batch: &Value) -> Value {
+    let namespace = batch["namespace"].as_str().unwrap();
+    let ids = batch["function_ids"].as_array().unwrap();
+    assert!(ids.len() <= CATALOG_INFO_BATCH);
+    let functions: Vec<&Value> = ids
+        .iter()
+        .map(|id| &entries[&(namespace.into(), id.as_str().unwrap().into())])
+        .collect();
+    json!({ "functions": functions })
+}
+
+fn refusal() -> Error {
+    Error::Remote {
+        code: "FORBIDDEN".into(),
+        message: "not for you".into(),
+        stacktrace: None,
+    }
+}
+
+/// What a first round against that engine leaves.
+struct Fetched {
+    result: Result<bool, String>,
+    tools: Vec<ToolSchema>,
+    missing: usize,
+    /// The info batches asked for.
+    asked: usize,
+    most_in_flight: usize,
+}
+
+/// `info(n, batch)` is what happens to the n-th batch: after how many ms, and
+/// the error instead of an answer.
+async fn fetch_many(
+    info: impl Fn(usize, &Value) -> (u64, Option<Error>) + Send + Sync + 'static,
+) -> Fetched {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let (list, entries) = many_functions();
+    let entries = Arc::new(entries);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (all_asked, all_most) = (asked.clone(), most.clone());
+    let call = move |function_id: &'static str, payload: Value| {
+        let is_list = function_id == "engine::functions::list";
+        let (after, answer) = if is_list {
+            (0, Ok(list.clone()))
+        } else {
+            assert_eq!(function_id, "engine::functions::info");
+            let (after, error) = info(asked.fetch_add(1, SeqCst), &payload);
+            let answer = error.map_or_else(|| Ok(info_response(&entries, &payload)), Err);
+            (after, answer)
+        };
+        let (in_flight, most) = (in_flight.clone(), most.clone());
+        async move {
+            if !is_list {
+                most.fetch_max(in_flight.fetch_add(1, SeqCst) + 1, SeqCst);
+            }
+            tokio::time::sleep(Duration::from_millis(after)).await;
+            if !is_list {
+                in_flight.fetch_sub(1, SeqCst);
+            }
+            answer
+        }
+    };
+    let refresh: &'static CatalogRefresh = Box::leak(Box::new(CatalogRefresh::new()));
+    let cell = CatalogCell::default();
+    let result = refresh
+        .refresh(call, cell.clone(), SemanticSearch::default())
+        .await;
+    Fetched {
+        result,
+        tools: cell.read().await.to_vec(),
+        missing: cell.state().missing,
+        asked: all_asked.load(SeqCst),
+        most_in_flight: all_most.load(SeqCst),
+    }
+}
+
+fn whole_catalog() -> Vec<ToolSchema> {
+    let (list, entries) = many_functions();
+    catalog_from_entries(&listed_functions(&list).unwrap(), &entries)
+}
+
+/// The batches of a round that asks for everything.
+fn all_batches() -> usize {
+    let batches = |namespace| listed_in(namespace).len().div_ceil(CATALOG_INFO_BATCH);
+    batches("default") + batches("proj")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_round_bounds_its_info_batches_and_builds_the_same_catalog() {
+    let expected = whole_catalog();
+    assert!(expected.len() > CATALOG_INFO_IN_FLIGHT * CATALOG_INFO_BATCH);
+    // Paused time: of the batches in flight, the last answers first.
+    let fetched = fetch_many(|n, _| (1_000 - 10 * n as u64, None)).await;
+    assert_eq!(fetched.most_in_flight, CATALOG_INFO_IN_FLIGHT);
+    assert_eq!((fetched.result, fetched.missing), (Ok(true), 0));
+    assert_eq!(fetched.asked, all_batches());
+    assert_eq!(fetched.tools, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_info_batch_drops_only_its_functions() {
+    let fetched = fetch_many(|_, batch| (0, (batch["namespace"] == "proj").then(refusal))).await;
+    let mut expected = whole_catalog();
+    expected.retain(|tool| tool.namespaces == ["default"]);
+    assert_eq!(fetched.result, Ok(true));
+    assert_eq!(fetched.tools, expected);
+    // They count as not loaded: a retry asks for them again.
+    assert_eq!(fetched.missing, listed_in("proj").len());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_round_no_info_batch_answers_fails_after_one_timeout() {
+    let start = Instant::now();
+    let fetched = fetch_many(|_, _| (CATALOG_TIMEOUT_MS, Some(Error::Timeout))).await;
+    assert_eq!(
+        fetched.result.err().as_deref(),
+        Some("catalog info failed for every function")
+    );
+    let took = start.elapsed().as_millis() as u64;
+    assert!(took < CATALOG_TIMEOUT_MS + 100, "took {took} ms");
+    assert_eq!(fetched.asked, CATALOG_INFO_IN_FLIGHT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_round_the_engine_stops_answering_ends_incomplete_after_one_more_timeout() {
+    let start = Instant::now();
+    let fetched = fetch_many(|n, _| match n {
+        0 => (0, None),
+        _ => (CATALOG_TIMEOUT_MS, Some(Error::Timeout)),
+    })
+    .await;
+    let took = start.elapsed().as_millis() as u64;
+    assert!(took < CATALOG_TIMEOUT_MS + 100, "took {took} ms");
+    // Everything but the answered batch, whether it was asked for or not.
+    assert_eq!(fetched.missing, 600 - CATALOG_INFO_BATCH);
+    assert!(!fetched.tools.is_empty() && fetched.tools.len() < whole_catalog().len());
+    assert_eq!(fetched.asked, 1 + CATALOG_INFO_IN_FLIGHT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_refusals_do_not_stop_a_round() {
+    // For longer than the timeout nothing but refusals arrives.
+    let slow = CATALOG_TIMEOUT_MS * 3 / 5;
+    let refused = 3 * CATALOG_INFO_IN_FLIGHT;
+    let fetched = fetch_many(move |n, _| (slow, (n < refused).then(refusal))).await;
+    assert_eq!(fetched.asked, all_batches());
+    assert!(!fetched.tools.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_batches_do_not_stop_a_round_that_others_answer() {
+    // The first batches are refused at once. The others answer slowly enough
+    // that the round still asks after the timeout has passed.
+    let start = Instant::now();
+    let slow = CATALOG_TIMEOUT_MS * 3 / 4;
+    let fetched = fetch_many(move |n, _| match n {
+        0..8 => (0, Some(refusal())),
+        _ => (slow, None),
+    })
+    .await;
+    let refused = &listed_in("default")[..8 * CATALOG_INFO_BATCH];
+    let mut expected = whole_catalog();
+    expected.retain(|tool| !refused.contains(&tool.name));
+    assert_eq!(fetched.asked, all_batches());
+    assert_eq!(fetched.missing, refused.len());
+    assert_eq!(fetched.tools, expected);
+    assert!(start.elapsed().as_millis() as u64 > 2 * CATALOG_TIMEOUT_MS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_load_that_breaks_off_is_kept_only_until_there_is_a_whole_one() {
+    let engine = Engine::new(600);
+    let round = async |answered: Option<usize>| {
+        engine.batches_since(Instant::now());
+        engine.state().stalls_after = answered;
+        let _ = engine.change().await;
+        let (_, guidance) = engine.search(&id(0)).await;
+        (engine.catalog().await.len(), guidance)
+    };
+
+    // Nothing to protect yet: what was read is searched, and said to be a part.
+    let (rows, guidance) = round(Some(2)).await;
+    assert_eq!(rows, 2 * CATALOG_INFO_BATCH);
+    let note = missing_note(600 - rows, true);
+    assert!(guidance.starts_with(&note), "{guidance}");
+    // A round that reads less takes nothing away, one that reads more adds.
+    let (rows, _) = round(Some(0)).await;
+    assert_eq!(rows, 2 * CATALOG_INFO_BATCH);
+    let (rows, guidance) = round(Some(3)).await;
+    assert!(rows > 2 * CATALOG_INFO_BATCH && rows < 600, "{rows}");
+    let note = missing_note(600 - rows, true);
+    assert!(guidance.starts_with(&note), "{guidance}");
+
+    let (rows, guidance) = round(None).await;
+    assert_eq!(rows, 600);
+    assert!(!guidance.contains("Not loaded yet"), "{guidance}");
+    // From here on a round that breaks off loses nothing.
+    let (rows, guidance) = round(Some(1)).await;
+    assert_eq!(rows, 600);
+    assert!(!guidance.contains("Not loaded yet"), "{guidance}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_load_that_breaks_off_is_completed_by_the_retry() {
+    let engine = Engine::new(600);
+    engine.state().stalls_after = Some(1);
+    let _ = engine.change().await;
+    let read = CATALOG_INFO_BATCH;
+    assert_eq!(engine.catalog().await.len(), read);
+    let (found, guidance) = engine.search(&id(0)).await;
+    assert!(found && guidance.starts_with(&missing_note(600 - read, true)));
+    // One statement about the catalog, not two.
+    for other in ["still loading", "failed"] {
+        assert!(!guidance.contains(other), "{guidance}");
+    }
+
+    // The engine answers again. No function changes.
+    engine.state().stalls_after = None;
+    let start = Instant::now();
+    engine.batches_since(start);
+    tokio::time::sleep(AN_HOUR).await;
+    assert_eq!(engine.catalog().await.len(), 600);
+    let (found, guidance) = engine.search(&id(599)).await;
+    assert!(found && !guidance.contains("Not loaded yet"), "{guidance}");
+    // One retry was enough, and it did not ask for what was read.
+    let asked = engine.batches_since(start);
+    assert!(asked.iter().all(|(at, _)| *at == RETRY_PAUSE.as_secs()));
+    let ids: HashSet<&String> = asked.iter().flat_map(|(_, ids)| ids).collect();
+    assert_eq!(ids.len(), 600 - read);
+    assert!(!ids.contains(&id(0)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_load_that_reads_only_refusals_has_failed() {
+    let engine = Engine::new(600);
+    for n in 0..CATALOG_INFO_BATCH {
+        engine.set(
+            &id(n),
+            json!({ "function_id": id(n), "error": "forbidden" }),
+        );
+    }
+    engine.state().stalls_after = Some(1);
+    assert!(engine.change().await.is_err());
+    let (_, guidance) = engine.search(&id(599)).await;
+    assert_eq!(guidance, failed_guidance(true));
+    tokio::time::sleep(AN_HOUR).await;
+    let (_, guidance) = engine.search(&id(599)).await;
+    assert_eq!(guidance, failed_guidance(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_engine_costs_one_timeout_loses_nothing_and_heals() {
+    let engine = Engine::new(600);
+    engine.change().await.unwrap();
+    let before = engine.catalog().await;
+
+    // It answers one batch of the next round, with one changed function in it
+    // and another behind it, and no more.
+    engine.set(&id(0), contract(&id(0), "second"));
+    engine.set(&id(599), contract(&id(599), "second"));
+    let start = Instant::now();
+    engine.batches_since(start);
+    engine.state().stalls_after = Some(1);
+    assert_eq!(engine.change().await, Ok(true));
+    assert_eq!(start.elapsed().as_secs(), CALL_TIMEOUT.as_secs());
+    let mut expected = before;
+    expected.insert(id(0), "second".into());
+    assert_eq!(engine.catalog().await, expected);
+
+    // It works again: the next retry reads the rest, without a change.
+    engine.state().stalls_after = None;
+    tokio::time::sleep(RETRY_PAUSE + Duration::from_secs(1)).await;
+    expected.insert(id(599), "second".into());
+    assert_eq!(engine.catalog().await, expected);
+    let start = Instant::now();
+    engine.batches_since(start);
+    tokio::time::sleep(AN_HOUR).await;
+    assert_eq!(engine.batches_since(start), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn batches_that_never_answer_do_not_keep_the_others_from_being_asked() {
+    let engine = Engine::new(600);
+    // Enough silent batches at the front to end a pass.
+    let silent: Vec<String> = (0..2 * CATALOG_INFO_IN_FLIGHT)
+        .map(|batch| id(batch * CATALOG_INFO_BATCH))
+        .collect();
+    engine.silence(&silent);
+    assert!(engine.change().await.is_err());
+    tokio::time::sleep(AN_HOUR).await;
+    let read = 600 - silent.len() * CATALOG_INFO_BATCH;
+    assert_eq!(engine.catalog().await.len(), read);
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_batches_do_not_block_the_others_while_changes_keep_coming() {
+    // More silent batches than one round and all its retries ask for.
+    let silent = CATALOG_INFO_IN_FLIGHT * (RETRIES as usize + 1) + 8;
+    let engine = Engine::new((silent + 3) * CATALOG_INFO_BATCH);
+    let ids: Vec<String> = (0..silent)
+        .map(|batch| id(batch * CATALOG_INFO_BATCH))
+        .collect();
+    engine.silence(&ids);
+    // Every change comes before the first retry.
+    for _ in 0..silent / CATALOG_INFO_IN_FLIGHT + 1 {
+        let _ = engine.change().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(engine.catalog().await.len(), 3 * CATALOG_INFO_BATCH);
+
+    // From then on a change of theirs is read at once.
+    let last = id((silent + 3) * CATALOG_INFO_BATCH - 1);
+    engine.set(&last, contract(&last, "second"));
+    engine.change().await.unwrap();
+    assert_eq!(engine.catalog().await[&last], "second");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_listed_silent_functions_are_remembered() {
+    let engine = Engine::new(100);
+    engine.silence(&[id(40)]);
+    engine.change().await.unwrap();
+    let remembered = async || {
+        let state = engine.refresh.state.lock().await;
+        state.as_ref().unwrap().silent.len()
+    };
+    assert_eq!(remembered().await, CATALOG_INFO_BATCH);
+    // One of them is no longer listed, then all answer.
+    engine.state().functions.remove(&id(41));
+    engine.change().await.unwrap();
+    assert!(
+        !engine
+            .refresh
+            .state
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .silent
+            .contains_key(&("default".into(), id(41)))
+    );
+    engine.silence(&[]);
+    engine.change().await.unwrap();
+    assert_eq!(remembered().await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unlisted_function_goes_before_the_contracts_arrive() {
+    let engine = Engine::new(100);
+    engine.change().await.unwrap();
+    engine.state().functions.remove(&id(40));
+    engine.state().delay = Duration::from_secs(4);
+    let change = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.change().await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let catalog = engine.catalog().await;
+    assert_eq!(catalog.len(), 99);
+    assert!(!catalog.contains_key(&id(40)));
+    assert!(!change.is_finished());
+    assert_eq!(change.await.unwrap(), Ok(true));
+    assert_eq!(engine.catalog().await, catalog);
+}
+
+#[test]
+fn a_row_loses_only_the_namespaces_that_are_no_longer_listed() {
+    let row = |name: &str, namespaces: &[&str]| ToolSchema {
+        name: name.into(),
+        description: String::new(),
+        parameters: json!({}),
+        namespaces: namespaces.iter().map(|ns| ns.to_string()).collect(),
+    };
+    let previous = [
+        row("ops::run", &["alpha", "proj"]),
+        row("ops::stop", &["proj"]),
+    ];
+    let pair = |namespace: &str, id: &str| (namespace.to_string(), id.to_string());
+    let (run, run_proj, stop) = (
+        pair("alpha", "ops::run"),
+        pair("proj", "ops::run"),
+        pair("proj", "ops::stop"),
+    );
+    assert_eq!(
+        still_listed(&previous, &HashSet::from([&run, &run_proj, &stop])),
+        None
+    );
+    assert_eq!(
+        still_listed(&previous, &HashSet::from([&run])),
+        Some(vec![row("ops::run", &["alpha"])])
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_search_says_how_many_functions_have_no_contract_until_they_are_read() {
     let engine = Engine::new(600);
@@ -496,7 +921,7 @@ async fn a_search_says_how_many_functions_have_no_contract_until_they_are_read()
 async fn the_count_of_missing_functions_follows_every_answer() {
     let engine = Engine::new(100);
     let missing = || engine.cell.state().missing;
-    // f096 to f099 are the last batch.
+    // f0096 to f0099 are the last batch.
     engine.silence(&[id(99)]);
     engine.change().await.unwrap();
     assert_eq!(missing(), 4);
@@ -517,7 +942,7 @@ async fn the_count_of_missing_functions_follows_every_answer() {
     engine.silence(&[id(0)]);
     engine.change().await.unwrap();
     assert_eq!(missing(), 0);
-    // One that was gone is new when it comes back. f097 is gone for good, or it
+    // One that was gone is new when it comes back. f0097 is gone for good, or it
     // would count again: its "not_found" ends at the next list.
     engine.silence(&[]);
     engine.state().functions.remove(&id(97));
@@ -533,6 +958,8 @@ async fn the_count_of_missing_functions_follows_every_answer() {
 async fn a_search_says_that_the_first_load_failed_until_one_succeeds() {
     for list_fails in [true, false] {
         let engine = Engine::new(20);
+        let (_, guidance) = engine.search(&id(0)).await;
+        assert_eq!(guidance, SEARCH_LOADING_GUIDANCE);
         engine.state().list_fails = list_fails;
         engine.silence(&[id(0)]);
         assert!(engine.change().await.is_err());
@@ -583,7 +1010,7 @@ async fn a_row_of_two_namespaces_keeps_only_the_one_that_got_no_answer() {
                 (_, Some("alpha")) if later => {
                     json!({ "function_id": "ops::run", "error": "forbidden" })
                 }
-                _ if later => return Err("timed out"),
+                _ if later => return Err(Error::Timeout),
                 _ => contract("ops::run", "first"),
             };
             Ok(json!({ "functions": [entry] }))
@@ -620,6 +1047,24 @@ async fn a_new_function_counts_as_missing_while_the_round_still_runs() {
     assert_eq!(change.await.unwrap(), Ok(true));
     let (found, guidance) = engine.search("area::new").await;
     assert!(found && !guidance.contains("Not loaded yet"), "{guidance}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_round_that_removes_and_adds_counts_the_new_one_at_once() {
+    let engine = Engine::new(100);
+    engine.change().await.unwrap();
+    engine.state().functions.remove(&id(3));
+    engine.set("area::new", contract("area::new", "new"));
+    engine.state().delay = Duration::from_secs(4);
+    let change = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.change().await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(engine.catalog().await.len(), 99);
+    assert_eq!(engine.cell.state().missing, 1);
+    assert_eq!(change.await.unwrap(), Ok(true));
+    assert_eq!(engine.cell.state().missing, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -660,4 +1105,47 @@ async fn a_forbidden_contract_does_not_come_back_when_a_later_round_gets_no_answ
     assert!(!catalog.contains_key(&id(40)));
     // Nor does it count as missing: the engine has answered for it.
     assert_eq!(engine.cell.state().missing, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_starts_the_pauses_again() {
+    let engine = Engine::new(4 * CATALOG_INFO_BATCH);
+    engine.silence(&[id(0), id(32), id(64)]);
+    engine.change().await.unwrap();
+    let start = Instant::now();
+    engine.batches_since(start);
+    // Retries at 5 s and, a timeout and 10 s later, at 20 s. The second one
+    // reads one of the three batches, the others time out at 25 s.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    engine.silence(&[id(0), id(32)]);
+    tokio::time::sleep(AN_HOUR).await;
+    let mut asked: Vec<u64> = engine
+        .batches_since(start)
+        .iter()
+        .map(|(at, _)| *at)
+        .collect();
+    asked.dedup();
+    // From there the whole row of seven, then nothing.
+    assert_eq!(asked, [5, 20, 30, 45, 70, 115, 200, 365, 690]);
+
+    // All read: no retry is left.
+    engine.silence(&[]);
+    engine.change().await.unwrap();
+    engine.batches_since(start);
+    tokio::time::sleep(AN_HOUR).await;
+    assert_eq!(engine.batches_since(start), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn functions_without_a_contract_are_asked_for_first() {
+    let engine = Engine::new(600);
+    engine.change().await.unwrap();
+    for n in 0..CATALOG_INFO_BATCH {
+        let new = format!("zone::f{n:04}");
+        engine.set(&new, contract(&new, "new"));
+    }
+    let start = Instant::now();
+    engine.batches_since(start);
+    engine.change().await.unwrap();
+    assert_eq!(engine.batches_since(start)[0].1[0], "zone::f0000");
 }

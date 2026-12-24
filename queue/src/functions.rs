@@ -353,10 +353,7 @@ pub struct DeadMessage {
 
 impl DeadMessage {
     fn new(mut message: DlqMessage, payload: bool, short: bool) -> Self {
-        let cut = match payload && short {
-            true => shorten(&mut message.payload),
-            false => Vec::new(),
-        };
+        let (payload, cut) = for_a_reply(&mut message.payload, payload, short);
         let function_id = (!payload && is_envelope(&message.payload))
             .then(|| message.payload["function_id"].as_str().map(str::to_owned))
             .flatten();
@@ -470,7 +467,7 @@ pub fn register_all(
             let runtime = enqueue_runtime.clone();
             async move { runtime.enqueue(input).await }
         })
-        .description("Internal provider for CallAction::Enqueue")
+        .description("Internal provider for CallAction::Enqueue. Data is nested at most 122 levels")
         .metadata(json!({ "title": "Call a function through a queue" })),
     );
 
@@ -481,7 +478,7 @@ pub fn register_all(
             let adapter = publish_adapter.clone();
             async move { publish(adapter, input).await }
         })
-        .description("Enqueue a message onto a queue topic")
+        .description("Enqueue a message onto a queue topic. Data is nested at most 122 levels")
         .metadata(json!({ "title": "Send a message to a topic" })),
     );
     let (publish_runtime, publish_steps) = (runtime.clone(), steps.clone());
@@ -496,8 +493,9 @@ pub fn register_all(
         })
         .description(
             "Send a message to everyone who listens to a topic. Writes: each listener is \
-             called. A named queue is no topic: it is refused. Wait for the answer: nothing \
-             is stored when the caller leaves before. iii::durable::publish stores it",
+             called. A named queue is no topic: it is refused. Wait for the answer: when the \
+             caller leaves before, the message may not be stored. iii::durable::publish \
+             stores it. Data is nested at most 122 levels",
         )
         .metadata(json!({ "title": "Send a message to a topic" })),
     );
@@ -638,7 +636,8 @@ pub fn register_all(
         })
         .description(
             "Put back one message that gave up with some of its data changed, in one step. \
-             Writes: the values it had are gone, and it is tried again from the first try",
+             Writes: the values it had are gone, and it is tried again from the first try. Data is \
+             nested at most 122 levels",
         )
         .metadata(json!({ "title": "Fix a message and put it back" })),
     );
@@ -778,6 +777,7 @@ pub async fn publish(
     if adapter.is_only_a_queue(&input.topic).await {
         return Err(not_a_topic(&input.topic));
     }
+    check_depth(&input.data).map_err(handler_error)?;
     adapter.enqueue(&input.topic, input.data, None, None).await;
     // Always `None` → `null` on the wire, matching the engine builtin's
     // `Success(None)`. The `PublishAck` type only exists to keep the
@@ -810,6 +810,55 @@ async fn places(
         );
     }
     Ok(places)
+}
+
+/// How deep a job's data can be nested. The store file, the delivery and the
+/// replies each put a few levels around it, and their readers take 127.
+pub const MAX_DATA_DEPTH: usize = 122;
+
+pub(crate) fn check_depth(data: &Value) -> anyhow::Result<()> {
+    within_limit(depth_of(data))
+}
+
+fn within_limit(depth: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        depth <= MAX_DATA_DEPTH,
+        "data is nested {depth} levels deep; a job takes at most {MAX_DATA_DEPTH}"
+    );
+    Ok(())
+}
+
+/// serde_json, with its `raw_value` feature, does not read an object that
+/// begins with this key as an object.
+const RESERVED_KEY: &str = "$serde_json::private::RawValue";
+
+/// The arrays and objects around the innermost value.
+fn depth_of(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth_of).max().unwrap_or(0),
+        Value::Object(fields) => 1 + fields.values().map(depth_of).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// A store file can hold deeper data than a job takes now; a reply with it
+/// could not be read, so it goes without it. The data of a named queue's
+/// message is one level further in, in its envelope.
+fn fits_a_reply(payload: &Value) -> bool {
+    depth_of(payload) <= MAX_DATA_DEPTH + 1
+}
+
+/// Whether a reply has the payload, shortened when `short`, and what was cut
+/// from it: nothing when the reply goes without it.
+fn for_a_reply(payload: &mut Value, wanted: bool, short: bool) -> (bool, Vec<Cut>) {
+    let cut = match wanted && short {
+        true => shorten(payload),
+        false => Vec::new(),
+    };
+    match wanted && fits_a_reply(payload) {
+        true => (true, cut),
+        false => (false, Vec::new()),
+    }
 }
 
 fn handler_error(error: anyhow::Error) -> Error {
@@ -1073,6 +1122,7 @@ pub async fn replace(
         .and_then(|config| config.message_group_field.as_deref());
     let fixed = |data: &Value| {
         let data = changed(data, &changes)?;
+        check_depth(&data)?;
         if let Some(field) = group {
             let grouped = match data.get(field) {
                 Some(Value::String(group)) => !group.is_empty(),
@@ -1108,6 +1158,10 @@ pub async fn replace(
 fn changed(data: &Value, changes: &[Change]) -> anyhow::Result<Value> {
     let mut data = data.clone();
     for Change { path, value } in changes {
+        let reserved = |step: &Step| matches!(step, Step::Field(name) if name == RESERVED_KEY);
+        anyhow::ensure!(!path.iter().any(reserved), "this key is reserved");
+        // Before the value goes in: the next change can build on this one.
+        within_limit(path.len() + depth_of(value))?;
         let Some((last, parents)) = path.split_last() else {
             data = value.clone();
             continue;
@@ -1191,16 +1245,16 @@ pub async fn waiting(
         messages: waiting
             .jobs
             .into_iter()
-            .map(|mut job| WaitingMessage {
-                cut: match input.payloads && input.shorten {
-                    true => shorten(&mut job.payload),
-                    false => Vec::new(),
-                },
-                id: job.id,
-                sent_at: job.enqueued_at_ms,
-                tries: job.attempts,
-                next_at: job.ready_at_ms,
-                payload: input.payloads.then_some(job.payload),
+            .map(|mut job| {
+                let (payload, cut) = for_a_reply(&mut job.payload, input.payloads, input.shorten);
+                WaitingMessage {
+                    id: job.id,
+                    sent_at: job.enqueued_at_ms,
+                    tries: job.attempts,
+                    next_at: job.ready_at_ms,
+                    payload: payload.then_some(job.payload),
+                    cut,
+                }
             })
             .collect(),
     })
@@ -1250,6 +1304,12 @@ pub async fn dlq_messages(
         .skip(input.offset as usize)
         .take(input.limit as usize)
         .filter_map(dlq_message)
+        .map(|mut message| {
+            if !fits_a_reply(&message.payload) {
+                message.payload = Value::Null;
+            }
+            message
+        })
         .collect())
 }
 
@@ -2299,5 +2359,164 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("topic"));
+    }
+
+    fn nested(depth: usize) -> Value {
+        (0..depth).fold(json!(1), |inner, _| json!([inner]))
+    }
+
+    /// Whether a worker on the SDK can read what carries `value`.
+    fn reads(value: Value, delivery: bool) -> bool {
+        use iii_sdk::protocol::Message;
+        let id = uuid::Uuid::new_v4();
+        let message = if delivery {
+            json!({"type": "invokefunction", "invocation_id": id, "function_id": "f", "data": value})
+        } else {
+            json!({"type": "invocationresult", "invocation_id": id, "function_id": "f", "result": value})
+        };
+        serde_json::from_str::<Message>(&message.to_string()).is_ok()
+    }
+
+    /// A named queue's messages, one dead and one waiting, with this data.
+    async fn stored(data: Value) -> Arc<SwappableAdapter> {
+        use crate::adapters::builtin::BuiltinAdapter;
+        use crate::store::{InMemoryStore, QueueStore};
+
+        let store = Arc::new(InMemoryStore::new());
+        let envelope = json!({"function_id": "f", "data": data, "message_id": "r"});
+        store
+            .enqueue_call("emails", envelope.clone())
+            .await
+            .unwrap();
+        let job = store.dequeue("emails").await.unwrap().unwrap();
+        store.nack("emails", job, 1, 1).await.unwrap();
+        store.enqueue_call("emails", envelope).await.unwrap();
+        let builtin = BuiltinAdapter::new(store, Arc::new(Quiet));
+        Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"))
+    }
+
+    async fn replies(adapter: Arc<SwappableAdapter>) -> [Value; 3] {
+        let older = serde_json::from_value(json!({"topic": "emails"})).unwrap();
+        let older = dlq_messages(adapter.clone(), older).await.unwrap();
+        let newer = dead(adapter.clone(), dead_input(json!({"topic": "emails"})))
+            .await
+            .unwrap();
+        let input = serde_json::from_value(json!({"queue": "emails", "payloads": true})).unwrap();
+        let line = waiting(adapter, input).await.unwrap();
+        assert_eq!((older.len(), newer.len(), line.messages.len()), (1, 1, 1));
+        [json!(older), json!(newer), json!(line)]
+    }
+
+    #[tokio::test]
+    async fn data_at_the_limit_fits_each_reply_and_delivery() {
+        assert!(reads(nested(MAX_DATA_DEPTH), true));
+        for reply in replies(stored(nested(MAX_DATA_DEPTH)).await).await {
+            assert!(reply.to_string().contains("[[1]]"));
+            assert!(reads(reply, false));
+        }
+        // The limit is the most: one level more does not fit the deepest
+        // reply, `queue::waiting`.
+        let data = nested(MAX_DATA_DEPTH + 1);
+        let envelope = json!({"messages": [{"payload": {"data": data}}]});
+        assert!(!reads(envelope, false));
+    }
+
+    #[tokio::test]
+    async fn a_reply_leaves_out_data_it_could_not_carry() {
+        for reply in replies(stored(nested(MAX_DATA_DEPTH + 3)).await).await {
+            assert!(!reply.to_string().contains("[[1]]"), "{reply}");
+            assert!(reads(reply, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_payload_that_is_left_out_has_no_cuts() {
+        // `deep` is one level further in than the data.
+        for (depth, there) in [(MAX_DATA_DEPTH - 1, true), (MAX_DATA_DEPTH, false)] {
+            let data = json!({"deep": nested(depth), "text": "x".repeat(100_000)});
+            let adapter = stored(data).await;
+            let input = dead_input(json!({"topic": "emails", "shorten": true}));
+            let dead = dead(adapter.clone(), input).await.unwrap().remove(0);
+            assert_eq!(
+                (dead.payload.is_some(), !dead.cut.is_empty()),
+                (there, there)
+            );
+            let input = json!({"queue": "emails", "payloads": true, "shorten": true});
+            let input = serde_json::from_value(input).unwrap();
+            let waits = waiting(adapter, input).await.unwrap().messages.remove(0);
+            assert_eq!(
+                (waits.payload.is_some(), !waits.cut.is_empty()),
+                (there, there)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_and_replace_hold_the_limit_of_nesting() {
+        use crate::adapters::builtin::BuiltinAdapter;
+        use crate::store::{InMemoryStore, QueueStore};
+
+        let store = Arc::new(InMemoryStore::new());
+        let builtin = BuiltinAdapter::new(store.clone(), Arc::new(Quiet));
+        builtin
+            .subscribe(
+                "orders",
+                "observer:here",
+                crate::subscribers::Subscriber::new("here"),
+                Some(SubscriberQueueConfig {
+                    concurrency: Some(0),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
+        let send = |depth| {
+            let input = PublishInput {
+                topic: "orders".to_string(),
+                data: nested(depth),
+            };
+            publish(adapter.clone(), input)
+        };
+        send(MAX_DATA_DEPTH).await.unwrap();
+        let refused = send(MAX_DATA_DEPTH + 1).await.unwrap_err().to_string();
+        assert!(refused.contains("at most 122"), "{refused}");
+
+        let queue = "orders::observer:here";
+        let job = store.dequeue(queue).await.unwrap().unwrap();
+        assert!(store.dequeue(queue).await.unwrap().is_none());
+        let id = job.id.clone();
+        store.nack(queue, job, 1, 1).await.unwrap();
+        let input = serde_json::from_value(json!({
+            "queue": "orders", "message_id": id,
+            "changes": [{"path": [0], "value": nested(MAX_DATA_DEPTH)}],
+        }))
+        .unwrap();
+        let refused = replace(adapter.clone(), None, input).await.unwrap_err();
+        assert!(refused.to_string().contains("at most 122"), "{refused}");
+        assert_eq!(store.dlq_messages(queue, 9).await.len(), 1);
+    }
+
+    #[test]
+    fn a_change_of_a_reserved_key_is_refused() {
+        let was = json!({"to": {"a": 1}});
+        for path in [
+            json!([RESERVED_KEY]),
+            json!(["to", RESERVED_KEY]),
+            json!([RESERVED_KEY, "a"]),
+        ] {
+            let error = changed(&was, &changes(json!([{"path": path, "value": "1"}]))).unwrap_err();
+            assert_eq!(error.to_string(), "this key is reserved");
+        }
+    }
+
+    #[test]
+    fn each_change_holds_the_limit_of_nesting() {
+        let deep = nested(MAX_DATA_DEPTH);
+        let path = vec![0; MAX_DATA_DEPTH];
+        let one = json!([{"path": [], "value": deep}]);
+        assert_eq!(changed(&json!(1), &changes(one)).unwrap(), deep);
+        let two = json!([{"path": [], "value": deep}, {"path": path, "value": deep}]);
+        let error = changed(&json!(1), &changes(two)).unwrap_err().to_string();
+        assert!(error.contains("at most 122"), "{error}");
     }
 }

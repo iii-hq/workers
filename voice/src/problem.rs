@@ -8,6 +8,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::compose::Standing;
+
 /// The two things a person chooses.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -38,11 +40,14 @@ pub enum WayOut {
     Again,
     /// The choice of who listens or reads.
     Choose,
+    /// Ask the person, then the same call with the service in `agreed`.
+    Agree,
 }
 
 /// A service, as a person knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Service {
+    /// What `agreed` takes: the provider's, or `address:<host>`.
     pub id: String,
     pub name: String,
     /// The page of the service that `account` opens.
@@ -79,6 +84,10 @@ pub struct SpeechProvider {
     pub key: &'static str,
     /// Where the person sees the account and its keys.
     pub account: Option<&'static str>,
+    /// What a key needs switched on there, for all that Voice does with it.
+    /// `provider-elevenlabs` tells of the same (`src/check.rs`), but it is
+    /// asked for a key it already has, and these are read before it is added.
+    pub allow: &'static [&'static str],
 }
 
 pub const SPEECH_PROVIDERS: [SpeechProvider; 2] = [
@@ -88,6 +97,13 @@ pub const SPEECH_PROVIDERS: [SpeechProvider; 2] = [
         worker: "provider-elevenlabs",
         key: "ELEVENLABS_API_KEY",
         account: Some("https://elevenlabs.io/app/developers/api-keys"),
+        allow: &[
+            "Text to Speech",
+            "Speech to Text",
+            "Voices",
+            "Models",
+            "User",
+        ],
     },
     SpeechProvider {
         id: "sarvam",
@@ -95,6 +111,7 @@ pub const SPEECH_PROVIDERS: [SpeechProvider; 2] = [
         worker: "provider-sarvam",
         key: "SARVAM_API_KEY",
         account: None,
+        allow: &[],
     },
 ];
 
@@ -140,6 +157,8 @@ impl From<Problem> for String {
         problem.to_string()
     }
 }
+
+const NOT_AGREED: &str = "not_agreed";
 
 /// Why a service did not do it, whatever its protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +206,121 @@ impl Problem {
         Self {
             side: Some(side),
             ..Self::new(code, message, &[WayOut::Choose])
+        }
+    }
+
+    /// Somebody the person did not say yes to would get the sound or the text.
+    pub fn not_agreed(side: Side, service: Service) -> Self {
+        let name = &service.name;
+        let message = match side {
+            Side::Listening => format!("{name} listens now, and you have not said yes to it yet."),
+            Side::Reading => {
+                format!("{name} reads aloud now, and you have not said yes to it yet.")
+            }
+        };
+        Self {
+            side: Some(side),
+            service: Some(service),
+            ..Self::new(NOT_AGREED, message, &[WayOut::Agree, WayOut::Choose])
+        }
+    }
+
+    /// The same for who tidies a dictation: the words are there, as they were
+    /// said.
+    pub fn not_agreed_to_tidy(service: Service) -> Self {
+        let message = format!(
+            "These are your words as you said them: you have not said yes to {} yet, which would tidy them.",
+            service.name
+        );
+        Self {
+            service: Some(service),
+            ..Self::new(NOT_AGREED, message, &[WayOut::Agree])
+        }
+    }
+
+    /// The text of a dictation that a step opened or ended, or somebody who
+    /// can't be told from one. A yes was to the pipe, so there is none to ask
+    /// for.
+    pub fn stays_on_the_engine() -> Self {
+        Self::new(
+            "stays_on_engine",
+            "These are your words as you said them: a step of a pipe opened or ended this dictation, \
+             or Voice could not tell who did, so its text goes to no service to be tidied.",
+            &[],
+        )
+    }
+
+    /// The settings leave a side to a service, and name none that is there.
+    pub fn nobody(side: Side) -> Self {
+        let message = match side {
+            Side::Listening => "Nobody writes what you say on this engine. Choose who does.",
+            Side::Reading => "Nobody reads aloud on this engine. Choose who does.",
+        };
+        Self {
+            message: message.into(),
+            ..Self::off(side)
+        }
+    }
+
+    /// The worker of `service`, or without one llm-router, is not on the engine
+    /// now. `None`: nobody can tell what became of it.
+    pub fn not_here(side: Side, service: Option<Service>, standing: Option<Standing>) -> Self {
+        use WayOut::{Again, Choose, Install};
+        let problem = match (&service, standing) {
+            (Some(service), Some(Standing::NeverAdded)) => {
+                return Self::service(side, service.clone(), Fault::WorkerMissing);
+            }
+            (None, Some(Standing::NeverAdded)) => Self::new(
+                "worker_missing",
+                "Voice reaches services through the llm-router worker, which is not on this engine.",
+                &[Install, Choose],
+            ),
+            (who, standing) => {
+                let name = who.as_ref().map_or("llm-router", |it| &it.name);
+                let away = format!("{name} is not answering on this engine now.");
+                let (message, ways_out): (_, &[WayOut]) = match standing {
+                    // Compose leaves it so: only somebody brings it back.
+                    Some(Standing::Stopped) => (
+                        format!(
+                            "{name} stopped on this engine. Add it again to start it, or choose \
+                             another."
+                        ),
+                        &[Install, Choose],
+                    ),
+                    Some(Standing::Overdue) => (
+                        format!("{away} Try again in a moment, or add it again."),
+                        &[Again, Install, Choose],
+                    ),
+                    Some(_) => (
+                        format!("{away} Try again in a moment, or choose another."),
+                        &[Again, Choose],
+                    ),
+                    None => (
+                        format!("{away} Try again in a moment. If it was never added, add it."),
+                        &[Again, Install, Choose],
+                    ),
+                };
+                Self::new("worker_away", message, ways_out)
+            }
+        };
+        Self {
+            side: Some(side),
+            service,
+            ..problem
+        }
+    }
+
+    /// Settings of before name a model and no provider, and nobody has it.
+    pub fn nobody_can_tell(side: Side) -> Self {
+        let message = match side {
+            Side::Listening => {
+                "Voice cannot tell which service would listen. Choose who writes what you say."
+            }
+            Side::Reading => "Voice cannot tell which service would read. Choose who reads aloud.",
+        };
+        Self {
+            side: Some(side),
+            ..Self::new(NOT_AGREED, message, &[WayOut::Choose])
         }
     }
 
@@ -280,6 +414,16 @@ impl Problem {
             service: Some(service),
             ..Self::new(code, message, &ways_out)
         }
+    }
+
+    /// The key may not list the voices, which says nothing of whether it may
+    /// read: the id of one can still be typed.
+    pub fn about_the_list(self) -> Self {
+        let name = self.service.as_ref().map_or("speech", |it| &it.name);
+        let message = format!(
+            "Your {name} key may not list your voices. Allow it in your account, or type the id of one."
+        );
+        Self { message, ..self }
     }
 
     /// The service stopped to write words as they are said; it goes on

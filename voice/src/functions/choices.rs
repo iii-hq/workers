@@ -23,8 +23,10 @@ use crate::choices::{
     self, Choice, Facts, Getting, MemoryReport, Named, Pick, Provider, Removal, SideChoices,
     Voices, Wish,
 };
+use crate::cleanup::Tidier;
+use crate::compose::{self, Added, Project};
 use crate::config::{MAX_UNLOAD_MINUTES, WorkerConfig};
-use crate::events::{ChoiceEvent, ChoiceState, EventKind, now_ms};
+use crate::events::{ChoiceEvent, ChoiceState, Emitter, EventKind, now_ms};
 use crate::host_voices::{self, HostVoice};
 use crate::models::{self, ModelKind, ModelSpec, Progress, ProgressSink};
 use crate::problem::{Fault, Problem, Side, WayOut};
@@ -76,6 +78,9 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 pub struct Desk {
     store: Store,
+    project: Project,
+    changed: OptionsChanged,
+    speech: Mutex<Speech>,
     host: tokio::sync::Mutex<Option<(Instant, Vec<HostVoice>)>>,
     /// One writer of the settings at a time: they are read, changed and set.
     writing: tokio::sync::Mutex<()>,
@@ -90,6 +95,17 @@ pub struct Desk {
     yes: Mutex<Option<String>>,
     /// Names of the voices listed, for the one that is chosen by its id.
     names: Mutex<HashMap<(String, String), String>>,
+}
+
+/// The workers that serve speech, as the list that began last read them.
+#[derive(Default)]
+struct Speech {
+    /// How many lists began.
+    begun: u64,
+    /// Their connections to the engine.
+    connections: HashSet<String>,
+    /// One was added and is not here: whoever comes now may be it.
+    awaited: bool,
 }
 
 /// Brings the files of a model into the folder of the models.
@@ -111,6 +127,28 @@ impl Desk {
             store,
             ..Self::default()
         }
+    }
+
+    /// Somebody came to the engine. It does not say who, so whoever draws the
+    /// list hears of it only while a speech worker is awaited.
+    pub(super) fn came(&self) {
+        if locked(&self.speech).awaited {
+            self.changed.tell();
+        }
+    }
+
+    /// Without Compose the list would say that whoever left is to be added, so
+    /// a restart passes in silence.
+    pub(super) fn left(&self, connection: &str) {
+        let mut speech = locked(&self.speech);
+        if self.project.is_known() && speech.connections.contains(connection) {
+            speech.awaited = true;
+            self.changed.tell();
+        }
+    }
+
+    pub fn with_project(self, project: Project) -> Self {
+        Self { project, ..self }
     }
 
     pub fn with_carrier(self, carrier: Carrier) -> Self {
@@ -170,16 +208,15 @@ async fn in_time<T: Default>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(LOOK, work).await.unwrap_or_default()
 }
 
-/// Names of the workers connected to the engine.
-async fn workers(iii: &IIIClient) -> HashSet<String> {
-    let reply = router::ask(iii, "engine::workers::list", json!({})).await;
-    let rows = reply["workers"].as_array().into_iter().flatten();
-    rows.filter_map(|row| row["name"].as_str().map(str::to_string))
-        .collect()
-}
-
 pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
     let iii = &state.iii;
+    // One that comes while this looks may be missed here, so it is told.
+    let turn = {
+        let mut speech = locked(&state.desk.speech);
+        speech.awaited = true;
+        speech.begun += 1;
+        speech.begun
+    };
     let dir = cfg.models_path();
     let faster = async {
         let mut faster = HashMap::new();
@@ -198,22 +235,23 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         in_time(router::speech_functions(iii)),
         speech("stt"),
         speech("tts"),
-        in_time(workers(iii)),
+        in_time(compose::workers(iii)),
         state.desk.store.speech_providers(),
         state.desk.host_voices(),
         faster,
         in_time(state.engine.in_memory()),
     );
+    let pinned = &cfg.stt.cleanup.model;
+    let tidies = Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned);
+    let tidies = in_time(tidies).await;
     let whisper = cfg.stt.whisper_cpp.clone();
     let custom_whisper = tokio::task::spawn_blocking(move || {
         whisper_cpp::custom_model_size(whisper.model.trim()).is_ok()
     });
-    let tidies = listed.iter().flatten().find_map(|provider| {
-        let model = provider.default_model.clone()?;
-        let answers = provider.configured && provider.available;
-        answers.then(|| (provider.display_name.clone(), model))
-    });
-    Facts {
+    let known = listed.iter().flatten();
+    let mut facts = Facts {
+        listed: known.map(|it| (it.id.clone(), it.configured)).collect(),
+        added: Added::default(),
         installed: models::catalog()
             .iter()
             .filter(|spec| spec.is_installed(&dir))
@@ -227,7 +265,7 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         router: listed.is_some(),
         providers: providers(listed.unwrap_or_default(), &functions),
         store,
-        workers,
+        workers: workers.iter().map(|(_, name)| name.clone()).collect(),
         listens: listens.unwrap_or_default(),
         reads: reads.unwrap_or_default(),
         chats: None,
@@ -235,7 +273,33 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         host: tts::host_command().is_some(),
         host_voices,
         piper: which::which(&cfg.tts.piper.command).is_ok(),
+    };
+    let speech = workers.iter().filter(|(_, name)| {
+        let mut providers = facts.providers.iter();
+        name == "llm-router" || providers.any(|it| *name == format!("provider-{}", it.id))
+    });
+    let project = &state.desk.project;
+    project.saw(speech.clone().map(|(_, name)| name));
+    let connections = speech.map(|(connection, _)| connection.clone()).collect();
+    let mut missing = facts.missing(cfg);
+    if !missing.is_empty() {
+        facts.added = project.look(iii).await;
     }
+    // No option waits for what a provider brings along.
+    missing.retain(|worker| worker == "llm-router" || worker.starts_with("provider-"));
+    let mut speech = locked(&state.desk.speech);
+    // One that ends late knows less than the one that began after it.
+    if speech.begun == turn {
+        speech.connections = connections;
+        speech.awaited = missing.iter().any(|worker| facts.added.has(worker));
+    }
+    drop(speech);
+    let emitter = state.emitter.clone();
+    project.follow(iii, &missing, &facts.added, move || {
+        let emitter = emitter.clone();
+        tokio::spawn(async move { say_options(&emitter).await });
+    });
+    facts
 }
 
 /// Whoever serves a speech function on the engine, with what the router says
@@ -251,9 +315,9 @@ fn providers(listed: Vec<router::RouterProvider>, functions: &[(String, String)]
             Provider {
                 id: id.clone(),
                 registered: !known.id.is_empty(),
+                local: known.is_local(),
                 name: known.display_name,
                 configured: known.configured,
-                local: known.locality.as_deref() == Some("local"),
                 key_name: known.credential_env_var,
                 icon_svg: known.icon_svg,
                 listens: serves("transcribe"),
@@ -298,7 +362,8 @@ fn memory_of(cfg: &WorkerConfig, facts: &Facts) -> MemoryReport {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListRequest {
-    /// BCP-47 tag of the language spoken: adds speaks_language to each option.
+    /// BCP-47 tag of the language spoken: adds speaks_language to each option,
+    /// and offers the voice of Piper that reads it.
     #[serde(default)]
     pub language: Option<String>,
 }
@@ -504,7 +569,7 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
 
     let mut facts = facts(state, &cfg).await;
     let choice = choices::option(&cfg, &facts, side, &pick).ok_or(NOT_AN_OPTION)?;
-    if let Some(problem) = choices::refusal(side, &choice) {
+    if let Some(problem) = choices::refusal(&facts, side, &choice) {
         return Err(problem.into());
     }
     let live_from = req.live_words_from.as_deref().map(str::trim);
@@ -1137,7 +1202,7 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
 }
 
 /// Says that there is something else to choose from, once things settle.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct OptionsChanged(Arc<tokio::sync::Notify>);
 
 impl OptionsChanged {
@@ -1154,25 +1219,30 @@ pub struct ChangedResponse {
     pub ok: bool,
 }
 
+/// Says that there is something else to choose from.
+pub(super) async fn say_options(emitter: &Emitter) {
+    let event = ChoiceEvent {
+        side: None,
+        option: None,
+        state: ChoiceState::Options,
+        received_bytes: None,
+        total_bytes: None,
+        problem: None,
+        timestamp_ms: now_ms(),
+    };
+    emitter.emit(EventKind::Choice, &event).await;
+}
+
 /// Follow the router: a provider that came, went or got its key changes the
 /// list. The observers stay pending while there is no router.
 pub fn watch(iii: &IIIClient, state: &AppState) -> OptionsChanged {
-    let changed = OptionsChanged(Arc::new(tokio::sync::Notify::new()));
+    let changed = state.desk.changed.clone();
     let (heard, emitter) = (changed.clone(), state.emitter.clone());
     tokio::spawn(async move {
         loop {
             heard.0.notified().await;
             tokio::time::sleep(SETTLE).await;
-            let event = ChoiceEvent {
-                side: None,
-                option: None,
-                state: ChoiceState::Options,
-                received_bytes: None,
-                total_bytes: None,
-                problem: None,
-                timestamp_ms: now_ms(),
-            };
-            emitter.emit(EventKind::Choice, &event).await;
+            say_options(&emitter).await;
         }
     });
     let told = changed.clone();

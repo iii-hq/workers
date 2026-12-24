@@ -29,6 +29,7 @@ export const EVENTS = {
   region: 25,
   check: 26,
   time: 27,
+  play: 28,
 } as const
 
 export type EventName = keyof typeof EVENTS
@@ -62,4 +63,5 @@ export const EVENT_PROPS: Readonly<Record<string, number>> = {
   onRegion: 25,
   onCheck: 26,
   onTime: 27,
+  onPlay: 28,
 }

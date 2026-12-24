@@ -217,9 +217,11 @@ impl Provider {
         let provider = self.clone();
         self.iii.register_function(
             STREAM_ID,
-            typed_async_with_bad_request(
+            llm_router::provider_scaffold::registration::typed_async_with_inputs(
                 move |input: ProviderStreamInput| provider.clone().stream(input),
                 bad_stream_input,
+                bad_stream_input,
+                &[],
             )
             .description(format!(
                 "Stream a {DISPLAY_NAME} turn through the local agy over ACP."

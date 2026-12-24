@@ -236,6 +236,11 @@ pub struct CallEvent {
     /// it: a service that failed, a model that is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<crate::problem::Problem>,
+    /// With `error`: the message of the agent that could not be read aloud, as
+    /// in `sentence`. The rest of it is not read either. Without it the error
+    /// is about something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     /// With `ended`: why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<EndReason>,

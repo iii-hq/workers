@@ -92,9 +92,9 @@ pub struct SessionInfo {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The page's icon for a tab strip: a `data:` URL, or the icon's
-    /// http(s) URL when the page could not hand the bytes over. Absent when
-    /// the page has none (or has not reported it yet).
+    /// The page's icon for a tab strip, as a `data:` URL. Absent when the page
+    /// has none, when it could not be read or is too big, and until the page
+    /// reported it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub favicon: Option<String>,
     pub headless: bool,
@@ -111,6 +111,8 @@ pub struct SessionInfo {
     pub last_used_ms: i64,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
+    /// Steps this tab waits for a human to do, oldest first.
+    pub handoffs: Vec<super::handoff::WaitingHandoff>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

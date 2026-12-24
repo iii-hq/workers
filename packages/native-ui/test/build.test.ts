@@ -49,9 +49,9 @@ describe('buildNativeUi', () => {
     expect(existsSync(outfile)).toBe(false)
   })
 
+  const big = (kib: number) =>
+    `import { defineApp, Text } from '@iii-dev/native-ui'\nconst blob = ${JSON.stringify('x'.repeat(kib * 1024))}\ndefineApp({ pages: { root: () => <Text>{blob.slice(0, 3)}</Text> } })\n`
   it('fails above limits.bundleFailBytes and warns above limits.bundleWarnBytes', async () => {
-    const big = (kib: number) =>
-      `import { defineApp, Text } from '@iii-dev/native-ui'\nconst blob = ${JSON.stringify('x'.repeat(kib * 1024))}\ndefineApp({ pages: { root: () => <Text>{blob.slice(0, 3)}</Text> } })\n`
     const warn = await buildNativeUi({
       entry: write('warn.tsx', big(160)),
       outfile: join(dir, 'warn.js'),
@@ -63,6 +63,33 @@ describe('buildNativeUi', () => {
       buildNativeUi({ entry: write('fail.tsx', big(300)), outfile: join(dir, 'fail.js'), ns: 'demo' }),
     ).rejects.toThrow(/above the 256\.0 KiB limit/)
     expect(existsSync(join(dir, 'fail.js'))).toBe(false)
+  })
+
+  it('lets a bigger app ask for its own limit, says how far over the usual one it is, and still has an end', async () => {
+    const quiet = { info() {}, warn() {}, error() {} }
+    const outfile = join(dir, 'bigger.js')
+    const build = (kib: number, failBytes: number) =>
+      buildNativeUi({ entry: write('bigger.tsx', big(kib)), outfile, ns: 'demo', failBytes, log: quiet })
+    const r = await build(300, 384 * 1024)
+    expect(r.bytes).toBeGreaterThan(300 * 1024)
+    expect(existsSync(outfile)).toBe(true)
+    const over = ((r.bytes - 256 * 1024) / 1024).toFixed(1)
+    expect(r.warnings).toEqual([
+      expect.stringMatching(/above 128\.0 KiB/),
+      expect.stringContaining(`${over} KiB over the usual 256.0 KiB limit; this app's own is 384.0 KiB`),
+    ])
+    await expect(build(400, 384 * 1024)).rejects.toThrow(/above the 384\.0 KiB limit \(the build's failBytes\)/)
+    // Under the usual limit there is nothing to say of it.
+    expect((await build(160, 384 * 1024)).warnings).toHaveLength(1)
+  })
+
+  it('refuses a limit above what the iii app takes, before it builds', async () => {
+    const outfile = join(dir, 'never.js')
+    const build = (failBytes: number) => buildNativeUi({ entry: 'no-such-file.tsx', outfile, ns: 'demo', failBytes })
+    await expect(build(1024 * 1024 + 1)).rejects.toThrow(/above the 1024\.0 KiB the iii app takes/)
+    await expect(build(0)).rejects.toThrow(/failBytes must be a whole number of bytes above 0/)
+    // The most it takes is a limit like another: here only the entry is missing.
+    await expect(build(1024 * 1024)).rejects.toThrow(/no-such-file/)
   })
 
   it('rebuilds in watch mode and leaves the last good bundle on a broken change', async () => {

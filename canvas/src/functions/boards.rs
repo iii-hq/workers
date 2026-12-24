@@ -1,0 +1,449 @@
+//! Drawing screens, changing them and reading them.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::Book;
+use super::disk::{For, Reach, from_path};
+use super::view::short;
+use crate::caller::Caller;
+use crate::error::{Refusal, Res, bad, codes, refuse};
+use crate::folder::boards::Draw;
+use crate::folder::model::Board;
+use crate::folder::{Canvas, MAX_FILE};
+use crate::page::MAX_CHARS;
+use crate::page::edit::Edit;
+use crate::worker::Worker;
+
+/// Lines of a page in one answer, and letters.
+const LINES: usize = 400;
+const LETTERS: usize = 60_000;
+
+// ---- write ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRequest {
+    pub canvas_id: String,
+    /// The screen's id: a new one, or one to draw again from the start.
+    pub board: String,
+    /// The whole page, one of `html`, `image` and `path`. What it uses is in
+    /// it, under `assets/`, or a Google font; nothing else is fetched.
+    #[serde(default)]
+    pub html: Option<String>,
+    /// A picture in its place, in base64: PNG, JPEG, WebP or GIF.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// A page or a picture on the engine's machine, by its full path. It is
+    /// copied. A conversation reads only what is in the folder it is held to;
+    /// one that is held to none, only what is in the canvas's own.
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub section: Option<String>,
+    /// Points. Missing: what was planned, what the page's viewport says, or
+    /// a phone.
+    #[serde(default)]
+    pub w: Option<i32>,
+    #[serde(default)]
+    pub h: Option<i32>,
+    /// Files the page uses, by `assets/<name>`. The other screens can use them too.
+    #[serde(default)]
+    pub assets: Vec<Asset>,
+    /// The version you read. Refused with `changed_meanwhile` if somebody
+    /// changed the screen since.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Asset {
+    /// "mug.png" is `assets/mug.png`.
+    pub name: String,
+    /// Its bytes in base64, or `path`.
+    #[serde(default)]
+    pub data: Option<String>,
+    /// A file on the engine's machine, by its full path: CSS, JavaScript,
+    /// JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture. From the same
+    /// folders as `path` of the screen.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// A screen as it was just drawn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Written {
+    pub board: String,
+    pub title: String,
+    pub version: String,
+    /// The round it was drawn in.
+    pub round: u32,
+    pub w: i32,
+    pub h: i32,
+    /// Where it is on the engine's machine: other tools can edit it too.
+    pub file: String,
+    /// Places changed, by canvas::board::edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<usize>,
+    /// What the page asks for and won't get.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wont_load: Vec<WontLoad>,
+    /// The page has more letters than can be shown, and what weighs the most.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_heavy: Option<String>,
+    /// The page is in its place, and not all that goes with it could be
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct WontLoad {
+    pub address: String,
+    pub why: String,
+}
+
+fn from_base64(data: &str, what: &str) -> Res<Vec<u8>> {
+    // A `data:` address is what many tools have at hand.
+    let data = match data.split_once(";base64,") {
+        Some((start, data)) if start.starts_with("data:") => data,
+        _ => data,
+    };
+    if data.len() as u64 > MAX_FILE.div_ceil(3) * 4 + 4 {
+        return Err(refuse(codes::TOO_BIG, format!("{what} is over 8 MB")));
+    }
+    STANDARD
+        .decode(data.trim())
+        .map_err(|_| bad(format!("{what} isn't base64")))
+}
+
+/// Whoever is refused isn't left to wonder what the screen is now.
+fn nothing(refusal: Refusal) -> Refusal {
+    if refusal.code == codes::DISK {
+        // It says what became of it.
+        return refusal;
+    }
+    Refusal {
+        message: format!(
+            "{}. Nothing was written",
+            refusal.message.trim_end_matches('.')
+        ),
+        ..refusal
+    }
+}
+
+async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
+    let caller = Caller::now();
+    let (agent, session) = (caller.agent, caller.session());
+    let canvas_id = ask.canvas_id.clone();
+    let from_disk = ask.path.is_some() || ask.assets.iter().any(|asset| asset.path.is_some());
+    let held = match &session {
+        Some(session) if from_disk => worker.agents.held_to(session).await.map_err(nothing)?,
+        _ => Vec::new(),
+    };
+    let draw = move |canvas: &mut Canvas| {
+        canvas.may_draw(session.as_deref())?;
+        let reach = match agent {
+            false => Reach::All,
+            true if held.is_empty() => Reach::Canvas(canvas.dir.root().to_path_buf()),
+            true => Reach::Held(held),
+        };
+        let bytes = match (ask.html, ask.image, ask.path) {
+            (Some(html), None, None) => html.into_bytes(),
+            (None, Some(image), None) => from_base64(&image, "`image`")?,
+            (None, None, Some(path)) => from_path(&path, For::Screen, &reach)?,
+            _ => return Err(bad("give one of `html`, `image` and `path`")),
+        };
+        let assets = ask.assets.into_iter().map(|asset| {
+            let bytes = match (&asset.data, &asset.path) {
+                (Some(data), None) => from_base64(data, &asset.name)?,
+                (None, Some(path)) => from_path(path, For::Asset, &reach)?,
+                _ => return Err(bad(format!("give `data` or `path` for {}", asset.name))),
+            };
+            Ok((asset.name, bytes))
+        });
+        let board = canvas.draw(Draw {
+            assets: assets.collect::<Res<_>>()?,
+            id: ask.board,
+            bytes,
+            title: ask.title,
+            section: ask.section,
+            size: (ask.w, ask.h),
+            over: ask.version,
+        })?;
+        written(canvas, &board, None)
+    };
+    let written = worker.on(&canvas_id, draw).await.map_err(nothing)?;
+    worker.bring_fonts(&canvas_id);
+    Ok(written)
+}
+
+/// What to say of a screen right after it was drawn: also what can be seen to
+/// be wrong with it without drawing it.
+fn written(canvas: &Canvas, board: &Board, changed: Option<usize>) -> Res<Written> {
+    let id = board.version.as_deref().unwrap_or_default();
+    let version = match canvas.version(id) {
+        // It couldn't be written: there is no more to say of it.
+        Err(_) if canvas.disk_trouble.is_some() => None,
+        version => Some(version?),
+    };
+    let (mut wont_load, mut too_heavy) = (Vec::new(), None);
+    if let Some(version) = version.filter(|_| !board.is_picture()) {
+        let whole = canvas.whole(&version)?;
+        let waits = |address: &str| crate::page::fonts::style(address).is_some();
+        // A font may still be on its way.
+        wont_load = whole
+            .wont_load
+            .iter()
+            .filter(|wont| !waits(&wont.address))
+            .map(|wont| WontLoad {
+                address: wont.address.clone(),
+                why: wont.why.to_string(),
+            })
+            .collect();
+        too_heavy = heavy(&whole);
+    }
+    let file = board.file.as_deref().unwrap_or_default();
+    Ok(Written {
+        board: board.id.clone(),
+        title: board.title.clone(),
+        version: short(id),
+        round: canvas
+            .drawing()
+            .map_or(canvas.file.last_round, |round| round.n),
+        w: board.w,
+        h: board.h,
+        file: canvas
+            .dir
+            .root()
+            .join("boards")
+            .join(file)
+            .display()
+            .to_string(),
+        changed,
+        wont_load,
+        too_heavy,
+        disk_trouble: canvas.disk_trouble.clone(),
+    })
+}
+
+pub fn heavy(whole: &crate::page::whole::Whole) -> Option<String> {
+    if whole.chars <= MAX_CHARS {
+        return None;
+    }
+    let weights = whole.weights.iter().take(3).map(|weight| {
+        let times = if weight.times > 1 {
+            format!(", {} times", weight.times)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} ({:.1} million{times})",
+            weight.place,
+            weight.chars as f64 / 1e6
+        )
+    });
+    Some(format!(
+        "with its files in it the page has {:.1} million letters, and {:.0} million is the most that can be shown. \
+         The heaviest: {}",
+        whole.chars as f64 / 1e6,
+        MAX_CHARS as f64 / 1e6,
+        weights.collect::<Vec<_>>().join(", ")
+    ))
+}
+
+// ---- edit ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditRequest {
+    pub canvas_id: String,
+    pub board: String,
+    /// All of them happen, one after the other, or none.
+    pub edits: Vec<EditOne>,
+    /// The version you read. Refused with `changed_meanwhile` if somebody
+    /// changed the screen since.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditOne {
+    /// The piece exactly as it is in the page, white space too. It has to be
+    /// there once.
+    pub old: String,
+    pub new: String,
+    /// Every place where it is.
+    #[serde(default)]
+    pub all: bool,
+}
+
+async fn edit(worker: Arc<Worker>, ask: EditRequest) -> Res<Written> {
+    let session = Caller::now().session();
+    if ask.edits.is_empty() || ask.edits.len() > 200 {
+        return Err(bad("give from 1 to 200 `edits`"));
+    }
+    let canvas_id = ask.canvas_id.clone();
+    let change = move |canvas: &mut Canvas| {
+        canvas.may_draw(session.as_deref())?;
+        let edits = ask.edits.into_iter().map(|edit| Edit {
+            old: edit.old,
+            new: edit.new,
+            all: edit.all,
+        });
+        let edits: Vec<Edit> = edits.collect();
+        let (board, changed) = canvas.edit(&ask.board, &edits, ask.version)?;
+        written(canvas, &board, Some(changed))
+    };
+    let written = worker.on(&canvas_id, change).await.map_err(nothing)?;
+    worker.bring_fonts(&canvas_id);
+    Ok(written)
+}
+
+// ---- read ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequest {
+    pub canvas_id: String,
+    pub board: String,
+    /// The first line: 1.
+    #[serde(default)]
+    pub from: Option<usize>,
+    /// How many: 400 at most.
+    #[serde(default)]
+    pub lines: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ReadResponse {
+    pub board: String,
+    /// For `version` of canvas::board::edit.
+    pub version: String,
+    pub from: usize,
+    pub to: usize,
+    /// Lines in the whole page.
+    pub total: usize,
+    /// The page as it is, with no line numbers in it.
+    pub text: String,
+    /// There are lines after `to`.
+    pub more: bool,
+    /// A line was too long, and this is only its beginning.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// Whole lines from `from` on, until there are enough.
+fn part(page: &str, from: usize, most: usize) -> Res<(String, usize, usize, bool)> {
+    let lines: Vec<&str> = page.split_inclusive('\n').collect();
+    let total = lines.len();
+    if from == 0 || from > total.max(1) {
+        return Err(bad(format!("this page has {total} lines")));
+    }
+    let mut text = String::new();
+    let mut to = from - 1;
+    for line in lines.iter().skip(from - 1).take(most) {
+        if text.is_empty() && line.len() > LETTERS {
+            return Ok((line.chars().take(LETTERS).collect(), from, total, true));
+        }
+        if text.len() + line.len() > LETTERS {
+            break;
+        }
+        text.push_str(line);
+        to += 1;
+    }
+    Ok((text, to, total, false))
+}
+
+async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
+    let from = ask.from.unwrap_or(1);
+    let most = ask.lines.unwrap_or(LINES).clamp(1, LINES);
+    let look = move |canvas: &mut Canvas| {
+        let page = canvas.page(&ask.board)?;
+        let (text, to, total, cut) = part(&page, from, most)?;
+        let version = canvas.board(&ask.board)?.version.as_deref();
+        Ok(ReadResponse {
+            version: short(version.unwrap_or_default()),
+            board: ask.board,
+            from,
+            to,
+            total,
+            text,
+            more: to < total,
+            cut,
+        })
+    };
+    worker.look(&ask.canvas_id, look).await
+}
+
+pub fn write_down(book: &mut impl Book) {
+    book.function(
+        "canvas::board::write",
+        "Draw a screen",
+        "Draws a whole screen: a page of HTML that needs nothing from the network, or a picture. Use `assets/<name>` for \
+         pictures and Google Fonts for type; other addresses won't load. The person sees it at once. Then look at it \
+         with canvas::look. For a small change there is canvas::board::edit.",
+        write,
+    );
+    book.function(
+        "canvas::board::edit",
+        "Change part of a screen",
+        "Replaces exact pieces of a screen's HTML. A piece that isn't there once is refused with the nearest lines, and \
+         then nothing changes. On the engine's machine you may as well edit the file itself.",
+        edit,
+    );
+    book.function(
+        "canvas::board::read",
+        "Read a screen's HTML",
+        "A screen's page by lines, 400 at a time, exactly as it is.",
+        read,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_read_by_whole_lines() {
+        let page = "one\r\ntwo\n\nfour";
+        let all = part(page, 1, 9).unwrap();
+        assert_eq!(all, (page.to_string(), 4, 4, false));
+        assert_eq!(part(page, 2, 2).unwrap(), ("two\n\n".into(), 3, 4, false));
+        assert!(part(page, 5, 1).is_err());
+        assert!(part(page, 0, 1).is_err());
+        assert_eq!(part("", 1, 5).unwrap(), (String::new(), 0, 0, false));
+        // Pages as they come out of a bundler.
+        let long = format!("a\n{}\nb", "é".repeat(LETTERS));
+        assert_eq!(
+            part(&long, 1, 9).unwrap().1,
+            1,
+            "it stops before the long one"
+        );
+        let (text, to, _, cut) = part(&long, 2, 9).unwrap();
+        assert_eq!((text.chars().count(), to, cut), (LETTERS, 2, true));
+        assert_eq!(part(&long, 3, 9).unwrap().0, "b");
+    }
+
+    #[test]
+    fn base64_comes_as_people_have_it() {
+        assert_eq!(from_base64("aGk=\n", "x").unwrap(), b"hi");
+        assert_eq!(
+            from_base64("data:image/png;base64,aGk=", "x").unwrap(),
+            b"hi"
+        );
+        assert_eq!(from_base64("?", "x").unwrap_err().code, codes::BAD_REQUEST);
+        assert_eq!(
+            from_base64(&"A".repeat(12_000_000), "x").unwrap_err().code,
+            codes::TOO_BIG
+        );
+    }
+}

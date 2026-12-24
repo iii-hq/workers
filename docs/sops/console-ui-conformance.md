@@ -77,7 +77,6 @@ permission to fork base hover, selection, tooltip, or selector behavior.
 | `a2ui` | yes | Shared page chrome, sidebar, lists, overlays, controls, and neutral selection; `unwrapEnvelope` from the format subpath | Validated A2UI component graph rendering and workspace export |
 | `ade` (scope `console`) | yes | Migrated: format/hooks subpaths (`errorMessage`, `unwrapEnvelope`, `useCopyFlash`, `formatRelative`), `StatusDot`, `StatusPanel`, `Skeleton`, `EmptyState`, `Badge`/`Chip`/`Eyebrow`, `lucide-react`; token-value fallbacks dropped; sans root, mono on machine values | Key/value catalog chips, observer metadata, injectable-UI toggle board |
 | `browser` | yes | Migrated: shared hooks/format/`lucide-react`, `Toolbar`/`StatusBar`, `Eyebrow`, `MetaRow`/`ActionLine`, `BottomSheet`, `host.overlays` live preview; neutral rail/config selection | Browser feed, device toolbar, annotations, element references |
-| `canvas` | yes | Migrated: `formatRelative`/`errorMessage`/`unwrapEnvelope`, `lucide-react`, `useSplitDrag` on the editor/preview separator (keyboard resize), `usePaneState`, `StatusDot`, eyebrows, `uiClasses.pulse`; own `build.mjs` keeps the mermaid/excalidraw vendor bundles | Infinite canvas gestures and graph semantics |
 | `claude-code` | yes | Thin wrapper over the shared `@iii-workers/agent-terminal-ui` page (same page as `pi`); no local CSS | Agent terminal bound to a `shell::pty` session |
 | `code-runner` | yes | Migrated: `TerminalStream`, `MetaRow`/`Badge`/`Chip`/`Eyebrow`, `StatusPanel`, `Input`/`Checkbox` config form, `unwrapEnvelope`/`useCopyFlash`/`formatDuration` | Execution-result composition |
 | `computer` | yes | Migrated: `useContainerNarrow`, `useWorkerLive` for lifecycle events, `StatusDot`, `IconButton`, `StatusPanel`, `EmptyState`, `Skeleton`, `StatusBar`, `Eyebrow`, `lucide-react`; `useLiveFrames` stays local (stream-fed frames) | Remote-session viewport and controls |
@@ -150,7 +149,6 @@ owns; the registry refuses those at registration. See
 | storage | upload, refresh; setup: open | `U`, `R` | objects (`storage::listObjects`) |
 | memory | reload, new bank; setup: open | `R`, `N` | banks (`memory::bank::list`), memories (`memory::list`) |
 | iii-directory | new entry, filter, save; setup: open | `N`, `/`, `Mod+S` | entries (`directory::skills::list`, `directory::agents::list`) |
-| canvas | new, save, delete; setup: open | `N`, `Mod+S`, `X` | canvases (`canvas::list`) |
 | a2ui | new from template, undo, pin, export React; setup: open | `N`, `Z`, `P`, `E` | surfaces (`a2ui::surface::list`, per conversation) |
 | browser | new session, stop, address bar, ⋮ menu (find in page, zoom, screenshot, print to PDF, device toolbar, import / copy cookies, clear browsing data, diagnostics), device toolbar (viewport presets), responsive live view (tracks the pane), read-only badge, handoff banner (confirm a paused session), Console / Network / Downloads / History panes, annotate (pin / box / arrow tools, colours, undo; pins carry the element under them), send / save / download / clear annotations, saved-sets dialog; setup: open | `N`, `X`, `L`, `Mod+F`, `Mod+=`/`Mod+-`/`Mod+0`, `C`, `Mod+Enter` | sessions, downloads (`browser::downloads::list`), history (`browser::history::list`), cookies (`browser::cookies::list`), diagnostics (`browser::doctor`), saved annotation sets (state scope `annotations`) |
 | sandbox-code-runner | new, run code, refresh; setup: open | `N`, `C`, `R` | sandboxes (`sandbox::list`) |
@@ -183,8 +181,8 @@ Every page names its `data-autofocus` target. Shared `TableRow interactive` and 
   the glyph is the ide's own file-type icon set. Inside the Monaco body
   the pane reclaims the chord in the capture phase, because Monaco binds
   `Ctrl+P` to cursor-up on a Mac and cancels it before the dispatcher.
-- The ide's vertical activity rail and the three local split-pane drag
-  implementations (`ide`, `iii-directory`, `canvas`) stay local until
+- The ide's vertical activity rail and the two local split-pane drag
+  implementations (`ide`, `iii-directory`) stay local until
   `Toolbar` grows an orientation and the package gains `SplitPane`
   (`docs/plans/2026-09-16-worker-ui-migration.md`, package gaps).
 - Graphs, charts, editors, terminals, file trees, ERDs, and canvas surfaces

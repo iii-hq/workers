@@ -4,6 +4,10 @@
     "message": "iii-cloud::api only reads (GET). Changes to iii cloud (deploys, variables, settings) are the person's: ask them to make it on the iii cloud page."
   },
   {
+    "code": "SEARCH_HIDDEN",
+    "message": "The words of this log are left out here. So nothing can be looked for in them: ask without a search."
+  },
+  {
     "code": "SECRET_VIA_API",
     "message": "Secret values go through the page, not through the agent."
   },
@@ -18,6 +22,54 @@
   {
     "code": "HANDOFF_ENDED",
     "message": "This hand-off has ended (the person stopped or replaced it). The person starts a new one on the page."
+  },
+  {
+    "code": "NO_FOLDER",
+    "message": "The code of acme/courier is not on this machine."
+  },
+  {
+    "code": "AGENT_BUSY",
+    "message": "An agent is fixing something else in production. Wait until it is done, or stop it, then start again."
+  },
+  {
+    "code": "WHAT_TO_FIX",
+    "message": "Nothing here says what to fix. Point at it: a problem of a check, a failed deployment, a log line or a stretch of time."
+  },
+  {
+    "code": "NOT_YOUR_HANDOFF",
+    "message": "This hand-off is another chat's: only the agent the person gave it to can act with it."
+  },
+  {
+    "code": "CHAT_CANT_ACT",
+    "message": "This chat runs in Claude Code, and a call from there does not say which chat it is from, so its agent can't act on production by itself. It can prepare everything, and production stays yours. To let an agent act there, start it again from the page and keep its chat in iii's own agent."
+  },
+  {
+    "code": "CONFIRM_AGAIN",
+    "message": "That took too long, or this hand-off changed meanwhile. Nothing changed: say again that its agent may act on production."
+  },
+  {
+    "code": "NOT_KEPT",
+    "message": "The worker can't write down what it does (this machine's disk may be full), and in production it does nothing it can't write down. Nothing was sent. Tell the person."
+  },
+  {
+    "code": "MOVED_ON",
+    "message": "production serves #43 now (2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f, commit 3a4b5c6). That is not what you expected. Nothing was sent. Read it again, then decide."
+  },
+  {
+    "code": "ASK_THE_PERSON",
+    "message": "You deployed to production 3 times in this hand-off. Nothing was sent. Ask the person with `harness::ask`, and say what you would do."
+  },
+  {
+    "code": "SECRET_IS_THE_PERSONS",
+    "message": "PAY_KEY is a secret, or reads like one: only the person sets it. Ask with `iii-cloud::secret`. Nothing was changed."
+  },
+  {
+    "code": "PR_CHECKS",
+    "message": "Pull request #7 is open and its checks are still running, so it was not merged. Call again when they are done."
+  },
+  {
+    "code": "NOT_PUSHED",
+    "message": "GitHub does not have the commit your check found ready on iii-cloud/ready-live-1a2b3c4d. Push it, then call again."
   },
   {
     "code": "PRODUCTION_IS_THE_PERSONS",
@@ -465,7 +517,7 @@
   },
   {
     "code": "PR_HEAD_CHANGED",
-    "message": "The pull request's head is not the commit that was checked."
+    "message": "GitHub has another commit in pull request #{number} than the one that was checked: nothing was merged. Check that commit, or push the checked one."
   },
   {
     "code": "PR_NOT_MERGEABLE",
@@ -634,6 +686,10 @@
   {
     "code": "DATABASE_FROM_CLOUD",
     "message": "Do not ask for {}: iii cloud creates the database. Add the `database` worker (package://database, `version: latest`) to the compose file and set `{}: ${{DATABASE_PRIMARY_URL}}` on the container that reads it. iii cloud creates a managed Postgres (pgvector included) when the deploy is confirmed; the run here starts a local one. Pass `external: true` only when the person chose a database outside iii cloud."
+  },
+  {
+    "code": "GIVEN_ELSEWHERE",
+    "message": "{name} comes from Resend: copy it from your account there. A random value would be saved, and fail when it is used."
   },
   {
     "code": "BOUND_BY_CLOUD",
@@ -838,5 +894,69 @@
   {
     "code": "FOLDER_MISSING",
     "message": "The folder is no longer at ~/work/hello-iii: put it back, or remove the project from this list."
+  },
+  {
+    "code": "ASK_AN_OWNER",
+    "message": "Ask an owner of the team."
+  },
+  {
+    "code": "BRANCH_MOVED",
+    "message": "`iii-cloud/promote-0123456789ab` is on GitHub at another commit."
+  },
+  {
+    "code": "CLONE_FAILED",
+    "message": "git clone: repository not found"
+  },
+  {
+    "code": "GH_SIGNED_OUT",
+    "message": "This project's code isn't on this machine, and `gh` isn't signed in to GitHub."
+  },
+  {
+    "code": "GITHUB_UNREADABLE",
+    "message": "GitHub didn't give the code of these versions."
+  },
+  {
+    "code": "INTERNAL",
+    "message": "The log could not be folded."
+  },
+  {
+    "code": "MAY_BE_SET",
+    "message": "iii cloud didn't answer, so SESSION_KEY may have a new value or not. Look at it before you try again."
+  },
+  {
+    "code": "NOTHING_TO_PROMOTE",
+    "message": "`main` already has 0123456."
+  },
+  {
+    "code": "NOT_IN_BRANCH",
+    "message": "0123456 isn't in `dev`, so it can't be promoted from there."
+  },
+  {
+    "code": "NO_COMMIT",
+    "message": "#57 was not made from a commit, so its changes can't be read."
+  },
+  {
+    "code": "NO_FOLDER",
+    "message": "This project's code isn't on this machine, so its pull request can't be opened from here."
+  },
+  {
+    "code": "NO_REPOSITORY",
+    "message": "This project's repository on GitHub isn't known."
+  },
+  {
+    "code": "TOOL_TIMEOUT",
+    "message": "`git` took more than 30 s and was stopped."
+  },
+  {
+    "code": "LOGS_BUSY",
+    "message": "Other logs are being read. Try again in a moment."
+  },
+  {
+    "code": "NO_COPY",
+    "message": "This agent has no copy of the code on this computer."
+  },
+  {
+    "code": "PERSONS_DATA",
+    "message": "A person downloads this export on the iii cloud screen: its link opens all of the data to whoever has it."
   }
 ]

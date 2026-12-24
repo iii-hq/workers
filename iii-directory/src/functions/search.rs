@@ -13,6 +13,7 @@ use tracing::Instrument;
 
 use crate::config::{FunctionSearchJudgeQuestion, FunctionSearchMode, SharedConfig, SkillsConfig};
 use crate::functions::catalog_refresh::CatalogRefresh;
+use crate::functions::catalog_rounds::CatalogRounds;
 use crate::functions::registry::{
     self, RegistryCache, Worker, WorkerInfoInput, WorkerInfoOutput, WorkerListInput,
 };
@@ -30,7 +31,7 @@ use crate::surface::search_catalog as catalog;
 mod judge_tests;
 
 /// Timeout for one engine catalog call during a refresh.
-const CATALOG_TIMEOUT_MS: u64 = 5_000;
+pub(super) const CATALOG_TIMEOUT_MS: u64 = 5_000;
 /// Workers returned by one batch. A batch with more than three lanes may
 /// return two workers per lane instead, so every capability keeps its
 /// runner-up worker (see `select_preordered_ids`).
@@ -136,6 +137,8 @@ const SESSION_BAGGAGE_KEY: &str = "iii.session.id";
 /// OTel baggage key a namespace-aware harness stamps with its own engine
 /// namespace; its presence turns on the namespace fields of a search.
 const OWN_NAMESPACE_BAGGAGE_KEY: &str = "iii.own_namespace";
+/// A worker process has one catalog, so its refreshes share their rounds.
+static CATALOG_ROUNDS: CatalogRounds = CatalogRounds::new();
 static CATALOG_REFRESH: CatalogRefresh = CatalogRefresh::new();
 
 /// The live catalog: one row per distinct copy of an id, the rows of one id
@@ -144,8 +147,9 @@ static CATALOG_REFRESH: CatalogRefresh = CatalogRefresh::new();
 #[derive(Clone, Default)]
 pub struct CatalogCell {
     tools: Arc<RwLock<Arc<Vec<ToolSchema>>>>,
-    /// Written under the lock of `tools`, so that a search reads both of one
-    /// refresh.
+    /// New rows and their state are written under the lock of `tools`, so that
+    /// a search reads both of one refresh. Only a state for the rows that are
+    /// there is written without it.
     state: Arc<std::sync::Mutex<CatalogState>>,
 }
 
@@ -156,7 +160,7 @@ pub(super) struct CatalogState {
     /// not even an older one, so no search finds them. One it refuses has none
     /// either, but does not count.
     pub missing: usize,
-    /// The refresh read nothing.
+    /// The refresh read nothing that a search could find.
     pub failed: bool,
     /// What it did not read is asked for again without a change of functions.
     pub retried: bool,
@@ -394,6 +398,12 @@ external capabilities in `capabilities`. Do not search for intrinsic reasoning, 
 planning, or formatting, and do not repeat needs already represented in the conversation or \
 already satisfied. Always write every `capabilities` entry in English, even when the \
 user writes in another language; preserve proper names, URLs, and function IDs.";
+
+/// The whole answer while no catalog was ever read.
+pub(super) const SEARCH_LOADING_GUIDANCE: &str = "The function catalog is still loading, so nothing was \
+searched: this result does NOT mean that no function matches, and says nothing about what is \
+installed. Call directory::search_functions again with the same `capabilities` in a few seconds. \
+If it is still loading then, use engine::functions::list.";
 
 const SEARCH_INSTALL_GUIDANCE: &str = "No INSTALLED function matched these capabilities. The \
 `installable` entries are registry workers whose functions WOULD match, \
@@ -1407,6 +1417,12 @@ async fn registry_installable(
     .await
 }
 
+/// Whether the catalog was ever read. This worker's own public functions are
+/// registered before the first read, so a catalog that was is never empty.
+pub(crate) fn catalog_loaded(catalog: &[ToolSchema]) -> bool {
+    !catalog.is_empty()
+}
+
 /// The whole answer when no catalog was ever read and the last try failed.
 pub(super) fn failed_guidance(retried: bool) -> String {
     let again = match retried {
@@ -1424,7 +1440,10 @@ now. {again}"
 pub(super) fn missing_note(missing: usize, retried: bool) -> String {
     let instead = match retried {
         true => "search again later, or use engine::functions::list.",
-        false => "use engine::functions::list.",
+        false => {
+            "use engine::functions::list. Loading is tried again when a function of the engine \
+changes."
+        }
     };
     format!(
         "Not loaded yet: {missing} of the engine's functions. No match does not mean that there \
@@ -1462,9 +1481,12 @@ pub async fn search_functions(
         let tools = deps.catalog.read().await;
         (tools.clone(), deps.catalog.state())
     };
-    if tools.is_empty() && state.failed {
+    if !catalog_loaded(&tools) {
         return Ok(SearchFunctionsResponse {
-            guidance: failed_guidance(state.retried),
+            guidance: match state.failed {
+                true => failed_guidance(state.retried),
+                false => SEARCH_LOADING_GUIDANCE.to_string(),
+            },
             workers: Vec::new(),
             installable: Vec::new(),
             skills: Vec::new(),
@@ -2629,6 +2651,7 @@ pub(super) async fn activate_catalog(
 }
 
 /// Refresh the catalog from the engine ([`CatalogRefresh`]); `true` = changed.
+/// Calls during a running refresh share the one after it ([`CatalogRounds`]).
 pub async fn refresh_catalog(
     iii: &IIIClient,
     cell: &CatalogCell,
@@ -2637,29 +2660,26 @@ pub async fn refresh_catalog(
     let iii = iii.clone();
     let cell = cell.clone();
     let semantic = semantic.clone();
-    match tokio::spawn(async move {
-        let call = move |function_id: &'static str, payload| {
-            let iii = iii.clone();
-            async move {
-                iii.call(CallRequest {
-                    function_id: function_id.into(),
-                    payload,
-                    action: None,
-                    timeout_ms: Some(CATALOG_TIMEOUT_MS),
-                })
-                .await
-            }
-        };
-        CATALOG_REFRESH
-            .refresh(call, cell, semantic)
+    let call = move |function_id: &'static str, payload| {
+        let iii = iii.clone();
+        async move {
+            iii.call(CallRequest {
+                function_id: function_id.into(),
+                payload,
+                action: None,
+                timeout_ms: Some(CATALOG_TIMEOUT_MS),
+            })
             .await
-            .map_err(|_| "catalog_fetch_failed".to_string())
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err("catalog_refresh_task_failed".into()),
-    }
+        }
+    };
+    CATALOG_ROUNDS
+        .refresh(async move {
+            CATALOG_REFRESH
+                .refresh(call, cell, semantic)
+                .await
+                .map_err(|_| "catalog_fetch_failed".to_string())
+        })
+        .await
 }
 
 /// The engine's function-set changes.
@@ -2670,7 +2690,7 @@ const FUNCTIONS_ON_CHANGED_FN: &str = "engine::on-functions-changed";
 /// observer is NOT here — it follows the `inject_hint` config knob
 /// (crate::hook::apply). The observer lives as long as the worker's
 /// connection.
-pub fn observe_catalog_changes(iii: &IIIClient) {
+fn observe_catalog_changes(iii: &IIIClient) {
     iii.observe(catalog_changes_source(), "directory::on-functions-change");
 }
 
@@ -2679,9 +2699,34 @@ fn catalog_changes_source() -> Source {
     Source::function(FUNCTIONS_ON_CHANGED_FN).capture([Capture::Output])
 }
 
+/// Serve the search and load its catalog, in the background: an engine that
+/// answers slowly must not hold up the rest of the worker's start. A search
+/// says that the catalog is loading until it is.
+pub fn start(iii: &Arc<IIIClient>, deps: &Deps) {
+    let (client, cell, semantic) = (iii.clone(), deps.catalog.clone(), deps.semantic.clone());
+    start_with(iii, deps, async move {
+        refresh_catalog(&client, &cell, &semantic).await
+    });
+}
+
+/// [`start`] with any first refresh.
+fn start_with(
+    iii: &Arc<IIIClient>,
+    deps: &Deps,
+    first_refresh: impl Future<Output = Result<bool, String>> + Send + 'static,
+) {
+    register(iii, deps);
+    observe_catalog_changes(iii);
+    tokio::spawn(async move {
+        if first_refresh.await.is_err() {
+            tracing::warn!("first search catalog refresh failed; it is tried again");
+        }
+    });
+}
+
 /// Register the public search function, the internal catalog listener, and
 /// the internal pre-generate hook.
-pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
+fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     let specs = catalog();
 
     let search_deps = deps.clone();
@@ -3178,6 +3223,78 @@ mod tests {
             );
         }
         catalog_from_entries(&listed, &entries)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_first_refresh_holds_up_neither_the_start_nor_a_search() {
+        let iii = Arc::new(IIIClient::new("ws://127.0.0.1:1"));
+        let deps = search_deps(Vec::new());
+        let cell = deps.catalog.clone();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let first_refresh = async move {
+            *cell.write().await = answered.await.unwrap();
+            Ok(true)
+        };
+        let begin = tokio::time::Instant::now();
+        start_with(&iii, &deps, first_refresh);
+        // Registered by now: the client refuses a second registration.
+        let again = std::panic::AssertUnwindSafe(|| register(&iii, &deps));
+        assert!(std::panic::catch_unwind(again).is_err());
+        let search = || async {
+            let request = SearchFunctionsRequest {
+                capabilities: vec!["read a stored state value".into()],
+                namespace: None,
+            };
+            search_functions(&deps, request).await.unwrap()
+        };
+
+        let loading = search().await;
+        assert!(begin.elapsed().is_zero());
+        assert_eq!(loading.guidance, SEARCH_LOADING_GUIDANCE);
+        assert!(loading.workers.is_empty());
+
+        answer
+            .send(Arc::new(vec![ToolSchema {
+                name: "state::get".into(),
+                description: "Read a stored state value".into(),
+                parameters: json!({}),
+                namespaces: vec!["default".into()],
+            }]))
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        let loaded = search().await;
+        assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
+        assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
+    }
+
+    /// The rounds of the process are the ones [`refresh_catalog`] uses.
+    #[tokio::test(start_paused = true)]
+    async fn refresh_catalog_shares_the_rounds_of_the_process() {
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let running = tokio::spawn(CATALOG_ROUNDS.refresh(async move {
+            ended.await.unwrap();
+            Ok(false)
+        }));
+        tokio::task::yield_now().await;
+        // This client never connects: the round this one brings fails.
+        let cell = CatalogCell::default();
+        let refresh = tokio::spawn({
+            let cell = cell.clone();
+            async move {
+                let iii = IIIClient::new("ws://127.0.0.1:1");
+                refresh_catalog(&iii, &cell, &SemanticSearch::default()).await
+            }
+        });
+        tokio::task::yield_now().await;
+        let sharing = tokio::spawn(CATALOG_ROUNDS.refresh(async { Ok(false) }));
+        tokio::task::yield_now().await;
+        end.send(()).unwrap();
+        assert_eq!(running.await.unwrap(), Ok(false));
+        let failed = Err("catalog_fetch_failed".to_string());
+        assert_eq!(refresh.await.unwrap(), failed);
+        // Answered by the round of `refresh_catalog`, not by its own.
+        assert_eq!(sharing.await.unwrap(), failed);
+        assert!(cell.state().failed);
     }
 
     #[test]
@@ -4381,7 +4498,7 @@ mod tests {
             response.installable[0].install.payload,
             json!({ "worker": "mailer" })
         );
-        *deps.catalog.write().await = Arc::new(Vec::new());
+        *deps.catalog.write().await = Arc::new(vec![namespaced("a::b", &[])]);
         let installable_only = search_functions(
             &deps,
             SearchFunctionsRequest {
@@ -4518,7 +4635,7 @@ mod tests {
             namespace: None,
         };
 
-        let response = search_functions(&search_deps(Vec::new()), request)
+        let response = search_functions(&search_deps(vec![namespaced("a::b", &[])]), request)
             .await
             .unwrap();
 
@@ -4538,7 +4655,7 @@ mod tests {
             capabilities: (1..=8).map(|n| format!("cap {n}")).collect(),
         };
 
-        let response = search_functions(&search_deps(Vec::new()), request)
+        let response = search_functions(&search_deps(vec![namespaced("a::b", &[])]), request)
             .await
             .unwrap();
 

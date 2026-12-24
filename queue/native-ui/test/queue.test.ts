@@ -538,6 +538,22 @@ describe('all of them', () => {
     expect(badge ? read(host, 'desk-emails') : host.prop('desk-emails', 'subtitle')).toContain('41 gave up')
   })
 
+  // A Row centres what is shorter than it, and on Android a Scroll is only as tall as what it holds.
+  it.each([
+    ['root', 'desk', 'desk-panel'],
+    ['gave-up', 'triage-panel'],
+  ])('%s has its columns from the top, however short', async (page, ...columns) => {
+    host = await app(world(), { stay: true, env: { windowClass: 'wide', width: 816, height: 820 } })
+    await host.mount(page, page === 'root' ? {} : { queue: 'emails' })
+    await host.settle()
+    const beside = host.findAll({ type: 'Row' }).filter((r) => r.slots?.children?.some((c) => c.type === 'Scroll'))
+    expect(beside.map((r) => r.props?.align)).toEqual(['stretch'])
+    const tags = beside[0].slots?.children?.map((c) => c.props?.testTag)
+    expect(tags).toEqual(expect.arrayContaining(columns))
+    // None goes its own way.
+    expect(beside[0].slots?.children?.filter((c) => c.props?.alignSelf || c.props?.height)).toEqual([])
+  })
+
   it('without room for the charts leaves them out', async () => {
     host = await app(world(), { env: { windowClass: 'wide', width: 800, height: 600 } })
     expect(host.findAll('pace-emails')).toEqual([])

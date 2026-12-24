@@ -894,6 +894,27 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
     let listed = invoke(&console, ids::LIST, json!({})).await.unwrap();
     assert!(!listed.to_string().contains(VALUE), "{listed}");
     assert_eq!(listed["secrets"][0]["backend"], "stand-in");
+    let reference = items.lock().unwrap().keys().next().unwrap().clone();
+    assert_eq!(
+        invoke(&backend, ids::BACKEND_REFERENCES, json!({}))
+            .await
+            .unwrap(),
+        json!({"references": [reference]})
+    );
+    let similar = connect(&engine.url, "stand-in-copy").await;
+    let cli = connect(&engine.url, "iii-cli:call").await;
+    for caller in [&console, &intruder, &similar, &cli] {
+        let error = invoke(
+            caller,
+            ids::BACKEND_REFERENCES,
+            json!({"_caller_worker_id": "stand-in"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(remote_code(error), "SECRET_FORBIDDEN");
+    }
+    similar.shutdown_async().await;
+    cli.shutdown_async().await;
 
     let resolved = invoke(
         &router,

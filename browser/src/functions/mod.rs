@@ -26,6 +26,7 @@ pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
+pub mod render_html;
 pub mod render_pdf_page;
 pub mod resize;
 pub mod run;
@@ -197,12 +198,12 @@ pub const OBSCURA_INSTALL_DESC: &str = "Download the pinned Obscura release (abo
      `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when \
      the pinned version is already installed, unless force=true.";
 pub const HANDOFF_ID: &str = "browser::handoff";
-pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page \
-     continue banner and block until the human clicks it, a browser::handoff::confirm call \
-     resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
+pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): ask \
+     for it beside the tab's live view and block until the human presses the button there, a \
+     browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
      expected page state after it returns.";
 pub const HANDOFF_CONFIRM_ID: &str = "browser::handoff::confirm";
-pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a \
+pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the oldest pending handoff of a \
      session_id. The console calls this when the human confirms outside the page.";
 pub const CONSOLE_READ_ID: &str = "browser::console::read";
 pub const CONSOLE_READ_DESC: &str = "Read the session's captured console: console.* calls, uncaught exceptions, and \
@@ -284,6 +285,16 @@ pub const RENDER_PDF_PAGE_DESC: &str = "Draw one page of a PDF given as base64 b
      browser::screenshot. Uses a separate Chromium context without a session or file URL. \
      Page numbers start at 1. A page past the end draws the last page again. SDK traces may \
      include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.";
+pub const RENDER_HTML_ID: &str = "browser::render-html";
+pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and return the picture as base64. The page is alone in \
+     a browser of its own: its scripts run, and nothing in it reaches the network, a file or \
+     another page, so what it shows must be inside it: pictures and fonts as data: addresses, \
+     styles in <style>. measure runs a script beside the page's and returns what it found; \
+     errors tells what the page's script threw and the addresses it didn't get, or only their \
+     scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, \
+     timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, \
+     chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless \
+     III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
      suggestions. Filter with query. browser::history moves back / forward / reloads instead.";
@@ -441,6 +452,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             RENDER_PDF_PAGE_ID,
             RENDER_PDF_PAGE_DESC,
         ),
+        spec::<render_html::RenderHtmlInput, render_html::RenderHtmlOutput>(
+            RENDER_HTML_ID,
+            RENDER_HTML_DESC,
+        ),
         spec::<history_list::HistoryListInput, history_list::HistoryListOutput>(
             HISTORY_LIST_ID,
             HISTORY_LIST_DESC,
@@ -519,6 +534,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_zoom(iii, sessions);
     register_pdf(iii, sessions);
     register_render_pdf_page(iii, sessions);
+    register_render_html(iii, sessions);
     register_history_list(iii, sessions);
     register_clear_data(iii, sessions);
     register_clear_browser_data(iii, sessions);
@@ -732,7 +748,8 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
-                let out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
+                let sx = &sx;
+                let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
                     async move {
                         let (headless, console_entries) = match &live {
@@ -774,10 +791,16 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
                             console_entries,
+                            handoffs: Vec::new(),
                         }
                     }
                 }))
                 .await;
+                // Read last: a slow tab holds the answer up, and what waits
+                // for a human must be as of the answer.
+                for tab in &mut out {
+                    tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                }
                 Ok::<_, Error>(sessions::ListOutput { sessions: out })
             }
         })
@@ -2124,6 +2147,42 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// Mounts the banner in a tab that has its own window and returns once its
+/// button is clicked. Never returns otherwise: a headless tab gets no banner
+/// (its viewer shows the request beside the page, where it covers nothing),
+/// and a page that rejects the binding or the injection leaves the confirm
+/// call to resolve the handoff.
+async fn in_page_confirm(session: &Session, waiting: &handoff::WaitingHandoff) {
+    if !session.headless {
+        // Listen first, then expose the binding, then mount the banner, so
+        // no click can land before the listener.
+        let clicks = session
+            .page
+            .event_listener::<cdp_rt::EventBindingCalled>()
+            .await;
+        let _ = session
+            .page
+            .execute(cdp_rt::AddBindingParams::new(handoff::BINDING))
+            .await;
+        let _ = session
+            .page
+            .evaluate(handoff::banner_script(
+                &waiting.handoff_id,
+                &waiting.instructions,
+                &waiting.confirm_label,
+            ))
+            .await;
+        if let Ok(mut clicks) = clicks {
+            while let Some(event) = futures::StreamExt::next(&mut clicks).await {
+                if handoff::is_in_page_confirm(&event.name, &event.payload, &waiting.handoff_id) {
+                    return;
+                }
+            }
+        }
+    }
+    std::future::pending().await
+}
+
 fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -2136,27 +2195,15 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
-                let (handoff_id, mut confirm_rx) = sx.register_handoff(&req.session_id);
-                // The continue control reports its click through a CDP
-                // binding: listen first, then expose the binding, then mount
-                // the banner, so no click can land before the listener.
-                // Best-effort: on a page that rejects the binding or the
-                // injection the confirm-call path still resolves the same
-                // handoff.
-                let mut clicks = session
-                    .page
-                    .event_listener::<cdp_rt::EventBindingCalled>()
-                    .await
-                    .ok();
-                let _ = session
-                    .page
-                    .execute(cdp_rt::AddBindingParams::new(handoff::BINDING))
-                    .await;
-                let _ = session
-                    .page
-                    .evaluate(handoff::banner_script(&handoff_id, &req.instructions))
-                    .await;
-
+                let (waiting, mut confirm_rx) = sx.register_handoff(
+                    &req.session_id,
+                    &req.instructions,
+                    handoff::confirm_label(req.confirm_label.as_deref()),
+                );
+                let handoff_id = waiting.handoff_id.clone();
+                // Told before anything is asked of the page: a page that is
+                // loading, or that never answers, must not keep the request
+                // from the human.
                 sx.emitter
                     .emit(
                         EventKind::HandoffRequested,
@@ -2164,44 +2211,29 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         &HandoffRequestedEvent {
                             session_id: req.session_id.clone(),
                             handoff_id: handoff_id.clone(),
-                            instructions: req.instructions.clone(),
-                            timestamp: now_ms(),
+                            instructions: waiting.instructions.clone(),
+                            confirm_label: waiting.confirm_label.clone(),
+                            timestamp: waiting.timestamp,
                         },
                     )
                     .await;
 
                 // Park until: a confirm call fires the oneshot, the human
-                // clicks the in-page control (the binding event), or the
+                // clicks the in-page button (the binding event), or the
                 // timeout fires. Nothing re-reads the page meanwhile.
-                let deadline = tokio::time::Instant::now() + wait;
-                let via = loop {
-                    let click = async {
-                        match clicks.as_mut() {
-                            Some(events) => futures::StreamExt::next(events).await,
-                            None => std::future::pending().await,
-                        }
-                    };
-                    tokio::select! {
-                        // Ok = a confirm call fired the sender; Err = the
-                        // sender was dropped (session stopped mid-handoff).
-                        res = &mut confirm_rx => break if res.is_ok() { "confirm_call" } else { "cancelled" },
-                        _ = tokio::time::sleep_until(deadline) => break "timeout",
-                        // A closed stream (page gone) disables this branch;
-                        // the confirm channel or the timeout ends the wait.
-                        Some(event) = click => {
-                            if handoff::is_in_page_confirm(&event.name, &event.payload, &handoff_id) {
-                                break "in_page";
-                            }
-                        }
-                    }
+                let mut via = tokio::select! {
+                    // Ok = a confirm call fired the sender; Err = the
+                    // sender was dropped (session stopped mid-handoff).
+                    res = &mut confirm_rx => if res.is_ok() { "confirm_call" } else { "cancelled" },
+                    _ = tokio::time::sleep(wait) => "timeout",
+                    _ = in_page_confirm(&session, &waiting) => "in_page",
                 };
-                drop(clicks);
 
                 sx.drop_handoff(&handoff_id);
-                let _ = session
-                    .page
-                    .evaluate(handoff::remove_script(&handoff_id))
-                    .await;
+                // A confirm that came as the wait ended was told it counts.
+                if via != "confirm_call" && confirm_rx.try_recv().is_ok() {
+                    via = "confirm_call";
+                }
                 sx.emitter
                     .emit(
                         EventKind::HandoffResolved,
@@ -2214,6 +2246,14 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         },
                     )
                     .await;
+                if !session.headless {
+                    // Best-effort and short: the answer is already in.
+                    let _ = timeout(
+                        Duration::from_secs(2),
+                        session.page.evaluate(handoff::remove_script(&handoff_id)),
+                    )
+                    .await;
+                }
                 session.touch();
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 Ok::<_, Error>(handoff::HandoffOutput {
@@ -2798,6 +2838,39 @@ fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(RENDER_PDF_PAGE_DESC),
+    );
+}
+
+fn register_render_html(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        RENDER_HTML_ID,
+        RegisterFunction::new_async(move |req: render_html::RenderHtmlInput| {
+            let sx = sx.clone();
+            async move {
+                let job = render_html::Job::check(req).map_err(handler_err)?;
+                let config = sx.config.load_full();
+                let drawn = sx
+                    .html_renderer
+                    .render(&config, &job)
+                    .await
+                    .map_err(handler_err)?;
+                Ok::<_, Error>(render_html::RenderHtmlOutput {
+                    data: drawn.data,
+                    mime: job.format.mime().to_string(),
+                    width: drawn.width,
+                    height: drawn.height,
+                    page: drawn.page,
+                    measured: drawn.measured,
+                    errors: drawn.errors,
+                })
+            }
+        })
+        .description(RENDER_HTML_DESC)
+        // The document and its picture are somebody's work in progress.
+        .observable(false)
+        // What the iii app and the registry show a person.
+        .metadata(json!({ "title": "Draw a page as a picture" })),
     );
 }
 
