@@ -175,5 +175,7 @@ export function harnessLogo(
   harness: Pick<HarnessEntry, 'id' | 'mark' | 'icon_svg'>,
 ): FoundLogo | null {
   if (harness.id === 'iii') return known('iii')
-  return known(harness.mark) ?? providerLogo(harness.id, harness.icon_svg)
+  return (
+    providerLogo(harness.mark) ?? providerLogo(harness.id, harness.icon_svg)
+  )
 }

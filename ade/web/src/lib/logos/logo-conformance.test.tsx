@@ -7,6 +7,7 @@ import {
   HARNESSES,
   LogoSheet,
   PROVIDERS,
+  pinHarnesses,
 } from '@/components/chat/Logos.stories'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { JUDGE_OPTIONS } from '@/lib/onboarding/catalog'
@@ -83,11 +84,13 @@ describe('one set of logos', () => {
 
 describe('every logo in every spot', () => {
   const page = document.createElement('div')
+  const unpin = pinHarnesses()
   page.innerHTML = renderToStaticMarkup(
     <TooltipProvider>
       <LogoSheet />
     </TooltipProvider>,
   )
+  unpin()
   /** What a reader sees of each logo: which one, its drawing and colours. */
   const looks = (root: Element) =>
     [...root.querySelectorAll('[data-logo]')].map((mark) =>

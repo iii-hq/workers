@@ -153,10 +153,18 @@ function Spots({
   )
 }
 
-/** Every logo in every spot, in the theme of the page. */
-export function LogoSheet() {
+/** The made-up harnesses for `LogoSheet`; the answer puts the stores back. */
+export function pinHarnesses(): () => void {
   setChatCapabilitiesForTests({ harnesses: true })
   setHarnessCatalogForTests(catalog)
+  return () => {
+    setChatCapabilitiesForTests(null)
+    setHarnessCatalogForTests(null)
+  }
+}
+
+/** Every logo in every spot, in the theme of the page. */
+export function LogoSheet() {
   return (
     <div className="flex h-dvh w-full flex-col gap-10 overflow-y-auto bg-bg p-6 text-ink *:shrink-0">
       <Spots
@@ -302,6 +310,7 @@ const meta: Meta<typeof LogoSheet> = {
   title: 'Chat/Logos',
   component: LogoSheet,
   parameters: { layout: 'fullscreen' },
+  beforeEach: pinHarnesses,
   // The rest are read by lib/logos/logo-conformance.test.tsx.
   includeStories: ['Light', 'Dark'],
 }

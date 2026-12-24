@@ -34,6 +34,12 @@ test('the catalogue’s mark names the logo of a harness the console has no entr
   )
 })
 
+test('the mark may be an agent only the ACP registry has', () => {
+  expect(
+    markup({ id: 'poolside-tmux', name: 'Poolside', mark: 'acp-poolside' }),
+  ).toContain('data-logo="poolside"')
+})
+
 test('a mark nobody knows falls back to the id, before the harness’s own logo', () => {
   expect(
     markup({ id: 'acp-claude', name: 'X', mark: 'nobody', icon_svg: svg }),
