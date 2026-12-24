@@ -146,6 +146,8 @@ const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
 
 /** How long after the list of models a chat may still get its own. */
 const NO_MODEL_AFTER_MS = 1_000
+/** How long an Enter waits for a list of models that does not load. */
+const MODELS_LOAD_WITHIN_MS = 15_000
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {
@@ -901,9 +903,14 @@ export function Composer({
 
   // The list of models still loads: there is one to send with in a moment.
   const modelToCome = !model && Boolean(catalogLoading)
+  // The Enter that waits for it: the draft it was pressed on, as in
+  // `pendingSubmitRef`, which can hold other sends as well.
+  const [waitsForModel, setWaitsForModel] = useState<string | null>(null)
+  const giveUpOnModelRef = useRef(false)
   const handleSubmit = useCallback(() => {
     const words = browseId === null && textRef.current.trim() !== ''
-    if (submitDisabled || (modelToCome && words)) {
+    const wait = modelToCome && words && !giveUpOnModelRef.current
+    if (submitDisabled || wait) {
       // A chat that has just opened is still reading its transcript, or the
       // console its models: the send is held and goes the moment it can (the
       // pending-send effect below), its text left in the editor until then.
@@ -912,6 +919,7 @@ export function Composer({
         pendingSubmitRef.current =
           lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
           textRef.current
+        if (wait) setWaitsForModel(pendingSubmitRef.current)
       }
       return
     }
@@ -1293,16 +1301,37 @@ export function Composer({
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
-  // The models are here and none is for this chat: an Enter that waited for
-  // one goes the usual way, which says so. Not at once, as the chat takes its
-  // model a moment after the list has loaded.
+  // No model came for the Enter that waits: it goes the usual way, which says
+  // so. Not at once after the list has loaded, as the chat takes its model a
+  // moment later; and a list that never loads is not waited for forever.
+  const handleSubmitRef = useRef(handleSubmit)
+  handleSubmitRef.current = handleSubmit
   useEffect(() => {
-    if (submitDisabled || model || catalogLoading) return
-    const timer = setTimeout(() => {
-      if (pendingSubmitRef.current !== null) handleSubmit()
-    }, NO_MODEL_AFTER_MS)
+    if (waitsForModel === null || submitDisabled) return
+    if (model) {
+      setWaitsForModel(null)
+      return
+    }
+    const timer = setTimeout(
+      () => {
+        setWaitsForModel(null)
+        if (pendingSubmitRef.current !== waitsForModel) return
+        giveUpOnModelRef.current = true
+        handleSubmitRef.current()
+        giveUpOnModelRef.current = false
+      },
+      catalogLoading ? MODELS_LOAD_WITHIN_MS : NO_MODEL_AFTER_MS,
+    )
     return () => clearTimeout(timer)
-  }, [submitDisabled, model, catalogLoading, handleSubmit])
+  }, [waitsForModel, submitDisabled, model, catalogLoading])
+  // Another harness has other models: the person looks at them first.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a change of harness ends the wait.
+  useEffect(() => {
+    if (pendingSubmitRef.current === waitsForModel) {
+      pendingSubmitRef.current = null
+    }
+    setWaitsForModel(null)
+  }, [harness])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.

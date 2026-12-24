@@ -29,6 +29,7 @@ async function render(
     holdSubmit = false,
     model = 'anthropic::claude-sonnet-5-5' as string | null,
     catalogLoading = false,
+    harness = 'iii',
   } = {},
 ) {
   await act(async () =>
@@ -36,6 +37,7 @@ async function render(
       <Composer
         model={model}
         catalogLoading={catalogLoading}
+        harness={harness}
         modelOptions={[]}
         permissionMode="manual"
         thinkingLevel="default"
@@ -75,7 +77,7 @@ async function edit(text: string) {
   if (!editor) throw new Error('no editor')
   await act(async () => {
     loadEditorText(editor.__lexicalEditor, text)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await Promise.resolve()
   })
 }
 
@@ -199,18 +201,66 @@ describe('an Enter while the chat cannot send yet', () => {
     })
   })
 
-  it('is let through when the list has none for this chat, which says so', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
+  describe('when no model comes', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+    const pass = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+
+    it('goes the usual way a moment after the list, however often the chat renders', async () => {
       const onSubmit = vi.fn()
       await render(onSubmit, noModelsYet)
       await pressEnter()
-      await render(onSubmit, { model: null })
-      await act(async () => vi.advanceTimersByTime(1_000))
+      for (let i = 0; i < 4; i += 1) {
+        await render(() => onSubmit(), { model: null })
+        await pass(300)
+      }
       expect(onSubmit).toHaveBeenCalledOnce()
-    } finally {
-      vi.useRealTimers()
-    }
+    })
+
+    it('goes the usual way when the list does not load at all', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      await pass(14_000)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await pass(1_000)
+      expect(onSubmit).toHaveBeenCalledOnce()
+    })
+
+    it('leaves alone what else waits for a model', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      await edit('')
+      await act(async () => {
+        insertIntoComposer('Tree: Pear', { submit: true })
+      })
+      await render(onSubmit, { model: null })
+      await pass(20_000)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await render(onSubmit)
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+        text: 'Tree: Pear',
+        attachments: [],
+      })
+    })
+  })
+
+  it('is forgotten when the person picks another harness', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, noModelsYet)
+    await pressEnter()
+    await render(onSubmit, { ...noModelsYet, harness: 'codex' })
+    await render(onSubmit, { harness: 'codex' })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(PROMPT)
   })
 
   it('is not sent when the text changed while the models loaded', async () => {
