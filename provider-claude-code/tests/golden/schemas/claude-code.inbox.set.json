@@ -1,5 +1,5 @@
 {
-  "description": "Internal: turns claude-code::inbox::get's always on (writes accept in each of those files; Claude Code delivers what it holds at once) or off (removes the key where it is accept; a hold or refuse the person wrote stays). Every other byte of a file stays, and a link is written at its target. Answers the state read back. Errors: locked, and invocation_failed when a file could not be written.",
+  "description": "Internal: turns claude-code::inbox::get's always on (writes accept in each of those files, or in none when one cannot be written; Claude Code delivers what it holds at once) or off (removes the key where it is accept; a hold or refuse the person wrote stays). Every other byte of a file stays, and a link is written at its target. Answers the state read back. Errors: locked, and invocation_failed when a file could not be read or written (after off, that one may still accept).",
   "function_id": "claude-code::inbox::set",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

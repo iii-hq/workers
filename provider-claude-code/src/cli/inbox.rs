@@ -19,6 +19,7 @@ use crate::cli::worker::Worker;
 /// The setting: `accept`, `hold` or `refuse`. Read live by Claude Code.
 pub const KEY: &str = "crossSessionInbound";
 pub const ACCEPT: &str = "accept";
+const LOCKED: &str = "Your organization's settings decide this.";
 const EXPIRY_KEY: &str = "dialogExpiry";
 /// The milliseconds a session's dialogs wait for an answer. Over
 /// `dialogExpiry`.
@@ -183,9 +184,21 @@ fn user_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// What the settings file `file` says; an error when it cannot be read as
+/// one, which is not to say nothing.
+fn said(file: &Path) -> Result<Value, String> {
+    let read = match std::fs::read(file) {
+        Ok(bytes) => edit::value_of(Some(&bytes), KEY),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => Err(format!("could not be read ({e})")),
+    };
+    read.map_err(|why| format!("{} {why}", file.display()))
+}
+
 /// `claude-code::inbox::get`'s answer, from the settings files `files` and
-/// the managed ones.
-fn state(files: &[PathBuf], managed: &[PathBuf]) -> Value {
+/// the managed ones. Some that accept and some that do not is `always` false
+/// with the value `accept`.
+fn state(files: &[PathBuf], managed: &[PathBuf]) -> Result<Value, String> {
     let known = |value: &Value| {
         value
             .as_str()
@@ -193,42 +206,94 @@ fn state(files: &[PathBuf], managed: &[PathBuf]) -> Value {
             .map(str::to_string)
     };
     if let Some(value) = managed_value(managed) {
-        return json!({
+        return Ok(json!({
             "v": 1,
             "always": value == ACCEPT,
             "value": known(&value),
-            "locked": { "text": "Your organization's settings decide this." },
-        });
+            "locked": { "text": LOCKED },
+        }));
     }
-    let values: Vec<Value> = files.iter().map(|file| read(file)[KEY].clone()).collect();
+    let values = files
+        .iter()
+        .map(|file| said(file))
+        .collect::<Result<Vec<_>, _>>()?;
     let always = !values.is_empty() && values.iter().all(|v| v == ACCEPT);
-    // The first that keeps it from being always, the worker's own folder's
-    // when it does.
+    // With none that accepts, the worker's own folder's.
     let value = values
         .iter()
-        .find(|v| always || *v != ACCEPT)
+        .find(|v| *v == ACCEPT)
+        .or(values.first())
         .and_then(known);
-    json!({ "v": 1, "always": always, "value": value, "locked": null })
+    Ok(json!({ "v": 1, "always": always, "value": value, "locked": null }))
 }
 
-/// Turns `always` on or off in every file of `files`; the first error once
-/// all were tried.
-fn write(files: &[PathBuf], always: bool) -> Result<(), String> {
-    let mut failed = None;
+/// The settings files that turning `always` on writes, and what each said
+/// before (Null: nothing). One that says `accept` already is none of them.
+pub type Over = Vec<(PathBuf, Value)>;
+
+/// The files of `files` to write for `always`; an error, with none written
+/// yet, when one cannot be read.
+fn over(files: &[PathBuf]) -> Result<Over, String> {
+    let mut over = Vec::new();
     for file in files {
-        let done = if always {
-            edit::rewrite(file, |before| edit::with_key(before, KEY, &json!(ACCEPT)))
-        } else if read(file)[KEY] == ACCEPT {
-            // A `hold` or `refuse` the person wrote stays.
-            edit::rewrite(file, |before| edit::without_key(before, KEY))
-        } else {
-            Ok(false)
-        };
-        if let Err(error) = done {
-            failed.get_or_insert(error);
+        let said = said(file)?;
+        if said != ACCEPT {
+            over.push((file.clone(), said));
         }
     }
-    failed.map_or(Ok(()), Err)
+    Ok(over)
+}
+
+/// Whether each file of `over` says `accept` now.
+pub(crate) fn all_accept(over: &[(PathBuf, Value)]) -> bool {
+    over.iter()
+        .all(|(file, _)| said(file).is_ok_and(|said| said == ACCEPT))
+}
+
+/// Turns `always` on in the files of `over`: in every one, or in none. When
+/// one cannot be written, those written before it say again what they did.
+fn turn_on(over: &[(PathBuf, Value)]) -> Result<(), String> {
+    for (at, (file, was)) in over.iter().enumerate() {
+        let written = edit::rewrite(file, |before| {
+            if edit::value_of(before, KEY)? != *was {
+                return Err("changed meanwhile".into());
+            }
+            edit::with_key(before, KEY, &json!(ACCEPT))
+        });
+        if let Err(why) = written {
+            return Err(match take_back(&over[..at]) {
+                Ok(()) => why,
+                Err(left) => format!(
+                    "{why}. Taking it back failed too, so conversations on these settings now take every message: {left}"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Has each file of `over` that says `accept` say what it did before. What
+/// anyone else wrote since stays. All are tried; an error names those that
+/// may still say `accept`.
+fn take_back(over: &[(PathBuf, Value)]) -> Result<(), String> {
+    let mut left = Vec::new();
+    for (file, was) in over {
+        let done = edit::rewrite(file, |now| {
+            if edit::value_of(now, KEY)? != ACCEPT {
+                Ok(None)
+            } else if was.is_null() {
+                edit::without_key(now, KEY)
+            } else {
+                edit::with_key(now, KEY, was)
+            }
+        });
+        left.extend(done.err());
+    }
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(left.join("; "))
+    }
 }
 
 fn error(code: &str, message: String) -> Error {
@@ -236,6 +301,30 @@ fn error(code: &str, message: String) -> Error {
         code: code.into(),
         message,
         stacktrace: None,
+    }
+}
+
+fn unreadable(why: String) -> Error {
+    error(
+        "invocation_failed",
+        format!("Claude Code's settings could not be read: {why}"),
+    )
+}
+
+fn written(done: Result<Result<(), String>, tokio::task::JoinError>) -> Result<(), Error> {
+    done.unwrap_or_else(|e| Err(e.to_string())).map_err(|why| {
+        error(
+            "invocation_failed",
+            format!("Claude Code's settings could not be written: {why}"),
+        )
+    })
+}
+
+/// An error when the organization decides: nothing of the person's counts.
+fn unlocked() -> Result<(), Error> {
+    match managed_value(&managed_files()) {
+        Some(_) => Err(error("locked", LOCKED.into())),
+        None => Ok(()),
     }
 }
 
@@ -286,34 +375,44 @@ impl Worker {
 
     /// `claude-code::inbox::get`.
     pub async fn inbox_get(&self) -> Result<Value, Error> {
-        Ok(state(&self.inbox_files().await?, &managed_files()))
+        state(&self.inbox_files().await?, &managed_files()).map_err(unreadable)
     }
 
     /// `claude-code::inbox::set`.
     pub async fn inbox_set(self: &Arc<Self>, always: bool) -> Result<Value, Error> {
-        let files = self.inbox_files().await?;
-        let now = state(&files, &managed_files());
-        if let Some(text) = now["locked"]["text"].as_str() {
-            return Err(error("locked", text.to_string()));
+        let _grants = self.grants.lock().await;
+        if always {
+            let over = self.inbox_over().await?;
+            self.inbox_on(over).await?;
+        } else {
+            unlocked()?;
+            // Before the files: no answer given earlier turns it on again.
+            self.turned_off().await;
+            let files = self.inbox_files().await?;
+            let off = files.into_iter().map(|file| (file, Value::Null)).collect();
+            self.inbox_back(off).await?;
         }
-        let written = tokio::task::spawn_blocking({
-            let files = files.clone();
-            move || write(&files, always)
-        })
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-        written.map_err(|why| {
-            error(
-                "invocation_failed",
-                format!("Claude Code's settings could not be written: {why}"),
-            )
-        })?;
         tracing::info!(
             always,
-            files = files.len(),
             "messages from other conversations: the setting changed"
         );
-        Ok(state(&files, &managed_files()))
+        self.inbox_get().await
+    }
+
+    /// What turning `always` on writes over, with nothing written yet.
+    pub(crate) async fn inbox_over(&self) -> Result<Over, Error> {
+        unlocked()?;
+        over(&self.inbox_files().await?).map_err(unreadable)
+    }
+
+    /// Turns `always` on in the files of `over`: all of them, or none.
+    pub(crate) async fn inbox_on(&self, over: Over) -> Result<(), Error> {
+        written(tokio::task::spawn_blocking(move || turn_on(&over)).await)
+    }
+
+    /// [`take_back`].
+    pub(crate) async fn inbox_back(&self, over: Over) -> Result<(), Error> {
+        written(tokio::task::spawn_blocking(move || take_back(&over)).await)
     }
 }
 

@@ -127,6 +127,12 @@ pub fn without_key(settings: Option<&[u8]>, key: &str) -> Result<Option<Vec<u8>>
         .ok_or_else(|| format!("could not lose {key} without other changes; remove it by hand"))
 }
 
+/// What a settings file's bytes (`None`: no file) have for `key`: Null for
+/// nothing.
+pub fn value_of(settings: Option<&[u8]>, key: &str) -> Result<Value, String> {
+    Ok(object_of(settings)?.map_or(Value::Null, |(_, object)| object[key].clone()))
+}
+
 /// The text and the object of a settings file; None for no file and an
 /// empty one.
 fn object_of(settings: Option<&[u8]>) -> Result<Option<(&str, Value)>, String> {

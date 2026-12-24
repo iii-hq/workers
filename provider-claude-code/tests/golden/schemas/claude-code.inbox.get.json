@@ -1,5 +1,5 @@
 {
-  "description": "Internal: whether what other Claude Code sessions send reaches Claude without the person's review (held-messages §4), in every conversation of this computer: Claude Code's own crossSessionInbound setting, read in the user settings of every Claude Code folder known here (the main one and each account's). Answers { v, always: all of them accept, value: accept | hold | refuse | null (the first that keeps it from being always), locked: null | { text } (the organization's settings decide) }.",
+  "description": "Internal: whether what other Claude Code sessions send reaches Claude without the person's review (held-messages §4), in every conversation of this computer: Claude Code's own crossSessionInbound setting, read in the user settings of every Claude Code folder known here (the main one and each account's). Answers { v, always: all of them accept, value: accept | hold | refuse | null (accept with always false: some accept and some do not), locked: null | { text } (the organization's settings decide) }. Error invocation_failed when one of the files cannot be read.",
   "function_id": "claude-code::inbox::get",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

@@ -124,15 +124,17 @@ pub const INBOX_GET_DESC: &str = "Internal: whether what other Claude Code sessi
      Claude without the person's review (held-messages §4), in every conversation of this \
      computer: Claude Code's own crossSessionInbound setting, read in the user settings of every \
      Claude Code folder known here (the main one and each account's). Answers { v, always: all \
-     of them accept, value: accept | hold | refuse | null (the first that keeps it from being \
-     always), locked: null | { text } (the organization's settings decide) }.";
+     of them accept, value: accept | hold | refuse | null (accept with always false: some \
+     accept and some do not), locked: null | { text } (the organization's settings decide) }. \
+     Error invocation_failed when one of the files cannot be read.";
 
 pub const INBOX_SET_ID: &str = "claude-code::inbox::set";
 pub const INBOX_SET_DESC: &str = "Internal: turns claude-code::inbox::get's always on (writes \
-     accept in each of those files; Claude Code delivers what it holds at once) or off (removes \
-     the key where it is accept; a hold or refuse the person wrote stays). Every other byte of a \
-     file stays, and a link is written at its target. Answers the state read back. Errors: \
-     locked, and invocation_failed when a file could not be written.";
+     accept in each of those files, or in none when one cannot be written; Claude Code delivers \
+     what it holds at once) or off (removes the key where it is accept; a hold or refuse the \
+     person wrote stays). Every other byte of a file stays, and a link is written at its target. \
+     Answers the state read back. Errors: locked, and invocation_failed when a file could not be \
+     read or written (after off, that one may still accept).";
 
 pub const TERMINAL_NEEDS_ID: &str = "claude-code::terminal::needs";
 pub const TERMINAL_NEEDS_DESC: &str = "Internal: each time Claude Code waited on the person \

@@ -750,13 +750,18 @@ in every conversation, Decline.
 - **"In every conversation"** is Claude Code's own setting,
   `crossSessionInbound: "accept"`, which `claude-code::inbox::get` and `::set`
   (internal) read and write in the user settings of every Claude Code folder
-  the worker knows. When the accounts cannot be listed both fail, and nothing
-  is written. No other byte of a file changes; a link is written at its
-  target; off removes only an `accept`. Open sessions take the setting within
-  about a second, and turning it on releases what they hold. It is left out of
-  a card where a stricter setting (the project's, `--settings` in
-  `harness.claude_args`) would override it, and `locked` where managed
-  settings decide.
+  the worker knows. When the accounts cannot be listed, or a file cannot be
+  read, both fail. On is written in every file or in none; off takes out every
+  `accept` it can, only those, and fails when a file may still have one.
+  `always` is false and `value` is `accept` where some accept and some do not.
+  No other byte of a file changes; a link is written at its target. Open
+  sessions take the setting within about a second, and turning it on releases
+  what they hold. It is left out of a card where a stricter setting (the
+  project's, `--settings` in `harness.claude_args`) would override it, and
+  `locked` where managed settings decide.
+- **What is kept for later messages** (that rule, that setting) is written once
+  for an answer. A restart or Try again only delivers the message: what the
+  person took back since stays so.
 - **The deadline.** Claude Code drops a held message nobody answers in 5
   minutes. The sessions the worker starts wait 24 hours: each start writes
   `CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS` in the conversation's settings file

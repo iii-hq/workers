@@ -1308,6 +1308,168 @@ async fn restarted(w: &Arc<Worker>, root: &Path) -> Arc<Worker> {
     next
 }
 
+fn accepts(root: &Path) -> bool {
+    crate::cli::inbox::accepts(&root.join("slot"))
+}
+
+// Prevents: "Always" written again after the person took it back, by the
+// Try again of the card it was chosen on.
+#[tokio::test]
+async fn what_was_taken_back_stays_so_when_the_answer_is_given_again() {
+    // Off, the setting taken out by hand, and the rule removed.
+    for (everywhere, by_hand) in [(true, false), (true, true), (false, false)] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        for flag in ["strict", "stuck"] {
+            std::fs::write(root.join(flag), "").unwrap();
+        }
+        hold(root, 1, "one");
+        let question = card(&w, 1).await;
+        let label = match everywhere {
+            true => "Always deliver in every conversation",
+            false => "Always deliver in this conversation",
+        };
+        w.with("c1", |s| {
+            let h = s.held.as_mut().unwrap();
+            h.request = held::card(&h.dialog, &h.sender, None, true, 1, None);
+            let options = h.request["questions"][0]["options"].as_array_mut().unwrap();
+            options.push(json!({ "label": "Always deliver in this conversation" }));
+        });
+        assert_eq!(choose(&w, &question, label)["delivered"], true);
+        ticks(&w, "failed", |w| phase(w) == Some(Phase::Failed)).await;
+        // Kept for later messages, this one not given yet.
+        assert_eq!(
+            (accepts(root), w.peers_ruled("c1")),
+            (everywhere, !everywhere)
+        );
+        if by_hand {
+            std::fs::write(root.join("slot/settings.json"), "{}").unwrap();
+        } else if everywhere {
+            w.inbox_set(false).await.unwrap();
+        } else {
+            let listed = w.permissions_list("c1").unwrap();
+            let groups = listed["groups"].as_array().unwrap();
+            let rule = groups.iter().find(|g| g["where"] == "session").unwrap();
+            let rule = rule["rules"][0]["id"].as_str().unwrap().to_string();
+            w.permissions_remove("c1", &rule).await.unwrap();
+        }
+        std::fs::remove_file(root.join("stuck")).unwrap();
+        // Over a restart too.
+        let w = restarted(&w, root).await;
+        w.attach("c1", "ab12cd34").await.unwrap();
+        assert_eq!(w.retry_held("c1", &question).await, Some(true));
+        assert_eq!(typed(root).last().unwrap(), "deliver 1");
+        assert_eq!((accepts(root), w.peers_ruled("c1")), (false, false));
+        w.stop();
+    }
+}
+
+// Prevents: a worker that starts again in the middle of that answer writing
+// the setting anew where the person turned it off meanwhile, or leaving it
+// on for some conversations; or one that never wrote it forgetting it.
+#[tokio::test]
+async fn a_restart_in_the_middle_never_writes_the_setting_again() {
+    enum Then {
+        Whole,
+        Part,
+        TakenBack,
+        NotBegun,
+        OffFirst,
+    }
+    for then in [
+        Then::Whole,
+        Then::Part,
+        Then::TakenBack,
+        Then::NotBegun,
+        Then::OffFirst,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("strict"), "").unwrap();
+        hold(root, 1, "one");
+        let question = card(&w, 1).await;
+        let (main, studio) = (root.join("slot"), root.join("studio"));
+        std::fs::create_dir_all(&studio).unwrap();
+        let files = [main.join("settings.json"), studio.join("settings.json")];
+        let on = "{\n  \"crossSessionInbound\": \"accept\"\n}\n";
+        let written: &[usize] = match then {
+            Then::Whole => &[0, 1],
+            Then::Part => &[0],
+            _ => &[],
+        };
+        for at in written {
+            std::fs::write(&files[*at], on).unwrap();
+        }
+        w.with("c1", |s| {
+            let h = s.held.as_mut().unwrap();
+            h.phase = Phase::Answering;
+            h.choice = Some(Choice::AlwaysEverywhere);
+            if !matches!(then, Then::NotBegun | Then::OffFirst) {
+                let over = files.iter().map(|f| (f.clone(), Value::Null));
+                h.grant = Grant::Writing(over.collect());
+            }
+        });
+        let w = restarted(&w, root).await;
+        if matches!(then, Then::OffFirst) {
+            w.inbox_set(false).await.unwrap();
+        }
+        assert!(w.held_resumed("c1").await);
+        ticks(&w, "said", |w| relays(w).len() == 2).await;
+        let (_, state, detail) = relays(&w)[1].clone();
+        let on = [&main, &studio].map(|dir| crate::cli::inbox::accepts(dir));
+        match then {
+            Then::Whole => assert_eq!((state, on), (json!("applied"), [true, true])),
+            // The worker knows one folder.
+            Then::NotBegun => assert_eq!((state, on), (json!("applied"), [true, false])),
+            Then::OffFirst => assert_eq!((state, on), (json!("applied"), [false, false])),
+            Then::Part | Then::TakenBack => {
+                assert_eq!((state, on), (json!("failed"), [false, false]));
+                assert!(detail.as_str().unwrap().contains("delivers only this one"));
+                assert_eq!(typed(root), [] as [&str; 0]);
+                assert_eq!(w.retry_held("c1", &question).await, Some(true));
+                assert!(!accepts(root));
+            }
+        }
+        assert_eq!(typed(root), ["deliver 1"]);
+        w.stop();
+    }
+}
+
+// Prevents: the setting written with nothing on disk that says so, which a
+// worker that starts again would write a second time.
+#[tokio::test]
+async fn a_choice_that_cannot_be_saved_is_not_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    // Its file cannot be written.
+    std::fs::create_dir_all(root.join("state/sessions.json.tmp")).unwrap();
+    choose(&w, &question, "Always deliver in every conversation");
+    ticks(&w, "failed", |w| phase(w) == Some(Phase::Failed)).await;
+    assert!(!accepts(root));
+    std::fs::remove_dir(root.join("state/sessions.json.tmp")).unwrap();
+    let retry = tokio::spawn({
+        let (w, question) = (w.clone(), question.clone());
+        async move { w.retry_held("c1", &question).await }
+    });
+    let end = now_ms() + 5_000;
+    while !accepts(root) && now_ms() < end {
+        sleep_ms(1).await;
+    }
+    // Written, and what is on disk says so already.
+    let saved = std::fs::read(root.join("state/sessions.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    let grant = &saved["sessions"][0]["held"]["grant"];
+    assert!(*grant == "done" || grant["writing"].is_array(), "{grant}");
+    assert_eq!(retry.await.unwrap(), Some(true));
+    assert!(accepts(root));
+    w.stop();
+}
+
 // Prevents: a card that stays "applying", or a Try again that finds nothing,
 // when the harness was away as its answer was given; or a second key for it.
 #[tokio::test]

@@ -81,6 +81,9 @@ pub struct Worker {
     /// Held from the snapshot through the rename: one writer of
     /// `sessions.json` (and its temporary file) at a time.
     saving: Mutex<()>,
+    /// Held while an answer keeps what lets later messages through, or the
+    /// person turns it on or off: the later of the two stands.
+    pub(crate) grants: tokio::sync::Mutex<()>,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -676,6 +679,7 @@ impl Worker {
             settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
+            grants: Default::default(),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),

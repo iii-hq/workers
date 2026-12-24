@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::cli::bg;
 use crate::cli::cards::{WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL};
 use crate::cli::held::{self, Choice, Dialog, HEADER, MSG_PREFIX, Release, Sender};
+use crate::cli::inbox::Over;
 use crate::cli::owner::{DOWN, DRAW_MS, UP};
 use crate::cli::pane::{self, Pane};
 use crate::cli::peer::{Address, Given, How, keep_given};
@@ -65,6 +66,21 @@ pub enum Phase {
     Left,
 }
 
+/// What a choice keeps for later messages (the conversation's rule, the
+/// setting), as far as it got. Written, it is never written again: only the
+/// message is left to deliver, and what the person took back since stays so.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    /// Nothing of it is.
+    #[default]
+    Due,
+    /// It is being written: over these settings files.
+    Writing(Over),
+    /// It is, or was and the person took it back.
+    Done,
+}
+
 /// What Claude Code's transcript said became of the message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,6 +113,8 @@ pub struct Held {
     pub phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<Choice>,
+    #[serde(default)]
+    pub grant: Grant,
     /// The conversation's rule delivers it: it has no card.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_rule: bool,
@@ -132,6 +150,7 @@ impl Held {
             asked_ms,
             phase: Phase::Opening,
             choice: None,
+            grant: Grant::Due,
             by_rule: false,
             keyed: false,
             entered: false,
@@ -798,21 +817,8 @@ impl Worker {
         let label = choice.label();
         self.relay_state(id, question, "applying", label, None, None)
             .await;
-        let kept = match choice {
-            Choice::AlwaysHere => self.record_peers_rule(id, by, question),
-            Choice::AlwaysEverywhere => {
-                self.inbox_set(true)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| match error {
-                        iii_sdk::Error::Remote { message, .. } => message,
-                        other => other.to_string(),
-                    })
-            }
-            _ => Ok(()),
-        };
         // What was to be kept was not: the message waits, for them to see.
-        let outcome = match kept {
+        let outcome = match self.grant_held(id, question, choice, by).await {
             Ok(()) => self.give(id, question, choice).await,
             Err(why) => Outcome::Failed(why),
         };
@@ -850,6 +856,97 @@ impl Worker {
         let receipt = applied(id, question, choice, detail);
         self.held_done(id, question, Some(receipt.clone())).await;
         self.send_due(id, &receipt).await
+    }
+
+    /// Writes what `choice` keeps for later messages, once ([`Grant`]).
+    async fn grant_held(
+        self: &Arc<Self>,
+        id: &str,
+        question: &str,
+        choice: Choice,
+        by: Option<&str>,
+    ) -> Result<(), String> {
+        if !matches!(choice, Choice::AlwaysHere | Choice::AlwaysEverywhere) {
+            return Ok(());
+        }
+        let words = |error| match error {
+            iii_sdk::Error::Remote { message, .. } => message,
+            other => other.to_string(),
+        };
+        let is = |grant: Grant| {
+            self.with(id, |s| {
+                if let Some(h) = s.held.as_mut().filter(|h| h.question == question) {
+                    h.grant = grant;
+                }
+            });
+        };
+        let _grants = self.grants.lock().await;
+        let grant = self
+            .with(id, |s| {
+                s.held
+                    .as_ref()
+                    .filter(|h| h.question == question)
+                    .map(|h| h.grant.clone())
+            })
+            .flatten();
+        let result = match grant {
+            None | Some(Grant::Done) => return Ok(()),
+            Some(Grant::Due) => {
+                let over = match choice {
+                    Choice::AlwaysEverywhere => self.inbox_over().await.map_err(words)?,
+                    _ => Over::new(),
+                };
+                is(Grant::Writing(over.clone()));
+                // On disk first: a worker that starts again in the middle
+                // does not take the person's choice for one never kept.
+                let written = match self.save_now().await {
+                    Err(why) => Err(format!("the choice could not be saved: {why}")),
+                    Ok(()) if choice == Choice::AlwaysHere => {
+                        self.record_peers_rule(id, by, question)
+                    }
+                    Ok(()) => self.inbox_on(over).await.map_err(words),
+                };
+                is(if written.is_ok() {
+                    Grant::Done
+                } else {
+                    Grant::Due
+                });
+                written
+            }
+            // The worker stopped in the middle. What does not stand now may
+            // have stood, and been taken back: it is not written again.
+            Some(Grant::Writing(over)) => {
+                let stands = match choice {
+                    Choice::AlwaysHere => self.peers_ruled(id),
+                    _ => crate::cli::inbox::all_accept(&over),
+                };
+                is(Grant::Done);
+                match stands {
+                    true => Ok(()),
+                    false => Err(match self.inbox_back(over).await.map_err(words) {
+                        Ok(()) => "the worker stopped while it saved that choice, and later messages still wait for a review. Try again delivers only this one".into(),
+                        Err(why) => format!("the worker stopped while it saved that choice, which holds for some conversations only. {why}"),
+                    }),
+                }
+            }
+        };
+        self.save_state();
+        result
+    }
+
+    /// The person turned "in every conversation" off: no answer given before
+    /// writes it again.
+    pub(crate) async fn turned_off(self: &Arc<Self>) {
+        let mut changed = false;
+        for s in self.world().sessions.values_mut() {
+            let held = s.held.as_mut();
+            if let Some(h) = held.filter(|h| h.choice == Some(Choice::AlwaysEverywhere)) {
+                changed |= std::mem::replace(&mut h.grant, Grant::Done) != Grant::Done;
+            }
+        }
+        if changed && let Err(error) = self.save_now().await {
+            tracing::warn!(%error, "what was turned off is not on disk yet");
+        }
     }
 
     /// `claude-code::permissions::retry-relay` for a held message's card:

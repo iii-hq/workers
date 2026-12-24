@@ -12,6 +12,19 @@ fn text(file: &Path) -> String {
     std::fs::read_to_string(file).unwrap()
 }
 
+/// `claude-code::inbox::set`, on these files.
+fn set(files: &[PathBuf], always: bool) -> Result<(), String> {
+    if always {
+        return turn_on(&over(files)?);
+    }
+    let off: Over = files.iter().map(|f| (f.clone(), Value::Null)).collect();
+    take_back(&off)
+}
+
+fn now(files: &[PathBuf]) -> Value {
+    state(files, &[]).unwrap()
+}
+
 // Prevents: a person's settings changed beyond the one key, or a linked
 // settings file replaced by a copy that no longer follows its original.
 #[test]
@@ -35,12 +48,12 @@ fn always_is_written_once_in_every_folder_and_taken_out_again() {
         .collect();
     let files = user_files(&dirs);
     assert_eq!(files.len(), 3, "{files:?}");
-    assert_eq!(state(&files, &[])["always"], false);
-    assert_eq!(state(&files, &[])["value"], Value::Null);
+    assert_eq!(now(&files)["always"], false);
+    assert_eq!(now(&files)["value"], Value::Null);
 
-    write(&files, true).unwrap();
+    set(&files, true).unwrap();
     assert_eq!(
-        state(&files, &[]),
+        now(&files),
         json!({ "v": 1, "always": true, "value": "accept", "locked": null })
     );
     assert!(dirs[..5].iter().all(|dir| accepts(dir)));
@@ -48,20 +61,125 @@ fn always_is_written_once_in_every_folder_and_taken_out_again() {
     assert!(!root.join("gone").exists());
     // On again changes nothing.
     let on = text(&main);
-    write(&files, true).unwrap();
+    set(&files, true).unwrap();
     assert_eq!(text(&main), on);
 
-    write(&files, false).unwrap();
-    assert_eq!(text(&main), kept);
-    assert_eq!(text(&studio), "{\"model\": \"opus\"}");
-    assert_eq!(state(&files, &[])["always"], false);
-
-    // One that cannot be read as settings is left, said, and stops no other.
+    // One that cannot be read may still say it: off says so, and leaves none
+    // of the others on for it.
     std::fs::write(&main, shared).unwrap();
-    assert!(write(&files, true).is_err());
+    let why = set(&files, false).unwrap_err();
+    assert!(why.contains("main/settings.json is not JSON"), "{why}");
     assert_eq!(text(&main), shared);
-    assert!(accepts(&root.join("studio")));
-    assert_eq!(state(&files, &[])["always"], false);
+    assert_eq!(text(&studio), "{\"model\": \"opus\"}");
+    // What it says is not known, rather than nothing.
+    assert!(state(&files, &[]).is_err());
+    // On is for all of them, or for none.
+    assert!(set(&files, true).is_err());
+    assert!(!accepts(&root.join("studio")));
+
+    std::fs::write(&main, on).unwrap();
+    set(&files, false).unwrap();
+    assert_eq!(text(&main), kept);
+    assert_eq!(now(&files)["always"], false);
+}
+
+// Prevents: "every conversation" that takes in the conversations of some
+// accounts and not of others, or a value someone wrote meanwhile lost as it
+// is undone.
+#[test]
+fn on_is_undone_where_it_cannot_be_everywhere() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let before = [
+        "{\n  \"theme\": \"dark\"\n}\n",
+        "{ \"crossSessionInbound\": \"hold\" }",
+        "{ \"crossSessionInbound\": \"accept\" }",
+    ];
+    let mut files: Vec<PathBuf> = before
+        .iter()
+        .enumerate()
+        .map(|(n, said)| file(&root.join(n.to_string()), said))
+        .collect();
+    // No file, where none can be made.
+    std::fs::create_dir_all(root.join("shut")).unwrap();
+    let nowhere = "/proc/nowhere/settings.json";
+    std::os::unix::fs::symlink(nowhere, root.join("shut/settings.json")).unwrap();
+    files.extend(user_files(&[root.join("shut")]));
+    let why = set(&files, true).unwrap_err();
+    assert!(why.contains(nowhere), "{why}");
+    let after: Vec<String> = files[..3].iter().map(|f| text(f)).collect();
+    assert_eq!(after, before);
+    // The one that took all messages before still does, and that is said.
+    let mixed = now(&files);
+    assert_eq!(
+        (&mixed["always"], &mixed["value"]),
+        (&json!(false), &json!("accept"))
+    );
+
+    // As it is undone, only what still says what was written.
+    let over = over(&files[..2]).unwrap();
+    turn_on(&over).unwrap();
+    std::fs::write(&files[0], "{ \"crossSessionInbound\": \"refuse\" }").unwrap();
+    take_back(&over).unwrap();
+    assert_eq!(read(&files[0])[KEY], "refuse");
+    assert_eq!(text(&files[1]), before[1]);
+    // Nor does on take the place of a value that came as it was given.
+    assert!(turn_on(&over).is_err());
+    assert_eq!(read(&files[0])[KEY], "refuse");
+}
+
+// Prevents: some conversations that take every message, with nothing that
+// says so, when what was written cannot be taken back.
+#[test]
+fn what_cannot_be_undone_is_said() {
+    let root = tempfile::tempdir().unwrap();
+    let mine = file(&root.path().join("a"), "{}");
+    let pipe = root.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let over = [(mine.clone(), Value::Null), (pipe.clone(), Value::Null)];
+    // Read only once something writes to it.
+    let on = std::thread::spawn(move || turn_on(&over));
+    while read(&mine)[KEY] != ACCEPT {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // One that is not taken out of a file without other changes.
+    let twice = "{ \"crossSessionInbound\": \"accept\", \"crossSessionInbound\": \"accept\" }";
+    std::fs::write(&mine, twice).unwrap();
+    std::fs::write(&pipe, "{").unwrap();
+    let why = on.join().unwrap().unwrap_err();
+    let (first, then) = why.split_once("Taking it back failed too").unwrap();
+    assert!(first.contains(&pipe.display().to_string()), "{why}");
+    assert!(then.contains(&mine.display().to_string()), "{why}");
+
+    // Nor is off done while one still says it; the others are off.
+    let other = file(
+        &root.path().join("b"),
+        "{ \"crossSessionInbound\": \"accept\" }",
+    );
+    let files = [mine.clone(), other.clone()];
+    let why = set(&files, false).unwrap_err();
+    assert!(why.contains(&mine.display().to_string()), "{why}");
+    assert_eq!(read(&other), json!({}));
+    assert_eq!(now(&files)["value"], "accept");
+}
+
+// Prevents: a `refuse` the person writes as they turn "always" off taken out
+// with it.
+#[test]
+fn off_looks_again_as_it_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let mine = file(root.path(), "{ \"crossSessionInbound\": \"accept\" }");
+    let files = vec![mine.clone()];
+    // Its write waits for this one.
+    let writing = crate::cli::rules::rules_lock();
+    let off = std::thread::spawn(move || set(&files, false));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let newer = "{ \"crossSessionInbound\": \"refuse\" }";
+    std::fs::write(&mine, newer).unwrap();
+    drop(writing);
+    off.join().unwrap().unwrap();
+    assert_eq!(text(&mine), newer);
 }
 
 // Prevents: a `hold` the person wrote lost when they turn "always" off.
@@ -77,14 +195,16 @@ fn off_takes_out_only_what_on_wrote() {
         "{ \"crossSessionInbound\": \"accept\" }",
     );
     let files = [holds.clone(), accepts.clone()];
-    let now = state(&files, &[]);
+    // Some conversations take every message.
+    let mixed = now(&files);
     assert_eq!(
-        (&now["always"], &now["value"]),
-        (&json!(false), &json!("hold"))
+        (&mixed["always"], &mixed["value"]),
+        (&json!(false), &json!("accept"))
     );
-    write(&files, false).unwrap();
+    set(&files, false).unwrap();
     assert_eq!(text(&holds), "{ \"crossSessionInbound\": \"hold\" }");
     assert_eq!(read(&accepts), json!({}));
+    assert_eq!(now(&files)["value"], "hold");
 }
 
 #[test]
@@ -98,7 +218,7 @@ fn the_organization_decides_over_the_person() {
         &root.path().join("m"),
         "{ \"crossSessionInbound\": \"refuse\" }",
     );
-    let now = state(&[mine], &[managed]);
+    let now = state(&[mine], &[managed]).unwrap();
     assert_eq!(now["always"], false);
     assert_eq!(now["value"], "refuse");
     assert_eq!(
