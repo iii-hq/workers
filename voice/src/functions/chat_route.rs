@@ -1,10 +1,10 @@
 //! The router default shown when the person turns Voice chat on.
 use std::sync::Mutex;
 
-use crate::choices::{bare, owner_of};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::preset_speech::engine_entries;
 use crate::router::{RouterSpeechModel, speech_provider};
+use iii_sdk::IIIClient;
 
 /// Only the latest report can authorize a default. A new catalog owner
 /// invalidates an old queue instead of receiving its remaining text.
@@ -12,8 +12,8 @@ use crate::router::{RouterSpeechModel, speech_provider};
 pub(super) struct ChatRoute(Mutex<Option<(u64, String)>>);
 
 impl ChatRoute {
-    pub(super) fn report(&self, revision: u64, model: Option<String>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = model.map(|id| (revision, id));
+    pub(super) fn report(&self, revision: u64, provider: Option<String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = provider.map(|id| (revision, id));
     }
 
     pub(super) fn pinned(&self, revision: u64, expected: &str) -> Result<String, String> {
@@ -21,8 +21,8 @@ impl ChatRoute {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(version, model)| *version == revision && model == expected)
-            .map(|(_, model)| model.clone())
+            .filter(|(version, provider)| *version == revision && provider == expected)
+            .map(|(_, provider)| provider.clone())
             .ok_or_else(|| {
                 "The router choice changed. Check the voice and turn Voice chat on again.".into()
             })
@@ -48,21 +48,40 @@ fn needs_default(cfg: &WorkerConfig) -> bool {
         && speech_provider(&cfg.tts.router.model).is_none()
 }
 
-pub(super) fn resolve(cfg: &WorkerConfig, models: &[RouterSpeechModel]) -> Option<String> {
+/// Match llm-router's resolve_speech_target for implicit TTS routes.
+/// Catalog order is arbitrary. An empty model stays empty on the wire.
+pub(super) async fn resolve(
+    iii: &IIIClient,
+    cfg: &WorkerConfig,
+    models: &[RouterSpeechModel],
+) -> Option<String> {
     let model = cfg.tts.router.model.trim();
-    if !needs_default(cfg) || model.contains("::") {
+    if !needs_default(cfg) || model.contains("::") || models.is_empty() {
         return None;
     }
-    let owner = owner_of(model, models)?;
-    let id = bare(&owner.provider, &owner.id);
-    if owner.provider.contains("::") || id.is_empty() {
-        return None;
-    }
-    let named = format!("{}::{id}", owner.provider);
-    (speech_provider(&named) == Some(owner.provider.as_str())).then_some(named)
+    let provider = if model.is_empty() {
+        let registered = crate::router::providers(iii).await?;
+        models
+            .iter()
+            .map(|m| m.provider.as_str())
+            .filter(|id| registered.iter().any(|p| p.id == *id))
+            .min()?
+    } else {
+        let mut owners = models
+            .iter()
+            .filter(|m| m.id == model)
+            .map(|m| m.provider.as_str());
+        let first = owners.next()?;
+        if owners.any(|owner| owner != first) {
+            return None;
+        }
+        first
+    };
+    (!provider.is_empty() && provider == provider.trim() && !provider.contains("::"))
+        .then(|| provider.to_owned())
 }
 
-pub(super) fn problem(cfg: &WorkerConfig, model: Option<&str>) -> Option<String> {
+pub(super) fn problem(cfg: &WorkerConfig, provider: Option<&str>) -> Option<String> {
     if cfg.tts.backend == TtsBackend::Off {
         return Some("Reading is off. Choose a voice in Setup.".into());
     }
@@ -82,8 +101,8 @@ pub(super) fn problem(cfg: &WorkerConfig, model: Option<&str>) -> Option<String>
             );
         }
     }
-    if needs_default(cfg) && model.is_none() {
-        return Some("Voice chat cannot identify the router provider. Choose provider::model in Voice settings.".into());
+    if needs_default(cfg) && provider.is_none() {
+        return Some("Voice chat cannot identify a unique router provider. Choose provider::model in Voice settings.".into());
     }
     None
 }
@@ -116,12 +135,12 @@ mod tests {
     }
 
     #[test]
-    fn a_report_cannot_be_reused_for_a_different_revision_or_model() {
+    fn a_report_cannot_be_reused_for_a_different_revision_or_provider() {
         let route = ChatRoute::default();
-        route.report(1, Some("a::one".into()));
-        assert!(route.pinned(1, "b::one").is_err());
-        assert!(route.pinned(2, "a::one").is_err());
+        route.report(1, Some("a".into()));
+        assert!(route.pinned(1, "b").is_err());
+        assert!(route.pinned(2, "a").is_err());
         route.report(1, None);
-        assert!(route.pinned(1, "a::one").is_err());
+        assert!(route.pinned(1, "a").is_err());
     }
 }

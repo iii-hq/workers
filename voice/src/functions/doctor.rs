@@ -159,9 +159,9 @@ pub struct Response {
     pub worker_instance: String,
     /// Pass as if_tts_revision to refuse a change to the reading route.
     pub tts_revision: u64,
-    /// Resolved router default for Voice chat. Echo as if_router_model.
+    /// Resolved router default for Voice chat. Echo as if_router_provider.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub chat_router_model: Option<String>,
+    pub chat_router_provider: Option<String>,
     /// Why automatic reading cannot start. Manual playback is independent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_problem: Option<String>,
@@ -307,7 +307,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             final_load_ms: None,
         },
     };
-    let mut chat_router_model = None;
+    let mut chat_router_provider = None;
     let mut tts = match cfg.tts.backend {
         TtsBackend::Host => {
             let command = tts::host_command();
@@ -348,8 +348,9 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         TtsBackend::Router => {
             let models = crate::router::models(&state.iii, "tts").await;
             let problem = crate::router::model_problem(&models, "tts");
-            chat_router_model =
-                super::chat_route::resolve(&cfg, models.as_deref().unwrap_or_default());
+            chat_router_provider =
+                super::chat_route::resolve(&state.iii, &cfg, models.as_deref().unwrap_or_default())
+                    .await;
             TtsReport {
                 backend: "router".into(),
                 command: None,
@@ -374,19 +375,19 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     };
     tts.presets = preset_routing(state, &cfg, &tts).await;
     let cleanup = cleanup_report(state, &cfg).await;
-    let chat_problem = super::chat_route::problem(&cfg, chat_router_model.as_deref());
+    let chat_problem = super::chat_route::problem(&cfg, chat_router_provider.as_deref());
     if state.cfg.read().await.tts_revision == cfg.tts_revision {
         state
             .settings
             .chat
-            .report(cfg.tts_revision, chat_router_model.clone());
+            .report(cfg.tts_revision, chat_router_provider.clone());
     }
     Ok(Response {
         stt,
         tts,
         speech_version: cfg.speech.version,
         tts_revision: cfg.tts_revision,
-        chat_router_model,
+        chat_router_provider,
         chat_problem,
         worker_instance: super::settings::instance().to_owned(),
         setup_completed: cfg.setup_completed,

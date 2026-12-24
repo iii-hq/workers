@@ -690,16 +690,17 @@ speech:
   Queued chat also limits attempts. It checks the worker instance and
   reading route so a speed edit can take effect without interrupting a reply.
   Queued chat sets `require_provider: true`. When the router default
-  can read and `tts.router.model` is empty or bare, `voice::doctor` picks
-  the first matching model in the speech catalog, as for `agreed`.
-  The chat row shows that choice before playback. Each chunk echoes
-  `chat_router_model` as `if_router_model`. Voice checks it against the
-  last reported choice for that route and sends the model and provider
-  explicitly. It does not resolve the model again for each sentence.
-  A report that changes or loses the choice invalidates the old queue.
-  If no provider can be identified, the button is disabled and
-  `chat_problem` explains why. Choose `provider::model` to avoid relying
-  on catalog order. Each automatic preset needs a worker voice and
+  can read, `voice::doctor` resolves an empty or bare `tts.router.model`
+  using the router's rules. An empty model selects the first registered
+  TTS provider by ID and leaves the model up to that provider. A bare ID
+  must have exactly one TTS provider in the catalog.
+  The chat row shows that provider before playback. Each chunk echoes
+  `chat_router_provider` as `if_router_provider`. Voice checks it against
+  the last reported choice for that route and sends the provider explicitly
+  without looking it up again. A report that changes or loses the choice
+  stops the old queue. If Voice cannot identify a provider, the button is
+  disabled and `chat_problem` explains why. Choose `provider::model` to
+  specify the destination. Each automatic preset needs a worker voice and
   qualified IDs for all reachable attempts, including fallbacks.
   Manual playback still accepts bare IDs without provider settings.
   A report showing only Host or Piper sets `local_only: true`, which

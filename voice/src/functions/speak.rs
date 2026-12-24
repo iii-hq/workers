@@ -78,7 +78,7 @@ pub struct Request {
     /// For queued speech, the implicit default shown by voice::doctor.
     /// Only an exact match for that report can be used.
     #[serde(default)]
-    pub if_router_model: Option<String>,
+    pub if_router_provider: Option<String>,
     /// Require an explicit provider on every possible router attempt.
     #[serde(default)]
     pub require_provider: bool,
@@ -154,6 +154,7 @@ fn check_route(
                 .any(|entry| crate::router::speech_provider(&entry.model).is_none()),
             None => {
                 cfg.tts.backend == TtsBackend::Router
+                    && cfg.tts.router.only.is_none()
                     && crate::router::speech_provider(&cfg.tts.router.model).is_none()
             }
         };
@@ -235,12 +236,12 @@ async fn read(
     if resolved.is_none()
         && req.require_provider
         && cfg.tts.backend == TtsBackend::Router
-        && let Some(expected) = &req.if_router_model
+        && let Some(expected) = &req.if_router_provider
     {
-        // Never let a request supply its own destination. Check the worker's
-        // selection, then send that exact model and provider for this chunk.
-        let model = state.settings.chat.pinned(cfg.tts_revision, expected)?;
-        Arc::make_mut(&mut cfg).tts.router.model = model;
+        // Only pin a provider the worker reported. Keep the configured model,
+        // including an empty one so the provider uses its own default.
+        let provider = state.settings.chat.pinned(cfg.tts_revision, expected)?;
+        Arc::make_mut(&mut cfg).tts.router.only = Some(provider);
     }
     check_route(&req, &cfg, resolved.as_ref())?;
     if cfg.tts.backend == TtsBackend::Off {
@@ -264,10 +265,19 @@ async fn read(
         }
         return speak_preset(state, &cfg, &req, &text, resolved).await;
     }
-    let mut cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
     if req.require_provider && cfg.tts.backend == TtsBackend::Router {
-        let provider = crate::router::speech_provider(&cfg.tts.router.model).map(str::to_owned);
-        Arc::make_mut(&mut cfg).tts.router.only = provider;
+        let provider = cfg
+            .tts
+            .router
+            .only
+            .as_deref()
+            .or_else(|| crate::router::speech_provider(&cfg.tts.router.model))
+            .ok_or_else(|| Problem::nobody_can_tell(Side::Reading))?;
+        crate::agreed::may_have(&state.iii, Side::Reading, &agreed, provider).await?;
+        let provider = provider.to_owned();
+        Arc::make_mut(&mut cfg).tts.router.only = Some(provider);
+    } else {
+        cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
     }
     let say = Say {
         text: &text,

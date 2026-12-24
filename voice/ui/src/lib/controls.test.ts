@@ -425,15 +425,15 @@ describe('chat read-aloud controls use current availability on every attempt', (
   })
 
   it('pins the displayed default and stops when a refresh names another owner', async () => {
-    const first = { ...through('router'), worker_instance: 'boot', tts_revision: 1, chat_router_model: 'alpha::one' }
+    const first = { ...through('router'), worker_instance: 'boot', tts_revision: 1, chat_router_provider: 'alpha' }
     const { toggle, change, call, view } = await voiceChat(first)
-    expect(all(view())).toContain('alpha::one')
+    expect(all(view())).toContain('alpha')
     const stream = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2].streaming!
     stream.onChunk('One.')
     const [synthesize] = playback.enqueue.mock.calls[0]
     await synthesize()
-    expect(call.mock.calls[0][1]).toMatchObject({ if_router_model: 'alpha::one', require_provider: true })
-    await change(undefined, { ...first, chat_router_model: 'beta::one' })
+    expect(call.mock.calls[0][1]).toMatchObject({ if_router_provider: 'alpha', require_provider: true })
+    await change(undefined, { ...first, chat_router_provider: 'beta' })
     expect(toggle().props['aria-pressed']).toBe(false)
     expect(playback.stop).toHaveBeenCalled()
   })
