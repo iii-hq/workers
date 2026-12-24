@@ -122,11 +122,7 @@ impl Stack {
         }
 
         for worker in WORKER_START_ORDER {
-            let bin = bins
-                .resolve(worker)
-                .expect("presence checked above")
-                .to_path_buf();
-            if let Err(error) = stack.spawn_worker(worker, &bin) {
+            if let Err(error) = stack.spawn_worker(bins, worker) {
                 let teardown = stack.teardown().await;
                 return Err(BootError::Other { error, teardown });
             }
@@ -198,13 +194,22 @@ impl Stack {
     }
 
     pub fn respawn_worker(&mut self, bins: &StackBins, worker: &str) -> anyhow::Result<()> {
+        self.spawn_worker(bins, worker)
+    }
+
+    fn spawn_worker(&mut self, bins: &StackBins, worker: &str) -> anyhow::Result<()> {
         let bin = bins
             .resolve(worker)
             .ok_or_else(|| anyhow::anyhow!("no binary configured for {worker}"))?;
-        self.spawn_worker(worker, bin)
-    }
-
-    fn spawn_worker(&mut self, worker: &str, bin: &Path) -> anyhow::Result<()> {
+        // Exercise the Console's identity lookup even when the worker's
+        // configuration name differs from its form name, as it can in Compose.
+        if bins.console.is_some() && worker == "iii-directory" {
+            return self.spawn_worker_with_env(
+                worker,
+                bin,
+                &[("III_CONFIG_NAME".into(), "playground-directory".into())],
+            );
+        }
         self.spawn_worker_with_env(worker, bin, &[])
     }
 

@@ -2,6 +2,10 @@ import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
+import {
+  RegistrySearch,
+  useRegistryProviders,
+} from '@/components/RegistrySearch'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
 import { ownersOf } from '@/lib/onboarding/functions'
@@ -11,12 +15,10 @@ import {
   type ProviderChoice,
   type ProviderSelection,
   providerChoices,
-  type RegistryProviderRow,
   registryChoices,
   type SubscriptionChoice,
 } from '@/lib/onboarding/plan'
 import { cn } from '@/lib/utils'
-import { fetchRegistryProviders } from '@/lib/workers-registry'
 import { Button, Checkbox } from './controls'
 import { DetectedProviders, detectedProviders } from './DetectedProviders'
 import { ProviderMark } from './ProviderMark'
@@ -108,18 +110,18 @@ export function ProviderChooser({
 }) {
   const { snapshot, scanning, refresh, activity, running, run, signInNeeded } =
     onboarding
-  const [registry, setRegistry] = useState<RegistryProviderRow[]>([])
+  const registry = useRegistryProviders({ active: snapshot.tools !== null })
+  // The Directory can still be starting when the first scan finishes.
+  const lastScan = useRef(snapshot)
+  useEffect(() => {
+    if (lastScan.current === snapshot) return
+    lastScan.current = snapshot
+    if (registry.manualReason && !registry.error && !registry.searching)
+      registry.recheck()
+  }, [snapshot, registry])
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map())
   // The key provider the person just ticked: its key field takes the focus.
   const [justTicked, setJustTicked] = useState<string | null>(null)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void fetchRegistryProviders({ signal: controller.signal })
-      .then(setRegistry)
-      .catch(() => undefined)
-    return () => controller.abort()
-  }, [])
 
   const choices = useMemo(
     () =>
@@ -131,8 +133,8 @@ export function ProviderChooser({
     [snapshot.tools, snapshot.providers, snapshot.detections],
   )
   const extra = useMemo(
-    () => registryChoices(registry, snapshot.installed, choices),
-    [registry, snapshot.installed, choices],
+    () => registryChoices(registry.workers ?? [], snapshot.installed, choices),
+    [registry.workers, snapshot.installed, choices],
   )
   const subscriptions = useMemo(
     () =>
@@ -470,6 +472,17 @@ export function ProviderChooser({
             </div>
           </Section>
 
+          {registry.manualReason || registry.error || registry.searching ? (
+            <RegistrySearch
+              reason={registry.manualReason}
+              trigger={registry.trigger}
+              searchOnce={registry.searchOnce}
+              failed={registry.error}
+              searching={registry.searching}
+              disabled={busy}
+            />
+          ) : null}
+          {registry.result}
           {extra.length > 0 ? (
             <Section
               title="More providers"
