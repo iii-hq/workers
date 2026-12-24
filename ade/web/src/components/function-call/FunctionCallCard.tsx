@@ -63,6 +63,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { useFunctionTitle } from '@/lib/function-titles'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
@@ -448,9 +449,9 @@ interface FunctionCallRowTextProps {
 /**
  * The row's title and what may follow it on the line. The title is what the
  * worker says happened (`rowSummary`), else the agent's short description, else
- * the function id. A worker's words are followed by the description, and a call
- * that waits for approval says both. A failure's reason fades in beside a title
- * already on screen.
+ * the function's published title, else its id. A worker's words are followed by
+ * the description, and a call that waits for approval says both. A failure's
+ * reason fades in beside a title already on screen.
  */
 function FunctionCallRowText({
   description,
@@ -467,9 +468,22 @@ function FunctionCallRowText({
   textId,
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
+  const functionTitle = useFunctionTitle(
+    functionId,
+    !title &&
+      functionId !== OBSERVE_FUNCTION_ID &&
+      !summaryTitle &&
+      !description &&
+      !unresolvedTarget,
+  )
   const worded = !title && functionId !== OBSERVE_FUNCTION_ID && !!summaryTitle
   // The row cuts a long summary title (often a whole command): hover shows it.
-  const summaryShown = worded ? summaryTitle : undefined
+  // Under a function's own title it shows which function that is.
+  const summaryShown = worded
+    ? summaryTitle
+    : functionTitle
+      ? functionId
+      : undefined
   // Why it failed or what it waits for: that is never pushed off the line.
   const reason =
     line !== null && (linkFailed || (status !== 'done' && status !== 'running'))
@@ -515,6 +529,8 @@ function FunctionCallRowText({
             description
           ) : status === 'running' && unresolvedTarget ? (
             <span className="text-ink-faint">…</span>
+          ) : functionTitle ? (
+            functionTitle
           ) : (
             <FunctionIdLabel functionId={functionId} />
           )}
