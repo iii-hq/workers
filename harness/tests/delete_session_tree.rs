@@ -2190,8 +2190,7 @@ async fn what_is_left_of_an_answered_stop_spares_the_next_turn() {
     runs(&stack, "t_live");
     let step = stack.deps.locks.guard("child2").await;
     assert!(ordinary_stop(&stack, "child2").await.stopping);
-    let all = json!(["child2", "grandchild1"]);
-    assert_eq!(swept_sessions(&stack), [all.clone()]);
+    assert_eq!(swept_sessions(&stack), [json!(["child2", "grandchild1"])]);
 
     runs(&stack, "t_next");
     drop(step);
@@ -2204,7 +2203,10 @@ async fn what_is_left_of_an_answered_stop_spares_the_next_turn() {
         .await
         .expect("the stop goes on by itself");
 
-    assert_eq!(swept_sessions(&stack), [all, json!(["grandchild1"])]);
+    assert_eq!(
+        swept_sessions(&stack),
+        [json!(["child2", "grandchild1"]), json!(["grandchild1"])]
+    );
     assert_ne!(turn_field(&stack, "child2", "abort"), true);
     // Through: its note is gone, so no later start takes it up again.
     let noted = async {
