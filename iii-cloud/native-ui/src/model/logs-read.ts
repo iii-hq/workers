@@ -1,9 +1,9 @@
 /** The questions about a log, and what a person keeps of it: the sentences they don't want to hear. */
 
 import { type Accessor, createEffect, createMemo, createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
-import { ALONE, type Ask, tellShut } from '../store'
+import { ALONE, type Ask, again, noteShut, shut } from '../store'
 import { type Env, iso, list, obj } from './api'
-import { isShut, readSaidLines, readSaidLog, readSome, type SaidLines, type SaidLog, type Sentence } from './logs'
+import { readSaidLines, readSaidLog, readSome, type SaidLines, type SaidLog, type Sentence } from './logs'
 import { breath } from './turn'
 import { HOUR, MINUTE, Refusal } from './words'
 
@@ -73,9 +73,12 @@ export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Tol
       if (by.worker) payload.worker = by.worker
       if (by.problems) payload.level = 'warn'
       if (by.version) payload.deployment_id = by.version
-      const alone = !by.asked || by.asked.has(key)
-      if (alone) Object.assign(payload, ALONE)
+      const left = shut.has(e.id)
+      const own = !!by.asked && (left || !by.asked.has(key))
       by.asked?.add(key)
+      // Whatever becomes of it: what fails is asked for again by the page.
+      if (own) shut.delete(e.id)
+      else Object.assign(payload, ALONE)
       const raw = await asking(LOG.said, payload)
       const groups = list(obj(raw)?.groups)
       const seen = new Set<string>()
@@ -85,7 +88,9 @@ export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Tol
         sentences.push(...readSome(groups.slice(i, i + AT_ONCE), seen))
       }
       const log = sure(readSaidLog(raw, sentences))
-      tellShut(e.id, alone && isShut(log.unhidden))
+      if (!own) noteShut(e.id, log.unhidden)
+      // It is open now: what the pages read by themselves is read again, and has it hidden.
+      else if (left) again((k) => k.startsWith(`said ${e.id} alone `) || k.startsWith(`log ${e.id} `))
       return { ...log, from, to }
     },
   }

@@ -101,7 +101,7 @@ describe('a pipe that nobody asked to open', () => {
       if (!lined) host.dispose()
     }
   })
-  it('is opened again for a log that stays open while the worker starts again, once, and by a pull at once', async () => {
+  it('is opened by the next reading of a log that stays open while the worker starts again, and by a pull at once', async () => {
     host = await app(piped(worker(world())), { env: PHONE })
     await host.mount('logs', { id: 'cour-prod' })
     await host.tick(1500)
@@ -109,12 +109,14 @@ describe('a pipe that nobody asked to open', () => {
     for (let i = 2; i < 5; i++) {
       opened = false
       let shown = 0
-      for (let s = 0; s < 200; s++) {
+      const read0 = called(host, SAID).length
+      for (let s = 0; s < 5 * 60 + 10; s++) {
         await host.tick(1000)
         if (text().includes(SHOWN)) shown++
       }
-      // For as long as one reading takes.
-      expect([shown <= 2, text().includes(HIDDEN), pressed()]).toEqual([true, true, i])
+      // One reading finds it shut, and the next one, in its turn, is the person's: none is made for it.
+      expect([shown <= 152, text().includes(HIDDEN), pressed()]).toEqual([true, true, i])
+      expect(called(host, SAID).length - read0).toBeLessThanOrEqual(3)
     }
     opened = false
     await host.emit('said', 'refresh')
@@ -123,6 +125,32 @@ describe('a pipe that nobody asked to open', () => {
       expect(text()).not.toContain(SHOWN)
     }
     expect(pressed()).toBe(5)
+  })
+  it('makes no page read twice, whatever stands under it: ten minutes over a log that left it shut', async () => {
+    const calls = async (lined: boolean, over: string, env: typeof DESK | typeof PHONE) => {
+      host = await app(piped(withHands(worker(mended()), () => [row()])), { env })
+      await host.mount('logs', { id: 'cour-prod' })
+      await host.tick(1500)
+      if (lined) await show(host, 'Every line')
+      await host.tick(500)
+      opened = false
+      await host.mount(over, { id: over === 'agent' ? String(row().id) : 'cour-prod' })
+      await host.tick(1500)
+      const had = called(host, SAID).length
+      for (let i = 0; i < 10 * 60; i++) await host.tick(1000)
+      const n = called(host, SAID).length - had
+      // And none of them opens what nobody asked for.
+      expect(pressed()).toBe(1)
+      host.dispose()
+      return n
+    }
+    for (const lined of [true, false])
+      for (const env of [DESK, PHONE]) {
+        // The agent's page reads every ten minutes, the environment's every one.
+        expect([lined, env.width, (await calls(lined, 'agent', env)) <= 1]).toEqual([lined, env.width, true])
+        expect([lined, env.width, (await calls(lined, 'env', env)) <= 11]).toEqual([lined, env.width, true])
+      }
+    host = await app(piped(worker(world())))
   })
   it('is asked for once by an answer, also where the worker says each time that it stayed shut', async () => {
     const w = piped(worker(world()))

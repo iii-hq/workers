@@ -526,13 +526,12 @@ export const ask = (fn: string, payload: JsonObject, seconds = 30): Promise<unkn
   iii.call(fn, payload, { timeoutMs: seconds * SECOND })
 /** With what a page reads by itself: the worker opens no env file for it that 1Password would ask the person about. */
 export const ALONE = { unasked: true } as const
-/** The environments in whose log a page's own reading left a pipe shut: new with each such reading. */
-const [shut, setShut] = createSignal<ReadonlySet<string>>(new Set())
-
-export { shut }
-export function tellShut(id: string, is: boolean): void {
-  if (is || untrack(shut).has(id)) setShut((all) => new Set([...all].filter((x) => x !== id).concat(is ? id : [])))
-}
+/**
+ * The environments in whose log a page's own reading left a pipe shut. Only noted, and followed by nobody: a page's
+ * reading never makes another. The next one of who has that log open is theirs, and opens it.
+ */
+export const shut = new Set<string>()
+export const noteShut = (id: string, why: string | null): unknown => (isShut(why) ? shut.add(id) : shut.delete(id))
 /** What a function of the worker answers. */
 const workerAsk = <T>(
   key: string,
@@ -699,7 +698,7 @@ export const logAsk = (e: Place, from: number, to: number, folds: boolean): Ask<
         await iii.call(FN.said, { environment_id: e.id, ...span, ...ALONE }, { timeoutMs: 20_000 }),
       )
       if (page) {
-        tellShut(e.id, isShut(page.unhidden))
+        noteShut(e.id, page.unhidden)
         return { kind: 'said', page }
       }
     }

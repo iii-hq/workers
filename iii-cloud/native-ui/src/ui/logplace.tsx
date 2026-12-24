@@ -1,6 +1,6 @@
 /** What the pages of a log share: the environment, the time they tell, what a person asked for, and the sentences. */
 
-import { type Accessor, createEffect, createMemo, createSignal, type Hue, onCleanup, untrack } from '@iii-dev/native-ui'
+import { type Accessor, createEffect, createMemo, createSignal, type Hue, onCleanup } from '@iii-dev/native-ui'
 import type { Problem } from '../actions'
 import type { Deployment, Env, Group } from '../model/api'
 import {
@@ -111,10 +111,19 @@ export function useLogPlace(
   const groups = useRead<readonly Group[]>(() => groupsAsk(env()))
   const deployments = useRead<readonly Deployment[]>(() => deploymentsAsk(env()))
   const [stands, setStands] = createSignal(false)
+  /** Since when a reading is owed to who opened this log: one that opens what a page's own left shut. */
+  const [owed, setOwed] = createSignal<number | null>(null)
+  const of = createMemo(() => env().id)
+  // Before it is asked for: what was read a moment ago is no answer to that, nor are the lines.
+  createEffect(() => {
+    if (!shut.has(of())) return
+    againLog(of())
+    setOwed(Date.now())
+  })
   const wanted = createMemo(
     () =>
       folds() &&
-      (shut().has(env().id) ||
+      (owed() !== null ||
         wish() === 'said' ||
         wish() === 'both' ||
         stands() ||
@@ -129,6 +138,10 @@ export function useLogPlace(
   const all = useRead<Told>(() =>
     wanted() ? saidAsk(env(), window(), { search: search(), version: version(), asked }) : null,
   )
+  createEffect(() => {
+    const since = owed()
+    if (since !== null && (all().at ?? 0) >= since) setOwed(null)
+  })
   const cut = createMemo(() => {
     const whole = all().value?.whole
     return !!whole && !(whole.problems && (whole.others || filter().problems))
@@ -147,16 +160,8 @@ export function useLogPlace(
   /** The person asks for all of it anew. */
   const afresh = () => {
     asked.clear()
-    againLog(env())
+    againLog(env().id)
   }
-  // Who has the log open wants the pipe opened that a page's own reading left shut. Then the others read again, and hide it.
-  createEffect((was: boolean | undefined) => {
-    const [id, is] = [env().id, shut().has(env().id)]
-    // As the page opens it is asked for anyway, but where it was read a moment ago.
-    if (is) untrack(() => (was !== undefined || all().value) && afresh())
-    else if (was) untrack(() => again((key) => key.startsWith(`said ${id} alone `) || key.startsWith(`log ${id} `)))
-    return is
-  })
   const two = createMemo(() => wentLive(deployments().value ?? []).length > 1)
   /** An older worker tells no sentences. A book needs two pages and two versions, and columns a desk. */
   const can = (v: View) =>
@@ -235,7 +240,8 @@ export const keepTold = (id: string, view: View, window: Window): void => {
   if (isLive(window)) lastTold.set(id, { view, window })
 }
 
-const againLog = (env: Pick<Env, 'id'>): void => again((key) => key.startsWith(`said ${env.id}`))
+const againLog = (id: string): void =>
+  again((key) => key.startsWith(`said ${id} `) && !key.startsWith(`said ${id} alone `))
 
 /**
  * What an agent gets of it: only the worker's own words and numbers. What a
