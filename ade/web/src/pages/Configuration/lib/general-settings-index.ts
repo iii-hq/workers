@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  folderRow: 'settings-general-folder-row',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -125,6 +126,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'folder-row',
+    label: 'Keep folder and branch above the composer',
+    trail: ['Chat'],
+    description: 'They stay there after a chat has started.',
+    keywords: ['folder', 'branch', 'worktree', 'directory', 'row', 'composer'],
+    anchor: A.folderRow,
   },
 ]
 
