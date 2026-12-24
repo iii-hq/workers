@@ -415,6 +415,12 @@ async fn project_of(ctx: &Ctx, path: &str, main: &Path) -> Option<String> {
     of(Path::new(path.trim())).or_else(|| of(main))
 }
 
+/// The machine's project a folder of this machine is of.
+pub(crate) async fn project_at(ctx: &Ctx, path: &str) -> Option<String> {
+    let main = crate::project::main_checkout(Path::new(path)).await.ok()?;
+    project_of(ctx, path, &main).await
+}
+
 /// The machine's project a hand-off is of: the one it was asked for in, else the one of the
 /// repository its copy is of.
 pub(crate) async fn project_here(ctx: &Ctx, h: &Handoff) -> Option<String> {
@@ -422,8 +428,7 @@ pub(crate) async fn project_here(ctx: &Ctx, h: &Handoff) -> Option<String> {
     if asked.is_some() || h.workspace_path.is_empty() {
         return asked;
     }
-    let main = crate::project::main_checkout(Path::new(&h.workspace_path)).await;
-    project_of(ctx, &h.workspace_path, &main.ok()?).await
+    project_at(ctx, &h.workspace_path).await
 }
 
 /// Files the chat of a hand-off under its project: the page opens one in the copy, which is in no

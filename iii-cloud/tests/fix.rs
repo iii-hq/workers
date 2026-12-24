@@ -4521,6 +4521,167 @@ async fn only_what_the_person_typed_in_the_chat_of_a_fix_begins_another() {
     assert_eq!(w.waiting().len(), 1);
 }
 
+impl World {
+    /// This machine's folder is linked to the project, as its control plane has it read.
+    async fn links(&self) {
+        let staging = format!("/teams/{ACME}/environments/{STAGING}/deployments");
+        get(&self.server, &staging, json!({ "deployments": [] })).await;
+        let folder = self.repo.checkout.to_string_lossy().into_owned();
+        let request = json!({ "folders": [folder] });
+        let request = serde_json::from_value(request).unwrap();
+        iii_cloud::linked::status(&self.h.ctx, request)
+            .await
+            .unwrap();
+    }
+
+    /// The person writes in a conversation that is no fix's: what its agent is told, or nothing.
+    async fn writes_elsewhere(&self, text: &str) -> String {
+        self.agent.lock().unwrap().said = Some(text.into());
+        self.first_step(json!({})).await
+    }
+
+    async fn first_step(&self, other: Value) -> String {
+        let mut step = json!({ "session_id": "talk", "turn_id": "t1", "step": 0, "depth": 0 });
+        step.as_object_mut()
+            .unwrap()
+            .extend(other.as_object().unwrap().clone());
+        let answer = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        assert_eq!(answer["decision"], "continue");
+        let told = answer.pointer("/mutations/append_messages/0/content");
+        let told = told.and_then(Value::as_array).into_iter().flatten();
+        let told: Vec<&str> = told.filter_map(|part| part["text"].as_str()).collect();
+        told.join("\n")
+    }
+}
+
+/// D-215: asked for in "Ask this machine", the fix is the one of the button: its own agent, its own copy, its own
+/// line. The agent asked looked for the code in the person's folder, and nothing showed in iii cloud.
+#[tokio::test]
+async fn words_in_any_chat_begin_the_fix_of_the_deployment_they_name() {
+    let about = "<iii-context scope=\"company\">\nIt is about their work.\n</iii-context>\n\n";
+    let card = "<iii-context scope=\"project\" project=\"prj_shop\">\nIt is about their work.\n</iii-context>\n\n";
+    for text in [
+        "Conserte o deploy #41 da Shop, por favor.".to_owned(),
+        format!("{about}\u{c9} no iii cloud. Conserte o deploy #41 da shop."),
+        // The one project this machine has.
+        "Fix deployment #41".into(),
+        // The project is on the card they chose.
+        format!("{card}Fix #41"),
+    ] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        w.links().await;
+        let folder = w.repo.checkout.to_string_lossy().into_owned();
+        w.h.fake.on("harness::projects::list", move |_| {
+            Ok(json!({ "projects": [{ "id": "prj_shop", "folders": [folder] }] }))
+        });
+        let told = w.writes_elsewhere(&text).await;
+        for says in [
+            "The fix of #41 of Shop \u{b7} production begins now",
+            "Do nothing else about it",
+            "Then end your turn.",
+        ] {
+            assert!(told.contains(says), "{text}: {told}");
+        }
+        w.agent.lock().unwrap().said = None;
+        w.may_go_on(2).await;
+        let h = w.handoff();
+        assert_eq!(h.deployment_id.as_deref(), Some(FAILED));
+        assert_ne!(Path::new(&h.workspace_path), w.repo.checkout);
+        let brief = w.sent()[0]["message"].as_str().unwrap().to_owned();
+        assert!(
+            brief.contains("#41") && !brief.contains("iii-context"),
+            "{brief}"
+        );
+        // Asked for in words, its sending asks for one OK.
+        w.write("release.sh", "exit 0");
+        assert!(!w.may_send().await, "{text}");
+        // Asked for again, it is the one that is there.
+        let told = w.writes_elsewhere(&text).await;
+        assert!(told.contains("has an agent on it already."), "{told}");
+        assert!(w.waiting().is_empty());
+    }
+}
+
+/// D-203: what this machine has as going on may have failed since. iii cloud is read before anybody says no.
+#[tokio::test]
+async fn what_this_machine_does_not_know_as_failed_is_read_from_iii_cloud_first() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.links().await;
+    let body = deployment(FAILED, 41, "bad", "deploying");
+    let of = (None, None, "production");
+    let going = iii_cloud::watch::to_deploy("http://x", of, &body, None, false).unwrap();
+    assert_eq!(going.outcome, Outcome::Running);
+    w.h.ctx.store.update(|s| s.put_deploy(going));
+    let told = w.writes_elsewhere("Fix deploy #41 of Shop").await;
+    assert!(told.contains("The fix of #41"), "{told}");
+
+    // It is there, and did not fail.
+    let told = w.writes_elsewhere("Fix deploy #40 of Shop").await;
+    let says = "iii cloud was read just now: Shop has no failed deployment with that number";
+    assert!(told.contains(says), "{told}");
+    // Not read is not "not there".
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&w.server)
+        .await;
+    let told = w.writes_elsewhere("Fix deploy #40 of Shop").await;
+    assert!(told.contains("iii cloud can't be read now"), "{told}");
+    assert_eq!(
+        w.h.ctx.store.read(|s| s.fix_queue.len() + s.handoffs.len()),
+        1
+    );
+}
+
+/// In doubt nothing begins, and the agent asks. What is not about a deployment is the agent's, unread when it
+/// is not the person's, or of a side chat.
+#[tokio::test]
+async fn words_in_any_chat_that_leave_a_doubt_begin_nothing() {
+    let w = world(&["boom"]).await;
+    let text = "Fix deploy #41 of Shop";
+    assert_eq!(
+        w.writes_elsewhere(text).await,
+        "",
+        "no project here is linked"
+    );
+    w.links().await;
+    let told = w
+        .writes_elsewhere("Fix the deploys #41 and #42 of Shop")
+        .await;
+    let ask = "Ask them to write which one it is, as in \"Fix #41 of Shop\", and look for it in no folder.";
+    assert!(
+        told.contains("Nothing began: more than one") && told.contains(ask),
+        "{told}"
+    );
+    for text in [
+        "Fix #41 in the login screen",
+        "Fix issue #41 of Shop",
+        "Why did deploy #41 of Shop fail?",
+        "Deploy #41 of Shop failed.",
+        "Fix the deploy script of Shop",
+        "Fix #41 of shop-api",
+        "Fix #40 of Shop",
+    ] {
+        assert_eq!(w.writes_elsewhere(text).await, "", "{text}");
+    }
+    w.agent.lock().unwrap().said = Some(text.into());
+    for other in [json!({ "step": 1 }), json!({ "depth": 1 })] {
+        assert_eq!(w.first_step(other.clone()).await, "", "{other}");
+    }
+    let answer = iii_activity::answer_entry_id("talk", "q1");
+    for by in [answer.as_str(), "e_1f00"] {
+        w.agent.lock().unwrap().by = Some(by.into());
+        assert_eq!(w.first_step(json!({})).await, "", "{by}");
+    }
+    w.agent.lock().unwrap().by = None;
+    let side = json!({ "meta": { "metadata": { "side_chat_of": "chat-7" } } });
+    w.h.fake.on("session::get", move |_| Ok(side.clone()));
+    assert_eq!(w.first_step(json!({})).await, "", "a side chat");
+    assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
+}
+
 /// An iii cloud that does not answer holds no turn: the fix the words name begins on its turn, and finds
 /// out then what there is to fix.
 #[tokio::test]

@@ -59,6 +59,8 @@ serde_path_to_error = "0.1"
 libc = "0.2"
 
 [dev-dependencies]
+# The language of an observer's filters, as the engine reads them: the version iii-sdk has.
+iii-filter = "=0.27.0"
 wiremock = "0.6"
 tempfile = "3"
 

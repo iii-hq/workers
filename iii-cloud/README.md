@@ -382,6 +382,15 @@ it is not of the fix of the chat: one that was `ready` stays so, and nothing is 
 failed deployment, more than one, or this chat's own are the agent's, and so is a question. An agent that the harness runs
 in another program (Claude Code, for one) has no such step, and gets the words as they are.
 
+**"Fix deploy #9 of the shop"**, in any other conversation of the person's ("Ask this machine", the Console's, iii cloud's, a
+channel), begins the same fix as the button does: with its own agent, in its own copy, in its own line, and on the page and
+in iii cloud. The words have to say which one without doubt: the number, and the project by its name, by the card the
+chat is about, or because this machine is linked to one alone. What this machine does not know as failed is read from iii
+cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
+The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
+with a message that begins by asking for a fix, or with the note of what of the person's work it is about: no other
+conversation is read, or waits for this worker. A side chat is not one of them.
+
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who
 or where. Only this machine's own branches are resumed. A `ready-<environment>` of an earlier version is resumed when
