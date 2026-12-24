@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsStr,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{
@@ -24,6 +23,10 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 const KEY_FILE_EXTENSION: &str = "bin";
+/// What a scope is written to first, before it takes the place of its file.
+const TEMP_FILE_EXTENSION: &str = "tmp";
+/// The longest name the usual filesystems give a file, in bytes.
+const MAX_FILE_NAME: usize = 255;
 /// Next to the scope files: the last place given to a change or a read (see
 /// [`crate::order`]), written with them.
 const ORDER_FILE: &str = "last-order";
@@ -219,7 +222,9 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
         if !path.is_file() {
             continue;
         }
-        if path.extension() != Some(OsStr::new(KEY_FILE_EXTENSION)) {
+        // Not `extension()`: `.bin`, the file of the scope "", has none.
+        let name = entry.file_name();
+        if !name.to_string_lossy().ends_with(&index_file_name("")) {
             continue;
         }
         let index = match index_from_path(&path) {
@@ -332,7 +337,7 @@ fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyho
     std::fs::create_dir_all(dir)?;
     let file_name = index_file_name(index);
     let path = dir.join(&file_name);
-    let temp_path = dir.join(format!("{}.tmp", file_name));
+    let temp_path = dir.join(format!("{file_name}.{TEMP_FILE_EXTENSION}"));
     let json = serde_json::to_string(value)?;
     let json_len = json.len();
     let write = || -> anyhow::Result<std::fs::File> {
@@ -994,6 +999,20 @@ impl KvStore {
             Ok(())
         })
         .await?
+    }
+
+    /// Refuses a new scope that could never be saved: its file would have a name
+    /// the disk does not take.
+    pub(crate) async fn check_scope(&self, index: &str) -> anyhow::Result<()> {
+        // `.bin.tmp`: the scope is written there first.
+        let longest = MAX_FILE_NAME - KEY_FILE_EXTENSION.len() - TEMP_FILE_EXTENSION.len() - 2;
+        let bytes = encode_index(index).len();
+        anyhow::ensure!(
+            bytes <= longest || self.is_volatile() || self.store.read().await.contains_key(index),
+            "the scope's name takes {bytes} bytes as a file name; the disk takes at most {longest} \
+             (a character other than A-Z a-z 0-9 - _ . takes 3 for each of its bytes)"
+        );
+        Ok(())
     }
 
     /// An in-memory store keeps nothing past the process.

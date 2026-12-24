@@ -152,6 +152,7 @@ impl StateAdapter for KvStoreAdapter {
         value: Value,
     ) -> anyhow::Result<Ordered<StreamSetResult>> {
         check_stored(&value)?;
+        self.storage.check_scope(scope).await?;
         Ok(self
             .storage
             .set(scope.to_string(), key.to_string(), value)
@@ -176,6 +177,7 @@ impl StateAdapter for KvStoreAdapter {
         key: &str,
         ops: Vec<UpdateOp>,
     ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
+        self.storage.check_scope(scope).await?;
         self.storage
             .update(scope.to_string(), key.to_string(), ops)
             .await
@@ -189,6 +191,7 @@ impl StateAdapter for KvStoreAdapter {
     ) -> anyhow::Result<CompareAndSetOutcome> {
         if let Some(value) = &value {
             check_stored(value)?;
+            self.storage.check_scope(scope).await?;
         }
         Ok(self
             .storage
@@ -202,6 +205,7 @@ impl StateAdapter for KvStoreAdapter {
         value: Value,
     ) -> anyhow::Result<CompareAndSetOutcome> {
         check_stored(&value)?;
+        self.storage.check_scope(scope).await?;
         Ok(self
             .storage
             .create(scope.to_string(), key.to_string(), value)

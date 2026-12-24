@@ -209,3 +209,72 @@ async fn a_swap_is_read_back() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_new_scope_the_disk_cannot_name_is_refused() {
+    let dir = std::env::temp_dir().join(format!("state-stored-{}", uuid::Uuid::new_v4()));
+    let adapter = open(&dir);
+    // The longest names there are: 247 bytes, and 27 characters of 9 and 4 more.
+    let fit = ["x".repeat(247), "中".repeat(27) + "abcd"];
+    for scope in &fit {
+        adapter.set(scope, "k", json!(1)).await.unwrap();
+        adapter.flush_durable(scope).await.unwrap();
+    }
+    let written = everything(&adapter).await;
+
+    for scope in &fit {
+        let scope = &format!("{scope}y");
+        let refused = [
+            adapter.set(scope, "k", json!(1)).await.map(drop),
+            adapter.create(scope, "k", json!(1)).await.map(drop),
+            adapter
+                .compare_and_set(scope, "k", None, Some(json!(1)))
+                .await
+                .map(drop),
+            adapter
+                .update(scope, "k", vec![UpdateOp::set("a", json!(1))])
+                .await
+                .map(drop),
+        ];
+        for refused in refused {
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("takes 248 bytes"), "{error}");
+            assert!(error.contains("at most 247"), "{error}");
+        }
+    }
+    assert_eq!(everything(&adapter).await, written);
+    assert_eq!(everything(&open(&dir)).await, written);
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Memory has no file to name.
+    let memory = KvStoreAdapter::new(Some(json!({ "store_method": "in_memory" })));
+    let long = "x".repeat(300);
+    memory.set(&long, "k", json!(1)).await.unwrap();
+}
+
+/// Only the write is accepted: the save of such a scope fails.
+#[tokio::test]
+async fn a_long_name_is_refused_only_for_a_new_scope() {
+    let dir = std::env::temp_dir().join(format!("state-stored-{}", uuid::Uuid::new_v4()));
+    let adapter = open(&dir);
+    adapter.set("s", "k", json!(1)).await.unwrap();
+    adapter.flush_durable("s").await.unwrap();
+    let long = "x".repeat(250);
+    std::fs::copy(dir.join("s.bin"), dir.join(format!("{long}.bin"))).unwrap();
+
+    open(&dir).set(&long, "k", json!(2)).await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_scope_with_the_empty_name_is_read_back() {
+    let dir = std::env::temp_dir().join(format!("state-stored-{}", uuid::Uuid::new_v4()));
+    let adapter = open(&dir);
+    adapter.set("", "k", json!(1)).await.unwrap();
+    adapter.flush_durable("").await.unwrap();
+    assert_eq!(
+        everything(&open(&dir)).await,
+        [("".to_string(), "k".to_string(), json!(1))]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
