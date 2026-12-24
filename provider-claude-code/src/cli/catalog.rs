@@ -30,16 +30,18 @@ struct Model {
     /// The name `claude --model` resolves to this model, on the newest of each family.
     alias: Option<&'static str>,
     display_name: &'static str,
+    /// Has fast mode, as 2.1.357 reports it.
+    fast: bool,
 }
 
 #[rustfmt::skip]
 const MODELS: [Model; 6] = [
-    Model { id: "claude-opus-5-6", alias: Some("opus"), display_name: "Opus 5.6" },
-    Model { id: "claude-sonnet-5-6", alias: Some("sonnet"), display_name: "Sonnet 5.6" },
-    Model { id: "claude-haiku-5-5", alias: Some("haiku"), display_name: "Haiku 5.5" },
-    Model { id: "claude-fable-5-2", alias: Some("fable"), display_name: "Fable 5.2" },
-    Model { id: "claude-opus-5-5", alias: None, display_name: "Opus 5.5" },
-    Model { id: "claude-sonnet-5-5", alias: None, display_name: "Sonnet 5.5" },
+    Model { id: "claude-opus-5-6", alias: Some("opus"), display_name: "Opus 5.6", fast: false },
+    Model { id: "claude-sonnet-5-6", alias: Some("sonnet"), display_name: "Sonnet 5.6", fast: false },
+    Model { id: "claude-haiku-5-5", alias: Some("haiku"), display_name: "Haiku 5.5", fast: false },
+    Model { id: "claude-fable-5-2", alias: Some("fable"), display_name: "Fable 5.2", fast: true },
+    Model { id: "claude-opus-5-5", alias: None, display_name: "Opus 5.5", fast: true },
+    Model { id: "claude-sonnet-5-5", alias: None, display_name: "Sonnet 5.5", fast: false },
 ];
 
 /// The window of the current models.
@@ -81,6 +83,11 @@ pub(crate) fn fixed() -> Vec<Listed> {
             id: m.id.to_string(),
             name: m.display_name.to_string(),
             efforts: LEVELS.map(str::to_string).to_vec(),
+            fast: Some(m.fast),
+            // They always think.
+            thinking_off: Some(false),
+            ultrathink: true,
+            starts_1m: false,
         })
         .collect()
 }

@@ -48,6 +48,21 @@ pub(crate) fn answered(config: &Config, rows: &[Value]) {
     keep(&key(config), read(rows));
 }
 
+/// From now on it has also said what applies on some of them: the effort by
+/// itself, and whether the model has Ultracode.
+pub(crate) fn answered_with(config: &Config, rows: &[Value], applied: &[(&str, &str, bool)]) {
+    let mut answer = read(rows).unwrap();
+    for (id, effort, ultracode_available) in applied {
+        let applied = ask::Applied {
+            effort: Some(effort.to_string()),
+            ultracode: false,
+            ultracode_available: *ultracode_available,
+        };
+        answer.applied.insert(id.to_string(), applied);
+    }
+    keep(&key(config), Some(answer));
+}
+
 /// A config folder and a fake `claude` of its own.
 struct Fake {
     dir: tempfile::TempDir,
@@ -113,12 +128,15 @@ impl Fake {
     }
 }
 
-/// Reads the request, then answers with `models`.
+/// Reads the request, then answers with `models`. It does not say what
+/// applies on them, like an older Claude Code.
 fn answers(models: &[Value]) -> String {
     let answer = json!({ "type": "control_response", "response": {
         "subtype": "success", "request_id": "models", "response": { "models": models } } });
+    let no = json!({ "type": "control_response", "response": {
+        "subtype": "error", "request_id": "model-0", "error": "Unsupported control request subtype" } });
     format!(
-        "read -r asked\necho \"$asked\" >> asked\nprintf '%s\\n' '{{\"type\":\"system\"}}' '{answer}'"
+        "read -r asked\necho \"$asked\" >> asked\nprintf '%s\\n' '{{\"type\":\"system\"}}' '{answer}'\nread -r more\necho '{no}'"
     )
 }
 
@@ -231,8 +249,12 @@ fn a_row_says_only_what_is_known_of_its_model() {
     let answer = read(&reported());
     let list = rows(&fake.config, answer.as_ref());
     let models = list["models"].as_array().unwrap();
+    // Its options: `options/tests.rs`.
+    let mut first = models[0].clone();
+    let options = first.as_object_mut().unwrap().remove("option_descriptors");
+    assert!(options.unwrap().is_array());
     assert_eq!(
-        models[0],
+        first,
         json!({
             "id": "claude-opus-5-6", "provider": "claude-code", "display_name": "Opus 5.6",
             "context_window": 1_000_000, "supports_thinking": true, "supports_thinking_off": false,
@@ -402,6 +424,50 @@ async fn without_an_answer_the_fixed_list_is_served() {
         assert!(kept(&fake.config).is_none(), "{body}");
         assert_eq!(fake.ids(), fixed_ids(), "{body}");
     }
+}
+
+/// The same run says what each model starts at, and an answer about another
+/// model (this one may not run here) counts for none.
+#[tokio::test]
+async fn the_run_says_what_each_model_starts_at() {
+    let fake = Fake::new();
+    let rows = [
+        said("opus", "claude-opus-5-6", "Opus", &ALL),
+        said("claude-gw-large", "claude-gw-large", "GW Large", &ALL),
+    ];
+    let answer = json!({ "type": "control_response", "response": {
+        "subtype": "success", "request_id": "models", "response": { "models": rows } } });
+    let head = r#"{"type":"control_response","response":{"subtype":"success","request_id":""#;
+    fake.claude(&format!(
+        r#"read -r asked
+printf '%s\n' '{answer}'
+while read -r asked; do
+  echo "$asked" >> asked
+  id=$(echo "$asked" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  case "$asked" in
+    *apply_flag_settings*)
+      model=$(echo "$asked" | sed 's/.*"model":"\([^"]*\)".*/\1/')
+      case "$model" in claude-gw-*) model=claude-opus-5-6;; esac
+      echo '{head}'$id'","response":null}}}}' ;;
+    *)
+      echo '{head}'$id'","response":{{"applied":{{"model":"'$model'","effort":"medium","ultracode":false,"ultracodeAvailable":true}}}}}}}}' ;;
+  esac
+done"#
+    ));
+    fake.runs(1).await;
+    let answer = kept(&fake.config).unwrap();
+    let opus = &answer.applied["claude-opus-5-6"];
+    assert_eq!(opus.effort.as_deref(), Some("medium"));
+    assert!(opus.ultracode_available && !opus.ultracode);
+    assert!(!answer.applied.contains_key("claude-gw-large"));
+    // The ones it did not report are asked about too.
+    assert!(answer.applied.contains_key("claude-opus-5-5"));
+    let asked = fake.read("asked");
+    let first: Value = serde_json::from_str(asked.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        first["request"],
+        json!({ "subtype": "apply_flag_settings", "settings": { "model": "claude-opus-5-6" } })
+    );
 }
 
 // Prevents: a picker that waits for a `claude` that hangs.
