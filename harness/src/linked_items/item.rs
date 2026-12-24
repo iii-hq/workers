@@ -143,6 +143,17 @@ pub struct LinkItemInput {
     pub checks: Option<ItemChecks>,
 }
 
+impl LinkedItem {
+    /// Whether `page` is this item's: the address it was linked with, or one
+    /// that its own service reads as the item, such as a comment on it.
+    pub(super) fn is_at(&self, page: &Url) -> bool {
+        self.url.as_deref() == Some(page.as_str())
+            || recognise(page, Some(self.provider.as_str())).is_some_and(|known| {
+                item_id(&known.kind, &known.host, &known.scope, &known.key) == self.id
+            })
+    }
+}
+
 fn invalid(message: impl Into<String>) -> HarnessError {
     HarnessError::InvalidRequest(message.into())
 }

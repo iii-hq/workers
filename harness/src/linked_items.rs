@@ -251,10 +251,10 @@ impl Links {
 /// The id `named` stands for: an id as it is, or an address.
 fn id_of(named: &str, links: &[LinkedItem]) -> Result<String, HarnessError> {
     let named = named.trim();
-    let url = item::page(named).ok().map(String::from);
+    let page = item::page(named).ok();
     if let Some(item) = links
         .iter()
-        .find(|item| item.id == named || (url.is_some() && item.url == url))
+        .find(|item| item.id == named || page.as_ref().is_some_and(|page| item.is_at(page)))
     {
         return Ok(item.id.clone());
     }
@@ -405,11 +405,13 @@ pub async fn linked_chats(
 ) -> Result<LinkedChatsResponse, HarnessError> {
     let named = req.item.trim();
     // An address alone doesn't name every item: one linked by its kind and
-    // key is found by the address it was linked with.
+    // key is found by the address it was linked with, and one whose caller
+    // named the service by what that service reads in the address.
     let id = id_of(named, &[]);
-    let url = item::page(named).ok().map(String::from);
+    let page = item::page(named).ok();
     let wanted = |item: &LinkedItem| {
-        id.as_ref().is_ok_and(|id| *id == item.id) || (url.is_some() && item.url == url)
+        id.as_ref().is_ok_and(|id| *id == item.id)
+            || page.as_ref().is_some_and(|page| item.is_at(page))
     };
     let mut found = None;
     let mut chats: Vec<LinkedChat> = Vec::new();

@@ -106,6 +106,20 @@ fn an_address_names_its_item() {
             "https://acme.atlassian.net/browse/SHOP-7",
         ),
         (
+            "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues/SHOP-7",
+            "issue:acme.atlassian.net/shop#shop-7",
+            "jira",
+            "SHOP-7",
+            "https://acme.atlassian.net/browse/SHOP-7",
+        ),
+        (
+            "https://acme.atlassian.net/jira/core/projects/SHOP/issues/?selectedIssue=shop-7",
+            "issue:acme.atlassian.net/shop#shop-7",
+            "jira",
+            "SHOP-7",
+            "https://acme.atlassian.net/browse/SHOP-7",
+        ),
+        (
             "http://jira.example.com/jira/browse/SHOP-7",
             "issue:jira.example.com/jira/shop#shop-7",
             "jira",
@@ -148,6 +162,8 @@ fn an_address_that_names_no_item_is_refused() {
         "https://notlinear.app/acme/issue/ENG-1",
         "https://example.com/browse/main",
         "https://example.com/?selectedIssue=SHOP-7",
+        "https://example.com/jira/software/c/projects/SHOP/issues/SHOP-7",
+        "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues",
         "javascript:alert(1)",
         "file:///etc/passwd",
         "acme/shop#7",
@@ -643,6 +659,33 @@ async fn unlinking_takes_an_id_or_an_address() {
         .await;
     assert_eq!(found.skipped, ["pull_request:github.com/acme/shop#9"]);
     assert!(unlink("the till").await.is_err());
+}
+
+/// On a host whose name doesn't say what runs there, the caller names the
+/// service. Later the address alone has to do.
+#[tokio::test]
+async fn an_address_is_read_as_the_linked_items_service_reads_it() {
+    let comment = "https://code.example.com/acme/shop/issues/7#issuecomment-1";
+    let fixture = fixture(&[("s", json!({}))]).await;
+    let mut request = request("s", &[comment], LinkSource::Manual);
+    request.items[0].provider = Some("github".into());
+    link(&fixture.deps, request).await.unwrap();
+    for address in [comment, "https://code.example.com/Acme/shop/issues/7"] {
+        let item = address.to_string();
+        let found = linked_chats(&fixture.deps, LinkedChatsRequest { item }).await;
+        let found = found.unwrap();
+        assert_eq!(found.item, "issue:code.example.com/acme/shop#7");
+        assert_eq!(found.chats.len(), 1);
+    }
+    let off = |address: &str| UnlinkRequest {
+        session_id: "s".into(),
+        items: vec![address.into()],
+    };
+    // Another issue there is still nobody's.
+    let other = off("https://code.example.com/acme/shop/issues/8");
+    assert!(unlink(&fixture.deps, other).await.is_err());
+    let left = unlink(&fixture.deps, off(comment)).await.unwrap();
+    assert!(left.items.is_empty());
 }
 
 #[tokio::test]

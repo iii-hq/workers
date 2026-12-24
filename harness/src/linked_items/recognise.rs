@@ -164,17 +164,25 @@ fn bitbucket_server(path: &[&str]) -> Option<Found> {
     })
 }
 
-/// `<any path>/browse/SHOP-7` on every host, and an issue opened over a
-/// board (`?selectedIssue=SHOP-7`) on Atlassian's.
+/// `<any path>/browse/SHOP-7` on every host. On Atlassian's also
+/// `/jira/software/c/projects/SHOP/issues/SHOP-7`, and an issue opened over a
+/// board (`?selectedIssue=SHOP-7`): the same one, so the same address.
 fn jira(host: &str, path: &[&str], page: &Url) -> Option<Found> {
     let (base, key) = match path {
         // Below `repos` it is a file of a self-hosted Bitbucket.
         [base @ .., "browse", key] if !base.contains(&"repos") => (base, ticket_key(key)?),
         _ if host.ends_with(".atlassian.net") => {
-            let (_, key) = page
-                .query_pairs()
-                .find(|(name, _)| name == "selectedIssue")?;
-            (&[][..], ticket_key(&key)?)
+            let listed = match path {
+                ["jira", .., "issues", key] => ticket_key(key),
+                _ => None,
+            };
+            let selected = || {
+                let (_, key) = page
+                    .query_pairs()
+                    .find(|(name, _)| name == "selectedIssue")?;
+                ticket_key(&key)
+            };
+            (&[][..], listed.or_else(selected)?)
         }
         _ => return None,
     };
