@@ -1118,6 +1118,9 @@ pub struct QueuedMessage {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+    /// The chat whose agent sent it; absent when none is known to have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::calling_chat::Sender>,
     /// How the message reached the session: `direct` is a person (or a
     /// client acting as one), `notification` an observer or system notice,
     /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
@@ -1856,6 +1859,7 @@ mod tests {
                 message: AgentMessage::user_text("hi"),
                 entry_id: format!("e_{id}"),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,

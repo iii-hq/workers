@@ -1563,6 +1563,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,

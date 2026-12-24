@@ -873,6 +873,17 @@
             "format": "int64",
             "type": "integer"
           },
+          "sender": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Sender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The chat whose agent sent it; absent when none is known to have."
+          },
           "session_id": {
             "type": "string"
           },
@@ -959,6 +970,34 @@
             "type": "string"
           }
         ]
+      },
+      "Sender": {
+        "additionalProperties": true,
+        "description": "Who sent a message or stopped a run, when no person at this chat did. Every field but `kind` is optional so a kind this version does not know still reads.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. Ignore a kind you do not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: that chat's id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title at the time. Only for a chat that is gone; show the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
       },
       "SkipPermissionsSource": {
         "description": "Which level decided a turn's setting.",

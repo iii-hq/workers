@@ -625,3 +625,20 @@ fn a_budget_too_small_for_the_first_message_renders_the_framing_and_the_omitted_
 fn the_render_id_is_under_the_handoff_prefix() {
     assert!(RENDER_ID.starts_with(HANDOFF_PREFIX), "{RENDER_ID}");
 }
+
+// Prevents: a hand-off that tells another agent less, or something else, for
+// a message another chat sent.
+#[test]
+fn a_sender_changes_no_hand_off() {
+    let mut entries = [
+        person("e1", "Fix the login bug."),
+        person("e2", "And the cap."),
+    ];
+    let before = text(&entries, "none", &HashMap::new());
+    entries[0].sender = Some(crate::calling_chat::Sender::session(
+        "s_2",
+        Some("Other".into()),
+    ));
+    assert_eq!(text(&entries, "none", &HashMap::new()), before);
+    assert!(crate::side_chat::summary::is_from_the_person(&entries[0]));
+}
