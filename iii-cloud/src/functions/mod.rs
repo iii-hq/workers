@@ -752,4 +752,5 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         |c, _: MachineStatusRequest| async move { crate::fleet::machine_status(&c).await },
     );
     crate::fleet::register(iii, ctx);
+    crate::heard::register(iii, ctx);
 }

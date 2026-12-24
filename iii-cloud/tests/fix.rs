@@ -39,6 +39,8 @@ struct Agent {
     result: Value,
     asks: Vec<Value>,
     said: Option<String>,
+    /// The entry it is, when it is not what a person's client sent.
+    by: Option<String>,
     /// The newest entry of the chat, after what the person said.
     note: Option<Value>,
     /// What waits for the turn to end.
@@ -52,6 +54,8 @@ struct Agent {
     quiet_since: Option<i64>,
     /// When its last turn ended.
     ended_at: Option<i64>,
+    /// The turn that goes, when no message of this worker's began it.
+    turn: Option<String>,
     turns: Turns,
 }
 
@@ -266,7 +270,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
         let mut a = a.lock().unwrap();
         a.sent.push(request.clone());
         a.at.push(now_ms());
-        a.result = Value::Null;
+        (a.result, a.turn) = (Value::Null, None);
         match a.turns {
             // It writes while it goes: one that looked quiet since its last turn would be given up on.
             Turns::Go => (a.status, a.ended_at) = ("running".into(), None),
@@ -288,7 +292,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
     let a = agent.clone();
     fake.on("harness::status", move |_| {
         let a = a.lock().unwrap();
-        let turn = format!("t{}", a.sent.len());
+        let turn = a.turn.clone().unwrap_or(format!("t{}", a.sent.len()));
         Ok(json!({"status": a.status, "turn_id": turn, "result": a.result, "queued": a.queued}))
     });
     let a = agent.clone();
@@ -333,7 +337,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
             messages.push(json!({"entry_id": "r1", "message": result}));
         }
         if let Some(said) = &a.said {
-            messages.push(json!({"entry_id": "u1", "message": {
+            messages.push(json!({"entry_id": a.by.clone().unwrap_or("e_idem_u1".into()), "message": {
                 "role": "user", "content": [{"type": "text", "text": said}], "timestamp": now_ms() + 1,
             }}));
         }
@@ -4106,6 +4110,196 @@ async fn words_in_the_chat_of_a_question_begin_a_fix_of_the_deployment() {
     assert_eq!(h.deployment_id.as_deref(), Some(OTHER_FAILED));
     // It reads first, as every fix does.
     assert!(h.fix.is_some_and(|fix| fix.study.is_some()));
+}
+
+impl World {
+    /// The person writes in the chat where the message goes to the harness and not by this worker: the
+    /// whole chat, iii cloud's, a channel. What the worker answers before the first step of its turn.
+    async fn writes(&self, text: &str) -> Value {
+        {
+            let mut a = self.agent.lock().unwrap();
+            (a.said, a.turn) = (Some(text.into()), Some("theirs".into()));
+            (a.status, a.ended_at, a.result) = ("running".into(), None, Value::Null);
+        }
+        self.step("theirs", 0).await
+    }
+
+    /// The harness asks before this step of the chat's turn. What the agent is told, or null.
+    async fn step(&self, turn: &str, step: u64) -> Value {
+        let asked = json!({
+            "point": "pre_generate", "session_id": "chat-1", "turn_id": turn, "step": step, "depth": 0,
+        });
+        let answer = iii_cloud::heard::before_step(&self.h.ctx, &asked).await;
+        assert_eq!(answer["decision"], "continue");
+        let told = answer.pointer("/mutations/append_messages/0/content");
+        let told = told.and_then(Value::as_array).into_iter().flatten();
+        let told: Vec<&str> = told.filter_map(|part| part["text"].as_str()).collect();
+        match told.is_empty() {
+            true => Value::Null,
+            false => told.join("\n").into(),
+        }
+    }
+}
+
+/// The same words begin the same fix wherever they are written. The fix that is ready stays so, whatever
+/// went to its branch since: nothing is asked of its agent because the person spoke of another one.
+#[tokio::test]
+async fn words_written_in_any_chat_begin_the_fix_they_name_and_leave_the_ready_one() {
+    let (w, ready) = one_ready_on_the_page().await;
+    // `main` went on, and nothing newer is live.
+    std::fs::write(w.h.dir.path().join("pulls/deploys"), "failed").unwrap();
+    somebody_sends(&w, "main", "origin/main");
+    let before = w.sent().len();
+
+    let told = w.writes("Conserte também o deploy #42.").await;
+    let told = told.as_str().expect("the agent is told");
+    for part in [
+        "The fix of #42 is next in line",
+        "stays ready",
+        "end your turn",
+    ] {
+        assert!(told.contains(part), "{told}");
+    }
+    let next = w.first_waiting();
+    assert_eq!(next.request.kind, HandoffKind::DeployFix);
+    assert_eq!(next.request.deployment_id.as_deref(), Some(OTHER_FAILED));
+    assert_eq!(next.deployment_number, Some(42));
+    let text = next.request.text.unwrap();
+    assert!(text.contains("Conserte também o deploy #42."), "{text}");
+    // Words are not the press of its button, which is what lets it go with no OK.
+    assert_eq!(next.leave.from, AskedFrom::Unknown);
+    // The hook asks again at the next step, which said nothing new to this worker: one fix, once.
+    w.step("theirs", 0).await;
+    assert_eq!(w.waiting().len(), 1);
+
+    w.no_more_than(before).await;
+    assert_eq!(w.fix(&ready.handoff_id).await.state, FixState::Ready);
+    {
+        let mut a = w.agent.lock().unwrap();
+        a.said = None;
+    }
+    w.stops();
+    let sent = w.sends(before + 1).await["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!sent.contains("BASE_NOT_IN_HISTORY"), "{sent}");
+    w.until("the next at work", |f| f.deployment_number == Some(42))
+        .await;
+    let first = w.fix(&ready.handoff_id).await;
+    assert_eq!(
+        (first.state, first.pull_request),
+        (FixState::Ready, Some(41))
+    );
+}
+
+/// Said while the agent works on its own fix, they are in the same turn: it goes on with it.
+#[tokio::test]
+async fn words_for_another_fix_in_the_middle_of_a_turn_leave_the_agent_at_work() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    w.agent.lock().unwrap().said = Some("Fix #42 too, please.".into());
+    let told = w.step("t2", 5).await;
+    let told = told.as_str().expect("the agent is told");
+    assert!(told.contains("go on with what you were doing"), "{told}");
+    assert_eq!(w.handoff().aside, None, "the turn is of its own fix");
+    assert_eq!(w.first_waiting().deployment_number, Some(42));
+
+    // For this chat's agent, as they are: its own number, none, a question, and one that did not fail.
+    let others = [
+        "Fix it with a longer timeout.",
+        "Fix #41 with a longer timeout.",
+        "Fix #42 as you did #41.",
+        "Why did #42 fail?",
+        "Fix #40 as well.",
+    ];
+    for text in others {
+        w.agent.lock().unwrap().said = Some(text.into());
+        assert_eq!(w.step("t2", 6).await, Value::Null, "{text}");
+    }
+    assert_eq!(w.waiting().len(), 1);
+}
+
+/// Only what the person typed is read: not the options they picked, whose message has the agent's words
+/// too, nor what a script or another agent sent. A conversation that is no fix's is not even read.
+#[tokio::test]
+async fn only_what_the_person_typed_in_the_chat_of_a_fix_begins_another() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    let says = |by: Option<&str>| {
+        let mut a = w.agent.lock().unwrap();
+        (a.said, a.by) = (Some("Fix #42 too".into()), by.map(str::to_owned));
+    };
+    let answer = iii_activity::answer_entry_id("chat-1", "q1");
+    for by in [answer.as_str(), "e_1f00", "e_idem_iii-cloud-handoff-x"] {
+        says(Some(by));
+        assert_eq!(w.step("t2", 5).await, Value::Null, "{by}");
+    }
+    says(None);
+    // A side chat of this very chat is a conversation of its own.
+    let side = json!({ "session_id": "chat-1-side", "turn_id": "t2", "step": 0, "depth": 0 });
+    let answer = iii_cloud::heard::before_step(&w.h.ctx, &side).await;
+    assert_eq!(answer, json!({ "decision": "continue" }));
+    assert!(w.waiting().is_empty());
+
+    // What a client puts on top of the words is not theirs.
+    w.agent.lock().unwrap().said = Some(
+        "<iii-context scope=\"project\" project=\"p\">\nRead it.\n</iii-context>\n\nFix #42 too"
+            .into(),
+    );
+    assert!(w.step("t2", 6).await.is_string());
+    assert_eq!(w.waiting().len(), 1);
+}
+
+/// An iii cloud that does not answer holds no turn: the fix the words name begins on its turn, and finds
+/// out then what there is to fix.
+#[tokio::test]
+async fn a_slow_iii_cloud_does_not_hold_the_chat() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    let body = deployment(OTHER_FAILED, 42, "bad2", "failed");
+    let known =
+        iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &body, None, false);
+    w.h.ctx.store.update(|s| s.put_deploy(known.unwrap()));
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(20)))
+        .with_priority(1)
+        .mount(&w.server)
+        .await;
+    w.agent.lock().unwrap().said = Some("Fix #42 too".into());
+    let began = std::time::Instant::now();
+    let told = w.step("t2", 5).await;
+    assert!(
+        began.elapsed() < Duration::from_millis(2_900),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(told.as_str().unwrap().contains("The fix of #42"), "{told}");
+    assert_eq!(w.first_waiting().deployment_number, Some(42));
+}
+
+/// The person has a risk to answer, and asks for another fix instead: that is no "fix it anyway".
+#[tokio::test]
+async fn asking_for_another_fix_does_not_accept_the_risk_of_this_one() {
+    let w = world(&[HOSTILE]).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(hostile());
+    w.sends(2).await;
+    w.ends(Value::Null);
+    w.sends(3).await;
+    w.ends(Value::Null);
+    w.until("asking", |f| f.state == FixState::Asking).await;
+    assert!(w.writes("Fix #42 too.").await.is_string());
+    w.stops();
+    w.no_more_than(3).await;
+    assert_eq!(w.fixes().await[0].state, FixState::Asking);
+    assert_eq!(w.first_waiting().deployment_number, Some(42));
 }
 
 /// D-168: "Fix #42 too", in the chat of the fix of #41, is the fix of #42, which waits for its turn. Its

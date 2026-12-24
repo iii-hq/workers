@@ -23,6 +23,7 @@ pub mod fleet;
 pub mod follow;
 pub mod functions;
 pub mod handoff;
+pub mod heard;
 pub mod kept;
 pub mod leak;
 pub mod leave;

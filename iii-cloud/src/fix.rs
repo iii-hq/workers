@@ -852,6 +852,20 @@ async fn evidence_of(
     Ok((lines, title, of))
 }
 
+/// The number of the deployment a request is about, once iii cloud says that there is something to fix;
+/// else why there is not. `None`: it can't be told now, and the fix finds out on its turn.
+pub(crate) async fn number_to_fix(
+    ctx: &Arc<Ctx>,
+    sel: &Selected,
+    request: &HandoffRequest,
+) -> Result<Option<u64>, String> {
+    match evidence_of(ctx, sel, request).await {
+        Ok((_, _, number)) => Ok(number),
+        Err(e) if queue::for_now(&e) => Ok(None),
+        Err(e) => Err(e.message),
+    }
+}
+
 /// The number of the deployment a request is about, for who reads that it waits. None: it is about
 /// none, or iii cloud does not say it now, and the fix waits all the same.
 async fn read_number(ctx: &Ctx, sel: &Selected, request: &HandoffRequest) -> Option<u64> {
@@ -1409,7 +1423,10 @@ async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &R
         None => said_since(ctx, session, since).await,
     };
     match words {
-        Some(w) if crate::minichat::intent_of(&w, Intent::Ask) == Intent::Fix => {
+        Some(w)
+            if crate::minichat::intent_of(&w, Intent::Ask) == Intent::Fix
+                && !crate::heard::names_another(ctx, h, &w) =>
+        {
             go(ctx, h, session).await
         }
         // It never asked: once more.

@@ -1501,6 +1501,9 @@ pub struct Handoff {
     /// goes into `State::fix_queue`.
     #[serde(default, skip_serializing)]
     pub next: Option<Box<QueuedFix>>,
+    /// The turn that only carried the person's words for another fix (`heard`): it says nothing of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<String>,
     /// What the fix does with no OK of the person's.
     #[serde(default)]
     pub leave: Leave,

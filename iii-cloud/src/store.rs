@@ -2,10 +2,12 @@
 //! a temp file and renamed (spec D4). The file holds no secret value. Missing
 //! fields default, so a hand-written fixture needs only what it shows.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::error::WorkerError;
 use crate::types::*;
@@ -442,6 +444,14 @@ pub struct Store {
     keep_original: bool,
     /// Who hears that a queue of fixes changed.
     hears: Mutex<Option<Hears>>,
+    /// The chats of the fixes, for who listens to what is written there (`heard`).
+    chats: watch::Sender<BTreeSet<String>>,
+}
+
+/// The chats of every hand-off this worker keeps, the ready ones too.
+fn chats_of(state: &State) -> BTreeSet<String> {
+    let all = state.handoffs.iter().chain(&state.ready_fixes);
+    all.filter_map(|h| h.agent.session_id.clone()).collect()
 }
 
 type Hears = Box<dyn Fn(ChangeEvent) + Send>;
@@ -472,6 +482,7 @@ impl Store {
             state: Mutex::new(State::default()),
             keep_original: false,
             hears: Mutex::new(None),
+            chats: watch::Sender::new(chats_of(&state)),
         };
         if !dropped.is_empty() {
             let file = backup_name(&path);
@@ -530,11 +541,21 @@ impl Store {
             tracing::warn!(error = %e, "could not write state.json");
         }
         let news = crate::queue::news(&queues, &state);
+        let chats = chats_of(&state);
+        self.chats.send_if_modified(|now| {
+            let other = *now != chats;
+            *now = chats;
+            other
+        });
         drop(state);
         if let Some(tell) = self.hears.lock().unwrap().as_ref() {
             news.into_iter().for_each(tell);
         }
         out
+    }
+
+    pub(crate) fn chats(&self) -> watch::Receiver<BTreeSet<String>> {
+        self.chats.subscribe()
     }
 
     /// Says to `tell` every change of a queue of fixes, from wherever it comes.
