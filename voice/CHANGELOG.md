@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Voice can use the words of a dictionary.** Name a trusted worker that serves
+  `dictionary::list` under **Dictionary** in the settings, or set
+  `dictionary: { worker: words }`. Its words go to the transcription service as
+  hints, replace what was misheard and say how a word is pronounced. Off by
+  default: the worker can change dictated text in any app and what a call sends to
+  the agent. **Before going back to an older version, clear the field and save,
+  and take `dictionary` out of any seed file.** Older versions refuse the key and
+  do not start while it is there, also when the dictionary worker is gone.
 - **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
   person who takes back their yes to who listens. What they were saying goes to
   nobody and is not in `turns`. Without it the last words are written as before,
@@ -60,6 +68,9 @@
 
 ### Changed
 
+- **The error of a speech service names only codes and fields that Voice knows**,
+  in the log too and also without a dictionary. Any other could repeat the text or
+  the words of the dictionary.
 - **A dictation with a step of a pipe in it says why its text stays as it was
   said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
   when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
