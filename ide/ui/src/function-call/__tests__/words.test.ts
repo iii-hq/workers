@@ -1,6 +1,7 @@
 import type { FunctionCallMessage } from '@iii-dev/console-ui'
+import { withoutSecrets } from '@iii-dev/console-ui/row-words'
 import { describe, expect, it } from 'vitest'
-import { shellRowSummary, withoutSecrets } from '../words'
+import { shellRowSummary } from '../words'
 
 const ok = (details: unknown) => ({ content: [], details })
 const ended = (exit_code: number | null, more = {}) =>
@@ -119,6 +120,13 @@ describe('shell::fs', () => {
         { output: ok({ results, total_replacements: 0 }) },
       ),
     ).toEqual({ title: 'Failed to edit a.bin', subtitle: 'binary', failed: true })
+  })
+
+  it('does not claim to have edited what it left as it was', () => {
+    const output = ok({ results: [], total_replacements: 0 })
+    expect(
+      words('shell::fs::sed', { files: ['/r/a.ts'], pattern: 'a' }, { output }),
+    ).toEqual({ title: 'Found nothing to change in a.ts' })
   })
 
   it('a replacement in a folder that failed everywhere failed', () => {

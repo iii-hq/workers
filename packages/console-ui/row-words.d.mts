@@ -51,3 +51,18 @@ export declare function namedFiles(paths: readonly unknown[]):
       link?: { text: string; to: { file: string; line?: number } }
     }
   | undefined
+
+/**
+ * A command or an error line without the credentials people usually pass
+ * there: `Authorization:`, `--token x`, `API_KEY=x`, an address's sign-in,
+ * `curl -u`. Common forms, not every one. A row is on screen without anyone
+ * opening it, so use it for every command and error you put there.
+ */
+export declare function withoutSecrets(command: string): string
+
+/**
+ * Why a command or a script that ended did not succeed (`exit 3 · no such
+ * file`, `killed`, `timed out`), from an answer with `exit_code`, `timed_out`,
+ * `stderr` and `stdout`. Undefined when it did, or when nothing tells.
+ */
+export declare function commandFailure(output: unknown): string | undefined

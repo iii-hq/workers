@@ -30,6 +30,7 @@ import { redactRuntimeIdsDeep } from '../lib/shared'
 import { createRegisterFunctionRenderer } from './register-function'
 import { createRunRenderer } from './run'
 import { createTeardownRenderer } from './teardown'
+import { runnerRowSummary } from './words'
 
 /**
  * `redactRaw` is attached here rather than card by card: the console's
@@ -42,6 +43,6 @@ import { createTeardownRenderer } from './teardown'
  */
 export function createCodeRunnerRenderers(host: Host): FunctionCallRenderer[] {
   return [createRunRenderer(host), createRegisterFunctionRenderer(host), createTeardownRenderer(host)].map(
-    (renderer) => ({ ...renderer, redactRaw: redactRuntimeIdsDeep }),
+    (renderer) => ({ ...renderer, redactRaw: redactRuntimeIdsDeep, rowSummary: runnerRowSummary }),
   )
 }

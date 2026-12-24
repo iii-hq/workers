@@ -13,8 +13,10 @@ import {
   actionTitle,
   type CallState,
   callState,
+  commandFailure,
   failedEntries,
   namedFiles,
+  withoutSecrets,
 } from '@iii-dev/console-ui/row-words'
 import { formatShellCommand } from './format'
 import { parseShellErrorDisplay, unwrapEnvelope } from './parsers'
@@ -43,52 +45,6 @@ function commandLine(input: Fields): string | undefined {
     ? input.args.filter((arg): arg is string => typeof arg === 'string')
     : null
   return withoutSecrets(formatShellCommand({ command, args }))
-}
-
-/** A row is on screen without anyone opening it: the usual ways to hand a
-    command a credential are covered. The opened card shows the command. */
-export function withoutSecrets(command: string): string {
-  return (
-    command
-      .slice(0, 1000)
-      // A header in quotes, then one without.
-      .replace(
-        /((["'])[\w-]*(?:authorization|cookie|token|api-key|secret)\s*:\s*)(?:(?!\2).)+/gi,
-        '$1•••',
-      )
-      .replace(
-        /((?:^|\s)[\w-]*(?:authorization|cookie|token|api-key|secret):)[^\s'"]+/gi,
-        '$1•••',
-      )
-      // The sign-in of an address, and curl's.
-      .replace(/(:\/\/)[^\s/@'"]+@/g, '$1•••@')
-      .replace(
-        /(\bcurl\b.*?\s(?:-u|--user)[ =]?(["'])[^:'"]+:)(?:(?!\2).)+/g,
-        '$1•••',
-      )
-      .replace(
-        /(\bcurl\b.*?\s(?:-u|--user)[ =]?[^\s:'"]+:)[^\s'"]+/g,
-        '$1•••',
-      )
-      // --token x, API_KEY=x, AWS_SECRET_ACCESS_KEY=x
-      .replace(
-        /((?:(?<![\w-])--?(?!-|no-)[\w-]*(?:token|secret|password|passwd|api-?key)(?:=|\s+(?!-))|\b\w*(?:token|secret|password|passwd|api_?key|secret_\w*key|private_key)=))("[^"]*"|'[^']*'|[^\s'"]+)/gi,
-        '$1•••',
-      )
-  )
-}
-
-/** Why a command that ended did not succeed; undefined when it did. */
-function commandFailure(output: Fields): string | undefined {
-  const { exit_code: exit, timed_out: timedOut } = output
-  if (timedOut === true) return 'timed out'
-  // Null is a command a signal ended.
-  if (exit === null) return 'killed'
-  if (typeof exit !== 'number' || exit === 0) return undefined
-  const said = [output.stderr, output.stdout]
-    .flatMap((stream) => text(stream)?.split('\n') ?? [])
-    .find((line) => line.trim())
-  return said ? `exit ${exit} · ${withoutSecrets(said.trim())}` : `exit ${exit}`
 }
 
 /** A batch can fail inside a call that succeeded. */
@@ -250,9 +206,13 @@ function wordsFor(
     }
     case 'shell::fs::sed': {
       const files = list(input.files)
+      const { state: ended, ...failure } = batchState(message)
+      if (state === 'done' && !failure.failed && output.total_replacements === 0) {
+        const thing = namedFiles(files)?.thing ?? (folder && `files in ${folder}`)
+        return thing ? { title: `Found nothing to change in ${thing}` } : null
+      }
       if (files.length > 0) return aboutFiles(message, EDIT, input, files)
       if (!folder) return null
-      const { state: ended, ...failure } = batchState(message)
       return { title: actionTitle(ended, EDIT, `files in ${folder}`), ...failure }
     }
     default:

@@ -260,6 +260,9 @@ rowSummary(message) {
 - For calls on files, `namedFiles(paths)` gives the name with its link, or "3
   files". `failedEntries(results)` finds what failed in a batch that itself
   succeeded.
+- For commands, `commandFailure(output)` says why one did not succeed, and
+  `withoutSecrets(line)` takes the usual credentials out. Use it for every
+  command and error line you put on a row.
 - The input can be half written while the call streams, and the output missing.
   Everything is plain text; the console cuts it to one line.
 
@@ -294,7 +297,7 @@ These subpaths **bundle** (React-free code the console itself uses):
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
 - `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `namedFiles`,
-  `failedEntries` (*Say what happened* above).
+  `failedEntries`, `commandFailure`, `withoutSecrets` (*Say what happened* above).
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
