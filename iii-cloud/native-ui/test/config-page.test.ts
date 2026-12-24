@@ -3,7 +3,7 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { lasts } from '../src/model/became'
 import { lossy } from './changes'
-import { app, called, DESK, FOLD, hold, read, tagged, worker } from './fake'
+import { app, called, DESK, FOLD, hold, read, TURNED, tagged, worker } from './fake'
 import { giveInside, type Inside, inside, SECRET } from './inside'
 import { type Json, status, TEAM, world } from './world'
 
@@ -131,11 +131,88 @@ describe('a change', () => {
     await host.edit('exact', [], 3)
     await host.tick(3000)
     expect([host.find('turn').id, inRow(), rows()]).toEqual([id, true, before])
+    // Pressed again it closes, and is not opened over the list, which would push all of it down.
     await host.press('field:notify near_km')
-    // The one change there is stands over the list, as when the page opens, and stays there while it is typed in.
-    expect([host.findAll('turn').length, inRow()]).toEqual([1, false])
+    expect(host.findAll('turn')).toHaveLength(0)
+  })
+  /** What stands over the list, whole: where one letter of it is another, its height may be too. */
+  const over = (): string => JSON.stringify([host.find('versions'), host.find('changes')]).replace(/"id":\d+,?/g, '')
+  const listed = () => tagged(host, 'field:')
+  it.each([
+    'the version in use',
+    'an older one',
+    'a draft',
+  ])('moves nothing over its row while it is typed: with %s in view', async (name) => {
+    const of = name === 'a draft' ? drafted(['http', 'timeout_ms', 9000]) : inside()
+    // A row that only the older one has here: it was taken back to its default since.
+    const { versions } = of.config['cour-prod']
+    versions[6].set.push(['notify', 'note', 'Back soon'])
+    versions[7].set.push(['notify', 'note', null])
+    of.config['cour-prod'].workers[2].fields.push({
+      key: 'note',
+      from: '',
+      source: 'default',
+      applies: 'live',
+    } as never)
+    await open(of)
+    if (name === 'an older one') await version(7)
+    const [was, rows] = [over(), listed()]
+    const id = rows[rows.length - 1]
+    expect(id).toBe(name === 'an older one' ? 'notify note' : 'notify greeting')
+    await host.press(`field:${id}`)
+    const row = (): string => JSON.stringify(host.find(`row:${id}`))
+    expect([over() === was, listed(), row().includes('"testTag":"turn"')]).toEqual([true, rows, true])
+    const base = host.prop('exact', 'base')
+    // The foot is there before the field has the keyboard: it takes no room from it later.
+    const tags = () => JSON.stringify(host.find('foot')).match(/"testTag":"(drop|apply)"/g)
+    const foot = tags()
+    expect(foot).toHaveLength(2)
+    for (const text of ['Here soon', 'Here soon, and Ana brings it to your door before the evening']) {
+      await host.edit('exact', [], text)
+      await host.tick(3000)
+      expect([over() === was, listed(), tags()]).toEqual([true, rows, foot])
+      expect([host.prop('exact', 'value'), host.prop('exact', 'base')]).toEqual([[text], base])
+      // Its own line stays one line, whatever is typed.
+      const own = host.findAll({ type: 'Text' } as never, { within: host.find(`field:${id}`).id })
+      expect(own.map((n) => n.props?.maxLines)).toEqual(own.map(() => 1))
+    }
+    expect(read(host, 'foot')[0]).toBe(name === 'a draft' ? '2 changes' : '1 change')
+    // Once it is closed, all of the draft is over the list.
+    await host.press(`field:${id}`)
+    expect(read(host, 'in-view')).toEqual(['Version 10, not applied yet'])
+    expect(read(host, 'changes').join()).toContain('Here soon, and Ana')
+  })
+  it('leaves what is over the list as it was when another row is pressed', async () => {
+    await open()
+    const was = over()
+    await host.press('field:notify near_km')
+    await host.edit('exact', [], 3)
+    await host.tick(3000)
+    await host.press('field:notify greeting')
+    expect([over() === was, host.findAll('turn').length]).toEqual([true, 1])
+    expect(JSON.stringify(host.find('row:notify greeting'))).toContain('"testTag":"turn"')
+  })
+  it('has nothing to drop or to apply before there is one', async () => {
+    await open()
+    await host.press('field:notify near_km')
+    expect(read(host, 'foot').slice(0, 2)).toEqual(['No change yet', 'Change a value, then apply it here'])
+    expect([host.prop('drop', 'enabled'), host.prop('apply', 'enabled')]).toEqual([false, false])
+  })
+  it('has its foot under the list on a phone on its side, where it scrolls with it', async () => {
+    await open(undefined, TURNED)
+    const order = () => JSON.stringify(host.find('config-body')).match(/"testTag":"(fields|foot)"/g)
+    await host.press('field:notify near_km')
+    expect(order()).toEqual(['"testTag":"fields"', '"testTag":"foot"'])
+  })
+  it('stays over the list, where the only one there is opens with the page', async () => {
+    await open(drafted(['notify', 'near_km', 4]))
+    expect(host.findAll('turn')).toHaveLength(1)
+    await host.press('field:notify near_km')
+    await version(9)
+    await version(10)
+    const inRow = () => JSON.stringify(host.find('row:notify near_km')).includes('"testTag":"turn"')
     const top = host.find('turn').id
-    await host.edit('exact', [], 4)
+    await host.edit('exact', [], 6)
     await host.tick(3000)
     expect([host.find('turn').id, inRow()]).toEqual([top, false])
   })
@@ -153,8 +230,7 @@ describe('a change', () => {
     await host.slide('ruler', 1)
     await host.tick(300)
     expect(sent()).toEqual([['PATCH', '/draft', { workers: { notify: { near_km: 1 } } }]])
-    expect(read(host, 'in-view')).toEqual(['Version 10, not applied yet'])
-    expect(read(host, 'changes')).toEqual(['notify near_km', '2 →', '1 km'])
+    expect(read(host, 'row:notify near_km')).toEqual(expect.arrayContaining(['2 →', '1 km']))
     expect(read(host, 'foot')).toEqual(expect.arrayContaining(['1 change', 'app restarts']))
     await hold(host, 'apply', 200)
     expect(sent()).toHaveLength(1)
@@ -206,11 +282,12 @@ describe('a change', () => {
     await host.press('field:notify near_km')
     await host.press('default')
     await host.tick(300)
-    expect([read(host, 'changes'), there('default')]).toEqual([['notify near_km', '2 →', '5 km'], false])
+    expect(read(host, 'row:notify near_km')).toEqual(expect.arrayContaining(['2 →', '5 km']))
+    expect(there('default')).toBe(false)
     await host.press('drop')
     await host.tick(300)
     expect(sent()[1][2]).toEqual({ workers: { notify: { near_km: 2 } } })
-    expect([of.config['cour-prod'].draft, there('foot')]).toEqual([[], false])
+    expect([of.config['cour-prod'].draft, read(host, 'foot')[0]]).toEqual([[], 'No change yet'])
   })
   it.each(['default', 'drop'])('that is done although no answer came is not said to have failed: %s', async (tag) => {
     const of = drafted(['notify', 'near_km', 1])
@@ -242,7 +319,7 @@ describe('a change', () => {
       { workers: { notify: { near_km: 3 } } },
       { workers: { notify: { near_km: null } } },
     ])
-    expect(read(host, 'changes')).toEqual(['notify near_km', '2 →', '5 km'])
+    expect(read(host, 'row:notify near_km')).toEqual(expect.arrayContaining(['2 →', '5 km']))
   })
   it('of a word or a switch is written as what it is', async () => {
     await open()
@@ -264,7 +341,7 @@ describe('a change', () => {
     await host.slide('ruler', 0)
     await host.tick(300)
     const why = 'What you typed in notify near_km isn’t saved: workers.notify.near_km must be above 0.'
-    expect([read(host, 'typed'), said(), there('foot')]).toEqual([[why], [], false])
+    expect([read(host, 'typed'), said(), host.prop('apply', 'enabled')]).toEqual([[why], [], false])
   })
 })
 

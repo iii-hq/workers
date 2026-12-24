@@ -138,11 +138,20 @@ export function ConfigView(props: {
   /** The one typed in: what looks like a secret since is still theirs to type. */
   const [mine, setMine] = createSignal<string | null>(null)
   const [all, setAll] = createSignal(false)
-  const [pressed, setPressed] = createSignal<string | null>(null)
+  /** The row pressed last, null once it was pressed again; until then the only change there is opens over the list. */
+  const [pressed, setPressed] = createSignal<string | null>()
+  const [stood, setStood] = createSignal<ConfigVersion | null>(null)
+  /** Pressed in the one list of a phone: it is turned where it was pressed, for over the list it may be out of sight. */
+  const inList = () => !props.halves && !!open() && pressed() === open()
+  const close = () =>
+    batch(() => {
+      setPressed(undefined)
+      setOpen(null)
+    })
   createEffect(() => {
     env().id
     setPicked(null)
-    setOpen(null)
+    close()
   })
   /** The version in view; null: the draft. Until one is picked, the draft where it has something, else the one in use. */
   const view = createMemo<ConfigVersion | null>(() => {
@@ -163,10 +172,16 @@ export function ConfigView(props: {
   const drafts = createMemo<readonly Change[]>(() =>
     drafted().map((f) => ({ worker: f.worker, key: f.key, before: f.value, after: f.draft })),
   )
+  /**
+   * What is over the list. While a value is changed in its row nothing there gets taller or shorter: the row would move
+   * from under the finger, and its field behind the keyboard. So it stays with the version that was in view: what the
+   * value was, and is now, stands in the row itself.
+   */
+  const over = () => (inList() ? stood() : view())
   const lines = createMemo<readonly Change[]>(() => {
-    const v = view()
+    const v = over()
     if (v) return changed().get(v.number) ?? []
-    return drafts()
+    return inList() ? drafts().filter((c) => idOf(c) !== open()) : drafts()
   })
   const fields = createMemo(() => {
     const c = config()
@@ -174,10 +189,15 @@ export function ConfigView(props: {
   })
   const lost = (f: Field) => !!typedOf(env(), f)?.failed
   const isSet = (f: Field) => f.source === 'ui' || f.changed || lost(f) || wouldBe().has(idOf(f))
+  /** Those that were listed as one was pressed: none of them goes from over it. */
+  const [listed, setListed] = createSignal<ReadonlySet<string>>(new Set())
   const some = () => fields().some(isSet)
   const workers = createMemo(() =>
     (config()?.workers ?? [])
-      .map((w) => ({ ...w, fields: all() || !some() ? w.fields : w.fields.filter(isSet) }))
+      .map((w) => ({
+        ...w,
+        fields: all() || !some() ? w.fields : w.fields.filter((f) => isSet(f) || listed().has(idOf(f))),
+      }))
       .filter((w) => w.fields.length),
   )
   const past = (id: string) => pastOf(id, recent(), changed())
@@ -198,9 +218,10 @@ export function ConfigView(props: {
     return v ? `${who(v) ?? 'set'}, version ${v.number}` : SOURCE.ui
   }
   const may = () => props.world.can(FN.write) && mayChange(props.world, env())
-  /** The one that may be turned: the one tapped, else the only one the draft changes. */
+  /** The one that may be turned: the one tapped, else the only one the draft changes, as the page opens. */
   const opened = createMemo(() => {
-    const only = !view() && drafted().length === 1 ? idOf(drafted()[0]) : null
+    const only =
+      !view() && drafted().length === 1 && (props.halves || pressed() === undefined) ? idOf(drafted()[0]) : null
     const is = open() ?? only
     return (may() && fields().find((f) => idOf(f) === is && (f.editable || is === mine()))) || null
   })
@@ -208,8 +229,6 @@ export function ConfigView(props: {
     const f = opened()
     return f && `${env().id} ${idOf(f)}`
   })
-  /** Pressed in the one list of a phone: it is turned where it was pressed, for over the list it may be out of sight. */
-  const inList = () => !props.halves && !!open() && pressed() === open()
   /** Why nothing here is held yet. */
   const shut = createMemo(() => waitsFor(configKey(env())) ?? unsaved(env()))
   const busy = () => isBusy(configKey(env())) && !shut()
@@ -223,7 +242,7 @@ export function ConfigView(props: {
   const seen = () => config() as Config
   const send = async (e: Env, was: Config, back: number | null) => {
     if (early()) return false
-    if (back === null) setOpen(null)
+    if (back === null) close()
     return applyConfig(e, was, back)
   }
 
@@ -249,7 +268,7 @@ export function ConfigView(props: {
     <Column gap={10} testTag="versions">
       <Row gap={8} align="center" wrap={room() === 'phone'}>
         <Show
-          when={view()}
+          when={over()}
           fallback={
             <Text role="small" tone="muted" testTag="in-view" weight={1}>
               {drafted().length
@@ -306,10 +325,10 @@ export function ConfigView(props: {
             testTag="version"
             compact
             options={slots().map(String)}
-            selected={slots().indexOf(view()?.number ?? next())}
+            selected={slots().indexOf(over()?.number ?? next())}
             onSelect={(i) => {
               setPicked(slots()[i])
-              setOpen(null)
+              close()
             }}
           />
         </Column>
@@ -318,7 +337,7 @@ export function ConfigView(props: {
   )
   const Changed = () => (
     <Column gap={10} testTag="changes">
-      <Show when={!view() && !lines().length && may()}>
+      <Show when={!over() && !lines().length && may()}>
         <Text role="title" size={24}>
           Change a value below
         </Text>
@@ -497,10 +516,10 @@ export function ConfigView(props: {
                       trailing={
                         <Row gap={6} align="center">
                           {along([
-                            <Text role="codeSmall" tone="muted" visible={!!was()}>
+                            <Text role="codeSmall" tone="muted" maxLines={1} visible={!!was()}>
                               {was()}
                             </Text>,
-                            <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
+                            <Text role="code" tone={isSet(f()) ? 'default' : 'muted'} maxLines={1}>
                               {is()}
                             </Text>,
                           ])}
@@ -510,10 +529,11 @@ export function ConfigView(props: {
                         (f().editable || idOf(f()) === mine()) && may()
                           ? () => {
                               setMine(null)
-                              // Its first change would leave only what somebody set, and move it from under the finger.
-                              if (!some()) setAll(true)
                               const is = open() === idOf(f()) ? null : idOf(f())
                               batch(() => {
+                                if (!some()) setAll(true)
+                                setListed(new Set(workers().flatMap((w) => w.fields.map(idOf))))
+                                if (!inList()) setStood(view())
                                 setPressed(is)
                                 setOpen(is)
                                 setPicked(is === null ? null : next())
@@ -540,7 +560,14 @@ export function ConfigView(props: {
         )}
       </Each>
       <Show when={some()}>
-        <Button testTag="all-fields" kind="ghost" onPress={() => setAll((on) => !on)}>
+        <Button
+          testTag="all-fields"
+          kind="ghost"
+          onPress={() => {
+            setListed(new Set<string>())
+            setAll((on) => !on)
+          }}
+        >
           {all() ? 'Only what somebody set' : 'Show every field'}
         </Button>
       </Show>
@@ -553,7 +580,7 @@ export function ConfigView(props: {
       when={pending()}
       fallback={
         <Show
-          when={!view() && drafted().length}
+          when={!view() && (drafted().length || inList())}
           fallback={
             <Show when={would().length ? goesBack() : null}>
               {(g) => (
@@ -581,17 +608,17 @@ export function ConfigView(props: {
           }
         >
           <Half
-            title={many(drafted().length, 'change')}
-            text={shut() ?? restarts(restartsOf(drafted()))}
+            title={drafted().length ? many(drafted().length, 'change') : 'No change yet'}
+            text={shut() ?? (drafted().length ? restarts(restartsOf(drafted())) : 'Change a value, then apply it here')}
             unseen={unseenText(drafts())}
             stuck={may() ? and(stuck().map(idOf)) : ''}
           >
             <Show when={may()}>
-              <Show when={drafted().length > stuck().length}>
+              <Show when={!drafted().length || drafted().length > stuck().length}>
                 <Button
                   testTag="drop"
                   kind="outline"
-                  enabled={ready()}
+                  enabled={ready() && !!drafted().length}
                   onPress={() => {
                     if (!early()) void setDraft(env(), dropOf(drafted(), bare))
                   }}
@@ -605,7 +632,7 @@ export function ConfigView(props: {
                 primary
                 text="Apply"
                 loading={busy()}
-                enabled={ready()}
+                enabled={ready() && !!drafted().length}
                 what={[env(), seen(), null]}
                 send={send}
                 onSent={(ok) => ok && setPicked(null)}
@@ -669,13 +696,16 @@ export function ConfigView(props: {
             <Column weight={1}>
               <Scroll weight={1} testTag="config-body">
                 <Top />
-                <Show when={low()}>
+                <Show when={low() && !inList()}>
                   <Foot />
                 </Show>
                 <Divider />
                 <Column padding={16}>
                   <Fields />
                 </Column>
+                <Show when={low() && inList()}>
+                  <Foot />
+                </Show>
               </Scroll>
               <Show when={!low()}>
                 <Foot />

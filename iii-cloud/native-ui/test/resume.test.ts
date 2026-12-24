@@ -329,7 +329,7 @@ describe('a device that keeps nothing', () => {
   })
 })
 
-it('what is typed while the change of before is still looked for says so at its field, where there is no foot', async () => {
+it('what is typed while the change of before is still looked for says so at its field, and at a foot that waits', async () => {
   const of = inside()
   const w = giveInside(worker(world()), of)
   slow(w)
@@ -342,7 +342,9 @@ it('what is typed while the change of before is still looked for says so at its 
   await host.press('field:notify greeting')
   await host.edit('exact', [], 'Almost there soon')
   await host.tick(1500)
-  expect([read(host, 'typed'), host.findAll('foot')]).toEqual([['No answer yet. Looking for up to 3 minutes.'], []])
+  const late = 'No answer yet. Looking for up to 3 minutes.'
+  expect(read(host, 'typed')).toEqual([late])
+  expect([read(host, 'foot').slice(0, 2), host.prop('apply', 'enabled')]).toEqual([['No change yet', late], false])
   // Once it is known that it never got there, the one that waited goes.
   await host.tick(180_000)
   expect(of.config['cour-prod'].draft).toEqual([['notify', 'greeting', 'Almost there soon']])
