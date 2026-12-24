@@ -2508,8 +2508,11 @@ async fn navigating_to_a_file_downloads_it_and_frees_the_tab_at_once() {
 /// A loopback server answering every path with a small page and recording
 /// the paths it was asked for.
 fn serve_recording() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    serve_recording_on(TcpListener::bind("127.0.0.1:0").expect("bind loopback"))
+}
+
+fn serve_recording_on(listener: TcpListener) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
     let log = seen.clone();
     std::thread::spawn(move || {
@@ -5165,4 +5168,35 @@ async fn a_tab_has_no_proxy_beside_exceptions_to_blocked_hosts() {
     assert_eq!(tab_error(&client, payload).await, None);
     client.shutdown_async().await;
     assert!(seen.lock().unwrap().is_empty(), "{seen:?}");
+}
+
+/// An operator can write an address in more ways than a URL has it. Each of
+/// them blocks, in both address families.
+#[tokio::test]
+async fn no_tab_reaches_a_blocked_host_however_it_is_written() {
+    let Some(v6) = required::required(TcpListener::bind("[::1]:0").ok(), "an IPv6 loopback") else {
+        return;
+    };
+    let (over_v4, seen_v4) = serve_recording();
+    let (over_v6, seen_v6) = serve_recording_on(v6);
+    let port = over_v4.rsplit(':').next().expect("port").to_string();
+    let urls = [
+        format!("{over_v4}/plain"),
+        format!("http://[::ffff:127.0.0.1]:{port}/mapped"),
+        format!("{over_v6}/six"),
+    ];
+    let seed = "browser:\n  blocked_hosts: ['0x7f.1', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1']\n";
+    let Some(h) = boot_seeded(seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    for url in urls {
+        let error = tab_error(&client, json!({ "url": url })).await;
+        assert!(error.is_some(), "{url} opened");
+    }
+    client.shutdown_async().await;
+    assert!(seen_v4.lock().unwrap().is_empty(), "{seen_v4:?}");
+    assert!(seen_v6.lock().unwrap().is_empty(), "{seen_v6:?}");
 }

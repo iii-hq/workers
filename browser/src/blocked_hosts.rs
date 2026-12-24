@@ -15,7 +15,7 @@
 //! connection (`ssrf::check_target`). The worker looks those names up itself,
 //! so there the address a name leads to is held to the list too.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 
 use crate::config::{WorkerConfig, normalize_proxy};
@@ -32,42 +32,121 @@ fn is_ipv6(pattern: &str) -> bool {
     }
 }
 
-/// Refuse a pattern that reads as more than one rule, or that looks like it
-/// blocks something it does not.
-pub fn check_patterns(cfg: &WorkerConfig) -> Result<(), String> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':');
-    for (index, pattern) in cfg.blocked_hosts.iter().enumerate() {
-        let refused = |why: &str| Err(format!("blocked_hosts[{index}] {why}"));
-        if pattern.contains(['[', ']']) {
-            return refused("has brackets, which match nothing: write ::1, not [::1]");
-        }
-        if pattern.is_empty() || !pattern.chars().all(|c| plain(c) || matches!(c, '*' | '?')) {
-            return refused("is not a host, host:port or address, with * and ? as wildcards");
-        }
-        if !is_ipv6(pattern)
-            && let Some((_, port)) = pattern.split_once(':')
-            && !port.parse::<u16>().is_ok_and(|port| port > 0)
-        {
-            return refused("needs one port after the colon, without wildcards");
-        }
+/// An IPv6 address as a URL has it, without the brackets. The address's own
+/// text differs: that has ::ffff:127.0.0.1 where a URL has ::ffff:7f00:1.
+fn url_text(address: Ipv6Addr) -> String {
+    let host = url::Host::<&str>::Ipv6(address).to_string();
+    host.trim_matches(['[', ']']).to_string()
+}
+
+/// A host, `host:port`, IPv6 address or `[address]:port` as a URL has it, which
+/// is what Chromium holds a rule against: 127.1 and 0x7f.1 are 127.0.0.1 there,
+/// 2001:0db8::1 is 2001:db8::1. None for what no URL can have.
+fn as_in_a_url(entry: &str) -> Option<String> {
+    let ipv6 = |address: &str| address.parse().ok().map(url_text);
+    let port = |port: &str| port.parse::<u16>().ok().filter(|port| *port > 0);
+    if let Some(entry) = entry.strip_prefix('[') {
+        let (address, own) = entry.split_once("]:")?;
+        return Some(format!("[{}]:{}", ipv6(address)?, port(own)?));
     }
-    for (index, host) in cfg.allowed_hosts.iter().enumerate() {
-        if host.is_empty() || !host.chars().all(|c| plain(c) || matches!(c, '[' | ']')) {
-            return Err(format!(
-                "allowed_hosts[{index}] is not a host or host:port, without wildcards"
-            ));
+    if is_ipv6(entry) {
+        return ipv6(entry);
+    }
+    let (host, own) = match entry.split_once(':') {
+        Some((host, own)) => (host, format!(":{}", port(own)?)),
+        None => (entry, String::new()),
+    };
+    match url::Host::parse(host).ok()? {
+        url::Host::Domain(name) => Some(format!("{name}{own}")),
+        url::Host::Ipv4(address) => Some(format!("{address}{own}")),
+        url::Host::Ipv6(_) => None,
+    }
+}
+
+fn plain(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')
+}
+
+/// One entry of `blocked_hosts` as Chromium's rules need it, or why it would
+/// not block what it says.
+fn blocked(entry: &str) -> Result<String, &'static str> {
+    if entry.contains(['[', ']']) {
+        return Err("has brackets: write an IPv6 address as ::1, without a port");
+    }
+    if entry.is_empty() || !entry.chars().all(|c| plain(c) || matches!(c, '*' | '?')) {
+        return Err("is not a host, host:port or address, with * and ? as wildcards");
+    }
+    if entry.starts_with('.') {
+        return Err("starts with a dot and matches nothing: write *.a.example, not .a.example");
+    }
+    if is_ipv6(entry) {
+        if !entry.contains(['*', '?']) {
+            return as_in_a_url(entry).ok_or("is not an IPv6 address");
         }
+        let written = |group: &str| {
+            group
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, '*' | '?'))
+                && !(group.starts_with('0')
+                    && group[1..].starts_with(|c: char| c != '*' && c != '?'))
+        };
+        if !entry.split(':').all(written) {
+            return Err(
+                "is not written as in a URL, where IPv6 has no dots and no leading zeros: \
+                 ::ffff:7f00:*, not ::ffff:127.0.*",
+            );
+        }
+        return Ok(entry.to_ascii_lowercase());
+    }
+    let (host, port) = match entry.split_once(':') {
+        Some((host, port)) => match port.parse::<u16>() {
+            Ok(port) if port > 0 => (host, format!(":{port}")),
+            _ => return Err("needs one port after the colon, without wildcards"),
+        },
+        None => (entry, String::new()),
+    };
+    if host.contains(['*', '?']) {
+        return Ok(format!("{}{port}", host.to_ascii_lowercase()));
+    }
+    as_in_a_url(entry).ok_or("is no address and no name that a URL can have")
+}
+
+/// One entry of `allowed_hosts` as Chromium's rules need it, or why it would
+/// open nothing.
+fn allowed(entry: &str) -> Result<String, &'static str> {
+    const SHAPE: &str = "is not a host or host:port, without wildcards";
+    if !entry.chars().all(|c| plain(c) || matches!(c, '[' | ']')) {
+        return Err(SHAPE);
+    }
+    as_in_a_url(entry).ok_or(SHAPE)
+}
+
+/// Refuse an entry that reads as more than one rule, or that looks like it
+/// blocks or opens something it does not.
+pub fn check_patterns(cfg: &WorkerConfig) -> Result<(), String> {
+    for (index, entry) in cfg.blocked_hosts.iter().enumerate() {
+        blocked(entry).map_err(|why| format!("blocked_hosts[{index}] {why}"))?;
+    }
+    for (index, entry) in cfg.allowed_hosts.iter().enumerate() {
+        allowed(entry).map_err(|why| format!("allowed_hosts[{index}] {why}"))?;
     }
     Ok(())
+}
+
+/// The exceptions. [`check_patterns`] has refused what is left out here.
+fn exceptions(cfg: &WorkerConfig) -> impl Iterator<Item = String> + '_ {
+    cfg.allowed_hosts
+        .iter()
+        .filter_map(|entry| allowed(entry).ok())
 }
 
 /// The blocked patterns, each name also with the dot that may end it: a page
 /// that asks for `a.example.` gets the same host as for `a.example`.
 fn patterns(cfg: &WorkerConfig) -> Vec<String> {
     let mut all = Vec::new();
-    for pattern in &cfg.blocked_hosts {
+    for pattern in cfg.blocked_hosts.iter().filter_map(|e| blocked(e).ok()) {
         all.push(pattern.clone());
-        if is_ipv6(pattern) {
+        if is_ipv6(&pattern) {
             continue;
         }
         let (host, port) = match pattern.split_once(':') {
@@ -93,11 +172,8 @@ pub fn resolver_rules(cfg: &WorkerConfig) -> Option<String> {
         .allowed_proxies
         .iter()
         .filter_map(|proxy| normalize_proxy(proxy).ok())
-        .filter_map(|proxy| proxy.split_once("://").map(|(_, host)| host.to_string()));
-    let rules: Vec<String> = cfg
-        .allowed_hosts
-        .iter()
-        .cloned()
+        .filter_map(|proxy| as_in_a_url(proxy.split_once("://")?.1));
+    let rules: Vec<String> = exceptions(cfg)
         .chain(proxies)
         .map(|host| format!("MAP {host} {host}"))
         .chain(
@@ -166,10 +242,9 @@ pub struct HostRules {
 
 impl HostRules {
     pub fn new(cfg: &WorkerConfig) -> Self {
-        let lower = |list: Vec<String>| list.iter().map(|p| p.to_ascii_lowercase()).collect();
         Self {
-            allowed: lower(cfg.allowed_hosts.clone()),
-            blocked: lower(patterns(cfg)),
+            allowed: exceptions(cfg).collect(),
+            blocked: patterns(cfg).into(),
         }
     }
 
@@ -189,15 +264,18 @@ impl HostRules {
         listed(&self.blocked, host, port) && !self.allows(host, port)
     }
 
-    /// [`Self::blocks`] for the address a name was looked up to.
+    /// [`Self::blocks`] for the address a name was looked up to. An IPv4
+    /// address in IPv6 form leads to the same place as without.
     pub fn blocks_address(&self, address: IpAddr, port: u16) -> bool {
-        // Not `Ipv6Addr`'s own text: that has ::ffff:127.0.0.1 where a URL,
-        // and so a pattern, has ::ffff:7f00:1.
-        let host = match address {
-            IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => url::Host::<&str>::Ipv6(v6).to_string(),
-        };
-        self.blocks(host.trim_matches(['[', ']']), port)
+        match address {
+            IpAddr::V4(v4) => self.blocks(&v4.to_string(), port),
+            IpAddr::V6(v6) => {
+                self.blocks(&url_text(v6), port)
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|v4| self.blocks(&v4.to_string(), port))
+            }
+        }
     }
 }
 
@@ -313,6 +391,7 @@ mod tests {
         let blocks = |address: &str| rules.blocks_address(address.parse().unwrap(), 80);
         assert!(blocks("203.0.113.7"));
         assert!(blocks("::ffff:203.0.113.8"));
+        assert!(blocks("::ffff:203.0.113.7"));
         assert!(!blocks("203.0.113.8"));
     }
 
@@ -431,6 +510,41 @@ mod tests {
         }
     }
 
+    /// Without wildcards an entry names one host, however it is written, so it
+    /// becomes what a URL has.
+    #[test]
+    fn an_address_is_blocked_however_it_is_written() {
+        for (written, wanted) in [
+            ("::ffff:127.0.0.1", "::ffff:7f00:1"),
+            ("0:0:0:0:0:0:0:1", "::1"),
+            ("2001:0DB8::1", "2001:db8::1"),
+            ("127.1", "127.0.0.1"),
+            ("0x7f.1", "127.0.0.1"),
+            ("017700000001", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"),
+            ("127.0.0.1.", "127.0.0.1"),
+            ("127.1:0080", "127.0.0.1:80"),
+            ("A.Example", "a.example"),
+            // A range stays as it is, but for case and the port's zeros.
+            ("FD??:*", "fd??:*"),
+            ("*:0080", "*:80"),
+            ("0.*", "0.*"),
+        ] {
+            assert_eq!(super::blocked(written).as_deref(), Ok(wanted), "{written}");
+            let cfg = WorkerConfig {
+                blocked_hosts: vec![written.into()],
+                ..WorkerConfig::default()
+            };
+            assert_eq!(check_patterns(&cfg), Ok(()));
+            let rule = format!("MAP {wanted} ^NOTFOUND");
+            let rules = resolver_rules(&cfg).unwrap();
+            assert!(
+                rules.split(", ").any(|own| own == rule),
+                "{written}: {rules}"
+            );
+        }
+    }
+
     #[test]
     fn a_pattern_that_would_not_hold_is_refused() {
         let blocked = |pattern: &str| {
@@ -455,7 +569,23 @@ mod tests {
         for wildcard in ["*:31??", "a.example:*", "a.example:", "a.example:0"] {
             assert!(blocked(wildcard).unwrap_err().contains("one port"));
         }
-        assert!(blocked("[::1]").unwrap_err().contains("write ::1"));
+        assert!(blocked("[::1]").unwrap_err().contains("as ::1"));
+        assert!(
+            blocked(".inside.example")
+                .unwrap_err()
+                .contains("write *.a.example")
+        );
+        // No URL has such a host, or has it written so.
+        for never in [
+            "256.1.1.1",
+            "1.2.3.4.5",
+            "a:b:c",
+            "::ffff:127.*",
+            "2001:0db8:*",
+            "xy::*",
+        ] {
+            assert!(blocked(never).is_err(), "{never}");
+        }
         let allowed = check_patterns(&WorkerConfig {
             allowed_hosts: vec!["*.inside.example".into()],
             ..WorkerConfig::default()
