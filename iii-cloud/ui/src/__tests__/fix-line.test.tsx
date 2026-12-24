@@ -69,6 +69,20 @@ describe('the line of fixes', () => {
     expect(of([fix(42)])).toMatchObject({ front: null, waiting: [], left: [] })
   })
 
+  it('the one that has just ended has one row, while the next one is about to begin (D-207)', () => {
+    const now = (fixes: FixStatus[]) => lineOf(fixes, { ...base, deploys }, ENV, Date.now(), 'aaa1111')
+    const h41 = fix(41, { state: 'ready', commit: 'aaa1111', files: 5 })
+    const line = now([h41, fix(42, behind('h41', 1))])
+    expect(line.ready).toMatchObject({ number: 41, files: 5 })
+    expect(line.front).toBeNull()
+    expect(line.waiting).toMatchObject([{ number: 42, position: 1 }])
+    // It ended with nothing of its own to do: #41 fixes it.
+    const h42 = fix(42, { state: 'failed', why: 'already_fixed', fixed_by: { handoff_id: 'h41', about: '#41' } })
+    const over = now([h41, h42, fix(43, behind('h42', 1))])
+    expect(over.carried).toMatchObject([{ number: 42, none: true }])
+    expect([over.front, over.waiting.length]).toEqual([null, 1])
+  })
+
   it('says a turn as people do', () => {
     expect([1, 2, 3, 4, 11, 12, 21, 22].map((n) => turnWord(n).split(' ')[0])).toEqual([
       'Next',

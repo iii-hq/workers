@@ -143,7 +143,10 @@ export function lineOf(
   const tried = here
     .filter((f) => f.state === 'failed' && !isFixed(f) && !NOT_YET[f.why ?? ''])
     .flatMap((f) => f.deployment_id ?? [])
-  if (!id) return { ...EMPTY, ready, carried, left, tried }
+  const waiting = waits.map(({ f, on: w }) => ({ ...one(f), position: w.position }))
+  // Until the next one begins, the others wait for the fix that has just ended: it has its row already.
+  const has = [up?.handoff_id, ...carried.map((f) => f.id)]
+  if (!id || has.includes(id)) return { ...EMPTY, ready, carried, waiting, left, tried }
   const asks = on ? on.asks : first?.state === 'asking'
   const cant = first?.state === 'failed' ? NOT_YET[first.why ?? ''] : undefined
   const failed = first?.state === 'failed' && !cant
@@ -162,7 +165,7 @@ export function lineOf(
       failed,
       draft: !!on?.draft,
     },
-    waiting: waits.map(({ f, on: w }) => ({ ...one(f), position: w.position })),
+    waiting,
     left,
     tried,
   }
@@ -443,7 +446,7 @@ export function FixLineCard({
         ))}
       </ol>
       <span className="iii-cloud-sr" role="status">
-        {ready && (front || carried.length)
+        {ready && (front || carried.length || waiting.length)
           ? `${fixName(ready, 'Your fix')} is ready${ready.also ? `, with ${ready.also}` : ''}. `
           : ''}
         {front && waiting.length
