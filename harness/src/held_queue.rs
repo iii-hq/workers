@@ -140,6 +140,13 @@ pub(crate) fn hold_at_end<'a>(deps: &'a Deps, record: &'a TurnRecord) -> BoxFutu
     })
 }
 
+/// The person ended a wait at a usage limit without going on, as with a fresh session:
+/// what was held for it stays held as after a Stop, so nothing starts by itself. Takes
+/// no session lock, so the caller can hold it.
+pub async fn keep_after_limit(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    hold_those(deps, session_id, |row| row.held_for == Some(HeldFor::Limit)).await
+}
+
 /// Nothing says when a notification came: it counts as before. So does a message with
 /// a stamp from before a restart that set the clock back.
 fn came_before(deps: &Deps, row: &QueuedMessage, asked_at: i64) -> bool {
