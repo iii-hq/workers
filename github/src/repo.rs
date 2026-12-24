@@ -120,6 +120,13 @@ checked! {
     "head must be the name of a branch, or \"owner:branch\" for one of a fork"
 }
 
+checked! {
+    /// A branch of the repository of the call.
+    Branch,
+    is_branch,
+    "a branch must be the name of one, like \"fix/cart\""
+}
+
 impl Repo {
     /// Host (only when the call named one), owner and name.
     pub fn parts(&self) -> (Option<&str>, &str, &str) {

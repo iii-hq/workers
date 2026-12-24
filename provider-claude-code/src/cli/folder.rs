@@ -1458,6 +1458,7 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
                 own_settings: true,
             })
         });
@@ -1662,7 +1663,7 @@ case "$1" in
 agents) cat 'ROOT/listing' ;;
 stop) echo '[]' > 'ROOT/listing' ;;
 --bg) echo '[{"id":"ef56ab78","pid":8,"kind":"background","sessionId":"u1","status":"idle"}]' > 'ROOT/listing'; echo 'backgrounded · ef56ab78' ;;
-attach) printf '\342\235\257 \n'; sleep 5 ;;
+attach) printf '\033[?2004h\342\235\257 \n'; sleep 5 ;;
 esac
 "#;
 

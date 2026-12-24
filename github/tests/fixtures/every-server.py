@@ -32,7 +32,7 @@ STATES = {2: "CLOSED", 3: "MERGED"}
 VALUES = {
     "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerPermission": "ADMIN",
     "conclusion": "SUCCESS", "status": "COMPLETED", "hasIssuesEnabled": True,
-    "number": 1, "databaseId": 1, "line": 1, "originalLine": 1, "additions": 1, "deletions": 1,
+    "oid": SHA, "number": 1, "databaseId": 1, "line": 1, "originalLine": 1, "additions": 1, "deletions": 1,
     "changedFiles": 1, "size": 1, "diskUsage": 1, "url": "https://ghe.example/x",
 }
 LISTS = {"nodes", "edges", "fields", "enumValues", "inputFields", "issueTemplates",

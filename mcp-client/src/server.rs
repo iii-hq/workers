@@ -3071,6 +3071,17 @@ impl Manager {
         .await;
         let (session, issuer) = started.map_err(|e| auth::login_error_text(&e))?;
         let authorize_url = session.get_authorization_url().to_string();
+        // The entry's own authorize parameters (`access_type=offline` for Google), set after rmcp
+        // built the request: they change nothing rmcp checks on the way back.
+        let authorize_url = match &http.auth {
+            Auth::OAuth {
+                authorize_params, ..
+            } if !authorize_params.is_empty() => {
+                auth::with_authorize_params(&authorize_url, authorize_params)
+                    .ok_or("sign-in failed")?
+            }
+            _ => authorize_url,
+        };
         let consent = url::Url::parse(&authorize_url).map_err(|_| "invalid authorization URL")?;
         if !consent
             .query_pairs()

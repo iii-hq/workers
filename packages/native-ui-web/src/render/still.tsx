@@ -5,7 +5,7 @@
  */
 
 import { type CSSProperties, type ReactNode, useMemo, useState } from 'react'
-import { WebHost } from '../host/host'
+import { type CallHandler, WebHost } from '../host/host'
 import type { NodeView as NamedNode } from '../host/tree'
 import { ALL_COMPONENTS } from './components'
 import {
@@ -34,6 +34,9 @@ export interface NativeUiStillProps {
   windowClass?: 'compact' | 'wide'
   /** Default: the page's (`data-theme` on an ancestor). */
   theme?: 'dark' | 'light'
+  /** Who answers for the tree's files (a Canvas's pictures): functions of `ns`, the namespace it was made with. */
+  calls?: Record<string, CallHandler>
+  ns?: string
   className?: string
   style?: CSSProperties
 }
@@ -45,15 +48,17 @@ export function NativeUiStill({
   place = 'inline',
   windowClass = 'compact',
   theme,
+  calls,
+  ns = 'still',
   className,
   style,
 }: NativeUiStillProps): ReactNode {
   const still = useMemo(() => {
-    const host = new WebHost({ bundle: '', ns: 'still', env: { windowClass, ...(theme ? { theme } : {}) } })
+    const host = new WebHost({ bundle: '', ns, calls, env: { windowClass, ...(theme ? { theme } : {}) } })
     const root = host.tree.load(tree)
     if (root !== null) host.tree.roots.set(FRAME.inst, root)
     return { host, root }
-  }, [tree, windowClass, theme])
+  }, [tree, windowClass, theme, calls, ns])
   const [frame, setFrame] = useState<HTMLDivElement | null>(null)
   const [card, setCard] = useState<HTMLElement | null>(null)
   const classes = ['nui-root', 'nui-still', className].filter(Boolean).join(' ')

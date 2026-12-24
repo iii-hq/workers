@@ -1552,6 +1552,7 @@ mod tests {
                     skip_permissions: Some(false),
                     skip_seen: None,
                     mode_reset: false,
+                    waits_ms: None,
                     own_settings: true,
                 });
             });
@@ -1962,7 +1963,7 @@ case "$1" in
       rm -f "$OUT/draw_later"; : > "$OUT/attaching"
       while [ ! -e "$OUT/draw_go" ]; do sleep 0.02; done
     fi
-    [ -e "$OUT/blank" ] || printf '\342\235\257 \r\n? for shortcuts\r\n'
+    [ -e "$OUT/blank" ] || printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n'
     (
       n=0
       while [ $n -lt 400 ]; do
@@ -1974,7 +1975,7 @@ case "$1" in
   "")
     # The trust step's terminal: already trusted; ctrl+c leaves.
     : > "$OUT/trusting"
-    printf '\342\235\257 \r\n? for shortcuts\r\n'
+    printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n'
     exec cat > /dev/null ;;
 esac
 "#,

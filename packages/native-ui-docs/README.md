@@ -24,10 +24,12 @@ pnpm --filter @iii-dev/native-ui-docs test
   catalogue and hash). Their engine calls and observed functions are fakes in `src/lib/fixtures.ts`.
 - **Previews** run those bundles with `@iii-dev/native-ui-web` in a Web Worker, compact (phone width) or wide, in the
   page's theme. They start as they near the screen.
-- **Past the web host's catalogue** (`WEB_CATALOG` in `src/lib/catalog.ts`, the web host's `HOST_CATALOG`, now 4):
-  an example that declares a newer catalogue shows its source and a line saying the iii app draws it, with no live
-  preview, and its type's card on the overview is a static thumbnail (`CATALOG5` and `CATALOG6` in `thumbs/app.tsx`). The tests
-  relax their checks only for those types.
+- **What the web host doesn't draw** (`WEB_MISSING` in `src/lib/catalog.ts`: most of what catalogue 5 added, and
+  Video): the examples of catalogues 5 and 6 show their source and a line saying the iii app draws them, with no live
+  preview (HtmlView's has one, and those `DRAWN` in `src/lib/examples.ts` names), and those types' cards on the overview are static thumbnails (`NATIVE_ONLY` in
+  `thumbs/app.tsx`).
+- **Files**: the fake `docs::shots::file` answers with `public/shots`, which the build fills with the pages of `shots/`
+  and the pictures of the SDK's `examples/catalog7`.
 - **Pages are Markdown first.** `src/lib/docs.ts` writes each page's Markdown (component pages from `catalog.json`,
   the guides from `src/lib/content.ts`, notes from `src/lib/notes.ts`); the HTML page draws that Markdown on the
   server (`Prose`, with the host's parser and highlighter), and `<slug>.md` serves it with each example's source

@@ -1,4 +1,5 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   BookmarkPlus,
@@ -367,6 +368,7 @@ export function ChatContextPanel({
   phone = false,
   sideChats,
 }: ChatContextPanelProps) {
+  useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})

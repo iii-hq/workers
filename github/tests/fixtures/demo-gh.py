@@ -489,6 +489,10 @@ class Missing(Exception):
     pass
 
 
+class Refused(Exception):
+    pass
+
+
 class Graph:
     def __init__(self, state, now):
         self.s, self.now = state, now
@@ -617,7 +621,7 @@ class Graph:
         if r is None:
             return None
         return {
-            '__typename': 'Repository', 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
+            '__typename': 'Repository', 'id': f'R_{name}', 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
             'isPrivate': r['private'], 'isArchived': False, 'hasIssuesEnabled': True, 'viewerPermission': 'WRITE', 'pushedAt': r['pushed'],
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
@@ -625,7 +629,46 @@ class Graph:
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
+            'defaultBranchRef': None if self.s.get('headless') else {'name': 'main'}, 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression: self.ends(name, expression),
         }
+
+    def branches(self, repo):
+        """By their names, the commit each ends at: main, and those of the open pull requests."""
+        kept = self.s.setdefault('branches', {})
+        if repo not in kept:
+            kept[repo] = {'main': '1' * 40, **{i['head']: oid(i['sha']) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr' and i['state'] == 'OPEN'}}
+        return kept[repo]
+
+    def ref(self, repo, name):
+        at = self.branches(repo).get(name.removeprefix('refs/heads/'))
+        return at and {'__typename': 'Ref', 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': {'oid': at}}
+
+    def ends(self, repo, expression):
+        found = self.branches(repo)
+        at = expression if expression in found.values() else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
+        return at and {'__typename': 'Commit', 'oid': at}
+
+    def create_ref(self, given):
+        repo, name = given['repositoryId'].removeprefix('R_'), given['name'].removeprefix('refs/heads/')
+        if name in self.branches(repo):
+            raise Refused('UNPROCESSABLE', f'A ref named "{given["name"]}" already exists in the repository.')
+        self.branches(repo)[name] = given['oid']
+        return {'ref': {'target': {'oid': given['oid']}}}
+
+    def commit_to(self, given):
+        """One that arrives in between is in `pushes`: a commit, by the branch it goes to."""
+        _, repo, name = given['branch']['id'].split('_', 2)
+        found = self.branches(repo)
+        found.update(self.s.pop('pushes', {}))
+        if found[name] != given['expectedHeadOid']:
+            raise Refused('STALE_DATA', f'Expected branch to point to "{given["expectedHeadOid"]}" but it did not.  Pull and try again.')
+        self.s.setdefault('commits', []).append(given)
+        found[name] = f"{len(self.s['commits']):x}".rjust(40, 'c')
+        for i in self.s['items']:
+            if (i['repo'], i['kind'], i['state'], i.get('head')) == (repo, 'pr', 'OPEN', name):
+                i['sha'] = found[name]
+                i['talk'].append(Day(self.now).commit(found[name], iso(self.now), given['message']['headline'], self.s['login']))
+        return {'commit': {'oid': found[name], 'url': f'https://github.com/acme/{repo}/commit/{found[name]}'}}
 
     def search(self, words):
         me, found = self.s['login'], []
@@ -639,6 +682,7 @@ class Graph:
                     'is': lambda: v == i['kind'] or v == ('open' if i['state'] == 'OPEN' else 'closed'),
                     'repo': lambda: v == f"acme/{i['repo']}", 'author': lambda: v == i['author'], 'assignee': lambda: v in i['assignees'],
                     'mentions': lambda: any('@' + v in t.get('body', '') for t in i['talk'] + [i]), 'archived': lambda: True, 'sort': lambda: True,
+                    'updated': lambda: self.item(i)['updatedAt'] <= v.removeprefix('<='),
                     'label': lambda: v in i['labels'],
                     'review-requested': lambda: i['kind'] == 'pr' and any(r['requestedReviewer']['login'] == v for r in self.item(i)['reviewRequests']),
                 }.get(k, lambda: w.lower() in f"{i['title']} {i['number']} {i['body']} {i['author']}".lower())()
@@ -799,7 +843,7 @@ def carry_out(graph, query, variables):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
-            v = v(**args) if name in ('search', 'repository', 'issueOrPullRequest', 'pullRequest') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            v = v(**args) if name in ('search', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
@@ -827,8 +871,18 @@ def carry_out(graph, query, variables):
         return {**r, '__call__': True, 'issueOrPullRequest': one(None), 'pullRequest': one('pr')}
 
     errors, trail = [], []
+    # What GitHub keeps back, by the field: a kind of error and its words.
+    kept = graph.s.get('withheld', {}).get(root[0][2])
+    if kept:
+        return {'data': {root[0][1]: None}, 'errors': [{'type': kept[0], 'path': [root[0][1]], 'message': kept[1]}]}
     if word == 'mutation':
         _, name, _, args, _ = root[0]
+        write = {'createRef': graph.create_ref, 'createCommitOnBranch': graph.commit_to}.get(name)
+        if write:
+            try:
+                return {'data': {name: write(fill(args['input']))}}
+            except Refused as e:
+                return {'data': {name: None}, 'errors': [{'type': e.args[0], 'path': [name], 'message': e.args[1]}]}
         given = {k: fill(v) for k, v in args['input'].items()}
         _, repo, number = given['pullRequestId'].split('_')
         viewed = graph.find(repo, int(number))['viewed']
@@ -1157,6 +1211,9 @@ def main():
                 if said and argv[0] == 'api':
                     print(json.dumps({'message': said[1], 'status': said[2]}))
                 fail(down)
+            if 'graphql' in argv and state.get('gives_up'):
+                state['gives_up'] -= 1
+                fail('gh: HTTP 502')
             command(state, graph, now, argv, stdin)
         except Missing as e:
             fail(f'demo-gh: {e}')

@@ -578,7 +578,7 @@ stop) touch '{root}/stopped' ;;
 rm) ;;
 --bg) rm -f '{root}/stopped'; touch '{root}/resumed'; echo 'backgrounded · ab12cd34' ;;
 attach)
-  if [ -e '{root}/resumed' ]; then printf '⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; sleep 5; exit 0; fi
+  if [ -e '{root}/resumed' ]; then printf '\033[?2004h⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; sleep 5; exit 0; fi
   stty raw -echo 2>/dev/null
   rule='▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔'
   belongs() {{
@@ -606,7 +606,7 @@ attach)
       else
         [ $sel = 0 ] || {{ screen=belongs; sel=0; belongs 0; continue; }}
         touch '{copied}'
-        printf '\033[2J\033[H⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'
+        printf '\033[?2004h\033[2J\033[H⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'
         sleep 5; exit 0
       fi
     fi
@@ -628,16 +628,18 @@ esac
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
             // No tmux on this engine: the account a notice names is left
             // out (`in_use.rs`).
-            crate::accounts::ACCOUNTS_LIST_FN => {
-                Err(crate::accounts::testing::tmux_error("function_not_found"))
-            }
+            crate::accounts::ACCOUNTS_LIST_FN => Err(iii_sdk::Error::Remote {
+                code: "function_not_found".into(),
+                message: "no function".into(),
+                stacktrace: None,
+            }),
             other => panic!("unexpected {other}"),
         });
         fake_worker_on(root, script, engine)
     }
 
     /// [`fake_worker_with`], its tmux answered by `engine`.
-    fn fake_worker_on(
+    pub(crate) fn fake_worker_on(
         root: &Path,
         script: &str,
         engine: crate::accounts::testing::FakeEngine,
@@ -751,6 +753,7 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
                 own_settings: true,
             });
         });
@@ -813,6 +816,7 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
                 own_settings: true,
             })
         });

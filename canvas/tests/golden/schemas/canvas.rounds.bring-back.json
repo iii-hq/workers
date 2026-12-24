@@ -1,0 +1,372 @@
+{
+  "description": "Makes a new round whose screens are those of an earlier one, or takes only some screens from it. Nothing that came after is lost.",
+  "function_id": "canvas::rounds::bring-back",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "boards": {
+        "default": null,
+        "description": "Only these screens. Missing: the whole canvas.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "round": {
+        "description": "The screens as they were after this round; 0 for before the first one. To undo round 5, bring back 4.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id",
+      "round"
+    ],
+    "title": "BringBackRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Brought": {
+        "description": "What a round brought back.",
+        "properties": {
+          "boards": {
+            "description": "The screens it took. Missing: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "round": {
+            "description": "The round it is as after. 0: before the first one.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "round"
+        ],
+        "type": "object"
+      },
+      "By": {
+        "description": "Who wrote something.",
+        "properties": {
+          "name": {
+            "description": "The conversation's title, or a person's name when they aren't the one at this engine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "who": {
+            "$ref": "#/definitions/Who"
+          }
+        },
+        "required": [
+          "who"
+        ],
+        "type": "object"
+      },
+      "Change": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "what": {
+            "$ref": "#/definitions/ChangeKind"
+          }
+        },
+        "required": [
+          "board",
+          "what"
+        ],
+        "type": "object"
+      },
+      "ChangeKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "new",
+              "changed",
+              "gone"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Drawn the same, somewhere else.",
+            "enum": [
+              "moved"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Kind": {
+        "description": "Where a round came from.",
+        "oneOf": [
+          {
+            "description": "Notes sent together.",
+            "enum": [
+              "notes"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked for in words, and begun with `canvas::rounds::start`.",
+            "enum": [
+              "asked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An agent drew without saying that a round began.",
+            "enum": [
+              "conversation"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An earlier round, brought back.",
+            "enum": [
+              "brought"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "RoundHead": {
+        "description": "A round in a line of the strip.",
+        "properties": {
+          "about": {
+            "description": "What was asked in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answered": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "brought": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Brought"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "busy_since": {
+            "description": "When it waits for an agent that is busy with something else: since when that one is, as far as was seen.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/By"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed": {
+            "description": "What it changed, once it is over.",
+            "items": {
+              "$ref": "#/definitions/Change"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "description": "How many it changed: `changed` names 60 at most.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "done_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "notes": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/definitions/Status"
+          },
+          "steps": {
+            "description": "How far the screens it has to draw are, for `Blocks`: what was planned, what its notes are on, and what was drawn besides. A drawn screen that is `waiting` is going to change. Once it is over, what it did.",
+            "items": {
+              "$ref": "#/definitions/Step"
+            },
+            "type": "array"
+          },
+          "stuck": {
+            "description": "No answer came for long enough to say so.",
+            "type": "boolean"
+          },
+          "summary": {
+            "description": "What the agent said when it ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "why_stuck": {
+            "description": "Why, in a sentence for the person.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "answered",
+          "changes",
+          "created_at",
+          "kind",
+          "notes",
+          "round",
+          "status",
+          "title"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "oneOf": [
+          {
+            "enum": [
+              "drawing",
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The notes were sent, and no agent read them yet.",
+            "enum": [
+              "sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another agent has the canvas now.",
+            "enum": [
+              "stopped"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Step": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/StepState"
+          }
+        },
+        "required": [
+          "board",
+          "state"
+        ],
+        "type": "object"
+      },
+      "StepState": {
+        "description": "How far a screen of a round is.",
+        "oneOf": [
+          {
+            "enum": [
+              "waiting",
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The one being drawn now.",
+            "enum": [
+              "drawing"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Who": {
+        "enum": [
+          "person",
+          "agent"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "disk_trouble": {
+        "description": "The screens are back, and not all that goes with them could be written.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "round": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/RoundHead"
+          }
+        ],
+        "description": "The new round it made. Nothing after the old one is lost."
+      }
+    },
+    "required": [
+      "round"
+    ],
+    "title": "BringBackResponse",
+    "type": "object"
+  }
+}

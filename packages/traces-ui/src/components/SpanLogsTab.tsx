@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Clock } from '@iii-workers/icons'
 import { formatPossibleJson } from '../lib/formatPossibleJson'
 import { redactAttributeEntries } from '../lib/redactAttributes'
@@ -20,6 +21,7 @@ interface SpanLogsTabProps {
 }
 
 export function SpanLogsTab({ span, redact }: SpanLogsTabProps) {
+  useDateTimeFormat()
   const sortedEvents = [...(span.events || [])].sort(
     (a, b) => a.timestamp_unix_nano - b.timestamp_unix_nano,
   )

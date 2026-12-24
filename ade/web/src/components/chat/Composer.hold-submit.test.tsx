@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import type { LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { insertIntoComposer } from '@/lib/composer-insert'
 import { Composer } from './Composer'
+import { loadEditorText } from './LexicalShell'
 
 const PROMPT = 'Why five attempts and not eight?'
 
@@ -58,6 +61,18 @@ async function pressEnter() {
   })
 }
 
+/** The person changes the draft to `text`. */
+async function edit(text: string) {
+  const editor = document.querySelector('[contenteditable="true"]') as
+    | (HTMLElement & { __lexicalEditor: LexicalEditor })
+    | null
+  if (!editor) throw new Error('no editor')
+  await act(async () => {
+    loadEditorText(editor.__lexicalEditor, text)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
 describe('an Enter while the chat cannot send yet', () => {
   it('sends at once when nothing blocks it', async () => {
     const onSubmit = vi.fn()
@@ -93,5 +108,70 @@ describe('an Enter while the chat cannot send yet', () => {
     await pressEnter()
     await render(onSubmit)
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  const loading = { submitBlocked: true, holdSubmit: true }
+
+  it('is forgotten once the text is erased', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await edit('')
+    await render(onSubmit)
+    await edit('W')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not send words written after it', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await edit(`${PROMPT} Or rather, wh`)
+    await render(onSubmit)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Or rather, wh')
+  })
+
+  it('counts again when pressed on the new text', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await edit('Why five?')
+    await pressEnter()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'Why five?',
+      attachments: [],
+    })
+  })
+
+  it('an insert that sends itself is forgotten once it is erased', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await edit('')
+    await act(async () => {
+      insertIntoComposer('Tree: Pear', { submit: true })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(document.body.textContent).toContain('Tree: Pear')
+    await edit('')
+    await render(onSubmit)
+    await edit('W')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('an insert that sends itself goes when the chat has loaded', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await edit('')
+    await act(async () => {
+      insertIntoComposer('Tree: Pear', { submit: true })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'Tree: Pear',
+      attachments: [],
+    })
   })
 })

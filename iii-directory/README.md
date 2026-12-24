@@ -122,8 +122,10 @@ npx skills add iii-hq/workers --all
 
 ## Configuration
 
-Runtime settings live in the **`configuration` worker** under id
-**`iii-directory`** (the same pattern `database` and `storage` use). At boot
+Runtime settings live in the **`configuration` worker** under
+`III_CONFIG_NAME` (default `iii-directory`). ADE calls the internal
+`directory::configuration-id` in its project's namespace to get that ID
+before reading `registry_search` from the shared configuration service. At boot
 the worker registers its JSON Schema, reads the live value via
 `configuration::get` (the configuration worker env-expands `${VAR}`), and observes
 `configuration::on-updated` for its entry so it re-fetches on change.
@@ -1038,12 +1040,16 @@ catalog with `engine::functions::list`.
 |---|---|---|
 | `directory::search_functions` | public | `{ capabilities, namespace? }` → `{ guidance, workers[], installable[]?, skills[]?, observers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. `namespace` (keep only functions present in that engine namespace), each candidate's `namespaces`, `observers[].namespace` / `target_namespace` and the namespace sentence in `guidance` apply only when the call carries the `iii.own_namespace` OpenTelemetry baggage, which the harness sets around a turn step; any other caller (`iii trigger`, the console, a workflow, a call released from a hold) gets none of them and `namespace` is ignored without an error. When copies of an id differ between namespaces, a search ranks and describes one copy: that of the `namespace` it filters by, else the directory's own namespace's, then `default`'s; a search with `namespace` does not skip candidates already delivered, and the next search without it sends the ids it showed again. Requests to summarize provided text/content are ignored. |
 | `directory::pre-generate` | internal hook | Injects the conditional search hint into a harness generation (at most once per turn). |
-| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. |
+| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. Changes that arrive during a refresh share the one after it. |
 | `directory::hint-preview` | internal | The exact hint text per exposure mode, for the configuration UI. |
 
 Lexical/Hybrid ranking pipeline:
 
-1. **Corpus**: the live engine catalog (boot snapshot + push refresh),
+1. **Corpus**: the live engine catalog (boot snapshot + push refresh; until the
+   snapshot is loaded a search returns no candidates and says in `guidance` that
+   it is still loading, or that loading failed; if the engine stops answering
+   during the first load, what was read is searched and `guidance` says that it
+   is only a part),
    slimmed to name + first description sentence + argument names. `engine::`
    ids, functions published with `metadata.internal`, and the search itself
    never participate — the worker's own public `directory::*` functions are
@@ -1252,10 +1258,11 @@ The pre-generate hook appends one `<discovery_assist>` block pointing the
 model at `search_functions`, telling it to derive capabilities from the goal
 and current execution state and to batch selected ids through
 `engine::functions::info` — at most once per turn, and only when every gate
-clears: the function is callable in the surface, no search result is in the
-current task window yet, the surface spans at least `hint_min_workers` distinct
-workers, the current task (from the latest user message) has no real function
-results yet, and it does not already name a callable function id. Measured on
+clears: the search catalog is loaded, the function is callable in the surface,
+no search result is in the current task window yet, the surface spans at least
+`hint_min_workers` distinct workers, the current task (from the latest user
+message) has no real function results yet, and it does not already name a
+callable function id. Measured on
 26 pre-existing e2e scenarios: an unconditional hint *induces* redundant
 discovery on guided tasks (up to +110% tokens). The hook ships OFF by default
 (`inject_hint: false`): the harness identity prompt already teaches

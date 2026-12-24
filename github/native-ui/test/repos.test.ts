@@ -44,8 +44,8 @@ describe('what waits', () => {
     expect(lines()).toEqual([
       'acme/shop | 6 pull requests · 12 issues | 3',
       '  Retry warehouse-api with backoff | Mira approved, 1 check failed',
-      '  Split the address form | Mira wants your review, 12 files',
       '  Checkout shows an error page when the warehouse is slow | Yours, #482 closes it',
+      '  Split the address form | Mira wants your review, 12 files',
       'acme/mailer | 2 pull requests · 4 issues | 2',
       '  Keep at most 4 SMTP connections | Leo asks a question on line 31',
       '  SMTP 421 too many connections | Mira asks: is #96 for this?',
@@ -136,6 +136,128 @@ describe('what waits', () => {
     await host.type('query', 'zebra')
     expect(rows()).toHaveLength(0)
     expect(read(host, 'empty')[0]).toBe('Nothing with that')
+  })
+})
+
+describe('the older pages', () => {
+  const PENDING = 'github::pending'
+  const [W1, W2, W3] = ['2026-11-18T00:00:00Z', '2026-10-01T00:00:00Z', '2026-09-01T00:00:00Z']
+  /** Another page, after `before`: these numbers in acme/shop, or nothing that waits. */
+  function older(w: World, before: string, numbers: number[], next: string | null, left = 0) {
+    const first = w.day[`${PENDING} {}`]
+    const shop = first.repos.find((r: Json) => r.repo === 'acme/shop')
+    const items = numbers.map((number, i) => ({
+      ...JSON.parse(JSON.stringify(shop.items[0])),
+      number,
+      title: `Old ${number}`,
+      updated_at: new Date(Date.parse(before) - (i + 1) * MINUTE).toISOString(),
+    }))
+    w.day[`${PENDING} {"before":"${before}"}`] = {
+      ...first,
+      next,
+      left_out: left,
+      repos: items.length ? [{ ...shop, items }] : [],
+      order: numbers.map((number) => ({ repo: 'acme/shop', number })),
+    }
+  }
+  const paged = (): World => {
+    const w = world()
+    Object.assign(w.day[`${PENDING} {}`], { next: W1, left_out: 5 })
+    return w
+  }
+  const more = async () => {
+    await host.press('load-more')
+    await host.settle()
+  }
+  const asked = () => called(host, PENDING).map((p) => p.before ?? null)
+  const has = (n: number) => row(n) >= 0
+
+  it('come one at a time, under what is there, until there are no more', async () => {
+    const w = paged()
+    older(w, W1, [40, 41], W2, 3)
+    older(w, W2, [30], null)
+    await repos(w)
+    expect(read(host, 'left-out')).toEqual(['5 older open on GitHub'])
+    expect(asked()).toEqual([null])
+    const before = rows().length
+    await more()
+    expect(asked()).toEqual([null, W1])
+    expect(rows()).toHaveLength(before + 2)
+    expect(read(host, 'left-out')).toEqual(['3 older open on GitHub'])
+    await more()
+    expect(asked()).toEqual([null, W1, W2])
+    expect(has(30)).toBe(true)
+    expect(shown(host, 'load-more')).toBe(false)
+  })
+
+  it('one where nothing waits is passed over', async () => {
+    const w = paged()
+    older(w, W1, [], W2, 3)
+    older(w, W2, [30], W3, 2)
+    await repos(w)
+    await more()
+    expect(asked()).toEqual([null, W1, W2])
+    expect(has(30)).toBe(true)
+    expect(host.prop('load-more', 'enabled')).toBe(true)
+  })
+
+  it('one that GitHub does not give says so, and is asked for again', async () => {
+    const w = paged()
+    older(w, W1, [40], null)
+    await repos(w)
+    w.broken[PENDING] = new HostError('github_error', 'gh: HTTP 502')
+    await more()
+    expect(read(host, 'more-failed')).toEqual(['GitHub did not answer in time'])
+    expect(has(482)).toBe(true)
+    delete w.broken[PENDING]
+    await more()
+    expect(has(40)).toBe(true)
+    expect(shown(host, 'more-failed')).toBe(false)
+  })
+
+  it('stay while they are read again, when the first page ends elsewhere', async () => {
+    const w = paged()
+    older(w, W1, [40, 41], null)
+    let held: Promise<void> | null = null
+    const calls = {
+      [PENDING]: async (p: Json) => {
+        if (p.before) await held
+        return JSON.parse(JSON.stringify(w.day[`${PENDING} ${p.before ? `{"before":"${p.before}"}` : '{}'}`]))
+      },
+    }
+    await repos(w, { calls } as Parameters<typeof app>[1])
+    await more()
+    // One more on the first page: it ends later now, and one of its own went.
+    const moved = '2026-11-18T00:05:00Z'
+    const first = w.day[`${PENDING} {}`]
+    first.next = moved
+    for (const r of first.repos) r.items = r.items.filter((c: Json) => c.number !== 482)
+    older(w, moved, [39, 40, 41], null)
+    let give = () => {}
+    held = new Promise<void>((go) => {
+      give = go
+    })
+    // Past the time a reading may take: it failed, and what was there stays.
+    await host.tick(3 * MINUTE)
+    await host.settle()
+    expect(asked().at(-1)).toBe(moved)
+    expect(shown(host, 'more-failed')).toBe(true)
+    expect([has(39), has(40), has(41), has(482)]).toEqual([false, true, true, false])
+    give()
+    held = null
+    await host.press('load-more')
+    await host.settle()
+    expect([has(39), has(40), has(41), has(482)]).toEqual([true, true, true, false])
+  })
+
+  it('the wide page counts them, and has them at the end of its list', async () => {
+    const w = paged()
+    older(w, W1, [40], null)
+    await repos(w, WIDE)
+    expect((host.prop('which', 'options') as string[])[0]).toBe('For you 7+')
+    await more()
+    expect((host.prop('which', 'options') as string[])[0]).toBe('For you 8')
+    expect((host.items('desk-list') as Json[]).at(-1)?.key).toBe('acme/shop#40')
   })
 })
 
