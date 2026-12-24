@@ -110,11 +110,18 @@ export interface SessionSearchHit {
     text: string
     ranges: TextRange[]
   }
+  /** The conversation this session was spawned in or is a side chat of. */
+  parent_session_id?: string | null
+  /** The conversation at the top of its tree; its own id for a root. */
+  root_session_id?: string
+  /** Absent without `spawned_by` and `side_chat_of` metadata. */
+  relation?: 'subagent' | 'side_chat'
 }
 
 /**
  * Find chats by what was said in them: fuzzy (word starts and typos match)
- * over titles and message text, best first. A session-manager that predates
+ * over titles and message text, best first, whatever their age. Archived
+ * conversations stay out, as they do in the sidebar. A session-manager that predates
  * `session::search` answers with an empty list rather than an error, so the
  * palette falls back to its title match.
  */
@@ -126,7 +133,7 @@ export async function searchSessions(
   try {
     const resp = await client.call<{ results?: SessionSearchHit[] }>(
       'session::search',
-      { query, limit: options.limit ?? 20 },
+      { query, limit: options.limit ?? 20, archived: 'exclude' },
       { timeoutMs: options.timeoutMs ?? 5_000 },
     )
     return resp?.results ?? []
