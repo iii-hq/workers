@@ -335,7 +335,7 @@ case "$1" in
     echo "[${rows#,}]" ;;
   stop) touch "$OUT/ended/$2"; echo "stopped $2" ;;
   rm) rm -f "$OUT/jobs/$2"; echo "removed $2" ;;
-  attach) stty raw -echo 2>/dev/null; printf '\033[2J\033[H\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
+  attach) stty raw -echo 2>/dev/null; printf '\033[?2004h\033[2J\033[H\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
 esac
 "#;
 

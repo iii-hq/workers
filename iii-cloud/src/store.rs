@@ -77,6 +77,8 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// The ones another took the place of, newest first (`history`).
+    pub past_handoffs: Vec<crate::history::HandoffRow>,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
     /// requests created before are an earlier try's, not this one's.
     pub worktree_started: std::collections::BTreeMap<String, String>,
@@ -513,6 +515,21 @@ impl Store {
             tracing::warn!(error = %e, "could not write state.json");
         }
         out
+    }
+
+    /// Change the state only when that reaches the disk: `Err` leaves it as it was, in memory too.
+    pub fn save<T, E>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<T, E>,
+    ) -> std::io::Result<Result<T, E>> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let out = f(&mut next);
+        if out.is_ok() {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok(out)
     }
 
     fn persist(&self, state: &State) -> std::io::Result<()> {
