@@ -1092,6 +1092,17 @@ async function realAbortRun(sessionId: string): Promise<void> {
   await stopTurn(client, sessionId)
 }
 
+async function realStopAndHold(
+  sessionId: string,
+  onTheirWay: string[],
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call('harness::stop_and_hold', {
+    session_id: sessionId,
+    on_their_way: onTheirWay,
+  })
+}
+
 /** Ask the actual assembly pipeline without permitting inference or mutation.
  * Fetch the complete persisted window, not the paginated rows loaded by chat.
  * Prompt/tool estimates remain a preview: the next user input and dynamic hooks
@@ -1325,6 +1336,7 @@ export const realBackend: ChatBackend = {
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,
   abortRun: realAbortRun,
+  stopAndHold: realStopAndHold,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
   switchHarness: realSwitchHarness,

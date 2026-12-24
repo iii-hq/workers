@@ -543,6 +543,12 @@ export interface ChatBackend {
    * harness keeps running the turn to completion.
    */
   abortRun?(sessionId: string): Promise<void>
+  /**
+   * Stop that leaves the queue where it is, `held` (`harness::stop_and_hold`).
+   * `onTheirWay`: entry ids of messages whose send has not answered yet; they
+   * are held when they arrive. Only with `stopAndHold` (`useChatCapabilities`).
+   */
+  stopAndHold?(sessionId: string, onTheirWay: string[]): Promise<void>
   /** Read-only, server-budgeted preview; never calls a summarizer or writes history. */
   previewModelSwitch?(
     sessionId: string,

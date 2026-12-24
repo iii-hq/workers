@@ -1384,10 +1384,13 @@ export function ChatView({
     },
     [conversationsCtx, putBack, onAppendMessage],
   )
+  const stopAndHold = chatCaps.stopAndHold ? backend.stopAndHold : undefined
   const heldQueue = useHeldQueue({
     conversationId: conversation.id,
     running: streamingIndicator,
-    stopping: stopRequested && (isStreaming || serverWorking),
+    stopping: stopRequested && !stopAndHold && (isStreaming || serverWorking),
+    holding: stopGoingOut && !!stopAndHold,
+    pending: pendingQueueIds,
     readable: !!backend.listQueued && !conversation.draft && !readOnly,
     resumeQueued: backend.resumeQueued,
     removeQueued: backend.removeQueued,
@@ -3860,6 +3863,8 @@ export function ChatView({
     [handleSubmit, conversationsCtx, conversation.id],
   )
 
+  const pendingQueueIdsRef = useRef(pendingQueueIds)
+  pendingQueueIdsRef.current = pendingQueueIds
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
     // One is enough: a second would stop what waits for the first.
@@ -3876,12 +3881,20 @@ export function ChatView({
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
+    const notStopped = () => {
+      stopRequestedRef.current = false
+      setStopping(false)
+      setStopRequested(false)
+    }
+    if (stopAndHold) {
+      beginStop(conversation.id)
+      stopAndHold(sessionId, [...pendingQueueIdsRef.current])
+        .catch(notStopped)
+        .finally(() => endStop(conversation.id))
+      return
+    }
     const stopServer = () =>
-      void backend.abortRun?.(sessionId).catch(() => {
-        stopRequestedRef.current = false
-        setStopping(false)
-        setStopRequested(false)
-      })
+      void backend.abortRun?.(sessionId).catch(notStopped)
     // Stop means stop: what the person queued is not sent on its own after
     // it, so it comes back to the composer (`stop-queued`). It has to leave
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
@@ -4009,6 +4022,7 @@ export function ChatView({
       })
   }, [
     backend,
+    stopAndHold,
     sessionId,
     readOnly,
     conversationsCtx,

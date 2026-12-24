@@ -10,8 +10,12 @@ export interface HeldQueueOptions {
   conversationId: string
   /** The turn runs, as the chat shows it. */
   running: boolean
-  /** Stopped here, and the harness has not ended the turn yet. */
+  /** Stopped here with an older harness, which has not ended the turn yet. */
   stopping: boolean
+  /** A Stop that holds the queue is out: what is read now is from before it. */
+  holding: boolean
+  /** Messages whose send has not answered yet, a new set at each change. */
+  pending: ReadonlySet<string>
   /** There is a queue to ask for, and somebody who may resume it. */
   readable: boolean
   resumeQueued?: (conversationId: string) => Promise<number>
@@ -29,30 +33,41 @@ export function useHeldQueue({
   conversationId,
   running,
   stopping,
+  holding,
+  pending,
   readable,
   resumeQueued,
   removeQueued,
   warn,
 }: HeldQueueOptions) {
   const [rows, setRows] = useState<QueuedMessagePreview[]>([])
-  const [idleRead, setIdleRead] = useState(false)
+  // The messages on their way when the idle queue was last read. One that has
+  // arrived since is not in that reading.
+  const [readWith, setReadWith] = useState<ReadonlySet<string> | null>(null)
   const [resuming, setResuming] = useState(false)
   const [reading, setReading] = useState(1)
   const [order, setOrder] = useState<readonly string[]>([])
-  const latest = useRef({ conversationId, running, warn })
-  latest.current = { conversationId, running, warn }
+  const latest = useRef({ conversationId, running, pending, warn })
+  latest.current = { conversationId, running, pending, warn }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on id change only
   useEffect(() => {
     setRows([])
-    setIdleRead(false)
+    setReadWith(null)
     setResuming(false)
     setOrder([])
   }, [conversationId])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `holding` as it was when the turn ended
   useEffect(() => {
-    if (running) setIdleRead(false)
-    else setRows((current) => heldRows(current))
+    if (running) setReadWith(null)
+    else setRows((current) => heldRows(current, holding ? current : []))
   }, [running])
+  const readFor = useRef(pending)
+  useEffect(() => {
+    if (readFor.current === pending) return
+    readFor.current = pending
+    if (!latest.current.running) setReading((count) => count + 1)
+  }, [pending])
 
   const held = useMemo(
     () => new Set(rows.filter((row) => row.held).map((row) => row.id)),
@@ -64,7 +79,7 @@ export function useHeldQueue({
   const onRead = useCallback((read: QueuedMessagePreview[]) => {
     setOrder((current) => orderAfterRead(current, read))
     setRows((shown) => (latest.current.running ? read : heldRows(read, shown)))
-    if (!latest.current.running) setIdleRead(true)
+    if (!latest.current.running) setReadWith(latest.current.pending)
   }, [])
   /** Whether to stop asking after this many failures. Nothing counts as sent
    *  then: a harness that is slow to come back may hold it. A message that
@@ -100,7 +115,7 @@ export function useHeldQueue({
     }
     // What was released can be held again by now: nothing counts as sent
     // before the queue is read.
-    setIdleRead(false)
+    setReadWith(null)
     setReading((count) => count + 1)
     setResuming(false)
   }, [resumeQueued, conversationId])
@@ -113,10 +128,14 @@ export function useHeldQueue({
     order,
     takeOut,
     /** 0: do not read the queue. A new number: read it again. */
-    reads: running || (readable && !stopping) ? reading : 0,
+    reads: running || (readable && !stopping && !holding) ? reading : 0,
     onRead,
     givesUp,
-    settled: !running && !resuming && (idleRead || stopping || !readable),
+    settled:
+      !running &&
+      !resuming &&
+      !holding &&
+      (readWith === pending || stopping || !readable),
     resume: resumeQueued && resume,
     resuming,
   }

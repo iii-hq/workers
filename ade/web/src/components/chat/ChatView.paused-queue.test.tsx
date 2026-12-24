@@ -41,6 +41,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
   MessageList: () => null,
 }))
 
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
 
@@ -59,6 +60,7 @@ const removeQueued = vi.fn()
 const resumeQueued = vi.fn()
 const editQueued = vi.fn()
 const abortRun = vi.fn()
+const stopAndHold = vi.fn()
 const noop = () => {}
 
 beforeEach(() => {
@@ -80,11 +82,13 @@ beforeEach(() => {
   resumeQueued.mockReset().mockResolvedValue(1)
   editQueued.mockReset().mockResolvedValue(true)
   abortRun.mockReset().mockResolvedValue(undefined)
+  stopAndHold.mockReset().mockResolvedValue(undefined)
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
 
 afterEach(async () => {
+  setChatCapabilitiesForTests(null)
   await act(async () => root.unmount())
   host.remove()
   vi.useRealTimers()
@@ -131,6 +135,7 @@ async function show(
               resumeQueued,
               editQueued,
               abortRun,
+              stopAndHold,
               onQueuedMessage,
             } as unknown as ChatBackend
           }
@@ -532,5 +537,87 @@ describe('an edit of a paused message', () => {
     await pass()
     expect(mocks.draft).toBe('And the red plums')
     expect(queueMessage).not.toHaveBeenCalled()
+  })
+})
+
+describe('Stop with a harness that holds the queue', () => {
+  beforeEach(() => setChatCapabilitiesForTests({ stopAndHold: true }))
+  const pressStop = () =>
+    click(host.querySelector<HTMLElement>('[aria-label="stop generating"]'))
+  const holdAll = () => {
+    queue = (queue ?? []).map((row) => ({ ...row, held: true }))
+  }
+
+  it('leaves everything in place, paused, and takes nothing out', async () => {
+    const own = await queueDraft('And the plums')
+    queue = [own, { id: `e_idem_pears-${count}`, text: 'The pears' }]
+    await act(async () => ring())
+    await pass()
+    stopAndHold.mockImplementation(async () => holdAll())
+    mocks.draft = ''
+    await pressStop()
+    expect(stopAndHold).toHaveBeenCalledExactlyOnceWith('s-1', [])
+    expect(abortRun).not.toHaveBeenCalled()
+    expect(removeQueued).not.toHaveBeenCalled()
+    await show('idle')
+    expect(rows()).toEqual(['And the plums', 'The pears'])
+    expect(resume()).toBeDefined()
+    expect(words('user')).toEqual([])
+    expect(mocks.draft).toBe('')
+  })
+
+  it('shows nothing as sent while the call is out', async () => {
+    const own = await queueDraft('And the plums')
+    queue = [own, { id: `e_idem_pears-${count}`, text: 'The pears' }]
+    await act(async () => ring())
+    await pass()
+    let answer = noop
+    stopAndHold.mockReturnValue(
+      new Promise<void>((resolve) => {
+        answer = resolve
+      }),
+    )
+    await pressStop()
+    await pass(5_000)
+    expect(rows()).toEqual(['And the plums', 'The pears'])
+    expect(words('user')).toEqual([])
+    holdAll()
+    await act(async () => answer())
+    await pass()
+    expect(rows()).toEqual(['And the plums', 'The pears'])
+    expect(resume()).toBeDefined()
+    expect(words('user')).toEqual([])
+  })
+
+  it('names a message still on its way, which is then paused too', async () => {
+    let sent = noop
+    queueMessage.mockReturnValue(
+      new Promise<void>((resolve) => {
+        sent = resolve
+      }),
+    )
+    const own = await queueDraft('And the plums')
+    await pressStop()
+    expect(stopAndHold).toHaveBeenCalledExactlyOnceWith('s-1', [own.id])
+    await show('idle')
+    expect(rows()).toEqual(['And the plums'])
+    // It arrives, and the harness holds it.
+    queue = [{ ...own, held: true }]
+    await act(async () => sent())
+    await pass()
+    expect(rows()).toEqual(['And the plums'])
+    expect(resume()).toBeDefined()
+    expect(words('user')).toEqual([])
+  })
+
+  it('that did not go out leaves the turn running and the queue as it was', async () => {
+    const own = await queueDraft('And the plums')
+    queue = [own]
+    stopAndHold.mockRejectedValue(new Error('connection lost'))
+    await pressStop()
+    expect(rows()).toEqual(['And the plums'])
+    expect(resume()).toBeUndefined()
+    expect(words('user')).toEqual([])
+    expect(host.querySelector('[aria-label="stop generating"]')).not.toBeNull()
   })
 })
