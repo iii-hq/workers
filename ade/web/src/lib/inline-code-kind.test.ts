@@ -95,4 +95,56 @@ describe('inlineCodeKind', () => {
       expect(inlineCodeKind(text)).toEqual({ kind: 'code' })
     }
   })
+
+  it('knows a folder by its last slash, or by where it lies', () => {
+    for (const text of [
+      'src/webhooks/',
+      './src/',
+      '../lib/',
+      '/srv/repo/src/',
+      '.github/workflows/',
+      'app/[slug]/',
+      'packages/ui.v2/',
+      '/home/ana/orchard',
+      '/tmp/orchard/src',
+    ]) {
+      expect(inlineCodeKind(text)).toEqual({ kind: 'folder' })
+    }
+    for (const text of [
+      '/',
+      './',
+      '../../',
+      '~/orchard/',
+      '@acme/',
+      '/api/users',
+      '/api/users/',
+      '/workers',
+      '/workers/',
+      '/abc/',
+      '/[a-z]+/',
+      's/foo/bar/',
+      '2026/12/',
+      'github.com/acme/app/',
+      'docs.rs/tokio/',
+      'localhost/a/',
+      '192.168.1.1/admin/',
+      '[a-z]+/',
+      'tr/a-z/A-Z/',
+      '24.12.2026/',
+      '2026-12/',
+      '/usr/bin/env',
+      '/opt/homebrew/bin/node',
+      '/data/users',
+      '/media/upload',
+      'and/or',
+      '/home',
+      'src//a/',
+      'a b/',
+      'http://x/',
+    ]) {
+      expect(inlineCodeKind(text).kind).not.toBe('folder')
+    }
+    expect(inlineCodeKind('/home/ana/Dockerfile').kind).toBe('file')
+    expect(inlineCodeKind('/home/ana/a.ts').kind).toBe('file')
+  })
 })

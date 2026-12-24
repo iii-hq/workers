@@ -104,10 +104,24 @@ export function resolveChatFile(
   return `${workingDir.replace(/\/+$/, '')}/${ref.path}`
 }
 
+/** A folder's path ends in a slash, like `#file(src/)`. */
+function resolveReference(
+  ref: FileMentionRef,
+  workingDir: string | null,
+): { folder: boolean; path: string } {
+  const folder = ref.path.endsWith('/')
+  const named = folder ? { path: ref.path.replace(/\/+$/, '') } : ref
+  return { folder, path: resolveChatFile(named, workingDir) }
+}
+
 /** The composer and transcript share the same IDE entry point. */
 export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
   latestFileIntent += 1
-  const path = resolveChatFile(ref, workingDir)
+  const { folder, path } = resolveReference(ref, workingDir)
+  if (folder) {
+    requestPanelOpen({ pageId: 'ide', context: { type: 'folder', path } })
+    return
+  }
   requestPanelOpen({
     pageId: 'ide',
     context: {
@@ -220,12 +234,12 @@ export function ChatFileNavigation({
         messageId && messages
           ? (directories.get(messageId) ?? { path: null, recorded: true })
           : { path: workingDir, recorded: messages === undefined }
-      const path = resolveChatFile(ref, directory.path)
+      const { folder, path } = resolveReference(ref, directory.path)
       if (!ref.path.startsWith('/') && !directory.recorded) {
         const accepted = await confirm({
           title: 'Confirm the folder for this reference',
-          description: `This message has no recorded working folder. Open ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
-          confirmLabel: 'Open file',
+          description: `This message has no recorded working folder. Open ${path} using the conversation's current folder?${folder ? '' : ' The file is the current disk version, not a historical snapshot.'}`,
+          confirmLabel: folder ? 'Open folder' : 'Open file',
         })
         if (
           !accepted ||
@@ -237,7 +251,7 @@ export function ChatFileNavigation({
       // The path is settled: the chat's folder may change while the IDE comes.
       const current = () => mounted.current && intent === latestFileIntent
       if (!(await ideReady(confirm, current, superseded))) return
-      openChatFile({ ...ref, path }, null)
+      openChatFile({ ...ref, path: folder ? `${path}/` : path }, null)
     },
     [workingDir, enabled, directories, messages, confirm],
   )

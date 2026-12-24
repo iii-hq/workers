@@ -3,15 +3,20 @@ import {
   INLINE_FILE_ICON_BY_NAME,
   INLINE_FILE_ICONS,
 } from './inline-file-icons.generated'
-import { parseMarkdownFileLink } from './markdown-file-link'
+import {
+  parseMarkdownFileLink,
+  parseMarkdownFolderLink,
+} from './markdown-file-link'
 
 /**
  * What an inline-code span in a reply is: a web address (rendered as a
- * link), a file name (rendered with its language mark), or plain code.
+ * link), a file name (rendered with its language mark), a folder, or
+ * plain code.
  */
 export type InlineCodeKind =
   | { kind: 'url'; href: string }
   | { kind: 'file'; icon: string }
+  | { kind: 'folder' }
   | { kind: 'code' }
 
 /** An absolute http(s) address and nothing else (no spaces, no prose). */
@@ -100,6 +105,16 @@ export function inlineCodeKind(text: string): InlineCodeKind {
   const value = text.trim()
   if (value !== text || !value) return { kind: 'code' }
   if (URL_RE.test(value)) return { kind: 'url', href: value }
+  if (
+    value.length <= 200 &&
+    FILE_TOKEN_RE.test(value) &&
+    !value.startsWith('@') &&
+    inlineFileIcon(value) === null &&
+    // `/usr/bin/env` is a program, named without meaning to open it.
+    !/\/s?bin\/[^/]+$/.test(value) &&
+    parseMarkdownFolderLink(value)
+  )
+    return { kind: 'folder' }
   // `src/a.ts:47-51` is the file `src/a.ts`.
   const path = value.replace(POSITION_RE, '')
   const position = value.slice(path.length)

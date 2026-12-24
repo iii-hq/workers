@@ -61,6 +61,7 @@ import {
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { useFolderOpening } from './use-folder-opening'
 import { ActivityBar, SIDE_VIEWS, type SideView } from './ActivityBar'
 import { selectSideView } from './side-view'
 import { useHead } from './worktree-head'
@@ -1776,6 +1777,21 @@ export function ShellExplorerPage({
     }
     setOpenBump((n) => n + 1)
   }, [])
+  /** Forget a file that could not be opened yet: something newer was asked for. */
+  const dropPendingOpen = useCallback(() => {
+    // It may be changing the root for that file at this moment.
+    if (rootRef.current !== null) rootResolveSeqRef.current += 1
+    pendingOpenCaptureSeqRef.current += 1
+    pendingOpenRef.current = null
+    pendingOpenRootRequestRef.current = null
+    pendingOpenWaitingForRetryRef.current = false
+    pendingOpenRetryRef.current = 0
+    setPendingOpenError(null)
+    if (pendingOpenRetryTimerRef.current !== null) {
+      window.clearTimeout(pendingOpenRetryTimerRef.current)
+      pendingOpenRetryTimerRef.current = null
+    }
+  }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: openBump and rootChangeSettledEpoch re-run the pending open
   useEffect(() => {
     const pending = pendingOpenRef.current
@@ -1897,6 +1913,28 @@ export function ShellExplorerPage({
   const openChatBesideRef = useRef(openChatBeside)
   openChatBesideRef.current = openChatBeside
 
+  // A folder named in the chat: unfolded in the tree when it is in this
+  // workspace, else browsed itself.
+  const folder = useFolderOpening({
+    host,
+    root,
+    tree,
+    showHidden,
+    setShowHidden,
+    reveal: revealFolder,
+    changeRoot: (path) => {
+      setSideTab('files')
+      setCollapsed(false)
+      changeRoot(path)
+    },
+    openFile: openContextFile,
+    // A narrow page's sidebar lies over it.
+    showNotice: () => {
+      if (narrowRef.current) setCollapsed(true)
+    },
+  })
+  const { open: openFolder, forget: forgetFolder } = folder
+
   const appliedContextRef = useRef(0)
   useEffect(() => {
     if (!panelContext || panelContext.id === appliedContextRef.current) return
@@ -1908,8 +1946,18 @@ export function ShellExplorerPage({
     if (context.type === 'file') {
       if (!openContextFile(context.path, context.line, context.endLine, context.column)) return
       appliedContextRef.current = panelContext.id
+      forgetFolder()
       return
     }
+    if (context.type === 'folder') {
+      if (root === null) return
+      appliedContextRef.current = panelContext.id
+      dropPendingOpen()
+      openFolder(context.path)
+      return
+    }
+    // Whatever else is asked for, a folder asked for earlier no longer is.
+    forgetFolder()
     if (context.type === 'agent-terminal') {
       // The agent's own CLI is the interface; shell just provides the terminal
       // it wants. An existing terminal keeps the directory it was opened in,
@@ -1950,7 +1998,7 @@ export function ShellExplorerPage({
     appliedContextRef.current = panelContext.id
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, openContextFile, changeRoot, openDiffTab, root])
+  }, [panelContext, openContextFile, openFolder, forgetFolder, dropPendingOpen, changeRoot, openDiffTab, root])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null
@@ -2834,6 +2882,22 @@ export function ShellExplorerPage({
                 </span>
                 <span className="shui-review-notice-actions">
                   <Button type="button" variant="ghost" size="sm" onClick={() => setMissingRoot(null)}>
+                    Dismiss
+                  </Button>
+                </span>
+              </Panel>
+            ) : null}
+            {folder.notice ? (
+              <Panel className="shui-review-notice warn" role="alert">
+                <span className="shui-review-notice-icon" aria-hidden="true">
+                  <CircleAlert />
+                </span>
+                <span className="shui-review-notice-copy">
+                  <span className="shui-review-notice-title">Folder could not be opened</span>
+                  <span className="shui-review-notice-detail">{folder.notice}</span>
+                </span>
+                <span className="shui-review-notice-actions">
+                  <Button type="button" variant="ghost" size="sm" onClick={folder.forget}>
                     Dismiss
                   </Button>
                 </span>

@@ -222,12 +222,37 @@ describe('chat file navigation', () => {
     expect(container.querySelector(`${control} code`)).not.toBeNull()
   })
 
-  it('opens #file mentions, but not folders or literal code', async () => {
+  it.each([
+    ['`src/webhooks/`', '/repo/src/webhooks'],
+    ['[hooks](src/webhooks/)', '/repo/src/webhooks'],
+    ['[orchard](/home/ana/orchard)', '/home/ana/orchard'],
+    // Files as well as folders look like this; the IDE tells them apart.
+    ['[Gemfile](/home/ana/orchard/Gemfile)', '/home/ana/orchard/Gemfile'],
+    ['[run](/home/ana/orchard/bin/run)', '/home/ana/orchard/bin/run'],
+    ['[orchard](file:///home/ana/my%20orchard/)', '/home/ana/my orchard'],
+    ['#file(src/webhooks/)', '/repo/src/webhooks'],
+  ])('opens the folder %s', async (text, path) => {
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{text}</Markdown>
+      </ChatFileNavigation>,
+    )
+    await click()
+    expect(opened).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pageId: 'ide',
+        context: { type: 'folder', path },
+      }),
+    )
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('opens #file mentions, but not literal code', async () => {
     await render(
       <ChatFileNavigation workingDir="/repo/" enabled>
         <Markdown>
           {
-            '#file(src/a.ts:12-40) #file(src/) `#file(src/b.ts)`\n\n```\n#file(src/c.ts)\n```'
+            '#file(src/a.ts:12-40) `#file(src/b.ts)`\n\n```\n#file(src/c.ts)\n```'
           }
         </Markdown>
       </ChatFileNavigation>,
@@ -285,12 +310,12 @@ describe('chat file navigation', () => {
     expect(container.querySelector('a')).not.toBeNull()
   })
 
-  it('shares the opener with the composer and ignores folders or unresolved relative files', () => {
+  it('shares the opener with the composer and refuses unresolved relative files', () => {
     openChatFile({ path: 'src/a.ts', range: { from: 2, to: 4 } }, '/repo')
     expectFile('/repo/src/a.ts', 2, 4)
     openChatFile({ path: '/repo/b.ts' }, null)
     expectFile('/repo/b.ts')
-    expect(() => openChatFile({ path: 'src/' }, '/repo')).toThrow()
+    expect(() => openChatFile({ path: '/' }, '/repo')).toThrow()
     expect(() => openChatFile({ path: 'src/a.ts' }, null)).toThrow()
     expect(opened).toHaveBeenCalledTimes(2)
   })
