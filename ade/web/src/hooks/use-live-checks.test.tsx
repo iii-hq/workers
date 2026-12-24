@@ -159,6 +159,34 @@ describe('useLiveChecks', () => {
     expect(read).toHaveBeenCalledTimes(2)
   })
 
+  it('drops an answer that a newer full read has overtaken', async () => {
+    let late = (_: CheckBucket[]) => {}
+    read.mockImplementationOnce(
+      () => new Promise((resolve) => (late = resolve)),
+    )
+    await render([pr()])
+    await rounds(1)
+    // Merged meanwhile, as the full read says; another one is still open.
+    const merged = pr({ state: 'merged', checks: null, counts: null })
+    const other = pr({ number: 10, checks: null, counts: null })
+    await render([other, merged])
+    await act(async () => late(answer(4)))
+    expect(shown).toEqual([other, merged])
+    expect(settled).not.toHaveBeenCalled()
+  })
+
+  it('reads one that joins later soon, not only with the slow round', async () => {
+    read.mockResolvedValue([])
+    const first = pr({ checks: null, counts: null })
+    await render([first])
+    await rounds(SLOW_ROUND + 1)
+    read.mockClear()
+    const joined = { ...first, number: 10 }
+    await render([first, joined])
+    await rounds(1)
+    expect(read.mock.calls.map(([row]) => row.number)).toEqual([10])
+  })
+
   it('counts only reads missed in a row', async () => {
     read
       .mockResolvedValueOnce(null)

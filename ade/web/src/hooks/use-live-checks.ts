@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { type PullRequestRow, pullRequestKey } from '@/lib/chat-aside'
 import {
   type CheckBucket,
@@ -58,7 +58,9 @@ export function useLiveChecks({
     (row) => row.state === 'open' || row.state === 'draft',
   )
   const latest = useRef({ open, ...callbacks })
-  latest.current = { open, ...callbacks }
+  useLayoutEffect(() => {
+    latest.current = { open, ...callbacks }
+  })
   const on = callbacks.read !== null && open.length > 0
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `since` starts the first rounds over
@@ -68,6 +70,8 @@ export function useLiveChecks({
     let reading = false
     let rounds = 0
     const missed = new Map<string, number>()
+    /** Rounds since a pull request came into the list. */
+    const listed = new Map<string, number>()
     const round = async () => {
       const { open, read, shown } = latest.current
       if (reading || !read) return
@@ -75,10 +79,14 @@ export function useLiveChecks({
       if (document.visibilityState === 'hidden' || !onScreen(shown())) return
       rounds += 1
       const slow = rounds % SLOW_ROUND === 0
-      const due = open.filter(({ counts, checksOld }) => {
+      const due = open.filter((row) => {
+        const { counts, checksOld } = row
+        const key = pullRequestKey(row)
+        const age = (listed.get(key) ?? 0) + 1
+        listed.set(key, age)
         if (counts && counts.running > 0 && !checksOld) return true
         const first = counts ? FIRST_ROUNDS.ended : FIRST_ROUNDS.none
-        return slow || rounds <= first
+        return slow || age <= first
       })
       if (due.length === 0) return
       reading = true
@@ -90,6 +98,8 @@ export function useLiveChecks({
       const got: Record<string, CheckCounts | null | 'old'> = {}
       let settled = false
       due.forEach((row, index) => {
+        // A full read brought a newer row meanwhile, or it isn't open any more.
+        if (!latest.current.open.includes(row)) return
         const checks = answers[index]
         const key = pullRequestKey(row)
         if (!checks) {

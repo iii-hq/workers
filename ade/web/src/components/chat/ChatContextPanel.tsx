@@ -128,6 +128,7 @@ import {
   type TicketRow,
   ticketRows,
   withCounts,
+  withEngineChecks,
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
@@ -666,7 +667,8 @@ export function ChatContextPanel({
   )
   // The engine's own reading of each PR (its state and checks come from the
   // github worker, cached 120 s): listed where this tab's gh read has no row
-  // for it (no gh, or gh in the folder failed or is signed out).
+  // for it (no gh, or gh in the folder failed or is signed out), and its
+  // checks where that read got the row but no answer for them.
   const engineRows = useMemo<PullRequestRow[]>(
     () =>
       !items
@@ -715,7 +717,7 @@ export function ChatContextPanel({
   })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
   const listedPrs = [
-    ...pullRequests,
+    ...withEngineChecks(pullRequests, engineRows),
     ...engineRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
   ].filter((pr) => !dismissed.has(pullRequestKey(pr)))
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */

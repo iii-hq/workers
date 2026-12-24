@@ -1303,6 +1303,12 @@ export function createPullRequestPrompt(opts: {
   return `Commit the changes in ${opts.folder} on \`${opts.branch}\`, push the branch to ${opts.repo} and open a pull request for it. Write the title and the description from what changed.`
 }
 
+function openFirst(rows: readonly PullRequestRow[]): PullRequestRow[] {
+  const rank = ({ state }: PullRequestRow) =>
+    state === 'open' || state === 'draft' ? 0 : 1
+  return [...rows].sort((a, b) => rank(a) - rank(b))
+}
+
 /**
  * A new read of the pull requests over the rows shown: one that was asked for
  * and not answered (no network, GitHub's limit) stays as it was, and so do
@@ -1331,7 +1337,21 @@ export function keepUnread(
       read.unread.has(key) ||
       (!row.mentioned && read.branchUnread && sameBranch),
   )
-  return [...rows, ...kept.map(([, row]) => row)]
+  return openFirst([...rows, ...kept.map(([, row]) => row)])
+}
+
+/** Without an answer for a row's checks here, those the engine read count. */
+export function withEngineChecks(
+  rows: readonly PullRequestRow[],
+  engineRows: readonly PullRequestRow[],
+): PullRequestRow[] {
+  const engine = new Map(engineRows.map((row) => [pullRequestKey(row), row]))
+  return rows.map((row) => {
+    const known = engine.get(pullRequestKey(row))
+    return row.checksRead === false && !row.checks && known
+      ? { ...row, checks: known.checks, counts: known.counts }
+      : row
+  })
 }
 
 /** The rows with the counts a later read of their checks brought. */
@@ -1347,6 +1367,7 @@ export function withCounts(
       ...row,
       counts: fresh,
       checks: fresh && checksState(fresh),
+      checksRead: undefined,
       checksOld: undefined,
     }
   })
@@ -1430,10 +1451,8 @@ export async function readPullRequests(
         row.counts = countChecks(checks)
       }),
   )
-  const rank = (row: PullRequestRow) =>
-    row.state === 'open' || row.state === 'draft' ? 0 : 1
   return {
-    rows: rows.sort((a, b) => rank(a) - rank(b)),
+    rows: openFirst(rows),
     branchListed,
     branchUnread,
     unread,

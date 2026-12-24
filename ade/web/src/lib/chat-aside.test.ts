@@ -41,6 +41,7 @@ import {
   summarizeChecks,
   ticketRows,
   withCounts,
+  withEngineChecks,
   withSideChatQuote,
 } from './chat-aside'
 
@@ -392,6 +393,21 @@ describe('pull requests', () => {
     expect((await read(first))[0].counts?.running).toBe(1)
     down = ['list', 'view', 'checks']
     expect(await read(first)).toEqual(first)
+    // Only the branch's list is down: its open one still comes first.
+    down = ['list']
+    expect((await read(first)).map((row) => row.number)).toEqual([9, 4])
+    // The checks were never read here: the engine's stand in, until they are.
+    down = ['checks']
+    const [unread] = await read([])
+    const known = { ...first[0], title: 'engine' }
+    expect(withEngineChecks([unread], [known])[0]).toMatchObject({
+      title: unread.title,
+      checks: 'pending',
+      counts: first[0].counts,
+    })
+    const none = withCounts([unread], { 'o/r#9': null })
+    expect(withEngineChecks(none, [known])[0].checks).toBeNull()
+    down = ['list', 'view', 'checks']
     // Another branch: its own pull request goes, a mentioned one stays.
     expect((await read(first, false)).map((row) => row.number)).toEqual([4])
     // One no longer asked for goes, although another could not be read.
