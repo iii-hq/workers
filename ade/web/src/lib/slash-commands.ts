@@ -10,14 +10,22 @@
 import {
   getSkill,
   listSkills,
+  type SkillEntry,
   skillBodyWithBaseDir,
 } from '@/lib/backend/directory-prompts'
 import { getIiiClient } from '@/lib/iii-client'
 import { SKILL_PREFIX, searchSlash } from '@/lib/slash-search'
 
+/** Where a skill comes from, for its label in the menu. */
+export interface SkillOrigin {
+  kind: 'project' | 'personal' | 'worker' | 'kit'
+  label: string
+}
+
 export interface SlashCommand {
   command: string
   description: string
+  origin?: SkillOrigin
   /** Picked as plain text, not a pill: words follow it, or an agent reads it. */
   text?: boolean
   /** Works behind other words too, as a skill does. */
@@ -212,12 +220,28 @@ export function setDynamicSlashEntries(entries: SlashCommand[] | null): void {
   dynamicSlashEntries = entries
 }
 
+function skillOrigin(source: SkillEntry['source']): SkillOrigin | undefined {
+  switch (source?.kind) {
+    case 'local':
+      return { kind: 'project', label: 'Project' }
+    case 'global':
+      return { kind: 'personal', label: 'Personal' }
+    case 'worker':
+      return { kind: 'worker', label: source.worker || 'Worker' }
+    case 'kit':
+      return { kind: 'kit', label: source.kit || 'Kit' }
+    default:
+      return undefined
+  }
+}
+
 /** Every skill of iii-directory as a `/` entry; from then on a send knows them. */
 export async function fetchSkillEntries(): Promise<SlashCommand[]> {
   const skills = await listSkills(await getIiiClient())
   const entries = skills.map((skill) => ({
     command: `${SKILL_PREFIX}${skill.id}`,
     description: skill.description || skill.title,
+    origin: skillOrigin(skill.source),
   }))
   setDynamicSlashEntries(entries)
   return entries

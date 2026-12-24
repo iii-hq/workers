@@ -289,6 +289,7 @@ function SlashMenu({
         <SlashRow
           name={slashCommandLabel(opt.entry.command)}
           detail={opt.entry.disabled ?? opt.entry.description}
+          origin={opt.entry.origin}
         />
       )}
     />

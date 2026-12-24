@@ -15,6 +15,9 @@ import type { SlashCommand } from '@/lib/slash-commands'
 /** What a skill's entry starts with. */
 export const SKILL_PREFIX = '/skill:'
 
+/** Scores from here on are not of the name. */
+const IN_DESCRIPTION = 20
+
 /** Lower case, accents off Latin letters: `/resume` finds `/résumé`. */
 function fold(text: string): string {
   return text
@@ -50,10 +53,10 @@ function score(entry: SlashCommand, typed: string): number | null {
     scoreQueryMatch({
       value: fold(entry.description),
       query,
-      exactBase: 20,
-      prefixBase: 22,
-      boundaryBase: 24,
-      includesBase: 26,
+      exactBase: IN_DESCRIPTION,
+      prefixBase: IN_DESCRIPTION + 2,
+      boundaryBase: IN_DESCRIPTION + 4,
+      includesBase: IN_DESCRIPTION + 6,
       ignorePosition: true,
     }),
   ].filter((value) => value !== null)
@@ -75,7 +78,11 @@ export function searchSlash(
     })
     .sort(
       (a, b) =>
-        a.found - b.found || a.entry.command.length - b.entry.command.length,
+        a.found - b.found ||
+        // Names found by their letters; anything else stays as listed.
+        (a.found > 0 && a.found < IN_DESCRIPTION
+          ? a.entry.command.length - b.entry.command.length
+          : 0),
     )
     .map(({ entry }) => entry)
 }

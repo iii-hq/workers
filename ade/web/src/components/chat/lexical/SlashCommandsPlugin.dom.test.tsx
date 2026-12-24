@@ -266,3 +266,32 @@ it("puts the page's command in the place of the agent's", async () => {
   expect(rows()).toEqual(['model', 'init'])
   expect(document.body.textContent).toContain('choose a model')
 })
+
+it('labels each skill with where it comes from', async () => {
+  const from = (id: string, source?: object) => ({ id, title: id, source })
+  answers = {
+    [SKILLS]: () => ({
+      skills: [
+        from('board', { kind: 'worker', worker: 'kanban' }),
+        from('mine', { kind: 'global' }),
+        from('ours', { kind: 'local' }),
+        from('plan', { kind: 'kit', kit: 'acme/team' }),
+        // An older Directory says nothing, a newer one something else.
+        from('old'),
+        from('new', { kind: 'cloud' }),
+      ],
+    }),
+  }
+  await open('/skill:')
+  const labels = [...document.querySelectorAll('[role="option"]')].map(
+    (row) => row.querySelector('[data-skill-origin]')?.textContent,
+  )
+  expect(labels).toEqual([
+    'kanban',
+    'Personal',
+    'Project',
+    'acme/team',
+    undefined,
+    undefined,
+  ])
+})

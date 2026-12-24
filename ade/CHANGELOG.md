@@ -11,8 +11,9 @@
   only skills, the one thing that works there. It opens with what it already knows, says when nothing
   matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
   row. A skill in a draft from before a reload is attached again instead of going out as bare words.
-  `/Compact` works like `/compact`, and `/compact` with files attached keeps them and says why it
-  did not run.
+  Each skill says where it comes from: this project, you, a worker or a kit (needs an
+  iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
+  files attached keeps them and says why it did not run.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

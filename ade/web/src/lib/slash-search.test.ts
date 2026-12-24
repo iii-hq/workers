@@ -42,10 +42,20 @@ describe('searchSlash', () => {
   })
 
   it('lists only the skills behind skill:', () => {
-    const entries = list(['/skills'], ['/skill:a'], ['/skill:b'], ['/compact'])
-    expect(found('skill:', entries)).toEqual(['/skill:a', '/skill:b'])
+    const entries = list(
+      ['/skills'],
+      ['/skill:long'],
+      ['/skill:b'],
+      ['/compact'],
+    )
+    // In the order of the list, not the shorter first.
+    expect(found('skill:', entries)).toEqual(['/skill:long', '/skill:b'])
     expect(found('skill:b', entries)).toEqual(['/skill:b'])
-    expect(found('ski', entries)).toEqual(['/skills', '/skill:a', '/skill:b'])
+    expect(found('ski', entries)).toEqual([
+      '/skills',
+      '/skill:long',
+      '/skill:b',
+    ])
   })
 
   it('keeps the order of the list for no word', () => {
