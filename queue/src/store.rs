@@ -25,14 +25,19 @@
 //! [`QueueStore::ready_signal`], and a consumer that finds nothing ready parks
 //! on that signal, plus a one-shot timer for the earliest delayed job
 //! ([`QueueStore::next_ready_delay`]) when a retry backoff is pending.
+//!
+//! The file-backed store also keeps which subscriptions each topic routes to
+//! ([`QueueStore::save_routes`]), in a file of its own: an older binary, which
+//! does not know the file, still opens the directory.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use anyhow::Context;
 use async_trait::async_trait;
 use iii_sdk::fx::{Delete, Fx, Read, Write};
 use serde::{Deserialize, Serialize};
@@ -45,6 +50,10 @@ use crate::fx::Jobs;
 
 const STORE_FILE_NAME: &str = "queue_store.json";
 const JOURNAL_FILE_NAME: &str = "queue_store.journal";
+const ROUTES_FILE_NAME: &str = "queue_routes.json";
+
+/// The ids of the subscriptions each topic routes to.
+pub type TopicRoutes = BTreeMap<String, BTreeSet<String>>;
 
 /// Held by a compaction from start to finish and by `FileStore::open_dir` while it
 /// reads the directory: the last compaction of a dropped store outlives the drop.
@@ -116,6 +125,15 @@ pub trait QueueStore: Send + Sync + 'static {
     async fn redrive_dlq(&self, topic: &str) -> anyhow::Result<u64>;
     async fn redrive_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
+    /// What [`Self::save_routes`] last saved. Empty in a store that ends with
+    /// the process, as its jobs do.
+    async fn saved_routes(&self) -> anyhow::Result<TopicRoutes> {
+        Ok(TopicRoutes::new())
+    }
+    /// Keep `routes` for the next process.
+    async fn save_routes(&self, _routes: &TopicRoutes) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -394,6 +412,25 @@ impl QueueStore for FileStore {
 
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool> {
         discard_dlq_message(&self.shared, topic, job_id).await
+    }
+
+    async fn saved_routes(&self) -> anyhow::Result<TopicRoutes> {
+        let Some(dir) = &self.shared.file_dir else {
+            return Ok(TopicRoutes::new());
+        };
+        let path = dir.join(ROUTES_FILE_NAME);
+        match std::fs::read(&path).fx::<Read<Jobs>>() {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(TopicRoutes::new()),
+            bytes => serde_json::from_slice(&bytes?)
+                .with_context(|| format!("unreadable queue routes {}", path.display())),
+        }
+    }
+
+    async fn save_routes(&self, routes: &TopicRoutes) -> anyhow::Result<()> {
+        match &self.shared.file_dir {
+            Some(dir) => replace_file(dir, ROUTES_FILE_NAME, &serde_json::to_vec(routes)?),
+            None => Ok(()),
+        }
     }
 }
 
@@ -857,10 +894,15 @@ fn rotate_journal(dir: &Path, revision: u64) -> std::io::Result<()> {
 }
 
 fn write_snapshot(dir: &Path, data: &StoreData) -> anyhow::Result<()> {
+    replace_file(dir, STORE_FILE_NAME, &serde_json::to_vec(data)?)
+}
+
+/// Write the file `name` in one step: a reader finds the old bytes or the new.
+fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir).fx::<Write<Jobs>>()?;
-    let tmp = dir.join(format!("{STORE_FILE_NAME}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec(data)?).fx::<Write<Jobs>>()?;
-    std::fs::rename(tmp, dir.join(STORE_FILE_NAME)).fx::<Write<Jobs>>()?;
+    let tmp = dir.join(format!("{name}.tmp"));
+    std::fs::write(&tmp, bytes).fx::<Write<Jobs>>()?;
+    std::fs::rename(tmp, dir.join(name)).fx::<Write<Jobs>>()?;
     Ok(())
 }
 

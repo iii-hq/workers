@@ -23,7 +23,9 @@
 //!   `format!("{topic}::{id}")`; `topic_subscriptions` tracks which
 //!   subscription ids the topic routes to: every subscription with a
 //!   consumer, and every unsubscribed one within its retention (see
-//!   `unsubscribe`).
+//!   `unsubscribe`). A file-backed store keeps the map, and a restarted worker
+//!   routes by it until its subscribers are back
+//!   ([`BuiltinAdapter::restore_routes`]).
 //! - `enqueue` pushes a **separate copy** of the message onto every
 //!   subscription's internal queue when the topic has subscribers
 //!   (`adapter.rs:203-215`, broadcast — N subscribers each receive every
@@ -84,7 +86,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
-use crate::store::{Job, QueueStore, TopicStats};
+use crate::store::{Job, QueueStore, TopicRoutes, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 
@@ -131,20 +133,21 @@ struct Retention {
 }
 
 type SubscriptionKey = (String, String);
-type TopicRoutes = HashMap<String, HashSet<String>>;
 
 /// Builtin transport adapter: subscriptions are backed by in-process,
 /// event-driven consumer tasks over the worker's [`QueueStore`].
 pub struct BuiltinAdapter {
     store: Arc<dyn QueueStore>,
     invoker: Arc<dyn Invoker>,
-    /// The subscriptions with a consumer. Lock order: `subscriptions`, then
-    /// `retained`, then `topic_subscriptions`.
+    /// The subscriptions with a consumer. Lock order: `subscriptions`,
+    /// `retained`, `saving_routes`, `topic_subscriptions`.
     subscriptions: Mutex<HashMap<SubscriptionKey, Subscription>>,
     /// topic -> set of subscription ids the topic routes to. Resolves a bare
     /// topic name to its subscribers' internal queue names
     /// (`format!("{topic}::{id}")`) for fan-out enqueue and all DLQ/stat ops.
     topic_subscriptions: Arc<Mutex<TopicRoutes>>,
+    /// Held while the routes are written to the store ([`save_routes`]).
+    saving_routes: Arc<Mutex<()>>,
     /// The unsubscribed subscriptions the topic still routes to, until their
     /// retention ends.
     retained: Arc<Mutex<HashMap<SubscriptionKey, Retention>>>,
@@ -218,6 +221,17 @@ fn stop_routing(routes: &mut TopicRoutes, topic: &str, id: &str) {
     }
 }
 
+/// Keep the routes for the next process. Called after each change of `routes`,
+/// one write at a time and each of the routes as they are then, so the last
+/// write holds the last change.
+async fn save_routes(store: &dyn QueueStore, routes: &Mutex<TopicRoutes>, saving: &Mutex<()>) {
+    let _saving = saving.lock().await;
+    let routes = routes.lock().await.clone();
+    if let Err(error) = store.save_routes(&routes).await {
+        tracing::error!(error = %error, "the topics' subscribers were not saved: until they are, a restart of the queue worker does not know the latest of them");
+    }
+}
+
 /// At `deadline`, stop routing to the retained subscription `key`, unless a
 /// subscribe or a later unsubscribe replaced this retention meanwhile. Both
 /// maps change under both locks, with no await in between, so an abort never
@@ -228,15 +242,20 @@ async fn end_retention(
     generation: u64,
     retained: Arc<Mutex<HashMap<SubscriptionKey, Retention>>>,
     routes: Arc<Mutex<TopicRoutes>>,
+    store: Arc<dyn QueueStore>,
+    saving: Arc<Mutex<()>>,
 ) {
     tokio::time::sleep_until(deadline).await;
-    let mut retained = retained.lock().await;
-    if retained.get(&key).map(|retention| retention.generation) != Some(generation) {
-        return;
+    {
+        let mut retained = retained.lock().await;
+        if retained.get(&key).map(|retention| retention.generation) != Some(generation) {
+            return;
+        }
+        let mut routes = routes.lock().await;
+        retained.remove(&key);
+        stop_routing(&mut routes, &key.0, &key.1);
     }
-    let mut routes = routes.lock().await;
-    retained.remove(&key);
-    stop_routing(&mut routes, &key.0, &key.1);
+    save_routes(store.as_ref(), &routes, &saving).await;
     tracing::debug!(topic = %key.0, id = %key.1, "Retention ended; the topic stops routing to the subscription's queue");
 }
 
@@ -246,7 +265,8 @@ impl BuiltinAdapter {
             store,
             invoker,
             subscriptions: Mutex::new(HashMap::new()),
-            topic_subscriptions: Arc::new(Mutex::new(HashMap::new())),
+            topic_subscriptions: Arc::new(Mutex::new(TopicRoutes::new())),
+            saving_routes: Arc::new(Mutex::new(())),
             retained: Arc::new(Mutex::new(HashMap::new())),
             retention_counter: AtomicU64::new(1),
             function_queue_configs: RwLock::new(HashMap::new()),
@@ -255,6 +275,71 @@ impl BuiltinAdapter {
             delivery_counter: Arc::new(AtomicU64::new(1)),
             consumer_counter: AtomicU64::new(1),
         }
+    }
+
+    /// Route each topic to the queues it routed to when the last process ended,
+    /// for `retain`. The queue worker restarts apart from its subscribers, so a
+    /// message can be published before they are back: it waits in their queues,
+    /// where a subscribe of the same `(topic, id)` finds it. One that does not
+    /// come back within `retain` is treated as unsubscribed.
+    pub async fn restore_routes(&self, retain: Duration) -> anyhow::Result<()> {
+        let saved = self.store.saved_routes().await?;
+        let mut retained = self.retained.lock().await;
+        for (topic, ids) in &saved {
+            for id in ids {
+                self.retain_route(&mut retained, (topic.clone(), id.clone()), retain);
+            }
+        }
+        *self.topic_subscriptions.lock().await = saved;
+        Ok(())
+    }
+
+    /// Start the time `retain` after which the topic stops routing to the
+    /// subscription `key`, in place of one that ends later.
+    fn retain_route(
+        &self,
+        retained: &mut HashMap<SubscriptionKey, Retention>,
+        key: SubscriptionKey,
+        retain: Duration,
+    ) {
+        let now = Instant::now();
+        let deadline = now.checked_add(retain).unwrap_or_else(|| far_future(now));
+        if retained
+            .get(&key)
+            .is_some_and(|retention| retention.deadline <= deadline)
+        {
+            return;
+        }
+        if let Some(retention) = retained.remove(&key) {
+            retention.timer.abort();
+        }
+        let generation = self.retention_counter.fetch_add(1, Ordering::SeqCst);
+        let timer = tokio::spawn(end_retention(
+            deadline,
+            key.clone(),
+            generation,
+            Arc::clone(&self.retained),
+            Arc::clone(&self.topic_subscriptions),
+            Arc::clone(&self.store),
+            Arc::clone(&self.saving_routes),
+        ));
+        retained.insert(
+            key,
+            Retention {
+                generation,
+                deadline,
+                timer,
+            },
+        );
+    }
+
+    async fn save_routes(&self) {
+        save_routes(
+            self.store.as_ref(),
+            &self.topic_subscriptions,
+            &self.saving_routes,
+        )
+        .await;
     }
 
     /// The store queues a topic name covers: one per subscription, plus the
@@ -360,12 +445,16 @@ impl QueueAdapter for BuiltinAdapter {
         if let Some(retention) = self.retained.lock().await.remove(&key) {
             retention.timer.abort();
         }
-        self.topic_subscriptions
+        let new_route = self
+            .topic_subscriptions
             .lock()
             .await
             .entry(topic.to_string())
             .or_default()
             .insert(id.to_string());
+        if new_route {
+            self.save_routes().await;
+        }
 
         let subscriber_id = subscriber.id().to_string();
         let cfg = PollerConfig {
@@ -418,37 +507,15 @@ impl QueueAdapter for BuiltinAdapter {
 
         // The topic keeps routing to the queue until the retention ends;
         // an earlier pending stop stands.
-        let now = Instant::now();
-        let deadline = now.checked_add(retain).unwrap_or_else(|| far_future(now));
         if retain.is_zero() {
             if let Some(retention) = retained.remove(&key) {
                 retention.timer.abort();
             }
             stop_routing(&mut *self.topic_subscriptions.lock().await, topic, id);
+            self.save_routes().await;
             tracing::debug!(topic = %topic, id = %id, "Unsubscribed from queue");
-        } else if retained
-            .get(&key)
-            .is_none_or(|retention| deadline < retention.deadline)
-        {
-            if let Some(retention) = retained.remove(&key) {
-                retention.timer.abort();
-            }
-            let generation = self.retention_counter.fetch_add(1, Ordering::SeqCst);
-            let timer = tokio::spawn(end_retention(
-                deadline,
-                key.clone(),
-                generation,
-                Arc::clone(&self.retained),
-                Arc::clone(&self.topic_subscriptions),
-            ));
-            retained.insert(
-                key,
-                Retention {
-                    generation,
-                    deadline,
-                    timer,
-                },
-            );
+        } else {
+            self.retain_route(&mut retained, key, retain);
             tracing::debug!(topic = %topic, id = %id, ?retain, "Unsubscribed from queue; its queue keeps receiving the topic");
         }
     }
@@ -2890,6 +2957,161 @@ mod tests {
                 ("member-b".to_string(), json!(2))
             ]
         );
+        adapter.shutdown().await;
+    }
+
+    /// A file store of its own, gone with the test.
+    struct Restarts {
+        dir: std::path::PathBuf,
+        invoker: Arc<FakeInvoker>,
+    }
+
+    impl Restarts {
+        fn new() -> Self {
+            Self {
+                dir: std::env::temp_dir().join(format!("queue_routes_{}", uuid::Uuid::new_v4())),
+                invoker: Arc::new(FakeInvoker::default()),
+            }
+        }
+
+        /// The adapter of a queue worker that starts on what the last one left.
+        async fn start(&self, retain: Duration) -> (BuiltinAdapter, Arc<dyn QueueStore>) {
+            let store: Arc<dyn QueueStore> = Arc::new(
+                crate::store::FileStore::open_dir(&self.dir, 60_000)
+                    .await
+                    .unwrap(),
+            );
+            let adapter = BuiltinAdapter::new(store.clone(), self.invoker.clone());
+            adapter.restore_routes(retain).await.unwrap();
+            (adapter, store)
+        }
+    }
+
+    impl Drop for Restarts {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    // The queue worker restarts, and a message is published before its
+    // subscribers are back: each of them still gets it, once. It went to the
+    // bare topic before, where no subscriber ever looks.
+    #[tokio::test(start_paused = true)]
+    async fn a_message_published_right_after_a_restart_reaches_every_subscriber() {
+        let restarts = Restarts::new();
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        for id in ["observer:a", "@billing"] {
+            adapter
+                .subscribe("orders", id, Subscriber::new(id), None)
+                .await;
+        }
+        adapter.shutdown().await;
+        drop(adapter);
+
+        let (adapter, store) = restarts.start(Duration::from_secs(30)).await;
+        adapter
+            .enqueue("orders", json!("early"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            depth(&store, "orders").await,
+            0,
+            "nothing on the bare topic"
+        );
+        assert_eq!(adapter.topic_stats("orders").await.unwrap().depth, 2);
+
+        for id in ["observer:a", "@billing"] {
+            adapter
+                .subscribe("orders", id, Subscriber::new(id), None)
+                .await;
+        }
+        assert!(adapter.retained.lock().await.is_empty());
+        sleep(Duration::from_secs(120)).await;
+        let mut calls = restarts.invoker.calls().await;
+        calls.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            calls,
+            vec![
+                ("@billing".to_string(), json!("early")),
+                ("observer:a".to_string(), json!("early")),
+            ]
+        );
+        assert!(routes_to(&adapter, "orders", "observer:a").await);
+        adapter.shutdown().await;
+    }
+
+    // A subscriber that does not come back after the restart is treated as one
+    // that left: the topic stops routing to it when the retention ends, also
+    // in the worker after this one. One that left before the restart, and whose
+    // retention ended, is not routed to at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_that_does_not_come_back_after_a_restart_is_forgotten() {
+        let restarts = Restarts::new();
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        for id in ["stays", "gone", "left"] {
+            adapter
+                .subscribe("orders", id, Subscriber::new(id), None)
+                .await;
+        }
+        adapter
+            .unsubscribe("orders", "left", Duration::from_secs(5))
+            .await;
+        sleep(Duration::from_secs(6)).await;
+        adapter.shutdown().await;
+        drop(adapter);
+
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        assert!(!routes_to(&adapter, "orders", "left").await);
+        adapter
+            .subscribe("orders", "stays", Subscriber::new("stays"), None)
+            .await;
+        sleep(Duration::from_secs(29)).await;
+        assert!(routes_to(&adapter, "orders", "gone").await);
+        sleep(Duration::from_secs(2)).await;
+        assert!(!routes_to(&adapter, "orders", "gone").await);
+        assert!(routes_to(&adapter, "orders", "stays").await);
+        adapter.shutdown().await;
+        drop(adapter);
+
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        assert!(!routes_to(&adapter, "orders", "gone").await);
+        assert!(routes_to(&adapter, "orders", "stays").await);
+        adapter.shutdown().await;
+    }
+
+    // The publisher hears of a message that was not stored.
+    #[tokio::test]
+    async fn a_publish_that_is_not_stored_fails() {
+        let restarts = Restarts::new();
+        let (adapter, store) = restarts.start(Duration::from_secs(30)).await;
+        for id in ["a", "b"] {
+            let paused = SubscriberQueueConfig {
+                concurrency: Some(0),
+                ..Default::default()
+            };
+            adapter
+                .subscribe("orders", id, Subscriber::new(id), Some(paused))
+                .await;
+        }
+        // Every append fails while a directory stands where the journal goes.
+        let journal = restarts.dir.join("queue_store.journal");
+        std::fs::create_dir(&journal).unwrap();
+        for topic in ["orders", "nobody-listens"] {
+            let error = adapter
+                .enqueue(topic, json!(1), None, None)
+                .await
+                .expect_err("the message was not stored");
+            assert!(error.to_string().contains(topic), "{error:#}");
+        }
+        assert_eq!(adapter.topic_stats("orders").await.unwrap().depth, 0);
+        assert_eq!(depth(&store, "nobody-listens").await, 0);
+
+        std::fs::remove_dir(&journal).unwrap();
+        adapter
+            .enqueue("orders", json!(1), None, None)
+            .await
+            .unwrap();
+        assert_eq!(adapter.topic_stats("orders").await.unwrap().depth, 2);
         adapter.shutdown().await;
     }
 
