@@ -786,9 +786,19 @@ fn settle_removal(store: &mut HashMap<String, Scope>, index: &str) -> DirtyOp {
     DirtyOp::Delete
 }
 
+/// The settings the built-in store reads, for the log: it shows nothing else of
+/// the adapter's `config`, which can hold the settings of another adapter.
+fn settings_read(config: Option<&Value>) -> String {
+    ["store_method", "file_path", "save_interval_ms"]
+        .iter()
+        .filter_map(|key| Some(format!(" {key}={}", config?.get(key)?)))
+        .collect()
+}
+
 impl KvStore {
     pub fn new(config: Option<Value>) -> Self {
-        tracing::debug!("Initializing KvStore with config: {:?}", config);
+        let settings = settings_read(config.as_ref());
+        tracing::debug!("Initializing KvStore of the kv adapter:{settings}");
         let store_method = config
             .clone()
             .and_then(|cfg| {
@@ -1388,6 +1398,20 @@ fn in_memory_store() -> KvStore {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn the_log_of_a_new_store_has_only_the_settings_it_reads() {
+        let config = serde_json::json!({
+            "store_method": "in_memory",
+            "save_interval_ms": 500,
+            "redis_url": "redis://user:made-up@host",
+        });
+        assert_eq!(
+            settings_read(Some(&config)),
+            r#" store_method="in_memory" save_interval_ms=500"#
+        );
+        assert_eq!(settings_read(None), "");
+    }
 
     fn temp_store_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kv_store_{}", uuid::Uuid::new_v4()));

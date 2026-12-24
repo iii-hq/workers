@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-use crate::config::StateConfig;
+use crate::config::{StateConfig, broker_address};
 use crate::store::KvStore;
 
 const DEFAULT_REDIS_URL: &str = "redis://localhost:6379";
@@ -977,10 +977,13 @@ impl RedisAdapter {
                 anyhow::anyhow!(
                     "Redis connection timed out after {:?}. Please ensure Redis is running at: {}",
                     REDIS_CONNECTION_TIMEOUT,
-                    redis_url
+                    broker_address(&redis_url)
                 )
             })?
-            .map_err(|e| anyhow::anyhow!("Failed to connect to Redis at {}: {}", redis_url, e))?;
+            .map_err(|e| {
+                let address = broker_address(&redis_url);
+                anyhow::anyhow!("Failed to connect to Redis at {address}: {e}")
+            })?;
 
         let publisher = Arc::new(Mutex::new(manager));
         Ok(Self { publisher })
@@ -1533,6 +1536,19 @@ pub async fn build_adapter(config: &StateConfig) -> anyhow::Result<Arc<dyn State
 mod tests {
     use super::*;
     use crate::config::StateConfig;
+
+    #[tokio::test]
+    async fn a_failed_connect_has_no_user_and_no_password_in_its_error() {
+        // Port 1: nothing listens.
+        let url = "redis://user:made-up@127.0.0.1:1".to_string();
+        let error = RedisAdapter::new(url).await.err().unwrap().to_string();
+        assert!(error.contains("Redis"), "{error}");
+        assert!(error.contains("127.0.0.1:1"), "{error}");
+        assert!(
+            !error.contains("made-up") && !error.contains("user"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn cas_uses_json_value_equality() {
