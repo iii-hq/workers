@@ -597,16 +597,16 @@ export function ScheduleDetail({
                 Resume
               </Button>
             )}
-            {can('stop') && (
-              <Button acts size={size} variant="secondary" onClick={() => ask('stop')}>
-                {row.origin === 'chat' ? <Trash2 size={16} /> : <CircleStop size={16} />}
-                {row.origin === 'chat' ? 'Remove' : 'Stop'}
-              </Button>
-            )}
             {row.origin === 'chat' && row.owner.sessionId && (
               <Button size={size} variant="secondary" onClick={() => onOpenConversation(row.owner.sessionId as string)}>
                 <MessageSquare size={16} />
                 Open its chat
+              </Button>
+            )}
+            {can('stop') && (
+              <Button acts size={size} variant="ghost" onClick={() => ask('stop')}>
+                {row.origin === 'chat' ? <Trash2 size={16} /> : <CircleStop size={16} />}
+                {row.origin === 'chat' ? 'Remove' : 'Stop'}
               </Button>
             )}
             <span className="cp-ui-sp" />

@@ -25,6 +25,8 @@ import type { QueueEntry } from './model'
 import { type MessageRowModel, riskWords } from './model-messages'
 import { NO_FILTERS } from './model-work'
 import { AttentionCards, type QueueHandlers } from './queue'
+import { ScheduleDetail } from './schedules'
+import { dayOf, readSchedules } from './schedules-model'
 import type { SummaryResponse } from './types'
 import { EveryPicker, viewerZone, zoneWord } from './when'
 import { WorkView, type WorkViewProps } from './work'
@@ -172,4 +174,15 @@ it('Technical details opens wherever its row is pressed (D-140)', async () => {
   const words = [...box.querySelectorAll('span')].find((s) => s.textContent === 'Technical details')
   await act(async () => words?.click())
   expect(box.textContent).toContain('Provider')
+})
+
+it('Remove is the last button of a schedule a chat made', async () => {
+  const now = Date.now()
+  const clock = { timezone: 'UTC', now, offsets: [{ from: 0, seconds: 0 }] }
+  const schedule = { id: 'r', origin: 'chat', name: 'Backup', owner: { kind: 'chat', name: 'Backup', session_id: 's' }, target: { function_id: 'backup::run' }, expression: '0 */5 * * * *', timezone: 'UTC', description: { kind: 'every', every_ms: 300_000, phase_ms: 0 }, per_day: 288, enabled: true, next_at: now + 60_000, since: 0, fires: 3, failed: 0 }
+  const all = readSchedules({ clock, schedules: [schedule] }, { clock, schedules: [] }, dayOf(now))
+  const none = () => undefined
+  const props = { row: all.rows[0], all, activity: { id: 'a', project_id: null, capabilities: ['run', 'stop'] }, layout: 'side', projectName: () => null, line: null, onClose: none, onAsk: none, onOpen: none, onOpenConversation: none, onChanged: none, host: { iii: { call: async () => null, on: () => none } } }
+  await show(<ScheduleDetail {...(props as never as Parameters<typeof ScheduleDetail>[0])} />)
+  expect([...box.querySelectorAll('footer button')].map((b) => b.textContent)).toEqual(['Run now', 'Open its chat', 'Remove'])
 })
