@@ -488,6 +488,34 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
 
+      # tailscale: a new key's value handed to the real `secrets` worker over a
+      # real engine. Without both the suite above skips it.
+      - name: Install pinned iii engine and build secrets (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          cargo build --locked --manifest-path ../secrets/Cargo.toml --bin secrets
+          secrets_bin="$GITHUB_WORKSPACE/secrets/target/debug/secrets"
+          [[ -x "$secrets_bin" ]] || { echo "::error::secrets worker is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SECRETS_BIN=$secrets_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: New keys end to end (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_secrets
+
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
       # integration-vm needs KVM and runs in sandbox-libkrun-vm-linux.
