@@ -76,6 +76,10 @@ pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Valu
             row["observed_state"] = json!(summary.observed_state);
             row["finished_at"] = json!(summary.finished_at);
         }
+        // Its agent may have ended before the deploy, with an answer that asks for it (D-220).
+        if let Some(deployed) = crate::federation::fixes::deployed_as(conn, id)? {
+            row["deployed_as"] = deployed;
+        }
         row["chat_scope"] = json!(
             conn.query_row("SELECT scope FROM chat_scopes WHERE activity_id = ?1", [id], |r| {
                 r.get::<_, String>(0)

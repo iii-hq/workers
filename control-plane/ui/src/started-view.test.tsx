@@ -19,7 +19,7 @@ vi.mock('./schedules', () => ({ useMinute: () => 1_000_000 }))
 import { startedAsks } from './first'
 import type { QueueEntry } from './model'
 import { type NeedsHandlers, NeedsYouRow } from './needsyou'
-import { JustStarted } from './started-view'
+import { FinalAnswer, JustStarted } from './started-view'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -131,6 +131,18 @@ describe("an agent's command that waits", () => {
     await act(async () => button('Try again')?.click())
     expect(sent).toHaveLength(2)
   })
+})
+
+it("an answer that asks for the deploy says that it was done since, and in which one (D-220)", async () => {
+  const result = { text: 'You need to merge it and deploy it on the page.', at: 1_000, took_ms: null, cost_usd: null, input_tokens: null, output_tokens: null }
+  const show = (at?: number) => act(async () => root.render(<FinalAnswer result={result} by={null} deployedAs={at ? { number: 18, at } : undefined} />))
+  await show(2_000)
+  expect(box.textContent).toContain('After this answer, it went in deployment #18.')
+  // The conversation went on after the deploy, or nothing was deployed.
+  for (const at of [500, undefined]) {
+    await show(at)
+    expect(box.textContent).not.toContain('deployment')
+  }
 })
 
 describe('what goes live', () => {

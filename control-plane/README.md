@@ -352,7 +352,8 @@ measured). What the agent said comes from the provider's `transcript` with `last
 line of an answer that ended stays in memory. An agent that ended has its last sentence in `line` in
 `activities::list` (the 100 that ended last, in memory only), and `unfinished: true`, in the list and in
 `activities::get`, is on what its source says was left undone: a ticket given back with that reason, and the agents
-that had it. `activities::list` takes `filter.started_from_ref`: the runs of a
+that had it. `deployed_as {number, at}`, in `activities::get`, is the deployment the last fix of a conversation
+went in and when, once none waits. `activities::list` takes `filter.started_from_ref`: the runs of a
 schedule are the activities whose origin is its activity id. A schedule a chat made says which one in `chat`
 (`{activity_id, session_id, name}`), in the list and in `activities::get`: the name is the chat's now, and
 `activity_id` and `name` are `null` once its session is no longer here. A `stop` removes it, from the chat too, and

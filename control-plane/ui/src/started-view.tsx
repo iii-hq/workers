@@ -12,7 +12,7 @@ import type { QueueEntry } from './model'
 import { type NeedsHandlers, NeedsYouRow } from './needsyou'
 import { useMinute } from './schedules'
 import { isOver, lasted, type Started, startedFacts, type StartedMood, startedMood } from './started'
-import type { ActivityResult } from './types'
+import type { ActivityResult, ActivitySummary } from './types'
 
 /** What the row says when the agent has said nothing. */
 const QUIET: Record<StartedMood, string> = { running: '', waits: 'Waits for you', done: 'Finished', failed: 'It failed', stopped: 'It was stopped' }
@@ -110,10 +110,12 @@ export function JustStarted({ started, asks, handlers, selectedId, onOpenChat, p
   )
 }
 
-export function FinalAnswer({ result, by }: { result: ActivityResult | null; by: string | null }) {
+export function FinalAnswer({ result, by, deployedAs }: { result: ActivityResult | null; by: string | null; deployedAs?: ActivitySummary['deployed_as'] }) {
   if (!result) return <Skeleton className="cp-ui-sk cp-ans-sk" />
   return (
     <>
+      {/* An answer of before the deploy may still ask for it. */}
+      {deployedAs && result.at != null && result.at < deployedAs.at && <p className="cp-ui-meta">{`After this answer, it went in deployment #${deployedAs.number}.`}</p>}
       {result.text ? (
         <div className="cp-ans">
           <Markdown>{result.text}</Markdown>

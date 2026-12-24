@@ -323,7 +323,7 @@ function DetailBody({
         </div>
       )}
 
-      {answered && <FinalAnswer result={answer.result} by={startedByOf(activity, null)?.narrow ?? null} />}
+      {answered && <FinalAnswer result={answer.result} by={startedByOf(activity, null)?.narrow ?? null} deployedAs={activity.deployed_as} />}
       {mood === 'finished' && !answered && (
         <StatusPanel variant="info" headline={finishedHeadline(agoFinished)} detail="This is how it ended. It is in History, and gone from the tree." />
       )}

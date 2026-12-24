@@ -828,6 +828,25 @@ pub(super) struct Entry {
     deploy: Option<Deploy>,
 }
 
+/// The deployment that the last fix of a conversation went in and when, once none of its fixes waits.
+pub(crate) fn deployed_as(conn: &Connection, activity: &str) -> rusqlite::Result<Option<Value>> {
+    let newest: Option<(Option<i64>, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT closed_at, last FROM fixes WHERE activity_id = ?1
+             ORDER BY closed_at IS NOT NULL, closed_at DESC LIMIT 1",
+        )?
+        .query_row([activity], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((Some(at), Some(last))) = newest else {
+        return Ok(None);
+    };
+    let last: Last = serde_json::from_str(&last).unwrap_or_default();
+    let sent = last.deploy.filter(|d| d.state == "sent");
+    Ok(sent
+        .and_then(|d| d.number)
+        .map(|number| json!({ "number": number, "at": at })))
+}
+
 /// The conversations that have a fix of the last 14 days.
 pub(crate) fn conversations(conn: &Connection, now: i64) -> rusqlite::Result<HashSet<String>> {
     conn.prepare_cached("SELECT DISTINCT activity_id FROM fixes WHERE at >= ?1")?
@@ -1361,6 +1380,7 @@ mod tests {
                     (&deploy["state"], &deploy["number"]),
                     (&json!("sent"), &json!(43))
                 );
+                assert_eq!(deployed_as(c, "s2")?.unwrap()["number"], 43);
                 assert!(!keep(
                     c,
                     std::slice::from_ref(&ready),
@@ -1389,6 +1409,7 @@ mod tests {
                 let mut more = ready.clone();
                 more.commit = Some("def".into());
                 assert!(keep(c, &[more], &live_with("abc"), now)?);
+                assert_eq!(deployed_as(c, "s2")?, None, "it waits for the person again");
                 let said = all(c)["s2"].clone();
                 assert_eq!((waits(c)?, said.as_array().unwrap().len()), (1, 1));
                 assert_eq!(
@@ -1409,6 +1430,10 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        // Its details say it, above the answer that still asks for the deploy (D-220).
+        let detail = |id: &str| crate::queries::get(&store, id, None).unwrap().unwrap();
+        assert_eq!(detail("s2")["activity"]["deployed_as"]["number"], 43);
+        assert_eq!(detail("s1")["activity"].get("deployed_as"), None);
     }
 
     /// D-120: a browser reads for whom each one waits and in which place, and the risk as the other's; the

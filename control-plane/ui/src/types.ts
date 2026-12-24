@@ -39,6 +39,8 @@ export interface ActivitySummary {
   chat?: { activity_id: string | null; session_id: string; name: string | null } | null
   /** company | project | activity | shared, on a chat session. */
   chat_scope?: string | null
+  /** The deployment its last fix went in and when, once none waits. */
+  deployed_as?: { number: number; at: number }
   /** What else uses this one (a dev server's consumers). */
   used_by_count?: number | null
   /** Ports this activity calls. */
