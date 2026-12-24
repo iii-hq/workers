@@ -7,6 +7,7 @@ pub mod audio;
 pub mod call;
 pub mod choices;
 pub mod cleanup;
+pub mod compose;
 pub mod config;
 pub mod configuration;
 pub mod engine;

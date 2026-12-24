@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod attention;
+pub mod commits;
 pub mod info;
 pub mod issue;
 pub mod passthrough;
@@ -13,12 +14,16 @@ pub mod repo;
 pub mod search;
 pub mod writes;
 
+use std::future::Future;
+use std::sync::Arc;
+
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
@@ -423,6 +428,45 @@ fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
     );
 }
 
+/// A write that is more than one gh run: its answer has a shape of its own.
+/// `about` is what `github::on-called` hears of the call, with the repository.
+fn register_write<Req, Resp, F, Fut>(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    emitter: &CalledEmitter,
+    (id, desc): (&'static str, &'static str),
+    about: fn(&Req) -> (String, String),
+    write: F,
+) where
+    Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Config>, Req) -> Fut + Copy + Send + Sync + 'static,
+    Fut: Future<Output = Result<Resp, Error>> + Send,
+{
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: Req| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let (args_summary, repo) = about(&req);
+                events::run_and_emit(&emitter, id, args_summary, Some(repo), true, async move {
+                    let cfg = cell.read().await.clone();
+                    let done = write(cfg, req).await;
+                    // Even a failed one may have written something.
+                    crate::reads::forget();
+                    done
+                })
+                .await
+            }
+        })
+        .description(desc)
+        .metadata(titles::metadata(id)),
+    );
+}
+
 /// Register every `github::*` function. Keep in lockstep with [`catalog`].
 /// `emitter` is threaded into each register helper so every call is followed
 /// by a `github::on-called` call without hand-editing the individual handlers.
@@ -713,6 +757,22 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         writes::revert_args,
     );
     register_viewed(iii, cell, emitter);
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::BRANCH_ID, commits::BRANCH_DESC),
+        |r: &commits::BranchRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::branch(&cfg, &r).await },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::COMMIT_ID, commits::COMMIT_DESC),
+        |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::commit(&cfg, &r).await },
+    );
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -874,6 +934,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<writes::RevertRequest, TextResponse>(writes::REVERT_ID, writes::REVERT_DESC),
         spec::<writes::ViewedRequest, TextResponse>(writes::VIEWED_ID, writes::VIEWED_DESC),
+        spec::<commits::BranchRequest, commits::BranchResponse>(
+            commits::BRANCH_ID,
+            commits::BRANCH_DESC,
+        ),
+        spec::<commits::CommitRequest, commits::CommitResponse>(
+            commits::COMMIT_ID,
+            commits::COMMIT_DESC,
+        ),
     ];
     all.extend(crate::reads::catalog());
     all

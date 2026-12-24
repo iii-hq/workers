@@ -1207,7 +1207,7 @@ question for the calling agent's own session. Agents cannot supply another
 session id. Use it as soon as later work makes the decision unnecessary. A
 harness worker withdrawing its own card says why: `reason` is
 `answered_in_terminal` (with `detail` `allowed` or `denied` when known,
-`delivered` or `declined` for a held message), `turn_stopped`, `hook_gone`, or
+`delivered` or `declined` for a held message), `turn_stopped`, `hook_gone` (the agent stopped asking), or
 `expired` when nobody answered before the agent's own deadline; a reason this
 harness does not know is kept as `other`, so the card still closes. The entry keeps them as
 `withdraw: {reason, detail}` (`detail` at most 2,048 bytes). When the harness
@@ -2482,7 +2482,9 @@ These internal functions serve the owning worker:
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.
 - `harness::ask::open { session_id, turn_id, question_id, request }`: opens a
-  question card for the running turn. Its answer goes to
+  question card for the running turn, or, while another card of the same
+  worker waits in the session, for its last turn (a turn may end on its card,
+  and the agent's sub-agents ask for more meanwhile). Its answer goes to
   `<namespace>::harness::answer`, never into a new turn, with `by` (the
   channel and, from the apps, `by.user`, the answering device's label).
   `request` may carry one v2 object next to the question: `permission`,

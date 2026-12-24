@@ -107,6 +107,8 @@ describe('searchSettings', () => {
     expect(fieldLabels('theme', 'general')).toEqual(['Interface theme'])
     expect(fieldLabels('dark', 'general')).toEqual(['Interface theme'])
     expect(fieldLabels('bell', 'general')).toContain('Completion bell')
+    expect(fieldLabels('dd.mm.yyyy', 'general')).toContain('Date format')
+    expect(fieldLabels('24-hour', 'general')).toContain('Time format')
   })
 
   it('matches word starts, never the middle of a word', () => {
@@ -165,6 +167,7 @@ describe('suggestSettingsQuery', () => {
     expect(searchSettings(index, 'githb')).toEqual([])
     expect(suggestSettingsQuery(index, 'githb')).toBe('github')
     expect(suggestSettingsQuery(index, 'thme')).toBe('theme')
+    expect(suggestSettingsQuery(index, 'tme')).toBe('time')
   })
 
   it('offers nothing for a query far from every word', () => {

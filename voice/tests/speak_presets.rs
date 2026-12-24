@@ -122,12 +122,13 @@ async fn a_direct_call_reads_with_the_preset_unless_it_must_stay_here() {
 
 #[tokio::test]
 async fn a_preset_that_fails_answers_one_problem() {
-    // Nobody answers router::speak.
+    // Nobody answers router::speak, and Compose cannot say whether it was installed.
     let (bus, state) = world().await;
     let request = json!({ "text": "The order is on its way." });
     let failed = speak_as(None, &state, request).await.unwrap_err();
     let problem = Problem::of(&failed).unwrap_or_else(|| panic!("{failed}"));
-    assert_eq!(problem.code, "worker_missing");
+    assert_eq!(problem.code, "worker_away");
+    assert!(problem.service.is_none());
     for entry in ["chain entry 1: ", "chain entry 2: "] {
         assert!(problem.message.contains(entry), "{}", problem.message);
     }

@@ -506,10 +506,15 @@ browser's tabs. Attach reaches logged-in state, so it is off unless
 `allow_attach` is set in config, and adoption is exclusive per tab.
 
 `browser::handoff` pauses a session for a step only a human can do (CAPTCHA,
-2FA, payment): it mounts an in-page continue banner and blocks the call until
-the human clicks it, a `browser::handoff::confirm` call resolves it, or the
-timeout elapses, calling `browser::on-handoff-requested` for the console to
-surface (and `browser::on-handoff-resolved` once it ends). Human acknowledgment is not proof, so the caller verifies the
+2FA, payment, sign-in). The Browser page shows `instructions` in a bar above
+the live view with one button (`confirm_label`, by default `Continue`), and
+the call blocks until the human presses it, a `browser::handoff::confirm`
+call resolves it, or the timeout elapses. `browser::on-handoff-requested`
+announces it, `browser::on-handoff-resolved` its end, and
+`browser::sessions::list` carries the ones still waiting, for a viewer that
+opens later. A tab with a window of its own (`headful`, or attached) also
+gets a banner in the page; a headless one does not, so nothing covers the
+site. Human acknowledgment is not proof, so the caller verifies the
 expected page state after it returns.
 
 `browser::recording::start` / `browser::recording::stop` capture a session's
@@ -1134,7 +1139,7 @@ with `iii.observe`:
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
 | `browser::on-picked` | none; filter on `input.session_id` | The human picked an element in inspect mode | `{ session_id, element, timestamp }` |
-| `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, timestamp }` |
+| `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
 | `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |

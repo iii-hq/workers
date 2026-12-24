@@ -218,6 +218,230 @@ async fn engine_functions_info_returns_a_stream_functions_input_declaration() {
     iii.shutdown();
 }
 
+/// Audio, video and document blocks are refused at the router's door, for
+/// `router::complete` and `router::count_tokens`, before any provider
+/// function runs: mixed with text, and inside a nested function result.
+/// Text, images and block-shaped JSON inside a function call's arguments
+/// still reach the provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn media_blocks_are_refused_before_any_provider_function_runs() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let provider = start_live_provider(&engine.url, ProviderOptions::default()).await;
+    let counter = register_worker(&engine.url, test_init_options());
+    let count_calls = Arc::new(AtomicU64::new(0));
+    let counted = count_calls.clone();
+    counter.register_function(
+        "provider::real::count_tokens",
+        RegisterFunction::new_async(move |_: Value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async {
+                Ok::<Value, Error>(
+                    json!({ "model": "live-1", "tokens": 7, "estimator": "provider" }),
+                )
+            }
+        }),
+    );
+    let consumer = register_worker(&engine.url, test_init_options());
+    let user = |content: Value| json!({ "role": "user", "timestamp": 1, "content": content });
+    let called = |id: &str, arguments: Value| {
+        json!({ "role": "assistant", "timestamp": 2, "stop_reason": "function_call",
+                "model": "live-1", "provider": "real",
+                "content": [{ "type": "function_call", "id": id, "function_id": "probe::look",
+                              "arguments": arguments }] })
+    };
+    let result = |id: &str, content: Value| {
+        json!({ "role": "function_result", "timestamp": 3, "function_call_id": id,
+                "function_id": "probe::look", "details": {}, "is_error": false,
+                "content": content })
+    };
+    let secret = "c2VjcmV0";
+    let refused = [
+        (
+            json!([user(json!([
+                { "type": "text", "text": "listen" },
+                { "type": "audio", "mime": "audio/wav", "data": secret },
+            ]))]),
+            "messages[0].content[1]",
+        ),
+        (
+            json!([
+                user(json!([{ "type": "text", "text": "look" }])),
+                called("c1", json!({})),
+                result(
+                    "c1",
+                    json!([{ "type": "function_result", "function_call_id": "c1",
+                                      "content": [{ "type": "video", "mime": "video/mp4", "data": secret }] }])
+                ),
+            ]),
+            "messages[2].content[0].content[0]",
+        ),
+        (
+            json!([user(json!([{
+                "type": "function_result", "function_call_id": "c1",
+                "content": [["audio", "audio/wav", secret]]
+            }]))]),
+            "messages[0].content[0].content[0]",
+        ),
+        (
+            json!([user(
+                json!([{ "type": "document", "mime": "application/pdf", "data": secret }])
+            )]),
+            "messages[0].content[0]",
+        ),
+    ];
+    // The counter is live before any refusal, so a zero count below means
+    // the router refused, not that nothing was there to call.
+    call_until(
+        &consumer,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::real::count_tokens"] }),
+        |value| {
+            value["functions"][0].get("error").is_none()
+                && value["functions"][0]["function_id"] == "provider::real::count_tokens"
+        },
+    )
+    .await;
+    for (messages, path) in refused {
+        for function in ["router::complete", "router::count_tokens"] {
+            let error = call(
+                &consumer,
+                function,
+                json!({ "model": "live-1", "messages": messages.clone() }),
+            )
+            .await
+            .expect_err("media is refused");
+            assert_eq!(
+                remote_code(&error),
+                "router/invalid_request",
+                "{function}: {error:?}"
+            );
+            let said = error.to_string();
+            assert!(said.contains(path), "{function}: {said}");
+            assert!(!said.contains(secret), "{function} echoed content: {said}");
+        }
+    }
+    assert_eq!(
+        provider.stream_calls.load(Ordering::SeqCst),
+        0,
+        "no stream call on refused media"
+    );
+    assert_eq!(
+        count_calls.load(Ordering::SeqCst),
+        0,
+        "no counter call on refused media"
+    );
+
+    // The negative control: block-shaped JSON in a call's arguments is not
+    // media, and text and images go through as before.
+    let lookalike = json!([
+        user(json!([
+            { "type": "text", "text": "look" },
+            { "type": "image", "mime": "image/png", "data": "AA==" },
+        ])),
+        called(
+            "c2",
+            json!({ "type": "audio", "data": secret,
+                             "content": [{ "type": "video", "data": secret }] })
+        ),
+        result(
+            "c2",
+            json!([{ "type": "text", "text": "{\"type\":\"document\"}" }])
+        ),
+    ]);
+    let completed = call(
+        &consumer,
+        "router::complete",
+        json!({ "model": "live-1", "messages": lookalike.clone() }),
+    )
+    .await
+    .expect("lookalike JSON in arguments is not media");
+    assert_eq!(completed["message"]["content"][0]["text"], "live");
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), 1);
+    let count = call(
+        &consumer,
+        "router::count_tokens",
+        json!({ "model": "live-1", "messages": lookalike }),
+    )
+    .await
+    .expect("lookalike JSON in arguments counts");
+    assert_eq!(count["tokens"], 7, "{count}");
+    assert_eq!(count_calls.load(Ordering::SeqCst), 1);
+
+    counter.shutdown();
+    consumer.shutdown();
+    router_iii.shutdown();
+}
+
+/// A provider registered through the media guard refuses an undeclared
+/// audio block on a direct call, without running its handler, and runs it
+/// for text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_provider_function_refuses_media_without_running() {
+    use llm_router::provider_scaffold::registration::{sdk_decode_error, typed_async_with_inputs};
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Input {
+        #[allow(dead_code)]
+        messages: Vec<Value>,
+    }
+    let engine = bare_engine_or_skip!();
+    let iii = register_worker(&engine.url, test_init_options());
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = calls.clone();
+    iii.register_function(
+        "provider::guarded::stream",
+        typed_async_with_inputs(
+            move |_: Input| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<Value, Error>(json!({ "ok": true })) }
+            },
+            sdk_decode_error,
+            |e: serde_json::Error| Error::Handler(format!("provider/invalid_request: {e}")),
+            &[],
+        ),
+    );
+    call_until(
+        &iii,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::guarded::stream"] }),
+        |value| {
+            value["functions"][0].get("error").is_none()
+                && value["functions"][0]["function_id"] == "provider::guarded::stream"
+        },
+    )
+    .await;
+    let user = |content: Value| json!({ "messages": [{ "role": "user", "timestamp": 1, "content": content }] });
+    let refused = call(
+        &iii,
+        "provider::guarded::stream",
+        user(json!([
+            { "type": "text", "text": "hi" },
+            { "type": "audio", "mime": "audio/wav", "data": "c2VjcmV0" },
+        ])),
+    )
+    .await
+    .expect_err("audio refused");
+    let said = refused.to_string();
+    assert!(
+        said.contains("messages[0].content[1]: audio input is not accepted"),
+        "{said}"
+    );
+    assert!(!said.contains("c2VjcmV0"), "{said}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the handler never ran");
+    call(
+        &iii,
+        "provider::guarded::stream",
+        user(json!([{ "type": "text", "text": "hi" }])),
+    )
+    .await
+    .expect("text runs");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    iii.shutdown();
+}
+
 /// Register the minimal state surface on a bare engine and fail exactly one
 /// numbered write. Used to prove router stores do not publish uncommitted
 /// in-memory state when persistence rejects a mutation.

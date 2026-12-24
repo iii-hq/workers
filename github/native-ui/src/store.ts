@@ -397,11 +397,11 @@ const paced = (v: api.Told): number => v.refresh
 const itemPace = (v: api.Item): number =>
   v.refresh <= 60 * SECOND && (v.card.pr?.checks.running || rerunOf(v.card)) ? 20 * SECOND : v.refresh
 
-export const pendingSlot = (): Slot<api.Pending> => {
+export const pendingSlot = (before?: string): Slot<api.Pending> => {
   const repos = settings().repos
   return slot({
     fn: FN.pending,
-    payload: repos?.length ? { repos: [...repos] } : {},
+    payload: { ...(repos?.length ? { repos: [...repos] } : {}), ...(before ? { before } : {}) },
     read: api.pending,
     repo: null,
     pace: paced,
@@ -589,8 +589,97 @@ export function keepSettings(change: Partial<Settings>): void {
   void iii.storage.set(SETTINGS, { repos: next.repos && [...next.repos], quiet: next.quiet }).catch(() => undefined)
 }
 
-/** What waits, once the device's own choice of repositories is known. */
+/** What waits, its first page, once the device's own choice of repositories is known. */
 export function usePending(): Reading<api.Pending> {
   void restore()
   return useSlot(() => (ready() ? pendingSlot() : null))
+}
+
+/** How many pages are asked for, on every page of the app that has them all. */
+const [pagesAsked, askPages] = createSignal(1)
+onSwitch(() => askPages(1))
+/** Pages that brought nothing new and are passed over for one press. */
+const EMPTY_PAGES = 4
+
+export interface Paged extends Reading<api.Pending> {
+  /** There is a page after the last one here. */
+  more: Accessor<boolean>
+  /** It is being read. */
+  loading: Accessor<boolean>
+  /** Why it is not here. */
+  failed: Accessor<api.Problem | null>
+  loadMore(): void
+}
+
+/**
+ * What waits with the older pages the person asked for. Each begins where the
+ * one before ends: when that moves, the ones after it are read again, and what
+ * they had stays until then.
+ */
+export function usePages(): Paged {
+  const first = usePending()
+  const onScreen = useContext(OnScreen)
+  /** The pages after the first, down to the first that is not here yet. */
+  const chain = createMemo(() => {
+    const out: Slot<api.Pending>[] = []
+    let last = first.value()
+    while (last?.next && out.length < pagesAsked() - 1) {
+      const s = pendingSlot(last.next)
+      out.push(s)
+      last = s.value()
+    }
+    return out
+  })
+  createEffect(() => {
+    for (const s of chain()) {
+      s.held++
+      onCleanup(() => s.held--)
+    }
+  })
+  createEffect(() => {
+    if (!iii.env.visible || !iii.env.online || !onScreen()) return
+    for (const s of chain()) onCleanup(untrack(() => s.follow()))
+  })
+  const end = () => chain()[chain().length - 1]
+  const whole = createMemo<{ who: string; value: api.Pending | null }>(
+    (was) => {
+      const top = first.value()
+      if (!top) return { who: '', value: null }
+      const who = `${top.host}/${top.viewer.login} ${settings().repos?.join() ?? ''}`
+      const read = chain().flatMap((s) => s.value() ?? [])
+      const now = read.reduce(api.joined, top)
+      const waits = read.length < chain().length
+      if (!waits || !was.value || was.who !== who) return { who, value: now }
+      return { who, value: api.joined(now, api.before(was.value, now)) }
+    },
+    { who: '', value: null },
+  )
+  const value = () => whole().value
+  const more = () => !!value()?.next
+  const failed = () => (end() && !end()?.value() ? (end()?.error() ?? null) : null)
+  const loading = () => !!end() && !end()?.value() && !failed()
+  const many = () => value()?.repos.reduce((n, r) => n + r.items.length, 0) ?? 0
+  // What one press still looks for: something that was not there.
+  const [looking, look] = createSignal<{ had: number; left: number } | null>(null)
+  createEffect(() => {
+    const l = looking()
+    if (!l || loading()) return
+    if (failed() || !more() || many() > l.had || !l.left) return void look(null)
+    look({ ...l, left: l.left - 1 })
+    askPages(untrack(chain).length + 2)
+  })
+  return {
+    ...first,
+    value,
+    more,
+    failed,
+    loading: () => loading() || !!looking(),
+    loadMore() {
+      if (failed()) return void end()?.load(true)
+      if (!loading() && more()) look({ had: many(), left: EMPTY_PAGES })
+    },
+    async load(fresh) {
+      await Promise.all([first.load(fresh), ...untrack(chain).map((s) => s.load(fresh))])
+    },
+  }
 }

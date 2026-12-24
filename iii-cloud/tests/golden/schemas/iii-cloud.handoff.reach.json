@@ -1,0 +1,136 @@
+{
+  "description": "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. More than it had is asked for on one of the person's screens (PERSON_ONLY else). production takes two calls: the first changes nothing and answers `confirm`, and the same screen calls again with it, within 60 seconds and once (CONFIRM_AGAIN else). It is only for a chat that can use it: one the worker started or the page named, in iii's own agent (CHAT_CANT_ACT, or a `note` when the chat is not there yet). Less is anybody's, always. It holds at once, also for an action being prepared, and the agent hears it. When it is production, every screen hears it at once, with who gave it (`status.production`, `on-change` of kind production). Agents never call it.",
+  "function_id": "iii-cloud::handoff::reach",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::handoff::reach` input. The person's call.",
+    "properties": {
+      "confirm": {
+        "description": "With `production`: the `confirm` this screen was just answered with.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "device": {
+        "description": "A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes `given.known_device` true, when the hand-off was started with the same one. The worker keeps a hash of it and answers it to nobody.",
+        "type": [
+          "string",
+          "null"
+        ],
+        "writeOnly": true
+      },
+      "handoff_id": {
+        "description": "The hand-off's whole id.",
+        "type": "string"
+      },
+      "reach": {
+        "$ref": "#/definitions/Reach"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "reach"
+    ],
+    "title": "HandoffReachRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "confirm": {
+        "description": "Nothing changed yet. The same screen calls again with it, within 60 seconds and once, and only then may the agent act on production.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "handoff_id": {
+        "type": "string"
+      },
+      "note": {
+        "description": "What the person should know before they walk away: that nobody can say yet whether its chat can use it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reach": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          }
+        ],
+        "description": "How far it goes now. With `confirm`, as before."
+      },
+      "told": {
+        "description": "The agent heard it in its chat. It holds either way.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "reach",
+      "told"
+    ],
+    "title": "HandoffReachResponse",
+    "type": "object"
+  }
+}
