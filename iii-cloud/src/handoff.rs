@@ -1598,7 +1598,10 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
         "model": name,
         "idempotency_key": format!("iii-cloud-handoff-{}", h.id),
         "session": { "title": title, "metadata": metadata },
-        "options": { "functions": function_policy(h.agent.intent) },
+        "options": {
+            "functions": function_policy(h.agent.intent),
+            "person_text": typed(ctx, &h.id, message),
+        },
     });
     if !h.workspace_path.is_empty() {
         request["options"]["metadata"] = json!({ "fs_scope": { "root": h.workspace_path } });
@@ -1745,6 +1748,19 @@ pub(crate) async fn deliver(
     deliver_turn(ctx, session, folder, &turn).await.is_some()
 }
 
+/// What the person typed of a message this worker sends: nothing of one it wrote by itself. The harness
+/// reads the language of the chat from it alone.
+pub(crate) fn typed(ctx: &Ctx, key: &str, message: &str) -> String {
+    if crate::leave::wrote(ctx, key, message) {
+        return String::new();
+    }
+    let own = [SET_ASIDE, crate::fix::STUDY_TEXT, crate::fix::FIX_TEXT];
+    let theirs = own
+        .iter()
+        .fold(message.to_owned(), |text, own| text.replace(own, ""));
+    crate::minichat::person_text(&theirs)
+}
+
 /// A turn the worker asks for.
 pub(crate) struct Turn {
     pub message: String,
@@ -1775,7 +1791,10 @@ pub(crate) async fn deliver_turn(
         "session_id": session,
         "message": turn.message,
         "idempotency_key": format!("iii-cloud-handoff-{}", turn.key),
-        "options": { "functions": turn.functions },
+        "options": {
+            "functions": turn.functions,
+            "person_text": typed(ctx, &turn.key, &turn.message),
+        },
     });
     if let Some(output) = &turn.output {
         request["options"]["output"] = output.clone();

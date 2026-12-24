@@ -4141,6 +4141,47 @@ impl World {
     }
 }
 
+/// The harness answers in the language of what the person typed: this worker's messages, which are in
+/// English, say that nothing in them is theirs, and one that brings their words says which those are.
+#[tokio::test]
+async fn a_message_says_which_words_of_it_the_person_typed() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.lets(true, true);
+    w.begins(AskedFrom::Cloud, w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    let typed = |sent: &Value| sent["options"]["person_text"].clone();
+    let all: Vec<Value> = w.sent().iter().map(typed).collect();
+    assert_eq!(all, ["", ""]);
+
+    w.shows();
+    let words = "Tente também com um tempo de espera maior, por favor.";
+    let request = AgentSendRequest {
+        text: words.into(),
+        intent: Some(Intent::Fix),
+        context: Some(serde_json::from_value(json!({ "place": "overview" })).unwrap()),
+        handoff_id: Some(w.handoff().id),
+    };
+    iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
+    let sent = w.sends(3).await;
+    assert_ne!(sent["message"], words, "it says where they are too");
+    assert_eq!(typed(&sent), words);
+
+    // The first message of a fix asked for in words has the worker's own text after them.
+    let w = world(&["boom"]).await;
+    let place = json!({ "place": "deployment", "deployment_id": FAILED });
+    let request = HandoffRequest {
+        text: Some(words.into()),
+        context: Some(serde_json::from_value(place).unwrap()),
+        ..w.deploy_fix(FAILED)
+    };
+    w.ask(request).await;
+    let first = w.sends(1).await;
+    let message = first["message"].as_str().unwrap();
+    assert!(message.contains("This first turn only reads"), "{message}");
+    assert_eq!(typed(&first), words);
+}
+
 /// The same words begin the same fix wherever they are written. The fix that is ready stays so, whatever
 /// went to its branch since: nothing is asked of its agent because the person spoke of another one.
 #[tokio::test]

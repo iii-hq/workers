@@ -149,8 +149,8 @@ pub struct AgentIdentity {
 }
 
 /// The language every user-facing text of a session is written in: detected
-/// from the user's first message with enough prose (`crate::language`), then
-/// pinned. Named to the model in the runtime context and the `agent_call`
+/// from the first message with enough prose that the person typed
+/// (`crate::language`), then pinned. Named to the model in the runtime context and the `agent_call`
 /// schema so it never guesses one from names, paths or the locale.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ResponseLanguage {
@@ -158,6 +158,11 @@ pub struct ResponseLanguage {
     pub code: String,
     /// English name (`English`, `Portuguese`, `Spanish`).
     pub name: String,
+    /// The person's own words set it. Without this it came from who started
+    /// the session, or from an earlier version, which read any message: the
+    /// person's first words with enough prose replace it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 /// A budget ledger several root sessions share, keyed by an opaque id (the
@@ -370,11 +375,20 @@ impl TurnOptions {
         self.metadata != was
     }
 
-    /// Adopt `incoming`'s response language when this turn has none yet — a
-    /// steer merged into a running turn whose first message was too short to
-    /// detect. A pinned language never changes this way.
+    /// Adopt `incoming`'s response language when this turn has none yet, or
+    /// has one that the person's words did not set — a steer merged into a
+    /// running turn whose first message was too short to detect, or a
+    /// worker's. The language of the person's words never changes this way.
     pub fn adopt_response_language_from(&mut self, incoming: &TurnOptions) -> bool {
-        if self.response_language.is_some() || incoming.response_language.is_none() {
+        let person = |options: &TurnOptions| {
+            let language = options.response_language.as_ref();
+            language.is_some_and(|language| language.person)
+        };
+        let better = match self.response_language {
+            None => incoming.response_language.is_some(),
+            Some(_) => !person(self) && person(incoming),
+        };
+        if !better {
             return false;
         }
         self.response_language = incoming.response_language.clone();
@@ -1454,6 +1468,7 @@ pub(crate) mod tests {
         let english = ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let mut r = record();
         assert!(
@@ -1475,16 +1490,26 @@ pub(crate) mod tests {
         assert!(!running.adopt_response_language_from(&incoming));
         incoming.response_language = Some(english.clone());
         assert!(running.adopt_response_language_from(&incoming));
-        assert_eq!(running.response_language, Some(english));
-        incoming.response_language = Some(ResponseLanguage {
+        assert_eq!(running.response_language, Some(english.clone()));
+        let spanish = ResponseLanguage {
             code: "spa".into(),
             name: "Spanish".into(),
+            person: true,
+        };
+        incoming.response_language = Some(spanish.clone());
+        assert!(
+            running.adopt_response_language_from(&incoming),
+            "the person's words come before what was there"
+        );
+        incoming.response_language = Some(ResponseLanguage {
+            person: true,
+            ..english
         });
         assert!(
             !running.adopt_response_language_from(&incoming),
-            "a pinned language never changes on a merge"
+            "the language of the person's words never changes on a merge"
         );
-        assert_eq!(running.response_language.unwrap().name, "English");
+        assert_eq!(running.response_language, Some(spanish));
     }
 
     fn scoped(fs_scope: Value) -> TurnOptions {

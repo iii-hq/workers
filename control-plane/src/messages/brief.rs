@@ -732,6 +732,8 @@ async fn start_turn(
             "system_prompt": SYSTEM_PROMPT,
             "output": { "type": "json", "schema": schema },
             "functions": { "allow": READS },
+            // Nothing in this request, which is in English, says the language to answer in.
+            "person_text": "",
         },
     });
     if let Some(provider) = provider {
