@@ -2146,13 +2146,24 @@ mod tests {
 
         // The right key: ok, and status writes nothing.
         let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())));
-        assert!(store.status().await.unwrap().key.ok);
+        assert!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         unchanged();
 
         // Another key: refused by status and by a resolve, and not pinned.
         let other = MasterKey::generate().unwrap().to_base64().to_string();
         let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)));
-        let key = wrong.status().await.unwrap().key;
+        let key = wrong
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(!key.ok);
         assert_eq!((key.reason, key.fix), (None, None));
         assert_eq!(
@@ -2187,7 +2198,14 @@ mod tests {
         vault["secrets"]["A"]["nonce"] = serde_json::json!("AAAA");
         std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
         let reopened = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())));
-        assert!(reopened.status().await.unwrap().key.ok);
+        assert!(
+            reopened
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         assert_eq!(
             reopened.resolve("B", Some("w")).await.unwrap().expose(),
             VALUE
@@ -2198,7 +2216,14 @@ mod tests {
         vault["secrets"]["B"]["nonce"] = serde_json::json!("AAAA");
         std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
         let unreadable = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
-        assert!(unreadable.status().await.unwrap().key.ok);
+        assert!(
+            unreadable
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         assert_eq!(
             unreadable.resolve("B", Some("w")).await.unwrap_err().code,
             codes::VAULT_ERROR
@@ -2225,7 +2250,14 @@ mod tests {
         let other = MasterKey::generate().unwrap().to_base64().to_string();
         let key_ok = |key: &str| {
             let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(key.to_owned())));
-            async move { store.status().await.unwrap().key.ok }
+            async move {
+                store
+                    .status(crate::manager::ManagerToken::default().info())
+                    .await
+                    .unwrap()
+                    .key
+                    .ok
+            }
         };
 
         // B's ciphertext too short to hold its tag: A still tells the keys apart.
@@ -2273,7 +2305,11 @@ mod tests {
         // be opened with a wrong one: the vault opens, status writes nothing.
         let reopened = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in);
         reopened.set_backend(Some(keeper("vault-keeper"))).await;
-        let key = reopened.status().await.unwrap().key;
+        let key = reopened
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(key.ok, "{key:?}");
         assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
         // A write needs the key: it opens, and the key is recorded then.
@@ -2304,14 +2340,28 @@ mod tests {
 
         // The right key opens the sealed value.
         let right = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in.clone());
-        assert!(right.status().await.unwrap().key.ok);
+        assert!(
+            right
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         // Another key opens nothing sealed: refused, and not pinned.
         let other = MasterKey::generate().unwrap().to_base64().to_string();
         let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)))
             .with_caller(stand_in.clone());
-        assert!(!wrong.status().await.unwrap().key.ok);
+        assert!(
+            !wrong
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         assert_eq!(
             wrong.resolve("LOCAL", Some("w")).await.unwrap_err().code,
             codes::KEY_MISMATCH
@@ -2325,7 +2375,14 @@ mod tests {
         vault["secrets"]["LOCAL"]["nonce"] = serde_json::json!("AAAA");
         std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
         let unreadable = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in);
-        assert!(unreadable.status().await.unwrap().key.ok);
+        assert!(
+            unreadable
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         unreadable
             .set("REMOTE", &"x-rotated-value-1".into(), None, None)
             .await
@@ -2367,7 +2424,11 @@ mod tests {
         // Missing, not "nothing stored yet", in status and in errors alike,
         // and no line that would make a new key.
         let lost = Store::new(fx.paths.clone(), EnvKey::default());
-        let key = lost.status().await.unwrap().key;
+        let key = lost
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::Missing));
         assert_eq!(key.fix, None);
         assert_eq!(
@@ -2386,7 +2447,7 @@ mod tests {
                 .join(".iii/secrets.key"),
         );
         let key = Store::new(paths, EnvKey::default())
-            .status()
+            .status(crate::manager::ManagerToken::default().info())
             .await
             .unwrap()
             .key;
