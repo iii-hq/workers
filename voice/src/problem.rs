@@ -238,13 +238,13 @@ impl Problem {
         }
     }
 
-    /// The text of a dictation that a step opened or ended, or somebody who
-    /// can't be told from one. A yes was to the pipe, so there is none to ask
+    /// The text of a dictation that a step opened, ended or sent, or somebody
+    /// who can't be told from one. A yes was to the pipe, so there is none to ask
     /// for.
     pub fn stays_on_the_engine() -> Self {
         Self::new(
             "stays_on_engine",
-            "These are your words as you said them: a step of a pipe opened or ended this dictation, \
+            "These are your words as you said them: a step of a pipe had a part in this dictation, \
              or Voice could not tell who did, so its text goes to no service to be tidied.",
             &[],
         )

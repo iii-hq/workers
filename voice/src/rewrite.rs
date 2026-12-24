@@ -33,7 +33,7 @@ const NUMBERS_IN_ONE: usize = 12;
 /// Ways to read a few numbers in a row as one.
 const MOST_READINGS: usize = 64;
 /// Longer than any dictation; the words are compared two by two.
-const MOST_WORDS: usize = 3_000;
+pub const MOST_WORDS: usize = 3_000;
 
 /// Words that deny, stop or doubt: without one, or with one more, the sentence
 /// says another thing. English contractions are opened first.
