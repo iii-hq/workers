@@ -766,6 +766,13 @@ impl Worker {
                 return;
             }
         };
+        // No turn runs while a card waits: one that ended as Claude Code
+        // goes on would take the other cards with it, and a sub-agent that
+        // waits on one would be stopped. Before the answer, for that end may
+        // come right after it.
+        if open.len() > 1 {
+            self.end_turn(id, "completed", json!({}), true).await;
+        }
         // Picks read from the person's words; what was attached (or could
         // not be) reaches Claude Code in the free text, and the person in a notice.
         let text = self.message_text(id, message).await;
@@ -1783,7 +1790,20 @@ mod tests {
             json!([{ "header": "Region", "choice": "Brazil" }])
         );
         assert!(!tests_support::notices(&w).iter().any(|n| n == SEVERAL_OPEN));
-        assert!(w.with("c1", |s| s.asks.iter().any(|(q, _)| q == "cc_p_r1")) == Some(true));
+        // Its turn ended before the answer, and Claude Code's own end finds
+        // none: the permission still waits.
+        let calls: Vec<String> = (tests_support::calls(&w).into_iter())
+            .map(|(function, _)| function)
+            .filter(|f| f == "harness::turn::report" || f == "harness::ask::answer")
+            .collect();
+        assert_eq!(
+            calls[calls.len() - 2..],
+            ["harness::turn::report", "harness::ask::answer"]
+        );
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let waits = |s: &mut Sess| s.asks.iter().any(|(q, _)| q == "cc_p_r1");
+        assert_eq!(w.with("c1", waits), Some(true));
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
         hook.abort();
     }
 
