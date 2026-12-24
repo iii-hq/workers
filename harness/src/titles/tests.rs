@@ -16,18 +16,18 @@ const REPLY: &str =
     "`nextDelay` doubles the delay per attempt, capped at 60 s (src/webhooks/retry.ts:47-51).";
 const TITLE: &str = "How nextDelay backs off";
 
-fn user(entry_id: &str, text: &str) -> Value {
+pub(super) fn user(entry_id: &str, text: &str) -> Value {
     json!({ "entry_id": entry_id, "message": {
         "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": 1 } })
 }
 
-fn assistant(entry_id: &str, text: &str) -> Value {
+pub(super) fn assistant(entry_id: &str, text: &str) -> Value {
     json!({ "entry_id": entry_id, "message": {
         "role": "assistant", "content": [{ "type": "text", "text": text }],
         "stop_reason": "end", "model": "claude-haiku-5-5", "provider": "anthropic", "timestamp": 2 } })
 }
 
-fn entries(values: &[Value]) -> Vec<LoadedEntry> {
+pub(super) fn entries(values: &[Value]) -> Vec<LoadedEntry> {
     values
         .iter()
         .map(|v| serde_json::from_value(v.clone()).unwrap())
@@ -145,11 +145,11 @@ fn skips_external_and_automation_conversations() {
 // ── the whole job, over a fake engine ──
 
 #[derive(Default)]
-struct Data {
-    meta: Value,
-    messages: Vec<Value>,
+pub(super) struct Data {
+    pub(super) meta: Value,
+    pub(super) messages: Vec<Value>,
     /// What `writing::title` answers; `Err` is the error's code.
-    written: Option<Result<Value, String>>,
+    pub(super) written: Option<Result<Value, String>>,
     /// What `session::list` lists.
     sessions: Vec<Value>,
     /// The `next_cursor` every `session::list` page carries.
@@ -177,7 +177,9 @@ impl Data {
                 json!({ "ok": true })
             }
             "session::get" => json!({ "meta": self.meta }),
-            "session::messages" => json!({ "messages": self.messages }),
+            "session::messages" | "session::messages-tail" => {
+                json!({ "messages": self.messages })
+            }
             "session::patch-meta"
                 if p["expected_title"].is_string() && p["expected_title"] != self.meta["title"] =>
             {
@@ -221,7 +223,7 @@ impl Data {
                 self.calls.pop();
                 return self.rpc(function, p);
             }
-            "writing::title" => match self.written.clone() {
+            "writing::title" | "writing::draft" => match self.written.clone() {
                 Some(Ok(answer)) => answer,
                 Some(Err(code)) => return Err((code, "no title".into())),
                 None => Value::Null,
@@ -231,9 +233,9 @@ impl Data {
     }
 }
 
-struct Fake {
-    deps: Deps,
-    data: Arc<Mutex<Data>>,
+pub(super) struct Fake {
+    pub(super) deps: Deps,
+    pub(super) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -245,7 +247,7 @@ impl Drop for Fake {
 }
 
 impl Fake {
-    async fn new(meta: Value) -> Self {
+    pub(super) async fn new(meta: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -328,7 +330,7 @@ impl Fake {
         Self { deps, data, server }
     }
 
-    fn calls_to(&self, function: &str) -> Vec<Value> {
+    pub(super) fn calls_to(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -356,7 +358,7 @@ fn provisional() -> Value {
     meta
 }
 
-fn untitled() -> Value {
+pub(super) fn untitled() -> Value {
     json!({ "session_id": "s_main", "title": "", "description": "", "metadata": {},
             "message_count": 3, "created_at": 1, "updated_at": 2 })
 }

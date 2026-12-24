@@ -18,6 +18,7 @@
 //! (`expected_title`).
 
 pub mod conversation;
+pub mod next_prompt;
 pub mod regenerate;
 
 use serde_json::{Value, json};
@@ -327,13 +328,18 @@ struct NoTitle {
 /// a project.
 fn request(summary: &SessionSummary, text: &str) -> Value {
     let mut request = json!({ "kind": "chat", "text": text });
-    if let Some(project) = summary
-        .meta_str(crate::projects::METADATA_KEY)
-        .filter(|project| *project != crate::projects::NONE)
-    {
-        request["scope"] = json!([format!("project:{project}")]);
+    if let Some(scope) = scope(summary) {
+        request["scope"] = scope;
     }
     request
+}
+
+/// Where `writing` looks for settings of the conversation's own project.
+fn scope(summary: &SessionSummary) -> Option<Value> {
+    summary
+        .meta_str(crate::projects::METADATA_KEY)
+        .filter(|project| *project != crate::projects::NONE)
+        .map(|project| json!([format!("project:{project}")]))
 }
 
 async fn write(deps: &Deps, session_id: &str, payload: Value) -> Result<String, NoTitle> {

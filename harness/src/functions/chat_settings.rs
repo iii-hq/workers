@@ -13,7 +13,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::config::{AutocompactConfig, ClaudeCodeConfig, DefaultModel, WorkerConfig};
+use crate::config::{
+    AutocompactConfig, ClaudeCodeConfig, DefaultModel, NextPromptConfig, WorkerConfig,
+};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 
@@ -28,10 +30,13 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     `next_prompt.enabled` (true by default) lets an open chat suggest the person's next message \
+     with the small writing model, whose provider then gets the end of the chat; it is always there on a \
+     harness that has `harness::next-prompt`. \
      `descriptions.agent_writes` is always false, kept for older apps.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { \
-     autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
+     autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } | null, claude_code: { skip_permissions: true | false | null }, next_prompt: { enabled: true | false | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
@@ -69,6 +74,16 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// Whether an open chat suggests the person's next message
+    /// (`harness::next-prompt`), on by default. Always in the answer: clients
+    /// ask for none, and hide the switch, where it is missing.
+    #[serde(default = "no_next_prompt")]
+    pub next_prompt: NextPromptConfig,
+}
+
+/// An older harness's answer has no such key, and no function to ask.
+fn no_next_prompt() -> NextPromptConfig {
+    NextPromptConfig { enabled: false }
 }
 
 /// [`ChatSettings::titles`].
@@ -96,6 +111,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            next_prompt: cfg.next_prompt.clone(),
         }
     }
 
@@ -237,6 +253,31 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
     Ok(())
 }
 
+/// Merge a `next_prompt` patch into the chat entry: `enabled` takes a boolean,
+/// `null` resets it to on. On is the default and is left out of the entry.
+fn merge_next_prompt(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = |field: &str| {
+        HarnessError::rejected(
+            "bad_setting",
+            "Suggest the next prompt is { enabled: true or false }.",
+            json!({ "field": field, "value": value }),
+        )
+    };
+    let changes = value.as_object().ok_or_else(|| refuse("next_prompt"))?;
+    for (field, value) in changes {
+        match (field.as_str(), value) {
+            ("enabled", Value::Bool(false)) => {
+                chat.insert("next_prompt".into(), json!({ "enabled": false }));
+            }
+            ("enabled", Value::Bool(true) | Value::Null) => {
+                chat.remove("next_prompt");
+            }
+            (other, _) => return Err(refuse(&format!("next_prompt.{other}"))),
+        }
+    }
+    Ok(())
+}
+
 fn stored_map(stored: &Value, which: &str) -> Result<Map<String, Value>, HarnessError> {
     match stored {
         Value::Object(map) => Ok(map.clone()),
@@ -321,10 +362,11 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "next_prompt" => merge_next_prompt(&mut chat, value)?,
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, next_prompt"
                 )));
             }
         }
@@ -369,7 +411,7 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let chat = crate::config::ChatEntry::from_stored(&merged.chat);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -386,7 +428,8 @@ pub async fn set(
             autocompact,
             default_model,
             titles: Titles::Harness,
-            claude_code,
+            claude_code: chat.claude_code,
+            next_prompt: chat.next_prompt,
         },
     })
 }
@@ -440,7 +483,8 @@ mod tests {
                 serde_json::to_value(settings).unwrap(),
                 json!({ "descriptions": { "agent_writes": false }, "autocompact": { "mode": "off" },
                         "default_model": null, "titles": "harness",
-                        "claude_code": { "skip_permissions": false } }),
+                        "claude_code": { "skip_permissions": false },
+                        "next_prompt": { "enabled": true } }),
                 "{stored}"
             );
         }
@@ -983,6 +1027,44 @@ mod tests {
             "default_model": null, "titles": "harness" }))
         .unwrap();
         assert!(!old.claude_code.skip_permissions);
+    }
+
+    /// Off is stored, on is the default and isn't; an older harness's answer
+    /// reads as off, because it has no function to ask.
+    #[test]
+    fn the_next_prompt_is_turned_off_and_on() {
+        let off = merge_chat(
+            &Value::Null,
+            &json!({ "next_prompt": { "enabled": false } }),
+        )
+        .unwrap();
+        assert_eq!(off, json!({ "next_prompt": { "enabled": false } }));
+        assert!(!ChatSettings::of(&with_chat(&off)).next_prompt.enabled);
+        for on in [json!(true), Value::Null] {
+            let patch = json!({ "next_prompt": { "enabled": on } });
+            assert_eq!(merge_chat(&off, &patch).unwrap(), json!({}));
+        }
+        for bad in [
+            json!({ "next_prompt": { "enabled": "no" } }),
+            json!({ "next_prompt": { "model": "x" } }),
+            json!({ "next_prompt": false }),
+        ] {
+            let refused = merge_chat(&off, &bad).unwrap_err();
+            assert!(
+                refused.to_string().contains("Suggest the next prompt"),
+                "{refused}"
+            );
+        }
+        let event = ChatSettings::changed(&WorkerConfig::default(), &with_chat(&off));
+        let event = event.expect("announced");
+        assert_eq!(
+            event["settings"]["next_prompt"],
+            json!({ "enabled": false })
+        );
+        let old: ChatSettings = serde_json::from_value(json!({
+            "descriptions": { "agent_writes": false }, "default_model": null }))
+        .unwrap();
+        assert!(!old.next_prompt.enabled);
     }
 
     #[test]

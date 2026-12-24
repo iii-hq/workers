@@ -1,0 +1,185 @@
+use serde_json::json;
+
+use super::super::tests::{Fake, assistant, entries, untitled, user};
+use super::*;
+
+const NOW: i64 = 10_000_000;
+
+/// The asked-for reply at the chat's end, written `ago` before now.
+fn chat(ago: i64) -> Vec<Value> {
+    let mut reply = assistant("e_reply", "Done. The tests pass.");
+    reply["message"]["timestamp"] = json!(NOW - ago);
+    vec![user("e_ask", "Fix the build"), reply]
+}
+
+fn follows(values: &[Value]) -> Option<String> {
+    reply_to_follow(&entries(values), NOW).map(str::to_string)
+}
+
+#[test]
+fn it_follows_a_fresh_finished_reply_to_a_person() {
+    assert_eq!(follows(&chat(1_000)).as_deref(), Some("e_reply"));
+    assert_eq!(follows(&chat(FRESH_MS)), None, "an old one");
+    assert_eq!(follows(&chat(0)[..1]), None, "no reply yet");
+    for (field, value) in [
+        ("stop_reason", json!("aborted")),
+        ("stop_reason", json!("error")),
+        ("stop_reason", json!("function_call")),
+        ("streaming", json!(true)),
+        ("content", json!([])),
+    ] {
+        let mut values = chat(0);
+        values[1]["message"][field] = value.clone();
+        assert_eq!(follows(&values), None, "{field}: {value}");
+    }
+}
+
+/// Nobody typed what a schedule, an observer or another chat sent.
+#[test]
+fn it_follows_no_notification_and_no_other_chat() {
+    for origin in [
+        json!({ "notification": true }),
+        json!({ "notification": true, "peer_message": { "v": 1 } }),
+    ] {
+        let mut values = chat(0);
+        values[0]["origin"] = origin.clone();
+        assert_eq!(follows(&values), None, "{origin}");
+    }
+}
+
+#[test]
+fn nobody_types_in_a_sub_agents_or_an_automations_chat() {
+    let summary = |over: Value| {
+        let mut meta = untitled();
+        for (key, value) in over.as_object().unwrap() {
+            meta[key] = value.clone();
+        }
+        serde_json::from_value::<SessionSummary>(meta).unwrap()
+    };
+    assert!(somebody_types(&summary(json!({ "status": "done" }))));
+    for over in [
+        json!({ "metadata": { "parent_session_id": "s_root" } }),
+        json!({ "kind": "automation" }),
+        json!({ "status": "working" }),
+        json!({ "status": "done", "status_reason": "awaiting answer" }),
+    ] {
+        assert!(!somebody_types(&summary(over.clone())), "{over}");
+    }
+}
+
+#[test]
+fn only_a_line_somebody_would_send_is_offered() {
+    assert_eq!(
+        offerable(" Now commit\n it. ").as_deref(),
+        Some("Now commit it.")
+    );
+    assert_eq!(offerable("Ja, mach das").as_deref(), Some("Ja, mach das"));
+    for nothing in ["", "-", "…", " -- ", &"word ".repeat(80)] {
+        assert_eq!(offerable(nothing), None, "{nothing}");
+    }
+}
+
+/// Only what was written goes along: no call, no result, no notification.
+#[test]
+fn the_model_gets_the_last_words_only() {
+    let mut noise = user("e_n", "[notification] the build is green");
+    noise["origin"] = json!({ "notification": true });
+    // Between the two messages that count, so that each would show.
+    let mut calls = assistant("e_c", "");
+    calls["message"]["content"] = json!([{ "type": "function_call", "id": "c1",
+        "function_id": "shell::exec", "arguments": { "command": "SECRET=x make" } }]);
+    let values = [
+        user("e_0", "far back"),
+        assistant("e_1", "old"),
+        user("e_2", "Fix it"),
+        noise,
+        calls,
+        assistant("e_3", "Fixed."),
+    ];
+    assert_eq!(entries(&values).len(), values.len(), "every one is read");
+    assert_eq!(
+        conversation::last_words(&entries(&values), 2).as_deref(),
+        Some("USER:\nFix it\n\nASSISTANT:\nFixed.")
+    );
+    assert_eq!(conversation::last_words(&[], 6), None);
+}
+
+fn fresh_chat() -> Vec<Value> {
+    let mut values = chat(0);
+    values[1]["message"]["timestamp"] = json!(AgentMessage::now_ms());
+    values
+}
+
+async fn fake(draft: Result<Value, String>) -> Fake {
+    let fake = Fake::new(untitled()).await;
+    let mut data = fake.data.lock().unwrap();
+    data.messages = fresh_chat();
+    data.written = Some(draft);
+    drop(data);
+    fake
+}
+
+async fn next(fake: &Fake) -> NextPromptResponse {
+    let session_id = "s_main".into();
+    handle(&fake.deps, NextPromptRequest { session_id })
+        .await
+        .unwrap()
+}
+
+fn draft(text: &str) -> Value {
+    json!({ "text": text, "model": "openai-codex::codex/gpt-6-luna",
+            "usage": { "input": 300, "output": 8, "cost_usd": 0.000_2 } })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_reply_is_asked_about_once_for_every_client() {
+    let fake = fake(Ok(draft("Commit it"))).await;
+    let (first, second) = tokio::join!(next(&fake), next(&fake));
+    assert_eq!(first.suggestion.as_deref(), Some("Commit it"));
+    assert_eq!(first.entry_id.as_deref(), Some("e_reply"));
+    assert_eq!(first, second);
+    let asked = fake.calls_to("writing::draft");
+    assert_eq!(
+        asked,
+        [json!({ "kind": "next-prompt",
+                 "text": "USER:\nFix the build\n\nASSISTANT:\nDone. The tests pass." })]
+    );
+    // A look while a turn runs shows none and forgets nothing.
+    for (status, shown) in [("working", None), ("done", Some("Commit it"))] {
+        fake.data.lock().unwrap().meta["status"] = json!(status);
+        assert_eq!(next(&fake).await.suggestion.as_deref(), shown, "{status}");
+    }
+    assert_eq!(fake.calls_to("writing::draft").len(), 1);
+    // The next reply is another question.
+    fake.data.lock().unwrap().messages[1]["entry_id"] = json!("e_later");
+    assert_eq!(next(&fake).await.entry_id.as_deref(), Some("e_later"));
+    assert_eq!(fake.calls_to("writing::draft").len(), 2);
+}
+
+/// "No idea" is an answer and is kept; a missing model is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_idea_is_kept_and_no_model_is_asked_again() {
+    for (answer, asked) in [
+        (Ok(draft("-")), 1),
+        (Err("writing/bad_answer".to_string()), 1),
+        (Err("writing/no_model".to_string()), 2),
+        (Err("function_not_found".to_string()), 2),
+    ] {
+        let fake = fake(answer.clone()).await;
+        for _ in 0..2 {
+            assert_eq!(next(&fake).await.suggestion, None, "{answer:?}");
+        }
+        assert_eq!(fake.calls_to("writing::draft").len(), asked, "{answer:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turned_off_it_reads_and_sends_nothing() {
+    let fake = fake(Ok(draft("Commit it"))).await;
+    let mut cfg = (*fake.deps.cfg().await).clone();
+    cfg.next_prompt.enabled = false;
+    *fake.deps.config.write().await = Arc::new(cfg);
+    assert_eq!(next(&fake).await, NextPromptResponse::default());
+    assert!(fake.calls_to("writing::draft").is_empty());
+    assert!(fake.calls_to("session::messages-tail").is_empty());
+}

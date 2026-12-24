@@ -1,0 +1,36 @@
+{
+  "function_id": "harness::next-prompt",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "NextPromptRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_id": {
+        "description": "The reply the suggestion follows; null when there is none to follow.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "suggestion": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "NextPromptResponse",
+    "type": "object"
+  }
+}

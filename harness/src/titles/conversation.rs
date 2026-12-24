@@ -121,15 +121,35 @@ pub fn text_of(entries: &[LoadedEntry]) -> Option<String> {
     (!shown.is_empty()).then(|| format!("{omitted}{}", shown.join("\n\n")))
 }
 
-fn section(entry: &LoadedEntry) -> Option<Section> {
-    // An observer's notification, a child's report or another session's
-    // message is not what the person asked.
-    let notified = entry
+/// The last `count` messages in full, as far as each fits: what a next message
+/// would answer. `None` when nobody said anything.
+pub fn last_words(entries: &[LoadedEntry], count: usize) -> Option<String> {
+    let mut shown: Vec<String> = entries
+        .iter()
+        .rev()
+        .filter_map(section)
+        .take(count)
+        .map(|section| {
+            let text = without_middle(&section.text, MAX_MESSAGE);
+            format!("{}{text}", section.prefix)
+        })
+        .collect();
+    shown.reverse();
+    (!shown.is_empty()).then(|| shown.join("\n\n"))
+}
+
+/// An observer's notification, a child's report or another session's message:
+/// not what the person asked.
+pub(super) fn notified(entry: &LoadedEntry) -> bool {
+    entry
         .origin
         .as_ref()
-        .is_some_and(|origin| origin["notification"] == true);
+        .is_some_and(|origin| origin["notification"] == true)
+}
+
+fn section(entry: &LoadedEntry) -> Option<Section> {
     match entry.message.as_ref()? {
-        AgentMessage::User(user) if !notified => Section::new(USER, &user.content)
+        AgentMessage::User(user) if !notified(entry) => Section::new(USER, &user.content)
             .filter(|section| crate::compaction::parse(&section.text).is_none()),
         AgentMessage::Assistant(assistant) => Section::new(ASSISTANT, &assistant.content),
         _ => None,

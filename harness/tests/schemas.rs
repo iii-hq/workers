@@ -164,6 +164,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::open",
             "harness::agent-named",
             "harness::regenerate-title",
+            "harness::next-prompt",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::list",

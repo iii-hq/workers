@@ -111,6 +111,17 @@
             ],
             "description": "Always `{ agent_writes: false }`: agents no longer write conversation descriptions. Still answered because older apps read it."
           },
+          "next_prompt": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NextPromptConfig"
+              }
+            ],
+            "default": {
+              "enabled": false
+            },
+            "description": "Whether an open chat suggests the person's next message (`harness::next-prompt`), on by default. Always in the answer: clients ask for none, and hide the switch, where it is missing."
+          },
           "titles": {
             "allOf": [
               {
@@ -171,6 +182,17 @@
         "required": [
           "agent_writes"
         ],
+        "type": "object"
+      },
+      "NextPromptConfig": {
+        "description": "[`ChatEntry::next_prompt`]: the suggested next prompt. Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "After a reply, the end of an open chat goes to the small writing model, whose provider can be another one than the chat's. On by default.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "Titles": {

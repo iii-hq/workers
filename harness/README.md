@@ -276,6 +276,8 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - shell::exec
   - web::fetch
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
+next_prompt:                     # the suggested next prompt in an open chat (harness::chat-settings::set changes it)
+  enabled: false                 # absent: true
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 ```
@@ -1526,6 +1528,18 @@ the code `no_title`, `no_messages`, `title_running`, `not_found` or
 A project can have its own rules for titles: both calls send
 `scope: ["project:<id>"]`.
 
+**The suggested next prompt.** `harness::next-prompt { session_id }` predicts
+what the person might write next, for the empty composer of a chat they have
+open. It sends the last six messages, only what the person and the agent wrote,
+to `writing::draft` with the kind `next-prompt`, which the Writing page lists
+with a model and instructions of its own. Answers `{ entry_id, suggestion }`:
+the reply it follows, and one line or `null`. It is asked once per reply, and
+every client gets the same answer. `null` too while a turn runs, after a failed
+or stopped one, in a sub-agent's or an automation's chat, an hour after the
+reply, and without an idea, a model or the `writing` worker; it never fails for
+those. The cost is counted to the conversation's day, as a title's is.
+`next_prompt.enabled` in the Chat settings turns it off.
+
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
@@ -2519,7 +2533,7 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::agent-named`,
-`harness::regenerate-title`, `harness::ask::relay`,
+`harness::regenerate-title`, `harness::next-prompt`, `harness::ask::relay`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,

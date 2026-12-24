@@ -163,6 +163,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
+    pub status_reason: Option<String>,
+    #[serde(default)]
     pub metadata: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     pub message_count: u64,
@@ -971,6 +973,28 @@ impl SessionClient {
             "include_image_data": false,
         });
         let response = self.call("session::messages", payload).await?;
+        Ok(response["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect())
+    }
+
+    /// The messages at the end of the active path, oldest first: one page of at
+    /// most `limit` blocks, without what a long run of calls leaves out and
+    /// without image bytes.
+    pub async fn last_messages(
+        &self,
+        session_id: &str,
+        limit: u64,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        let payload = json!({
+            "session_id": session_id,
+            "limit": limit,
+            "include_image_data": false,
+        });
+        let response = self.call("session::messages-tail", payload).await?;
         Ok(response["messages"]
             .as_array()
             .into_iter()

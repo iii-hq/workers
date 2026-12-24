@@ -4,6 +4,10 @@ Which part of a conversation a new title is made from (src/titles/conversation.r
 is adapted from T3 Code, https://github.com/pingdotgg/t3code,
 at commit 3ee106fed35c88b7adfc9e1a04a3f21f3f3e29f8.
 
+When a next message is suggested, and which answer is worth showing
+(src/titles/next_prompt.rs), is adapted from the same project,
+at commit 77834a419966a7c0b9b8b42da6bda67e609c132e.
+
 MIT License
 
 Copyright (c) 2026 T3 Tools Inc.

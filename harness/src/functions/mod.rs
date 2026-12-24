@@ -46,7 +46,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::titles::regenerate;
+use crate::titles::{next_prompt, regenerate};
 
 pub const SEND_ID: &str = "harness::send";
 pub const SEND_DESC: &str = "Entry point: ensure the session, persist the incoming message, and kick off a turn; returns \
@@ -869,6 +869,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         regenerate::DESC,
         |d, r| async move { regenerate::handle(&d, r).await },
     );
+    register_meta(
+        iii,
+        deps,
+        next_prompt::ID,
+        next_prompt::DESC,
+        Some(next_prompt::metadata()),
+        |d, r| async move { next_prompt::handle(&d, r).await },
+    );
     register_internal(
         iii,
         deps,
@@ -1053,6 +1061,7 @@ mod tests {
             "harness::ask::open",
             "harness::agent-named",
             "harness::regenerate-title",
+            "harness::next-prompt",
             "harness::ask::relay",
             "harness::needs-you::list",
             "harness::handoff::render",
