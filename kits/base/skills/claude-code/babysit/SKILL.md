@@ -52,8 +52,9 @@ Events are not replayed, so whatever happens before you observe is lost.
    - `action`: what the user reads when it fires;
    - `lifecycle.expires_in_ms`: a little more than the time until the end. Without it the observer is gone after 10
      minutes.
-4. **Call `watch`** with the same `watch_id`, the thing and `expires_at`. If it fails or is declined, remove the
-   observer with `harness::unobserve` and say why.
+4. **Call `watch`** with the same `watch_id`, the thing and `expires_at`. If it fails, call `unwatch` with that
+   `watch_id`: a failed call may have left a watch that goes on by itself. An answer that there is no such watch is
+   fine. Then, and also when the call was declined, remove the observer with `harness::unobserve` and say why.
 5. **Read the thing whole, once,** with the worker's own function, such as `github::item` with `fresh: true`. What
    already needs doing (a failed check, an open question) will not come as an event: do it now.
 6. **Tell the user** in a sentence or two what you watch, what brings you back and when it stops. If observing needed
@@ -68,7 +69,7 @@ show that to the user.
 
 ## 3. When it notifies you
 
-1. Skip an `event_id` you have already handled.
+1. Skip what you have already handled, by its `event_id`: of each entry when the event has `items`, else of the event.
 2. Read the thing as it is now, as in step 2.5. The event may be older than the last change.
 3. Do what the user's request covers, such as fixing the failed check on the pull request you were given. For the rest,
    say what happened and what you suggest.
@@ -80,7 +81,8 @@ show that to the user.
    it says nothing by itself:
    - done, or its end has passed: say how it ended and go to step 4;
    - otherwise call `watch` again with the same values. If that is refused, or it is still neither `active` nor
-     `preparing`, remove the observer and start at step 2 with a new `watch_id` and the same end.
+     `preparing`, end the old one as in step 2.4 (`unwatch`, then remove the observer) and start at step 2 with a new
+     `watch_id` and the same end.
 
 A notice that your observer expired is not an event: go on at 3.5, or say that the time is over.
 

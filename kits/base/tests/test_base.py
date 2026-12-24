@@ -294,6 +294,12 @@ class BabysitTests(unittest.TestCase):
         self.assertIn("`label`: `babysit <watch_id> until <end>", start)
         self.assertIn("it may ask again after each notification", start)
 
+    def test_a_failed_start_leaves_no_watch_behind(self):
+        for title, first in (("2. Start the watch, in this order", "If it fails, call `unwatch`"),
+                             ("3. When it notifies you", "end the old one as in step 2.4 (`unwatch`")):
+            step = section(self.text, title)
+            self.assertLess(step.index(first), step.index("remove the observer", step.index(first)))
+
     def test_the_released_github_watch_gets_its_three_settings(self):
         start = section(self.text, "2. Start the watch, in this order")
         for needed in ('"profile": "agent_actionable"', '"ignore_self": true', '`stop_on: "closed"`'):
