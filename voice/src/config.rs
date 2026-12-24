@@ -744,6 +744,7 @@ impl WorkerConfig {
     }
 
     /// Expand deployment variables before deserializing the YAML seed.
+    /// Errors reach startup logs. Keep values and user-defined keys out of them.
     /// Speech settings must be independent of the process environment.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         // A raw `${NAME}` cannot be parsed inside a YAML flow mapping.
@@ -760,8 +761,9 @@ impl WorkerConfig {
             let mask = format!("voice_env_{}", uuid::Uuid::new_v4().simple());
             let masked = substitute_env(yaml, |_| mask.clone());
             let seed: Seed = serde_yaml_ng::from_str(&masked)
-                .map_err(|_| "cannot check voice seed before environment expansion".to_string())?;
-            let speech = serde_json::to_string(&seed.speech).map_err(|e| e.to_string())?;
+                .map_err(|e| yaml_problem(e, "before environment expansion"))?;
+            let speech = serde_json::to_string(&seed.speech)
+                .map_err(|_| "cannot check speech settings before environment expansion")?;
             if speech.contains(mask.as_str()) {
                 return Err("speech settings cannot reference environment variables".into());
             }
@@ -770,8 +772,8 @@ impl WorkerConfig {
             None
         };
         let expanded = expand_env(yaml);
-        let parsed: Self =
-            serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+        let parsed: Self = serde_yaml_ng::from_str(&expanded)
+            .map_err(|e| yaml_problem(e, "after environment expansion"))?;
         if speech_seed.is_some_and(|seed| seed != parsed.speech) {
             return Err("speech settings cannot reference environment variables".into());
         }
@@ -848,7 +850,8 @@ impl WorkerConfig {
 
     /// Read and parse a YAML seed file (env-expanded — see [`Self::from_yaml`]).
     pub fn from_file(path: &str) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read file ({})", e.kind()))?;
         Self::from_yaml(&raw)
     }
 
@@ -899,6 +902,15 @@ impl WorkerConfig {
     pub fn models_path(&self) -> std::path::PathBuf {
         iii_worker_paths::resolve_path(&self.models_dir)
     }
+}
+
+// YAML errors can quote expanded values or include arbitrary keys in their path.
+fn yaml_problem(error: serde_yaml_ng::Error, stage: &str) -> String {
+    let mut message = format!("invalid Voice YAML {stage}");
+    if let Some(at) = error.location() {
+        message.push_str(&format!(" at line {}, column {}", at.line(), at.column()));
+    }
+    message
 }
 
 /// Expand `${NAME}` and `${NAME:default}` against the process env. An unset
