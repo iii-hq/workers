@@ -3743,12 +3743,13 @@ export function useConversations(
     // pick so drafts still on it follow the provider default when it arrives.
     const interim = interimModelRef.current
     interimModelRef.current = preferred ? null : fallback
-    const last = loadLastModel()
+    // Only a stored pick, not the favorite that stands in before there is one.
+    const last = loadLastModel(EMPTY_MODEL_SET)
     const start = loadLastModel(valid)
     const draftModel = start && valid.has(start) ? start : fallback
     // Before any chat was started that is a favorite, which has an effort.
     const draftLevel =
-      loadLastModel(EMPTY_MODEL_SET) === null
+      last === null
         ? (loadLastThinkingLevel(valid) ?? DEFAULT_THINKING_LEVEL)
         : null
     for (const key of keys) offeredModelsRef.current.add(key)

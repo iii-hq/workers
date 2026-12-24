@@ -53,6 +53,13 @@ it('starts on the first favorite that is offered, and on the first one once it i
   expect(draft()).toEqual([AWAY, 'high'])
 })
 
+it('leaves a favorite whose provider goes away later too', async () => {
+  await show([FIRST, HERE, AWAY])
+  expect(draft()).toEqual([AWAY, 'high'])
+  await show([FIRST, HERE])
+  expect(draft()).toEqual([HERE, 'low'])
+})
+
 it('falls back to the catalogue when no favorite is offered', async () => {
   await show([FIRST])
   expect(draft()).toEqual([FIRST, 'default'])
