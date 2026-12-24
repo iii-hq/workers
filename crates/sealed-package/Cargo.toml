@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "iii-sealed-package"
+version = "0.1.0"
+edition = "2024"
+description = "A file sealed by one iii engine for one other: who it is from is proven, and whoever carries it can't read it"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+# The suite iii cloud's fleet uses too: X25519, HKDF-SHA256, AES-256-GCM.
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "aes", "hkdfsha2", "getrandom"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "zeroize"] }
+getrandom = "0.4"
+zeroize = "1"
+base64 = "0.22"
+thiserror = "2"
+# Where what is opened waits until all of it is checked.
+tempfile = "3"
+
+[dev-dependencies]
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+hex = "0.4"
+proptest = { version = "1", default-features = false, features = ["std"] }
+serde_json = "1"
+
+# The ciphers are far too slow without it to try 200 MB in a test.
+[profile.dev]
+opt-level = 3
