@@ -3,14 +3,20 @@
 //! protocol and no prompt, so it sends nothing to a model. Checked on Claude
 //! Code 2.1.357.
 //!
+//! The same run then says what a conversation on each model starts at with
+//! this person's settings: its effort, and whether it has Ultracode. The
+//! model goes into the run's own flag settings (`apply_flag_settings`), which
+//! are kept nowhere, and `get_settings` tells what then applies.
+//!
 //! The run gets an unreachable proxy, as the one for the commands does
 //! (`catalog.rs`), in its `--settings` too: those win over the `env` of the
-//! person's settings, which may name a proxy or a `NO_PROXY` of its own. With gateway model discovery on, Claude Code asks the
-//! gateway for its models (`GET /v1/models`) after it answered, and lists
+//! person's settings, which may name a proxy or a `NO_PROXY` of its own. With
+//! gateway model discovery on, Claude Code asks the gateway for its models (`GET /v1/models`) after it answered, and lists
 //! them from its cache in the next run: the gateway's address alone goes
 //! past the proxy then, and the run outlives its answer by the time
 //! discovery may take.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -19,15 +25,18 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use crate::cli::js;
+use crate::cli::{catalog, js};
 
-/// The most a run may write before it is given up.
+/// The most a run may write to one request before it is given up.
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 /// How long a run gets to end by itself once its input is closed.
 const LEAVES: Duration = Duration::from_secs(2);
 /// Claude Code's own limit for discovery, and the longest one we wait out.
 const DISCOVERY: Duration = Duration::from_millis(3_000);
 const LONGEST_DISCOVERY: Duration = Duration::from_secs(30);
+/// How long the run may take over what applies on the models (100 of them
+/// take a second); those it did not get to stay unsaid.
+const APPLIES: Duration = Duration::from_secs(5);
 const REQUEST_ID: &str = "models";
 const UNREACHABLE: &str = "http://127.0.0.1:9";
 
@@ -81,6 +90,47 @@ pub(super) fn gateway(settings: &Value, env: &[(String, String)]) -> Option<Gate
     })
 }
 
+/// What a conversation on a model starts at when nothing is picked.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Applied {
+    pub effort: Option<String>,
+    pub ultracode: bool,
+    /// The model has it, and the person did not turn workflows off.
+    pub ultracode_available: bool,
+}
+
+/// Sends one request and reads what it is answered: `None` for an error, or
+/// when the run ends.
+async fn reply(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    id: &str,
+    request: Value,
+) -> Option<Value> {
+    let request = json!({ "type": "control_request", "request_id": id, "request": request });
+    stdin
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .ok()?;
+    stdin.flush().await.ok()?;
+    let mut stdout = stdout.take(MAX_OUTPUT);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if stdout.read_until(b'\n', &mut line).await.ok()? == 0 {
+            return None;
+        }
+        // Its other lines (a `system` one comes first) are not for us.
+        if let Ok(mut said) = serde_json::from_slice::<Value>(&line)
+            && said["type"] == "control_response"
+            && said["response"]["request_id"] == id
+        {
+            let failed = said["response"]["subtype"] == "error";
+            return (!failed).then(|| said["response"]["response"].take());
+        }
+    }
+}
+
 /// A run that answered and still runs.
 pub(super) struct Running {
     child: Child,
@@ -89,6 +139,49 @@ pub(super) struct Running {
 }
 
 impl Running {
+    /// What applies on each of `models`, by id. Those it does not say
+    /// (another may not run here) are left out, all of them by an older
+    /// Claude Code.
+    pub async fn applied(&mut self, models: Vec<String>) -> HashMap<String, Applied> {
+        let mut all = HashMap::new();
+        let ask = async {
+            for (n, model) in models.into_iter().enumerate() {
+                let request =
+                    json!({ "subtype": "apply_flag_settings", "settings": { "model": &model } });
+                let id = format!("model-{n}");
+                if reply(&mut self.stdin, &mut self.stdout, &id, request)
+                    .await
+                    .is_none()
+                {
+                    // An older Claude Code takes none; this one, not this.
+                    if n == 0 {
+                        return;
+                    }
+                    continue;
+                }
+                let request = json!({ "subtype": "get_settings" });
+                let id = format!("settings-{n}");
+                let Some(said) = reply(&mut self.stdin, &mut self.stdout, &id, request).await
+                else {
+                    return;
+                };
+                let now = &said["applied"];
+                let runs = now["model"].as_str().unwrap_or_default();
+                if catalog::bare(runs) != catalog::bare(&model) {
+                    continue;
+                }
+                let applied = Applied {
+                    effort: now["effort"].as_str().map(str::to_string),
+                    ultracode: now["ultracode"] == true,
+                    ultracode_available: now["ultracodeAvailable"] == true,
+                };
+                all.insert(model, applied);
+            }
+        };
+        let _ = tokio::time::timeout(APPLIES, ask).await;
+        all
+    }
+
     /// Lets it run for `more`, then ends it.
     pub async fn end_after(self, more: Duration) {
         let Self {
@@ -171,36 +264,11 @@ pub(super) async fn ask(
     }
     let mut child = command.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
-    let mut stdout = BufReader::new(child.stdout.take()?).take(MAX_OUTPUT);
-    let models = tokio::time::timeout(limit, async {
-        let request = json!({
-            "type": "control_request",
-            "request_id": REQUEST_ID,
-            "request": { "subtype": "initialize" },
-        });
-        stdin
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .ok()?;
-        stdin.flush().await.ok()?;
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            if stdout.read_until(b'\n', &mut line).await.ok()? == 0 {
-                return None;
-            }
-            // Its other lines (a `system` one comes first) are not for us.
-            if let Ok(said) = serde_json::from_slice::<Value>(&line)
-                && said["type"] == "control_response"
-                && said["response"]["request_id"] == REQUEST_ID
-            {
-                return said["response"]["response"]["models"].as_array().cloned();
-            }
-        }
-    })
-    .await
-    .ok()??;
-    let stdout = stdout.into_inner();
+    let mut stdout = BufReader::new(child.stdout.take()?);
+    let request = json!({ "subtype": "initialize" });
+    let answer = reply(&mut stdin, &mut stdout, REQUEST_ID, request);
+    let answer = tokio::time::timeout(limit, answer).await.ok()??;
+    let models = answer["models"].as_array().cloned()?;
     Some((
         models,
         Running {
