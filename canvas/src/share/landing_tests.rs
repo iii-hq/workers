@@ -393,9 +393,16 @@ fn what_is_thrown_away_right_after_it_stopped_stays_away() {
         let came = here.store.with(id, |canvas| Ok(canvas.file.came.clone()));
         let came = came.unwrap().expect("it says where it came from");
         unknown += usize::from(here.store.taken(&key, &came.canvas).unwrap().is_none());
+        // Or it came again before that, and they delete its folder themselves.
+        let by_hand = here.copy();
+        let again = trip.to(&by_hand, &trip.first).unwrap();
+        assert!(matches!(again, Arrived::Already { .. }), "{at}: {again:?}");
+        std::fs::remove_dir_all(by_hand.store.folder_of(id)).unwrap();
         here.store.delete(id).unwrap();
-        let after = trip.to(&here, &trip.first).unwrap();
-        assert_eq!(after, Arrived::Already { canvas_id: None }, "{at}");
+        for here in [here, by_hand] {
+            let after = trip.to(&here, &trip.first).unwrap();
+            assert_eq!(after, Arrived::Already { canvas_id: None }, "{at}");
+        }
     }
     assert!(unknown > 0, "it is remembered before it is in");
 }
