@@ -21,15 +21,7 @@ rules:
   - '!state::delete'
   # Deprecated iii-stream write; keep denied while engines still host it.
   - '!stream::set'
-  # What calls a function later, from the queue worker's own connection: the mark that says an agent asked is gone by
-  # then, so it would reach what is the person's (iii-cloud::handoff::reach, iii-cloud::deploy).
-  - '!engine::queue::enqueue'
   - '!iii::durable::publish'
-  - '!iii::queue::redrive'
-  - '!iii::queue::redrive_message'
-  # Gives the connection that calls it another name: a worker that calls it for an agent would look like somebody else,
-  # a screen of the person's too. Every SDK says it for itself; an agent has no connection to name.
-  - '!engine::workers::register'
   - '!email::on-config-change'
   - '!email::config-status'
   # Provider credentials live in the `llm-router` configuration entry. Agents
