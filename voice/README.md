@@ -770,7 +770,10 @@ speech:
   finalized by live transcription, failed attempts and timeouts.
 - **The Voices page.** The voice page's Voices section lists the presets with
   a Preview that sends the sample to the preset's providers for playback
-  in this browser. Providers may charge for these requests. Preview requires
+  in this browser. Without a text of your own the sample is a short sentence
+  in a language the preset is assigned to (the default language first), else in
+  the only language the router lists for its voice, else in English.
+  Providers may charge for these requests. Preview requires
   `provider::model` for every voice the worker can try, including fallbacks.
   Edit bare IDs first. Device-only entries are skipped. With fallback set
   to `fail`, only the first worker voice needs a provider. The editor

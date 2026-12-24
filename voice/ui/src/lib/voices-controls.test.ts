@@ -7,7 +7,7 @@ import { ChainSettingsNote } from '../page/ChainSettingsNote'
 import { useRouterSpeechModels } from './router'
 import { settingsFate } from './provider-settings'
 import { useSettingsChanged } from './settings-events'
-import type { Preset } from './speech-settings'
+import type { Preset, SpeechSettings } from './speech-settings'
 
 // Run the section's handlers and hooks without a DOM, as in controls.test.
 const hooks = vi.hoisted(() => ({ cursor: 0, slots: [] as any[], effects: [] as Array<() => void | (() => void)> }))
@@ -117,8 +117,8 @@ it('offers manual refresh if subscribing to changes fails', async () => {
   expect(view().some(({ props }) => props.headline === 'Live updates unavailable' && props.detail.includes('Refresh'))).toBe(true)
 })
 
-function section(preset: Preset = { chain: [{ model: 'demo::model' }] }) {
-  const settings = { worker_instance: 'boot', version: 3, speed: 1, presets: { a: preset }, languages: {}, modes: [], cleanup: {} }
+function section(preset: Preset = { chain: [{ model: 'demo::model' }] }, languages: SpeechSettings['languages'] = {}) {
+  const settings = { worker_instance: 'boot', version: 3, speed: 1, presets: { a: preset }, languages, modes: [], cleanup: {} }
   const call = vi.fn().mockResolvedValueOnce(settings)
   const connect = vi.fn((_change: (state: string) => void) => vi.fn())
   const host = { iii: {
@@ -192,6 +192,36 @@ it('asks storage for changes and previews the displayed revision', async () => {
   expect(call).toHaveBeenLastCalledWith('voice::speak', expect.objectContaining({
     preset: 'a', if_speech_version: 3, if_instance: 'boot', max_attempts: 1, require_provider: true,
   }), { timeoutMs: 130_000 })
+})
+
+it('previews in the preset’s language until a text is typed, and again once it is cleared', async () => {
+  const { view, call } = section(undefined, { de: { speak: 'a' } })
+  await Promise.resolve()
+  const field = () => view().find(({ props }) => props['aria-label'] === 'Preview text')!.props
+  const heard = () => {
+    call.mockResolvedValueOnce({ model: 'a' })
+    const button = view().find(({ props }) => props['aria-label'] === 'Preview a')!.props
+    expect(button.disabled).toBe(false)
+    button.onClick()
+    return call.mock.lastCall![1].text
+  }
+  expect(field().value).toBe('')
+  expect(heard()).toBe('Hallo! So lese ich dir die Antworten vor.')
+  field().onChange({ target: { value: 'My own words' } })
+  expect(heard()).toBe('My own words')
+  field().onChange({ target: { value: '  ' } })
+  expect(heard()).toBe('Hallo! So lese ich dir die Antworten vor.')
+})
+
+it('previews an unassigned preset in the one language the router lists for its voice', async () => {
+  const { view, call } = section({ chain: [{ model: 'demo::model', voice: 'thorsten' }] })
+  await Promise.resolve()
+  call.mockResolvedValueOnce([{ provider: 'demo', model: 'model', id: 'thorsten', name: 'Thorsten', languages: ['de-DE'] }])
+  hooks.effects[1]()
+  await vi.waitFor(() => expect(hooks.slots).toContainEqual({ voices: [expect.objectContaining({ id: 'thorsten' })] }))
+  call.mockResolvedValueOnce({ model: 'a' })
+  view().find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
+  expect(call.mock.lastCall![1].text).toBe('Hallo! So lese ich dir die Antworten vor.')
 })
 
 it.each([

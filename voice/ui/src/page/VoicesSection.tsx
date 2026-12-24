@@ -13,6 +13,7 @@ import { Pencil, Plus, Square, Trash2, Volume2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { speak } from '../lib/client'
 import { useBrowserPlayback } from '../lib/playback'
+import { previewSentence } from '../lib/preview-sentence'
 import { useRouterSpeechModels } from '../lib/router'
 import { useSettingsChanged } from '../lib/settings-events'
 import {
@@ -59,8 +60,6 @@ import type { Notice } from './Overview'
 import { Fact, Facts, LoadingRows, PanelEmpty, SectionCard } from './shared'
 import { PresetEditor } from './PresetEditor'
 
-const SAMPLE = 'The build finished. Three tests failed in the billing module; the rest passed.'
-
 /** The preset being edited, the record version it was opened at, and the ids taken then (checked while its save is in flight, when the record already holds it). */
 type Editing = { id: string | null; preset: Preset; version: number; instance?: string; taken: string[] } | null
 
@@ -82,7 +81,7 @@ export function VoicesSection({
   const [removing, setRemoving] = useState<{ id: string; version: number; instance?: string } | null>(null)
   const [removingLanguage, setRemovingLanguage] = useState<{ tag: string; version: number; instance?: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [sample, setSample] = useState(SAMPLE)
+  const [sample, setSample] = useState('')
   const [previewing, setPreviewing] = useState<string | null>(null)
   const [heard, setHeard] = useState<Record<string, SpeakResponse>>({})
   const [newLanguage, setNewLanguage] = useState('')
@@ -208,13 +207,14 @@ export function VoicesSection({
       return
     }
     const { attempts, problem } = previewRoute(settings.presets[id])
-    if (problem || !sample.trim()) return
+    if (problem) return
+    const text = sample.trim() ? sample : previewSentence(settings, id, voices.voices)
     const run = previews.current.start()
     setPreviewing(id)
     void playback.play(async () => {
       setHeard((all) => withoutHeard(all, id))
       const reply = await speak(host.iii, {
-        text: sample, text_format: 'plain', preset: id, require_provider: true,
+        text, text_format: 'plain', preset: id, require_provider: true,
         if_speech_version: settings.version, if_instance: settings.worker_instance,
       }, attempts)
       // Stopped or restarted meanwhile: this reply no longer describes what plays.
@@ -286,10 +286,11 @@ export function VoicesSection({
         ) : (
           <>
             <Facts>
-              <Fact label="Preview text" hint="Preview sends this text to the preset’s providers in order until one reads it. They may charge your account." stack>
+              <Fact label="Preview text" hint="Preview sends this text to the preset’s providers in order until one reads it. They may charge your account. Without a text it sends a short sentence in the preset’s language, or in English when it has none for it." stack>
                 <ShadcnInput
                   aria-label="Preview text"
                   value={sample}
+                  placeholder="Your own text"
                   onChange={(event) => setSample(event.target.value)}
                 />
               </Fact>
@@ -343,7 +344,7 @@ export function VoicesSection({
                         variant="secondary"
                         aria-label={`${playing ? 'Stop' : 'Preview'} ${presetName(id, preset)}`}
                         aria-describedby={problem && !playing ? `voice-preview-${id}-problem` : undefined}
-                        disabled={!playing && (problem !== null || !sample.trim())}
+                        disabled={!playing && problem !== null}
                         onClick={() => preview(id)}
                       >
                         {playing ? <Square /> : <Volume2 />}
