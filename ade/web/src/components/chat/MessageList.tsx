@@ -19,10 +19,8 @@ import {
   useState,
   type WheelEvent,
 } from 'react'
-import {
-  isErrorOutput,
-  resultEnvelope,
-} from '@/components/function-call/FunctionCallCard'
+import { callFailed } from '@/components/function-call/call-failed'
+import { resultEnvelope } from '@/components/function-call/FunctionCallCard'
 import {
   isObserveCall,
   ObserveRunCard,
@@ -30,7 +28,6 @@ import {
 import {
   firstRendered,
   rawRedactor,
-  rowSummaryOf,
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
@@ -81,12 +78,14 @@ import type {
   Message as MessageType,
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
+import { withWholeBatchKeys } from './batch-keys'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
+import { HiddenStepsRow } from './HiddenStepsRow'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
@@ -131,6 +130,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { useDetailLevel } from './use-detail-level'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -548,7 +548,7 @@ export function resolveRegistrations(
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
-  isThinking,
+  isThinking: betweenSteps,
   thinkingDetail,
   waitingOnPerson = false,
   turnVisualPhase = 'idle',
@@ -615,10 +615,24 @@ export function MessageList({
 
   // Every reader below sees the one list: todo calls folded into their
   // notices (the checklist strip above the composer shows the list itself).
-  const messages = useMemo(
+  const allMessages = useMemo(
     () => withChecklistMarkers(rawMessages),
     [rawMessages],
   )
+  // What the chosen detail level leaves of them, which is all the rest draws.
+  const loadCalls = useCallback(
+    (calls: readonly FunctionCallMessage[]) =>
+      onLoadActivityEntries?.(unloadedEntryIds(calls)),
+    [onLoadActivityEntries],
+  )
+  const { messages, steps, reduced, activity, toggleSteps } = useDetailLevel({
+    messages: allMessages,
+    phase: turnVisualPhase,
+    awaitingQuestionIds,
+    focusMessageId,
+    loadCalls,
+  })
+  const isThinking = betweenSteps || activity !== null
   // Read from the raw transcript: a checklist notice is a system row, which
   // this attribution takes for a turn boundary, and the calls after it would
   // leave the reply they follow.
@@ -659,8 +673,8 @@ export function MessageList({
   const [waitingMounted, setWaitingMounted] = useState(Boolean(isThinking))
   if (isThinking && !waitingMounted) setWaitingMounted(true)
   const registrations = useMemo(
-    () => resolveRegistrations(messages, observersById),
-    [messages, observersById],
+    () => resolveRegistrations(allMessages, observersById),
+    [allMessages, observersById],
   )
   const newestPendingApprovalId = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index--) {
@@ -699,8 +713,13 @@ export function MessageList({
   const windowed = typeof ResizeObserver !== 'undefined'
   const knownRowKeysRef = useRef<ReadonlySet<string>>(new Set())
   const flatRows = useMemo(
-    () => flattenTimelineRows(rows, knownRowKeysRef.current),
-    [rows],
+    () =>
+      withWholeBatchKeys(
+        flattenTimelineRows(rows, knownRowKeysRef.current),
+        reduced ? allMessages : null,
+        knownRowKeysRef.current,
+      ),
+    [rows, reduced, allMessages],
   )
   useLayoutEffect(() => {
     knownRowKeysRef.current = new Set(flatRows.map((flat) => flat.key))
@@ -1477,6 +1496,21 @@ export function MessageList({
     })
   }, [cancelTailAnimation, transitionTailState, writeScrollTop])
 
+  // The steps open under the line that was clicked: following the tail would
+  // carry it out of view. At the end all the same, the list goes on following.
+  const handleToggleSteps = (markerId: string) => {
+    cancelTailAnimation()
+    transitionTailState('paused')
+    toggleSteps(markerId)
+    requestAnimationFrame(() => {
+      const container = containerRef.current
+      if (!container || tailStateRef.current !== 'paused') return
+      if (tailDistanceFromBottom(container) <= TAIL_REARM_DISTANCE_PX) {
+        transitionTailState('following')
+      }
+    })
+  }
+
   const handleJumpToAction = useCallback(() => {
     const container = containerRef.current
     const content = contentRef.current
@@ -1674,7 +1708,7 @@ export function MessageList({
   ])
 
   if (
-    messages.length === 0 &&
+    allMessages.length === 0 &&
     header === undefined &&
     !isThinking &&
     transcriptHydrated
@@ -1728,6 +1762,7 @@ export function MessageList({
             livePhaseChildKeys={livePresentationKeys}
             groupKey={flat.key}
             expandedGroups={expandedGroupsRef.current}
+            keepsEveryCall={reduced}
             agentMovedOn={agentMovedPast(
               flatRows,
               index,
@@ -1772,7 +1807,7 @@ export function MessageList({
             copyText={copyText}
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
-            turnDurationMs={turnDurationMs(messages, summary.id)}
+            turnDurationMs={turnDurationMs(allMessages, summary.id)}
             changedFiles={changedFilesFromCalls(calls ?? [])}
             revealOnMount={
               !reducedMotion && livePresentationKeys.has(summary.id)
@@ -1783,6 +1818,23 @@ export function MessageList({
     }
 
     const m = flat.message
+    const hiddenSteps = steps.get(m.id)
+    if (hiddenSteps) {
+      return (
+        <LiveTimelineRow
+          key={flat.key}
+          rowRef={measureRow}
+          rowIndex={index}
+          messageRow={flat.key}
+          animate={false}
+        >
+          <HiddenStepsRow
+            steps={hiddenSteps}
+            onToggle={() => handleToggleSteps(m.id)}
+          />
+        </LiveTimelineRow>
+      )
+    }
     // Assistant turns copy their prose plus the calls that follow them;
     // the thunk defers building that string until the copy click. Left
     // undefined when the turn has nothing to copy (no prose, no calls)
@@ -1826,7 +1878,7 @@ export function MessageList({
           sessionId={sessionId}
           copyText={copyText}
           turnDurationMs={
-            m.role === 'assistant' ? turnDurationMs(messages, m.id) : null
+            m.role === 'assistant' ? turnDurationMs(allMessages, m.id) : null
           }
           changedFiles={
             m.role === 'assistant'
@@ -1942,7 +1994,11 @@ export function MessageList({
             >
               <div className="chat-waiting-slot-inner">
                 <ModelWaitingIndicator
-                  label={thinkingDetail}
+                  label={
+                    waitingOnPerson
+                      ? thinkingDetail
+                      : (activity ?? thinkingDetail)
+                  }
                   active={Boolean(isThinking)}
                   calm={waitingOnPerson}
                   turnKey={turnKey}
@@ -2065,6 +2121,8 @@ interface FunctionCallGroupProps {
   groupKey: string
   /** The reader's choices by group key, outliving this group's mount. */
   expandedGroups: Map<string, boolean>
+  /** The detail level already left out what a fold would: nothing folds. */
+  keepsEveryCall: boolean
   /** The turn ended, or something other than a thought came after this batch. */
   agentMovedOn: boolean
   readerIsIn: (element: HTMLElement | null) => boolean
@@ -2172,6 +2230,7 @@ function FunctionCallGroup({
   livePhaseChildKeys,
   groupKey,
   expandedGroups,
+  keepsEveryCall,
   agentMovedOn,
   readerIsIn,
   defaultOpenCalls,
@@ -2213,12 +2272,7 @@ function FunctionCallGroup({
       : 'functions'
   const failedCount = row.items.filter(
     (item) =>
-      item.kind === 'function-call' &&
-      !item.message.running &&
-      !item.message.pendingApproval &&
-      // The same two signs the row's own status reads.
-      (isErrorOutput(item.message.output) ||
-        rowSummaryOf(renderers, item.message)?.failed === true),
+      item.kind === 'function-call' && callFailed(item.message, renderers),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
@@ -2248,7 +2302,7 @@ function FunctionCallGroup({
         renderer.isMatch(functionId) && renderer.metadata?.display === true,
     )
   const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
-    if (awaitingQuestionIds?.has(call.id)) return true
+    if (keepsEveryCall || awaitingQuestionIds?.has(call.id)) return true
     // A call whose shell or monitor still runs keeps its chip or live card
     // in sight in a folded batch (acp-agents §3.4, §4).
     if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
