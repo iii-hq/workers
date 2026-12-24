@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "web page reader reply",
+  "description": "Reply to send to web::fetch. Web may also tolerate or shorten fields outside these limits.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/success"
+    },
+    {
+      "$ref": "#/$defs/timeout"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    },
+    {
+      "$ref": "#/$defs/pass"
+    }
+  ],
+  "$defs": {
+    "success": {
+      "type": "object",
+      "required": ["ok", "status", "body"],
+      "properties": {
+        "ok": { "type": "boolean", "const": true },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "status_text": { "type": "string", "maxLength": 256 },
+        "body": { "type": "string" },
+        "content_type": { "type": "string", "maxLength": 256 },
+        "transformed": { "type": "string", "enum": ["markdown", "text"] },
+        "bytes_truncated": { "type": "boolean" },
+        "redirect_chain": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "format": "uri", "pattern": "^https?://", "maxLength": 2048 }
+        },
+        "final_url": { "type": "string", "format": "uri", "pattern": "^https?://", "maxLength": 2048 },
+        "next_offset": { "type": "integer", "minimum": 0 },
+        "reader": { "$ref": "#/$defs/reader_details" }
+      },
+      "additionalProperties": true
+    },
+    "reader_details": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "maxLength": 256 },
+        "site": { "type": "string", "maxLength": 256 },
+        "author": { "type": "string", "maxLength": 256 },
+        "published": { "type": "string", "maxLength": 256 },
+        "duration_seconds": { "type": "number", "minimum": 0 },
+        "complete": { "type": "boolean" },
+        "paywalled": { "type": "boolean" },
+        "warnings": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "maxLength": 1024 }
+        }
+      },
+      "additionalProperties": true
+    },
+    "timeout": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "type": "boolean", "const": false },
+        "error": { "type": "string", "const": "timeout" },
+        "message": { "type": "string", "maxLength": 256 }
+      },
+      "additionalProperties": true
+    },
+    "failure": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "type": "boolean", "const": false },
+        "error": {
+          "type": "string",
+          "maxLength": 64,
+          "not": { "const": "timeout" }
+        },
+        "message": { "type": "string", "maxLength": 256 }
+      },
+      "additionalProperties": true
+    },
+    "pass": {
+      "type": "object",
+      "required": ["pass"],
+      "properties": {
+        "pass": { "type": "boolean", "const": true }
+      },
+      "additionalProperties": true
+    }
+  }
+}
