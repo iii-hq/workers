@@ -1267,7 +1267,7 @@ async fn another_turns_first_call_is_not_refused() {
     let call = json!({ "hook_event_name": "PreToolUse", GATE: true, "tool_name": "Bash",
                        "tool_input": { "command": "ls" } });
     let owe = || {
-        w.with("c1", |s| s.stop_owed = Some(Owed::now()));
+        w.with("c1", |s| s.stop_owed = Some(Owed::now(s)));
     };
     owe();
     assert!(hook(call.clone()).await.is_some());
@@ -1380,5 +1380,119 @@ async fn an_answer_by_message_that_fails_ends_its_turn() {
     assert_eq!(ends.last().unwrap(), &("t2".into(), "completed".into()));
     std::fs::remove_file(root.join("stuck")).unwrap();
     assert_eq!(w.retry_held("c1", &question).await, Some(true));
+    w.stop();
+}
+
+// Prevents: a Stop that is for the turn before the one that ran, whose line
+// was read late; or one dropped for a line of long ago.
+#[tokio::test]
+async fn a_stop_is_for_the_turn_that_ran_as_it_came() {
+    let mut s = Sess::new("c1", "/w/acme-web");
+    prompt_began(&mut s, "p1", 100);
+    let owed = Owed::now(&s);
+    let at = owed.at;
+    s.stop_owed = Some(owed);
+    let calls = |s: &Sess, prompt: &str| {
+        let owed = s.stop_owed.as_ref()?;
+        owed.is_for(&json!({ "prompt_id": prompt }))
+    };
+    assert_eq!(calls(&s, "p1"), Some(true));
+    prompt_began(&mut s, "p2", at - 5);
+    assert_eq!(
+        (calls(&s, "p1"), calls(&s, "p2")),
+        (Some(false), Some(true))
+    );
+    prompt_began(&mut s, "p1", 100);
+    assert_eq!(calls(&s, "p2"), Some(true));
+    prompt_began(&mut s, "p3", at + 5);
+    assert!(s.stop_owed.is_none());
+}
+
+/// The gate's answer to a call of the turn `prompt`, as its hook gets it.
+async fn gate(w: &Arc<Worker>, root: &Path, prompt: Option<&str>) -> Option<Value> {
+    use crate::cli::hooks::{Abort, GATE};
+    let mut call = json!({ "hook_event_name": "PreToolUse", GATE: true, "session_id": "u1",
+                           "cwd": root.join("acme-web"), "tool_name": "Bash",
+                           "tool_input": { "command": "ls" } });
+    if let Some(prompt) = prompt {
+        call["prompt_id"] = json!(prompt);
+    }
+    w.on_hook(call, Abort::default()).await
+}
+
+// Prevents: a Stop forgotten as the worker starts again, or as another
+// message's dialog comes up just before Escape is pressed; or one given with
+// no terminal here.
+#[tokio::test]
+async fn a_stop_is_owed_until_it_is_pressed() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    reads_prompt(root, "p1");
+    hold(root, 1, "one");
+    card(&w, 1).await;
+    let stop = json!({ "session_id": "c1", "turn_id": "t1" });
+    let owed = |w: &Worker| w.with("c1", |s| s.stop_owed.is_some()).unwrap();
+    // The dialog shows again after the look that did not find it.
+    w.on_cancel(stop.clone()).await;
+    let pane = w.pane("c1").unwrap();
+    let busy = "✻ Working… (12s · esc to interrupt)\n────\n❯ \n────\n";
+    for _ in 0..4 {
+        w.stop_owed("c1", &pane, busy, false).await;
+    }
+    assert!(owed(&w));
+    assert_eq!(typed(root), [] as [&str; 0]);
+
+    let w = restarted(&w, root).await;
+    assert!(gate(&w, root, Some("p1")).await.is_some());
+    // No terminal is attached yet, and the turn runs again.
+    w.with("c1", |s| {
+        s.stop_owed = None;
+        s.turn = Some(Turn::new("t1", now_ms()));
+    });
+    assert!(w.pane("c1").is_none());
+    w.on_cancel(stop.clone()).await;
+    assert!(gate(&w, root, Some("p1")).await.is_some());
+    // Nor does another Stop, once the card closed, forget it.
+    let held = w.with("c1", |s| s.held.take()).unwrap();
+    w.on_cancel(stop).await;
+    assert!(owed(&w));
+    w.with("c1", |s| s.held = held);
+
+    // The next prompt came while the worker was away.
+    sleep_ms(5).await;
+    reads_prompt(root, "p2");
+    let w = restarted(&w, root).await;
+    assert!(!owed(&w));
+    w.stop();
+}
+
+// Prevents: the Stop missed because the Chat takes long to answer, past the
+// time the gate has; or another turn's call refused for it, whatever of that
+// turn was not heard.
+#[tokio::test]
+async fn the_gate_knows_the_stopped_turn_by_its_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    reads_prompt(root, "p1");
+    w.catch_up("c1").await;
+    w.with("c1", |s| s.stop_owed = Some(Owed::now(s)));
+    // A reply on its way to a Chat that is slow.
+    reply(&w, "session::append", |_| json!({ "__wait_ms": 3_000 }));
+    let reply_line = json!({
+        "type": "assistant", "uuid": uuid::Uuid::new_v4().to_string(), "timestamp": chrono_now(),
+        "message": { "id": "msg_1", "role": "assistant", "model": "claude-opus-5-6",
+                     "content": [{ "type": "text", "text": "On it." }] },
+    });
+    let transcript = std::fs::read_to_string(root.join("t.jsonl")).unwrap();
+    let whole = format!("{transcript}{reply_line}\n");
+    std::fs::write(root.join("t.jsonl"), whole).unwrap();
+    // The hook has 300 ms here.
+    let at = std::time::Instant::now();
+    assert!(gate(&w, root, Some("p1")).await.is_some());
+    assert!(gate(&w, root, None).await.is_some());
+    assert_eq!(gate(&w, root, Some("p2")).await, None);
+    assert!(at.elapsed().as_millis() < 600, "{:?}", at.elapsed());
     w.stop();
 }

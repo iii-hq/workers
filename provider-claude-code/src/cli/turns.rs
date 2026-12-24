@@ -2735,15 +2735,23 @@ impl Worker {
         if stopping != Some(true) {
             return json!({ "cancelling": false });
         }
-        if let Some(pane) = self.pane(&id) {
-            let owed = matches!(pane.escape(), Ok(false));
-            if owed {
-                tracing::info!(session = %id, turn = %turn_id, "stopped while Claude Code asks about a held message: Claude stops at its next tool call");
+        // Never into a held message's dialog, which it would decline.
+        let pressed = match self.pane(&id).map(|pane| pane.escape()) {
+            Some(Ok(pressed)) => pressed,
+            // No terminal to press it in.
+            _ => {
+                self.with(&id, |s| {
+                    !crate::cli::message::waits(s) && s.stop_owed.is_none()
+                }) == Some(true)
             }
-            self.with(&id, |s| {
-                s.stop_owed = owed.then(crate::cli::message::Owed::now);
-            });
+        };
+        if !pressed {
+            tracing::info!(session = %id, turn = %turn_id, "stopped while Claude Code asks about a held message: Claude stops at its next tool call");
         }
+        self.with(&id, |s| {
+            s.stop_owed = (!pressed).then(|| crate::cli::message::Owed::now(s));
+        });
+        self.save_state();
         let me = self.clone();
         let dropped = self.forget_behind(&id, "stopped");
         if dropped > 0 {

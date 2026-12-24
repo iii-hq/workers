@@ -505,8 +505,8 @@ pub struct Sess {
     /// Transcript lines about such messages, from while the worker was away.
     pub away: Vec<Value>,
     /// The last prompt Claude Code read, by the id it gives each turn of its
-    /// own (`turnPromptId`).
-    pub prompt: Option<String>,
+    /// own (`turnPromptId`, a hook's `prompt_id`), and when.
+    pub prompt: Option<(String, u64)>,
     /// A Stop came while a held message's dialog was up, where Escape would
     /// decline the message: Claude stops at its next tool call, or once the
     /// dialog went. Only in the turn of its own it ran then.
@@ -788,6 +788,12 @@ pub struct SavedSession {
     /// Messages delivered here that the transcript had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub let_through: Vec<crate::cli::peer::Given>,
+    /// [`Sess::prompt`] and [`Sess::stop_owed`]: Claude Code goes on while
+    /// the worker is away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<(String, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_owed: Option<crate::cli::message::Owed>,
     /// [`Sess::due`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub due: Vec<Due>,

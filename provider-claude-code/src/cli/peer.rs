@@ -844,7 +844,10 @@ impl Worker {
                 break;
             };
             let line = String::from_utf8_lossy(&line);
-            if !line.contains("peer") && !line.contains(" held ") {
+            if !["peer", " held ", "\"turnPromptId\""]
+                .iter()
+                .any(|part| line.contains(part))
+            {
                 continue;
             }
             let Ok(entry) = serde_json::from_str::<Value>(&line) else {
@@ -855,6 +858,9 @@ impl Worker {
                 && ts <= last.as_str()
             {
                 continue;
+            }
+            if entry["isSidechain"] != true {
+                self.with(id, |s| crate::cli::message::prompt_read(s, &entry));
             }
             if origin(&entry).is_some() || held::told(&entry).is_some() {
                 away.push(entry);

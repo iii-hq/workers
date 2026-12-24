@@ -56,6 +56,10 @@ const OPEN_PAGES: usize = 20;
 /// How long a resumed worker gives a hook to come back for its card: the
 /// hook command tries again every second while the worker restarts.
 const HOOK_BACK_MS: u64 = if cfg!(test) { 100 } else { 5_000 };
+/// How long the gate waits for the transcript to say whose turn a call is:
+/// well inside the time its hook has (`hooks.rs`).
+const STOP_READ: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 150 } else { 1_000 });
 
 fn card_id(prefix: &str, id: Option<&str>) -> String {
     let raw = id
@@ -739,10 +743,17 @@ impl Worker {
         }
         let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
         if gate {
-            // The prompt of the turn that calls: a Stop before it is not for
-            // this one.
-            if self.with(&id, |s| s.stop_owed.is_some()) == Some(true) {
-                self.catch_up(&id).await;
+            // A Stop, and not known to be for the turn that calls: the
+            // transcript may say so. Off this answer, which has its deadline
+            // to meet: what the read writes to the Chat may take longer.
+            let unsure = self.with(&id, |s| {
+                let owed = s.stop_owed.as_ref();
+                owed.is_some_and(|owed| owed.is_for(&event) != Some(true))
+            });
+            if unsure == Some(true) {
+                let (me, id) = (self.clone(), id.clone());
+                let read = tokio::spawn(async move { me.catch_up(&id).await });
+                let _ = tokio::time::timeout(STOP_READ, read).await;
             }
             return self.gate(&id, &event);
         }
@@ -758,11 +769,9 @@ impl Worker {
         match (hook, tool) {
             (Some("UserPromptSubmit"), _) => {
                 // Another turn of Claude Code's own begins.
-                let turn = event["prompt_id"].as_str();
-                self.with(&id, |s| {
-                    if turn.is_none() || turn != s.prompt.as_deref() {
-                        s.stop_owed = None;
-                    }
+                self.with(&id, |s| match event["prompt_id"].as_str() {
+                    Some(prompt) => crate::cli::message::prompt_began(s, prompt, now_ms()),
+                    None => s.stop_owed = None,
                 });
                 let prompt = event["prompt"].as_str().unwrap_or_default();
                 self.prompt_submitted(&id, prompt);

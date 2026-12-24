@@ -183,37 +183,61 @@ impl Held {
 /// A Stop Claude Code has not got ([`Sess::stop_owed`]): for the turn of its
 /// own that ran when it came. A turn's end in the Chat is not that one's:
 /// Claude goes on behind it until its next tool call.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Owed {
+    /// The prompt that turn answers, where it is known.
+    #[serde(default)]
+    prompt: Option<String>,
     at: u64,
     /// Looks in a row that found the dialog gone and Claude at work.
+    #[serde(skip)]
     looks: u32,
 }
 
 impl Owed {
-    pub fn now() -> Self {
+    /// A Stop for what runs in `s` now.
+    pub fn now(s: &Sess) -> Self {
         Self {
+            prompt: s.prompt.as_ref().map(|(prompt, _)| prompt.clone()),
             at: now_ms(),
             looks: 0,
         }
     }
+
+    /// Whether the tool call `event` (a hook's) is of the turn that was
+    /// stopped: Claude Code gives each its prompt, a sub-agent's too
+    /// (2.1.357). None when either is not known.
+    pub fn is_for(&self, event: &Value) -> Option<bool> {
+        Some(event["prompt_id"].as_str()? == self.prompt.as_deref()?)
+    }
 }
 
-/// `entry`, a line of the main transcript: a prompt Claude Code read starts
-/// a turn of its own, which no Stop before it is for.
-pub fn prompt_read(s: &mut Sess, entry: &Value) {
-    let Some(prompt) = entry["turnPromptId"]
-        .as_str()
-        .filter(|prompt| entry["type"] == "user" && s.prompt.as_deref() != Some(*prompt))
-    else {
+/// Claude Code began a turn of its own at `at`, for `prompt`. A Stop from
+/// before is for no turn any more, and one that came since is for this one.
+/// Said twice (a hook, then the transcript), or late, it changes nothing.
+pub fn prompt_began(s: &mut Sess, prompt: &str, at: u64) {
+    if let Some((last, since)) = &s.prompt
+        && (last == prompt || *since > at)
+    {
         return;
-    };
-    s.prompt = Some(prompt.to_string());
-    let at = entry["timestamp"]
-        .as_str()
-        .and_then(crate::cli::background::timestamp_ms);
-    s.stop_owed
-        .take_if(|owed| at.is_none_or(|at| at >= owed.at));
+    }
+    s.prompt = Some((prompt.to_string(), at));
+    s.stop_owed.take_if(|owed| at >= owed.at);
+    if let Some(owed) = &mut s.stop_owed {
+        owed.prompt = Some(prompt.to_string());
+    }
+}
+
+/// `entry`, a line of the main transcript: a prompt Claude Code read.
+pub fn prompt_read(s: &mut Sess, entry: &Value) {
+    if entry["type"] == "user"
+        && let Some(prompt) = entry["turnPromptId"].as_str()
+    {
+        let at = entry["timestamp"]
+            .as_str()
+            .and_then(crate::cli::background::timestamp_ms);
+        prompt_began(s, prompt, at.unwrap_or_else(now_ms));
+    }
 }
 
 /// Whether a held message's dialog is up in `s`: what is typed waits behind
@@ -1057,14 +1081,15 @@ impl Worker {
             // On two looks: the line of that prompt may be on its way.
             owed.looks += 1;
             let due = owed.looks >= 2;
-            if quiet || due {
+            if quiet {
                 s.stop_owed = None;
             }
             (due && !quiet).then_some(())
         });
-        if due.flatten().is_some() {
+        // Owed until it is pressed: the next message's dialog may be up.
+        if due.flatten().is_some() && matches!(pane.escape(), Ok(true)) {
             tracing::info!(session = %id, "stopping what Claude Code went on with behind a held message");
-            let _ = pane.escape();
+            self.with(id, |s| s.stop_owed = None);
         }
     }
 }

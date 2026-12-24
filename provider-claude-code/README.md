@@ -731,13 +731,15 @@ in every conversation, Decline.
   terminal, or out of time (`expired`), withdraws the card.
 - **Claude goes on** while the card waits, and so does its turn. A Stop
   meanwhile leaves the message: Escape would decline it. Claude is stopped at
-  its next tool call instead, by the PreToolUse gate, or as soon as the
-  message is answered. The Stop is for the turn of Claude Code's own that ran
-  then: the next prompt it reads, the delivered message included, is not
-  stopped. A message the person sends waits until the
-  card is answered, and the card opens again below it. It answers the card
-  only when all it says is `Message: ` and a choice, as `Message: Decline`:
-  a bare "Decline" is a message for Claude.
+  its next tool call instead, by the PreToolUse gate, or as soon as the message
+  is answered. The Stop is for the turn of Claude Code's own that ran then,
+  known by the `prompt_id` its hooks carry: the next prompt it reads, the
+  delivered message included, is not stopped. It is owed until Escape is
+  pressed, over a restart too; while the worker is down nothing refuses a call.
+  A message the person sends waits until the card is answered, and the card
+  opens again below it. It answers the card only when all it says is
+  `Message: ` and a choice, as `Message: Decline`: a bare "Decline" is a
+  message for Claude.
 - **What Claude read** is in the conversation: one entry per message, held
   first or not, with `origin.peer_message` (who sent it, and `how`: `person`,
   `rule`, `setting` or `direct`), once across restarts. A sub-agent's report
