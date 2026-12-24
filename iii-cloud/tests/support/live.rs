@@ -767,16 +767,21 @@ pub fn called_by(name: Option<&str>) -> iii_sdk::InvocationCtx {
     }
 }
 
-/// What a screen of this name hosts: the handlers it registers for itself, as each one names them.
+/// What a screen of this name hosts: the handlers it registers for itself, as each one names them. The person dictates.
 pub fn handlers(name: &str) -> Vec<String> {
     match (name.strip_prefix("ide-"), name.starts_with("iii-desktop-")) {
         (Some(device), _) => vec![
             format!("iii::shell-ui::pty-output::console-{device}"),
             format!("iii::agent-ui::on-created::android-3::console-{device}"),
+            match device.starts_with("android-") {
+                true => format!("app::voice-words::{device}-1"),
+                false => format!("iii::voice::dictation::apple-4::console-{device}"),
+            },
         ],
         (_, true) => vec![
             "iii-desktop::on-event::0a1b2c3d4e5f".into(),
             "iii::tmux-ui::pty-output::console-desktop-99aabbcc".into(),
+            "iii-desktop::dictation::0a1b2c3d4e5f60718293a4b5c6d7e8f9".into(),
         ],
         // A page's id is its own, and no part of its name: here each has one all the same.
         _ => {
