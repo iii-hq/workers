@@ -174,10 +174,12 @@ export function ConfigView(props: {
   )
   /**
    * What is over the list. While a value is changed in its row nothing there gets taller or shorter: the row would move
-   * from under the finger, and its field behind the keyboard. So it stays with the version that was in view: what the
-   * value was, and is now, stands in the row itself.
+   * from under the finger, and its field behind the keyboard. So it stays with the version in use where that was in
+   * view, else it is the draft's, as the rows and the foot are: what the value was, and is now, stands in the row.
    */
   const over = () => (inList() ? stood() : view())
+  /** There is a draft, or it is begun: a row is open. */
+  const begun = () => !!drafted().length || inList()
   const lines = createMemo<readonly Change[]>(() => {
     const v = over()
     if (v) return changed().get(v.number) ?? []
@@ -271,7 +273,7 @@ export function ConfigView(props: {
           when={over()}
           fallback={
             <Text role="small" tone="muted" testTag="in-view" weight={1}>
-              {drafted().length
+              {begun()
                 ? `Version ${next()}, not applied yet`
                 : may()
                   ? `Version ${next()} starts with your first change`
@@ -314,7 +316,7 @@ export function ConfigView(props: {
                     state={
                       (recent().find((v) => v.number === n) &&
                         stateOf(recent().find((v) => v.number === n) as ConfigVersion)) ??
-                      (drafted().length ? 'coming' : 'missing')
+                      (begun() ? 'coming' : 'missing')
                     }
                   />
                 </Column>
@@ -533,7 +535,7 @@ export function ConfigView(props: {
                               batch(() => {
                                 if (!some()) setAll(true)
                                 setListed(new Set(workers().flatMap((w) => w.fields.map(idOf))))
-                                if (!inList()) setStood(view())
+                                if (!inList()) setStood(view()?.number === config()?.version ? view() : null)
                                 setPressed(is)
                                 setOpen(is)
                                 setPicked(is === null ? null : next())
@@ -580,7 +582,7 @@ export function ConfigView(props: {
       when={pending()}
       fallback={
         <Show
-          when={!view() && (drafted().length || inList())}
+          when={!view() && begun()}
           fallback={
             <Show when={would().length ? goesBack() : null}>
               {(g) => (

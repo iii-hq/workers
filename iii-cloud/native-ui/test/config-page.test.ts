@@ -156,12 +156,20 @@ describe('a change', () => {
     } as never)
     await open(of)
     if (name === 'an older one') await version(7)
-    const [was, rows] = [over(), listed()]
+    const [seen, rows] = [over(), listed()]
     const id = rows[rows.length - 1]
     expect(id).toBe(name === 'an older one' ? 'notify note' : 'notify greeting')
     await host.press(`field:${id}`)
     const row = (): string => JSON.stringify(host.find(`row:${id}`))
-    expect([over() === was, listed(), row().includes('"testTag":"turn"')]).toEqual([true, rows, true])
+    const was = over()
+    expect([was === seen, listed(), row().includes('"testTag":"turn"')]).toEqual([name !== 'an older one', rows, true])
+    // What is changed and held is the draft, and not the older one that was in view: the head says so with the press.
+    if (name === 'an older one')
+      expect([read(host, 'in-view'), read(host, 'changes'), host.prop('version', 'selected')]).toEqual([
+        ['Version 10, not applied yet'],
+        ['Change a value below'],
+        (host.prop('version', 'options') as string[]).indexOf('10'),
+      ])
     const base = host.prop('exact', 'base')
     // The foot is there before the field has the keyboard: it takes no room from it later.
     const tags = () => JSON.stringify(host.find('foot')).match(/"testTag":"(drop|apply)"/g)
