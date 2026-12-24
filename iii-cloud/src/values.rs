@@ -285,10 +285,7 @@ pub(crate) fn inside(root: &Path, rel: &Path) -> Option<PathBuf> {
 /// An env file's lines, when it is in `root`, small and UTF-8; else nothing.
 fn read_env(root: &Path, rel: &str) -> Option<Vec<(String, String)>> {
     let path = inside(root, Path::new(rel))?;
-    if std::fs::metadata(&path).ok()?.len() > MAX_ENV_FILE {
-        return None;
-    }
-    let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
+    let text = crate::bounded::text(&path, MAX_ENV_FILE).ok()?;
     Some(parse_env(&text))
 }
 
@@ -391,10 +388,9 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .and_then(|root| Manifest::load(root, Some(&manifest)));
     // For the one in use a file that isn't there is a mistake to tell; for another, iii cloud has the names.
     if let (None, true, Some(root)) = (&m, chosen.in_use, &root) {
-        return Err(CloudError::new(
-            "MANIFEST_NOT_FOUND",
-            format!("{manifest} isn't in {}, or isn't YAML.", root.display()),
-        ));
+        let why = Manifest::left_out(root, &manifest)
+            .unwrap_or_else(|| format!("{manifest} isn't in {}, or isn't YAML.", root.display()));
+        return Err(CloudError::new("MANIFEST_NOT_FOUND", why));
     }
     let m = m.as_ref();
     let binds = |name: &str| m.is_some_and(|m| m.binds(name));

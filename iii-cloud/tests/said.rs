@@ -809,6 +809,49 @@ async fn a_moment_longer_than_a_page_where_the_window_begins_is_not_whole() {
     }
 }
 
+/// The same, and iii cloud answers no further back: the answer that goes past that moment says both, and that every line
+/// was read only since the moment. The next call doesn't come back to it.
+#[tokio::test]
+async fn a_moment_longer_than_a_page_is_told_also_where_the_reading_stopped_before_it() {
+    // Two of them: the newest is told.
+    let many = (0..60).map(|i| (if i < 30 { 50.0 } else { 55.0 }, i));
+    let older = (0..45).map(|i| (60.0 + 5.0 * f64::from(i), 200 + i));
+    let lines = many.chain(older);
+    let lines = lines.map(|(ago, i)| by(ago, "courier", "error", &format!("Order {i} accepted")));
+    let w = world_with(5_000.0, 20, lines.collect(), Some(100.0), Duration::ZERO).await;
+    let id = w.said(90.0, 0.0).await.groups[0].id.clone();
+    let page = lines_within(&w.h.ctx, ask_lines(&w, &id, 3_000.0, None), LONG);
+    let page = page.await.unwrap();
+    assert!(page.cursor.is_some());
+    let capped = page.capped.unwrap();
+    assert_eq!(capped.reason, CapReason::Failed);
+    assert!(capped.message.starts_with("One moment"), "{capped:?}");
+    assert!(capped.message.contains("didn't answer"), "{capped:?}");
+    assert!(capped.at.unwrap() > w.search.time(50.1));
+}
+
+/// A part of a time that is long over was looked through, and the rest of it, shorter than a minute, never was: nothing
+/// is added to it any more, so it is looked through now, at its end too.
+#[tokio::test]
+async fn a_short_time_that_is_long_over_is_looked_through_to_its_end() {
+    for (first, then) in [((1_000.0, 990.0), 1_030.0), ((1_050.0, 1_040.0), 1_000.0)] {
+        let labels = (0..600).map(|i| l(990.0 + f64::from(i) * 0.1, format!("Label {i} printed")));
+        let mut lines: Vec<L> = labels.collect();
+        lines.push(l(first.1 + 5.0, "TypeError: no van 1"));
+        lines.push(l(then, "TypeError: no van 2"));
+        let w = world(3_600.0, 200, lines).await;
+        let said = errors(&w, first.0, first.1).await;
+        assert_eq!(said.groups[0].count, 1);
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            to: w.search.time(990.0),
+            ..ask_lines(&w, &said.groups[0].id, 1_050.0, None)
+        };
+        let (lines, _, capped) = walk(&w, ask).await;
+        assert_eq!((lines.len(), capped), (2, None), "{first:?}");
+    }
+}
+
 /// Many lines of the same moment, over the edge of a page: none twice, none lost.
 #[tokio::test]
 async fn lines_of_one_moment_are_read_once_each() {
@@ -1205,7 +1248,14 @@ async fn walk(w: &World, mut ask: SaidLinesRequest) -> (Vec<SaidLine>, usize, Op
 /// when iii cloud won't, the answer says that some may be missing.
 #[tokio::test]
 async fn crashes_of_a_longer_time_than_was_told_are_all_found() {
-    for refuses in [false, true] {
+    // The times that were told before, the last one with its number of them; and one whose search is refused.
+    for (told, count, refused) in [
+        (vec![(300.0, 0.0)], 3, None),
+        // Less than a minute between them, which nobody comes back for.
+        (vec![(3_050.0, 180.0), (130.0, 0.0)], 1, None),
+        (vec![(300.0, 0.0)], 3, Some(300.0)),
+        (vec![(300.0, 30.0)], 3, Some(0.0)),
+    ] {
         let orders =
             (0..6_000).map(|i| l(f64::from(i) * 0.5 + 0.01, format!("Order {i} accepted")));
         let ink = |i| {
@@ -1215,9 +1265,13 @@ async fn crashes_of_a_longer_time_than_was_told_are_all_found() {
             )
         };
         let w = world(3_600.0, PAGE, orders.chain((0..40).map(ink)).collect()).await;
-        let said = errors(&w, 300.0, 0.0).await;
-        assert_eq!(said.groups[0].count, 3);
-        if refuses {
+        let mut last = None;
+        for (from, to) in told {
+            last = Some(errors(&w, from, to).await);
+        }
+        let said = last.unwrap();
+        assert_eq!(said.groups[0].count, count);
+        if refused.is_some() {
             *w.search.texts.lock().unwrap() = Some((503, Duration::ZERO, 0.0));
         }
         let ask = SaidLinesRequest {
@@ -1225,15 +1279,34 @@ async fn crashes_of_a_longer_time_than_was_told_are_all_found() {
             ..ask_lines(&w, &said.groups[0].id, 3_050.0, None)
         };
         let first = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
-        if refuses {
+        if let Some(ago) = refused {
             assert!(first.lines.len() >= 3, "those known are told");
-            assert!(first.capped.is_some() && first.cursor.is_some());
+            assert!(first.cursor.is_some());
+            let at = back(&w, &first.capped.unwrap().at.unwrap());
+            assert!((at - ago).abs() < 15.0, "{at} {ago}");
             *w.search.texts.lock().unwrap() = None;
             continue;
         }
         let (lines, _, capped) = walk(&w, ask).await;
         assert_eq!((lines.len(), capped), (40, None));
     }
+}
+
+/// The lines of a sentence that iii cloud marks as an error are all among the marked ones: no crash is looked for.
+#[tokio::test]
+async fn the_lines_of_a_marked_sentence_cost_no_search() {
+    let error = |ago| by(ago, "courier", "error", "No van for the order");
+    let w = steady(3_600.0, 1_200, vec![error(1_000.0), error(100.0)]).await;
+    let said = errors(&w, 300.0, 0.0).await;
+    assert_eq!(said.groups[0].count, 1);
+    w.search.searches();
+    let ask = SaidLinesRequest {
+        level: Some(LogLevel::Error),
+        ..ask_lines(&w, &said.groups[0].id, 1_100.0, None)
+    };
+    let (lines, _, capped) = walk(&w, ask).await;
+    assert_eq!((lines.len(), capped), (2, None));
+    assert_eq!(w.search.searches().len(), 0);
 }
 
 /// A worker's own word for an error, in a line that iii cloud doesn't mark: more marked ones than a call reads don't

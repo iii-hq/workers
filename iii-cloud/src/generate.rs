@@ -2,6 +2,7 @@
 //! iii cloud; the answer is the name. The value is never logged, kept, emitted or returned, and the
 //! run here doesn't get it either.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -371,31 +372,29 @@ async fn settle(
         let open = s.secrets.iter().filter(|r| waits(r)).cloned();
         open.collect::<Vec<_>>()
     });
-    let mut open_here = Vec::new();
+    // Whether what runs where each was asked still lacks it. One that is asked while this looks isn't among them: it
+    // waits on.
+    let mut looked = HashMap::new();
     for r in asked {
         let own = r.target.map(|t| t.workspace).filter(|w| w.is_dir());
         let own = match own {
             Some(own) if place::runs_another(ctx, &place.environment, manifest, &own).await => None,
             own => own,
         };
-        if own
-            .as_deref()
-            .or(run)
-            .is_some_and(|run| lacks(run, manifest, name))
-        {
-            open_here.push(r.id);
-        }
+        let run = own.as_deref().or(run);
+        looked.insert(r.id, run.is_some_and(|run| lacks(run, manifest, name)));
     }
     let answered = ctx.store.update(|s| {
         if let Some(marks) = s.auto_filled.get_mut(&place.environment) {
             marks.remove(name);
         }
         let open = s.secrets.iter_mut().filter(|r| waits(r));
-        open.map(|r| {
+        let open = open.filter_map(|r| looked.get(&r.id).map(|lacks| (r, *lacks)));
+        open.map(|(r, lacks)| {
             r.cloud = Some(CloudOutcome::Set);
             r.local_skipped = None;
             r.error = None;
-            if open_here.contains(&r.id) {
+            if lacks {
                 r.state = SecretState::Waiting;
                 r.local = None;
             } else {

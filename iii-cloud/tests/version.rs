@@ -1392,6 +1392,33 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
             "{what}: {said}"
         );
     }
+    // Settings that say little and take long to look through: they are told, and none of what they say is.
+    let nested = |deep: usize| "${CITY:-".repeat(deep) + "Natal" + &"}".repeat(deep);
+    let city = |n: usize, text: &str| format!("      CITY{n}: \"{text}\"\n");
+    let settings = |all: String| format!("containers:\n  courier:\n    environment:\n{all}");
+    for (what, file, count) in [
+        ("forty in each other", settings(city(0, &nested(40))), 1),
+        (
+            "many chains",
+            settings((0..150).map(|n| city(n, &nested(90))).collect()),
+            150,
+        ),
+    ] {
+        let started = std::time::Instant::now();
+        let told = text(&file).await;
+        assert!(started.elapsed().as_secs() < 10, "{what}");
+        let mut changes = told.compose.unwrap().changes;
+        changes.retain(|c| c.key.contains(".CITY"));
+        assert_eq!((changes.len(), told.cut), (count, false), "{what}");
+        assert!(
+            changes.iter().all(|c| c.hidden && c.after.is_none()),
+            "{what}"
+        );
+    }
+    // More of them than an answer has.
+    let told = text(&settings((0..300).map(|n| city(n, "Natal")).collect())).await;
+    let changes = told.compose.unwrap().changes;
+    assert_eq!((changes.len(), told.cut), (200, true));
     // A link in its place, and none at all: the first can't be told, the second has no settings.
     let link = |root: &Path| {
         std::os::unix::fs::symlink("other.yaml", root.join("worker-compose.yaml")).unwrap()

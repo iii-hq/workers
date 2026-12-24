@@ -3,12 +3,10 @@
 //! machine, else from GitHub through the person's `gh`. The repository's text is never run: no
 //! shell, no hook, no filter, no diff driver of its own.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
-use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,14 +15,13 @@ use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::place::{self, Place, owner};
-use crate::redact::{Hider, hidden};
+use crate::redact::Hider;
 
 /// Bytes of one text shown, and read past them: where it is cut there may be a secret.
 const TEXT: usize = 200 << 10;
 const PAST: usize = 16 << 10;
-/// Bytes of a compose file read, and what it may come to once the parts it repeats are written out.
+/// Bytes of a compose file read.
 const COMPOSE: usize = 512 << 10;
-const WRITTEN: usize = 4 << 20;
 const COMMITS: usize = 200;
 const FILES: usize = 1_000;
 const CHANGES: usize = 200;
@@ -567,17 +564,21 @@ pub(crate) async fn changes_of(pair: Pair) -> Res<VersionChanges> {
         commit.message = cut(&words(&commit.message), 300);
         commit.author = commit.author.take().map(|a| cut(&words(&a), 100));
     }
-    let mut settings = match unread {
-        Some(_) => Vec::new(),
-        None => differences(before.as_ref(), after.as_ref(), &hide),
+    // A program's own thread, for as long as reading them takes: a setting may be written to take a while.
+    let (pair, settings, others) = match unread {
+        Some(_) => (pair, Vec::new(), false),
+        None => tokio::task::spawn_blocking(move || {
+            let until = std::time::Instant::now() + COMPARING;
+            let hide = |text: &str| pair.secrets.hide(text);
+            let (settings, others) = differences(before.as_ref(), after.as_ref(), &hide, until);
+            (pair, settings, others)
+        })
+        .await
+        .map_err(|_| CloudError::new("INTERNAL", "The compose files could not be compared."))?,
     };
-    let more = more
-        || read.commits.len() > COMMITS
-        || read.undone.len() > COMMITS
-        || settings.len() > CHANGES;
+    let more = more || others || read.commits.len() > COMMITS || read.undone.len() > COMMITS;
     read.commits.truncate(COMMITS);
     read.undone.truncate(COMMITS);
-    settings.truncate(CHANGES);
     Ok(VersionChanges {
         read_from: match pair.repository {
             Repository::Folder(_) => ReadFrom::Folder,
@@ -1000,53 +1001,8 @@ async fn compose(pair: &Pair, commit: &str) -> Result<Option<Value>, String> {
     }
 }
 
-/// How deep a compose file goes, at most, and for how long it is read.
-const DEEP: usize = 100;
-const READING: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Its parts stand one in the other more than `DEEP` times. The reader takes a time that grows with
-/// the square of that, so it is asked first. Brackets in a text count too: no compose file has as many.
-fn deep(bytes: &[u8]) -> bool {
-    let mut brackets = 0usize;
-    let mut above: Vec<usize> = Vec::new();
-    for line in bytes.split(|b| *b == b'\n') {
-        let blank = line.iter().take_while(|b| **b == b' ').count();
-        let rest = &line[blank..];
-        if rest.is_empty() || rest[0] == b'#' {
-            continue;
-        }
-        while above.last().is_some_and(|a| *a >= blank) {
-            above.pop();
-        }
-        above.push(blank);
-        // `- - - x` is a list in a list in a list; so is `? ? x` a name of names.
-        let marks = rest
-            .chunks(2)
-            .take_while(|m| matches!(m, [b'-' | b'?' | b':', b' ' | b'\t']))
-            .count();
-        for b in rest {
-            match b {
-                b'[' | b'{' => brackets += 1,
-                b']' | b'}' => brackets = brackets.saturating_sub(1),
-                _ => {}
-            }
-            if brackets > DEEP {
-                return true;
-            }
-        }
-        if above.len() + marks + brackets > DEEP {
-            return true;
-        }
-    }
-    false
-}
-
-/// A compose file as a value. A part that it names again and again (`*anchor`) is written out each
-/// time, so a small file may stand for a huge one: what is written out has a limit of its own.
+/// The compose file as a value.
 fn settings(bytes: &[u8]) -> Result<Value, &'static str> {
-    if deep(bytes) {
-        return Err("has too many parts one inside the other to be compared.");
-    }
     // Nothing yet, or only comments.
     let says = |line: &[u8]| {
         let line = line.trim_ascii();
@@ -1055,108 +1011,7 @@ fn settings(bytes: &[u8]) -> Result<Value, &'static str> {
     if !bytes.split(|b| *b == b'\n').any(says) {
         return Ok(Value::Null);
     }
-    let left = Cell::new(WRITTEN);
-    let part = Part {
-        left: &left,
-        above: 0,
-        until: std::time::Instant::now() + READING,
-    };
-    part.deserialize(serde_yaml_ng::Deserializer::from_slice(bytes))
-        .map_err(|e| {
-            // The reader has a limit of its own, on how often parts are named.
-            if left.get() == 0 || e.to_string().contains("repetition limit") {
-                "is too large to compare."
-            } else {
-                "is not a file this worker can read."
-            }
-        })
-}
-
-/// A value of the file, while there is something `left` of the limit. `above`: how long the names it
-/// stands under are, which are written again for each of its settings.
-#[derive(Clone, Copy)]
-struct Part<'a> {
-    left: &'a Cell<usize>,
-    above: usize,
-    until: std::time::Instant,
-}
-
-impl Part<'_> {
-    fn take<E: Error>(&self, bytes: usize) -> Result<(), E> {
-        match self.left.get().checked_sub(bytes + self.above + 16) {
-            Some(left) if left > 0 && std::time::Instant::now() < self.until => {
-                self.left.set(left);
-                Ok(())
-            }
-            _ => {
-                self.left.set(0);
-                Err(E::custom("too large"))
-            }
-        }
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Part<'_> {
-    type Value = Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
-        from.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Part<'_> {
-    type Value = Value;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a setting")
-    }
-
-    fn visit_bool<E: Error>(self, v: bool) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_i64<E: Error>(self, v: i64) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_u64<E: Error>(self, v: u64) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
-        self.take(0).map(|()| v.into())
-    }
-
-    fn visit_str<E: Error>(self, v: &str) -> Result<Value, E> {
-        self.take(v.len()).map(|()| v.into())
-    }
-
-    fn visit_unit<E: Error>(self) -> Result<Value, E> {
-        self.take(0).map(|()| Value::Null)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
-        self.take(0)?;
-        let mut out = Vec::new();
-        while let Some(item) = items.next_element_seed(self)? {
-            out.push(item);
-        }
-        Ok(Value::Array(out))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Value, A::Error> {
-        self.take(0)?;
-        let mut out = serde_json::Map::new();
-        while let Some(key) = fields.next_key::<String>()? {
-            self.take(key.len())?;
-            let inner = Part {
-                above: self.above + key.len() + 1,
-                ..self
-            };
-            out.insert(key, fields.next_value_seed(inner)?);
-        }
-        Ok(Value::Object(out))
-    }
+    crate::yaml::read(bytes)
 }
 
 /// The folder of each container that has one, from the repository's root.
@@ -1212,11 +1067,16 @@ fn workers_of(dirs: &BTreeSet<(Vec<String>, String)>, path: &str) -> Vec<String>
     out
 }
 
+/// For how long two compose files are compared: what is left then isn't told, only that there is more.
+const COMPARING: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The settings that aren't the same, as many as are told, and whether there are others.
 fn differences(
     before: Option<&Value>,
     after: Option<&Value>,
     hide: &impl Fn(&str) -> String,
-) -> Vec<ComposeChange> {
+    until: std::time::Instant,
+) -> (Vec<ComposeChange>, bool) {
     let leaves = |compose: Option<&Value>| {
         let mut out = Vec::new();
         if let Some(compose) = compose {
@@ -1230,38 +1090,57 @@ fn differences(
         other => other.to_string(),
     };
     let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-    keys.into_iter()
+    let mut keys = keys
+        .into_iter()
         .filter(|k| before.get(*k) != after.get(*k))
-        .map(|key| {
-            let (a, b) = (before.get(key), after.get(key));
-            let secret = [a, b]
-                .into_iter()
-                .flatten()
-                .any(|v| secret_value(key, v) || hide(&text(v)) != text(v));
-            let shown = |v: Option<&Value>| v.filter(|_| !secret).map(|v| cut(&text(v), 500));
-            ComposeChange {
-                container: key
-                    .strip_prefix("containers.")
-                    .and_then(|k| k.split('.').next())
-                    .map(str::to_owned),
-                before: shown(a),
-                after: shown(b),
-                hidden: secret,
-                key: cut(&hide(key), 500),
-            }
-        })
-        .collect()
+        .peekable();
+    let told = std::iter::from_fn(|| keys.next_if(|_| std::time::Instant::now() < until));
+    let told = told.take(CHANGES).map(|key| {
+        let (a, b) = (before.get(key), after.get(key));
+        let secret = [a, b]
+            .into_iter()
+            .flatten()
+            .any(|v| secret_value(key, v) || hide(&text(v)) != text(v));
+        let shown = |v: Option<&Value>| v.filter(|_| !secret).map(|v| cut(&text(v), 500));
+        ComposeChange {
+            container: key
+                .strip_prefix("containers.")
+                .and_then(|k| k.split('.').next())
+                .map(str::to_owned),
+            before: shown(a),
+            after: shown(b),
+            hidden: secret,
+            key: cut(&hide(key), 500),
+        }
+    });
+    let told = told.collect();
+    (told, keys.peek().is_some())
 }
 
+/// How many values one in the other are looked through: `${CITY:-${TOWN:-Natal}}` is two.
+const NESTED: usize = 20;
+
 /// A value that is a secret by its name or its shape; `${NAME}` and `secret://NAME` only name one, and
-/// `${NAME:-natal57}` says one too.
+/// `${NAME:-natal57}` says one too. So does one with more in it than is looked through: what it says isn't known.
 fn secret_value(key: &str, value: &Value) -> bool {
-    let fallback = value.as_str().and_then(crate::veil::fallback);
-    if let Some((name, given)) = fallback {
-        return [key, name]
-            .iter()
-            .any(|name| secret_value(name, &Value::from(given)));
+    let mut names = vec![key];
+    let mut last = value.as_str();
+    while let Some((name, given)) = last.and_then(crate::veil::fallback) {
+        if names.len() > NESTED {
+            return true;
+        }
+        names.push(name);
+        last = Some(given);
     }
+    if names.len() == 1 {
+        return one_secret(key, value);
+    }
+    let last = Value::from(last);
+    names.iter().any(|name| one_secret(name, &last))
+}
+
+/// The same of a value that is no such chain.
+fn one_secret(key: &str, value: &Value) -> bool {
     let named = |s: &str| {
         s.starts_with("secret://")
             || s.starts_with("env://")
@@ -1537,7 +1416,10 @@ async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText
         return Ok(only(FileState::Binary));
     }
     let text = String::from_utf8_lossy(&bytes);
-    let mut told = pair.secrets.hide(&crate::veil::veil(path, &text));
+    let veiled = crate::veil::veiled(path, &text);
+    let secrets = pair.secrets.spans(&veiled.text);
+    let mut veiled = veiled.and(&secrets);
+    let mut told = std::mem::take(&mut veiled.text);
     if more {
         // Its end may be the beginning of a secret, or the half of a character.
         let end = told.len().saturating_sub(past);
@@ -1547,7 +1429,7 @@ async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText
     told.truncate(told.floor_char_boundary(max));
     Ok(FileText {
         state: FileState::Text,
-        hidden: hidden(&text, &told) as u64,
+        hidden: veiled.hidden(told.len()) as u64,
         text: Some(told),
         cut,
     })
@@ -1720,7 +1602,9 @@ mod tests {
         let b = read(
             "containers:\n  courier:\n    scale: 2\n    environment: {API_KEY: def, CITY: Natal, TOKEN: '${COURIER_TOKEN}', URL: 'postgres://a:b@db/x'}\n",
         );
-        let told = differences(Some(&a), Some(&b), &|t| t.to_string());
+        let soon = std::time::Instant::now() + COMPARING;
+        let (told, more) = differences(Some(&a), Some(&b), &|t| t.to_string(), soon);
+        assert!(!more);
         let told: Vec<_> = told
             .iter()
             .map(|c| {
@@ -1800,6 +1684,56 @@ mod tests {
         for text in ["", "\n\n", "# nothing yet\n", "---\n# later\n"] {
             assert_eq!(settings(text.as_bytes()), Ok(Value::Null), "{text:?}");
         }
+    }
+
+    /// `${CITY:-${CITY:-…}}` is a few letters for each more that it says; it takes no longer than its length.
+    #[test]
+    fn values_one_in_the_other_are_looked_through_once_each() {
+        let env = |name: &str| format!("containers.courier.environment.{name}");
+        let nested = |name: &str, deep: usize, last: &str| {
+            let text = format!("${{{name}:-").repeat(deep) + last + &"}".repeat(deep);
+            Value::from(text)
+        };
+        let started = std::time::Instant::now();
+        assert!(!secret_value(
+            &env("CITY"),
+            &nested("CITY", NESTED, "Natal")
+        ));
+        for deep in [NESTED + 1, 40, 20_000] {
+            // More than is looked through: what it says isn't known.
+            assert!(
+                secret_value(&env("CITY"), &nested("CITY", deep, "Natal")),
+                "{deep}"
+            );
+        }
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        // Each name on the way tells what the last one is.
+        for (key, value, secret) in [
+            ("CITY", "${CITY:-${TOWN:-${PLACE:-Natal}}}", false),
+            ("DB_PASSWORD", "${CITY:-${TOWN:-${PLACE:-natal57}}}", true),
+            ("CITY", "${DB_PASSWORD:-${TOWN:-${PLACE:-natal57}}}", true),
+            ("CITY", "${CITY:-${DB_PASSWORD:-${PLACE:-natal57}}}", true),
+            ("CITY", "${CITY:-${TOWN:-${DB_PASSWORD:-natal57}}}", true),
+            ("DB_PASSWORD", "${CITY:-${TOWN:-${PLACE}}}", false),
+        ] {
+            assert_eq!(
+                secret_value(&env(key), &json!(value)),
+                secret,
+                "{key} {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_there_was_no_time_to_compare_is_told_as_more() {
+        let file = |scale: u32| json!({"containers": {"courier": {"scale": scale}}});
+        let (a, b) = (file(1), file(2));
+        let hide = |t: &str| t.to_string();
+        let now = std::time::Instant::now();
+        assert_eq!(differences(Some(&a), Some(&b), &hide, now), (vec![], true));
+        assert_eq!(differences(Some(&a), Some(&a), &hide, now), (vec![], false));
+        let (told, more) = differences(Some(&a), Some(&b), &hide, now + COMPARING);
+        assert_eq!((told.len(), more), (1, false));
     }
 
     #[test]

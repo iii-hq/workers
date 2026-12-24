@@ -58,8 +58,8 @@ pub struct Look {
     pub worker: Option<String>,
     /// The lines of the crashes in it, raised.
     pub lines: Vec<Line>,
-    /// Each of its lines that a search finds, a crash or not, by when it was written and by its text: one that isn't
-    /// among them came to the log after this was read.
+    /// Each of its lines that a search finds, a crash or not, by when it was written, its worker and its text: one that
+    /// isn't among them came to the log after this was read.
     pub seen: HashSet<(i64, u64)>,
     /// When it was read.
     pub read: i64,
@@ -79,11 +79,11 @@ impl Look {
     }
 }
 
-/// When a line was written, and its text in short. Two may be of one moment.
+/// When a line was written, and its worker and text in short. Two may be of one moment, and two workers may say the same.
 fn told_by(line: &Line) -> (i64, u64) {
-    let mut text = DefaultHasher::new();
-    line.text.hash(&mut text);
-    (line.at, text.finish())
+    let mut said = DefaultHasher::new();
+    (&line.worker, &line.text).hash(&mut said);
+    (line.at, said.finish())
 }
 
 /// How often iii cloud counted the lines of a window.
@@ -560,6 +560,12 @@ mod tests {
             ..lines[0].clone()
         };
         assert!(!look.holds(&other));
+        // Nor where all of them were read.
+        let all = Look {
+            worker: None,
+            ..look
+        };
+        assert!(all.holds(&lines[0]) && !all.holds(&other));
     }
 
     /// The same minute asked for again and again: its count is only so old, for lines that came late to it.

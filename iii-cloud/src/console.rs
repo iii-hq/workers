@@ -256,9 +256,10 @@ pub fn preview(root: &Path, m: &Manifest, view: &Value) -> Res<ConfigImported> {
             skip(ConfigSkipReason::TooLarge);
             continue;
         }
-        let entry = std::fs::read_to_string(&path)
+        let entry = crate::bounded::plain(&path, MAX_FILE)
             .ok()
-            .and_then(|text| serde_yaml_ng::from_str::<Entry>(&text).ok());
+            .filter(|bytes| crate::yaml::read(bytes).is_ok())
+            .and_then(|bytes| serde_yaml_ng::from_slice::<Entry>(&bytes).ok());
         let Some(entry) = entry else {
             skip(ConfigSkipReason::Unreadable);
             continue;
@@ -357,10 +358,9 @@ pub async fn import(ctx: &Arc<Ctx>, request: ConfigImport) -> Res<ConfigImported
     let root = PathBuf::from(&project.path);
     let manifest = crate::values::manifest_of(ctx, &sel, None)?;
     let m = Manifest::load(&root, Some(&manifest)).ok_or_else(|| {
-        CloudError::new(
-            "MANIFEST_UNREADABLE",
-            format!("{manifest} can't be read in your folder."),
-        )
+        let why = Manifest::left_out(&root, &manifest)
+            .unwrap_or_else(|| format!("{manifest} can't be read in your folder."));
+        CloudError::new("MANIFEST_UNREADABLE", why)
     })?;
     let base = format!("/teams/{}/environments/{}/config", sel.team_id, sel.env.id);
     let view = ctx.call(&Req::get(base.clone())).await?;

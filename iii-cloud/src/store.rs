@@ -374,6 +374,25 @@ impl State {
         self.recent_projects.truncate(MAX_RECENT_PROJECTS);
     }
 
+    /// Every folder the records name.
+    pub fn folders(&self) -> std::collections::HashSet<String> {
+        let started = self.worktree_started.keys();
+        let started = started.map(|k| k.split('\n').next().unwrap_or_default());
+        let own = self.project.iter().map(|p| p.path.as_str());
+        own.chain(self.recent_projects.iter().map(|r| r.path.as_str()))
+            .chain(self.handoffs.iter().map(|h| h.workspace_path.as_str()))
+            .chain(self.deploy_origins.values().map(|o| o.path.as_str()))
+            .chain(started)
+            .chain(self.worktree_base.keys().map(String::as_str))
+            .chain(self.worktree_from_head.keys().map(String::as_str))
+            .chain(self.worktree_source.keys().map(String::as_str))
+            .chain(self.worktree_source_sha.keys().map(String::as_str))
+            .chain(self.run_wrote.keys().map(String::as_str))
+            .chain(self.run_unrecorded.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub fn note_compose_file(&mut self, environment: &str, manifest: Option<&str>) {
         let manifest = manifest.unwrap_or_default().to_string();
         self.compose_files.insert(environment.to_string(), manifest);

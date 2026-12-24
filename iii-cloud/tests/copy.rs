@@ -138,6 +138,41 @@ async fn what_the_agent_changed_before_it_is_a_version() {
     assert_eq!(e.code, "INVALID_REQUEST");
 }
 
+/// An agent can put a pipe or a device in place of its copy's `.env`: nothing waits for it nor reads it to its end, and
+/// what is told says that a value may not be hidden.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_env_file_that_is_no_plain_file_holds_nothing_up() {
+    for endless in [false, true] {
+        let w = work().await;
+        let file = w.ws.join(".env");
+        let _ = std::fs::remove_file(&file);
+        if endless {
+            std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+        } else {
+            let made = std::process::Command::new("mkfifo").arg(&file).status();
+            assert!(made.unwrap().success());
+        }
+        let (done, wait) = std::sync::mpsc::channel();
+        let ctx = w.s.h.ctx.clone();
+        let dirs = [w.ws.clone()];
+        // What a hand-off that starts there takes out of its texts, and what every other text is told without.
+        std::thread::spawn(move || {
+            let all = [
+                iii_cloud::home::secrets(&ctx, &dirs),
+                iii_cloud::handoff::env_values(&ctx),
+            ];
+            done.send(all).unwrap();
+        });
+        let wait = move || wait.recv_timeout(std::time::Duration::from_secs(20));
+        let told = tokio::task::spawn_blocking(wait).await.unwrap();
+        assert!(told.is_ok(), "it waits for it: {endless}");
+        let told = w.changes().await.unwrap();
+        assert!(told.unhidden.is_some_and(|w| w.contains(".env")));
+        assert!(w.file("orders.js").await.unwrap().unhidden.is_some());
+    }
+}
+
 /// H13's rule for a version holds for a copy: by its name a secret file stays closed, and in any other a secret is
 /// hidden, also one that only the copy's own `.env` tells is one.
 #[tokio::test]

@@ -3,16 +3,16 @@
 //! logged, recorded, emitted or returned: this module has no `Debug` on it.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::check::selected;
+use crate::check::{Selected, selected};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now};
 use crate::error::{CloudError, Res, WorkerError};
-use crate::place::{self, Chosen};
+use crate::place::{self, Chosen, Used};
 use crate::tool;
 use crate::types::*;
 
@@ -249,7 +249,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
                 "this request is of another environment: ask for the value again",
             ));
         }
-        let elsewhere = |t: &crate::check::Selected| t.workspace.as_os_str().is_empty();
+        let elsewhere = |t: &Selected| t.workspace.as_os_str().is_empty();
         if request.environment_id.is_some() || current.target.as_ref().is_some_and(elsewhere) {
             chosen = Some(place::chosen(ctx, Some(env)).await?);
         }
@@ -420,7 +420,7 @@ pub fn write_may_have_landed(e: &CloudError) -> bool {
 
 pub async fn write_value(
     ctx: &Ctx,
-    sel: &crate::check::Selected,
+    sel: &Selected,
     name: &str,
     kind: &str,
     value: &str,
@@ -507,21 +507,16 @@ pub async fn write_value(
     };
     let (local, skipped, local_error) = match skip {
         Some(why) => (LocalOutcome::Skipped, Some(why), None),
-        // Looked at again now: the folder may have been put to another environment while iii cloud answered. Inside the
-        // records: nobody does that between the look and the write.
-        None => ctx.store.read(|s| {
-            if place::is_anothers(s, &sel.env.id, manifest, &sel.workspace) {
-                return (LocalOutcome::Skipped, Some(LocalSkip::NoRunHere), None);
-            }
-            match set_env_line(&env_file, name, value) {
-                Ok(()) => (LocalOutcome::Set, None, None),
-                Err(e) => (
-                    LocalOutcome::Skipped,
-                    Some(LocalSkip::WriteFailed),
-                    Some(e.to_worker_error()),
-                ),
-            }
-        }),
+        // Looked at again now: the folder may have been put to another environment while iii cloud answered.
+        None => match write_here(ctx, sel, manifest, name, value) {
+            Ok(true) => (LocalOutcome::Set, None, None),
+            Ok(false) => (LocalOutcome::Skipped, Some(LocalSkip::NoRunHere), None),
+            Err(e) => (
+                LocalOutcome::Skipped,
+                Some(LocalSkip::WriteFailed),
+                Some(e.to_worker_error()),
+            ),
+        },
     };
     Written {
         cloud_error,
@@ -572,21 +567,88 @@ fn env_lock(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
         .clone()
 }
 
+/// How often a write starts over because what was used here changed meanwhile.
+const AGAIN: usize = 5;
+
+/// Writes the value into the environment's `.env`; not when that one is another environment's (false). Nothing is read
+/// from the disk while the records are held, for everything here waits for them: whose the file is and what it will say
+/// is found before, and they are held only to see that nothing of it changed and to put the file in its place.
+fn write_here(
+    ctx: &Ctx,
+    sel: &Selected,
+    manifest: Option<&str>,
+    name: &str,
+    value: &str,
+) -> Res<bool> {
+    let path = place::env_file(&sel.workspace, manifest);
+    let lock = env_lock(&path);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..AGAIN {
+        let used = ctx.store.read(Used::of);
+        if used.is_anothers(&sel.env.id, manifest, &sel.workspace) {
+            return Ok(false);
+        }
+        let ready = with_line(&path, name, value)?;
+        if let Some(done) = ready.put_while(&ctx.store, &used) {
+            return done.map(|()| true);
+        }
+    }
+    Err(CloudError::new(
+        "LOCAL_NOT_SAVED",
+        format!("The projects in use here keep changing, so {name} wasn't written to its `.env`."),
+    ))
+}
+
+/// A `.env` as it will be, beside the one it replaces. Gone when it isn't put there.
+struct Ready {
+    path: PathBuf,
+    beside: PathBuf,
+}
+
+impl Ready {
+    fn put(&self) -> Res<()> {
+        std::fs::rename(&self.beside, &self.path).map_err(|e| not_written(&self.path, &e))
+    }
+
+    /// Puts it in its place, unless what was used here is no longer what it was made for.
+    fn put_while(&self, store: &crate::store::Store, used: &Used) -> Option<Res<()>> {
+        store.read(|s| (Used::of(s) == *used).then(|| self.put()))
+    }
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.beside);
+    }
+}
+
+fn not_written(path: &Path, e: &std::io::Error) -> CloudError {
+    // One of this worker's own says it in plain words.
+    let why = match e.kind() {
+        std::io::ErrorKind::Other => e.to_string(),
+        kind => kind.to_string(),
+    };
+    CloudError::new(
+        "INVALID_REQUEST",
+        format!("cannot write {}: {why}", path.display()),
+    )
+}
+
 /// Replace `NAME=...` in place or append it. Atomic, mode 0600, serialized per file.
 pub fn set_env_line(path: &Path, name: &str, value: &str) -> Res<()> {
     let lock = env_lock(path);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    with_line(path, name, value)?.put()
+}
+
+/// The file at `path` with the value in it, still beside it.
+fn with_line(path: &Path, name: &str, value: &str) -> Res<Ready> {
     if value.contains(['\n', '\r', '\0']) {
         return Err(CloudError::invalid("the value must fit on one line"));
     }
-    let io = |e: std::io::Error| {
-        CloudError::new(
-            "INVALID_REQUEST",
-            format!("cannot write {}: {}", path.display(), e.kind()),
-        )
-    };
+    let io = |e: std::io::Error| not_written(path, &e);
     // Only a missing file starts empty: an unreadable or non-UTF-8 one is left alone.
-    let current = match std::fs::read_to_string(path) {
+    let current = match crate::bounded::text(path, crate::bounded::WRITTEN) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io(e)),
@@ -639,16 +701,84 @@ pub fn set_env_line(path: &Path, name: &str, value: &str) -> Res<()> {
     if !reads_back(&text) {
         return Err(not_saved());
     }
-    let tmp = path.with_file_name(".env.tmp");
+    let ready = Ready {
+        path: path.to_path_buf(),
+        beside: path.with_file_name(".env.tmp"),
+    };
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
+    // One that was left there, or put there to lead elsewhere, isn't written to.
+    let _ = std::fs::remove_file(&ready.beside);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp).map_err(io)?;
+    let mut file = options.open(&ready.beside).map_err(io)?;
     file.write_all(text.as_bytes()).map_err(io)?;
-    drop(file);
-    std::fs::rename(&tmp, path).map_err(io)
+    Ok(ready)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn folder(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".env");
+        std::fs::write(&file, text).unwrap();
+        (dir, file)
+    }
+
+    fn recent(folder: &Path, environment: &str) -> RecentProject {
+        serde_json::from_value(json!({
+            "path": folder, "repository": "acme/courier", "cloud_project_id": environment, "cloud_project_name": "courier",
+            "team_id": null, "team_name": null, "environment_id": environment, "environment_name": null, "mode": "checkout",
+            "used_at": "2026-12-23T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    /// The folder is put to another environment after the look at whose its `.env` is, and before the write.
+    #[test]
+    fn what_was_made_for_another_use_of_the_folder_is_not_put_there() {
+        let (dir, file) = folder("CITY=Natal\n");
+        let store = Store::open(&dir.path().join("data"));
+        store.update(|s| s.remember_project(recent(dir.path(), "test")));
+        let used = store.read(Used::of);
+        let changes: [fn(&mut crate::store::State, RecentProject); 3] = [
+            |s, web| s.remember_project(web),
+            |s, _| s.note_compose_file("web", Some("web/worker-compose.yaml")),
+            |s, _| s.recent_projects.clear(),
+        ];
+        let mut used = used;
+        for change in changes {
+            let ready = with_line(&file, "CITY", "Recife").unwrap();
+            store.update(|s| change(s, recent(dir.path(), "web")));
+            assert!(ready.put_while(&store, &used).is_none());
+            drop(ready);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "CITY=Natal\n");
+            assert!(!dir.path().join(".env.tmp").exists());
+            used = store.read(Used::of);
+        }
+        // Another change is none of this.
+        let ready = with_line(&file, "CITY", "Recife").unwrap();
+        store.update(|s| s.variables.clear());
+        ready.put_while(&store, &used).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "CITY=Recife\n");
+    }
+
+    /// What stands where the new file is written may lead elsewhere.
+    #[test]
+    fn a_link_where_the_new_file_is_written_is_not_written_through() {
+        let (dir, file) = folder("CITY=Natal\n");
+        let other = dir.path().join("other");
+        std::fs::write(&other, "the person's\n").unwrap();
+        std::os::unix::fs::symlink(&other, dir.path().join(".env.tmp")).unwrap();
+        set_env_line(&file, "CITY", "Recife").unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "the person's\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "CITY=Recife\n");
+        assert!(!file.is_symlink());
+    }
 }

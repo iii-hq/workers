@@ -2083,8 +2083,10 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
     let (h, _s, repo, ws) = setup().await;
     create(&h.ctx, ready_req()).await.unwrap();
     let note = |h: &Harness| h.ctx.store.read(|s| s.handoffs[0].clone());
-    let brief =
-        |h: &Harness| iii_cloud::handoff::brief(&h.ctx.store.read(|s| s.clone()), &note(h), &[]);
+    let brief = |h: &Harness| {
+        let s = h.ctx.store.read(|s| s.clone());
+        iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &note(h), &[]))
+    };
     assert_eq!(brief(&h).remote_branch_note, None, "nothing on origin");
     // An earlier try's branch on origin, with a commit this worktree does not have.
     let t = tempfile::tempdir().unwrap();
@@ -2708,7 +2710,7 @@ async fn here() -> (Harness, MockServer, Repo) {
 
 fn brief_of(h: &Harness) -> HandoffBrief {
     let s = h.ctx.store.read(|s| s.clone());
-    iii_cloud::handoff::brief(&s, &s.handoffs[0], &[])
+    iii_cloud::handoff::with_worktree(iii_cloud::handoff::brief(&s, &s.handoffs[0], &[]))
 }
 
 #[tokio::test]
