@@ -188,7 +188,11 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
                 >
                   {l().stranger ?? ''}
                 </Small>
-                <Text role="small" visible={!!l().stranger && f().now && f().hand.mine}>
+                <Text
+                  role="small"
+                  visible={!!l().stranger && f().now && f().hand.mine}
+                  maxLines={props.line ? 1 : undefined}
+                >
                   Not you? Stop it.
                 </Text>
               </Row>

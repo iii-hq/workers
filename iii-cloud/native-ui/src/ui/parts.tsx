@@ -433,7 +433,12 @@ export const Dated = (props: {
     testTag={props.testTag}
     a11yLabel={props.at ? whenHeard(props.words, now() - props.at) : props.words}
   >
-    <Text visible={!!props.words} role={props.strong ? 'strong' : 'small'} tone={props.tone ?? 'muted'}>
+    <Text
+      visible={!!props.words}
+      role={props.strong ? 'strong' : 'small'}
+      tone={props.tone ?? 'muted'}
+      maxLines={props.line ? 1 : undefined}
+    >
       {props.words}
     </Text>
     <Timestamp

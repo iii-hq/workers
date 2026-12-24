@@ -669,7 +669,7 @@ function Got(props: {
  * the page's name, and the longer words take from it. Not a part of the page's width: an iPad says that a page
  * is as wide as its bar asks for.
  */
-const besideName = (stranger: string | null | undefined): number => (stranger ? 856 : 600)
+const besideName = (stranger: string | null | undefined): number => (stranger ? 868 : 600)
 /** That it may act on production, beside its Stop; that it could is with what it did. */
 const mayNow = (h: Hand | undefined, world: World) => {
   const one = h && freeOne(h, world.free())

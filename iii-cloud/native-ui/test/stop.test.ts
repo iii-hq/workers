@@ -98,6 +98,12 @@ describe('Stop is whole inside the page', () => {
         const at = all.findIndex(isStop)
         const [stop, words] = [all[at], all.slice(0, at).filter((s) => s.node.type === 'Text')]
         const says = `${width}, text ${text}`
+        // A second line would be under the bar's edge.
+        const second = words.filter((s) => s.node.props?.text !== 'It may deploy to production.')
+        expect(
+          second.map((s) => s.node.props?.maxLines),
+          says,
+        ).toEqual([1, 1, 1])
         expect([Math.round(stop.to - stop.from), stop.to <= width - 8], says).toEqual([Math.round(stop.needs), true])
         expect(
           words.filter((s) => s.to > stop.from),
