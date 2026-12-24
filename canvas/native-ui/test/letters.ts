@@ -78,13 +78,10 @@ const shownKeys = (keys: string) =>
 /** It scrolls downwards, and has neither a height nor a weight. */
 const isLoose = (node: Node): boolean =>
   node.type === 'Scroll' && node.props?.axis !== 'horizontal' && !weight(node) && !(Number(node.props?.height) > 0)
-/** On an iPhone what is loose takes all the height there is. On Android, `hugs`, what one writes with is made of such. */
-export function endless(node: Node, hugs = false): string[] {
-  if (hugs && node.props?.testTag === 'over') return []
+/** On an iPhone what is loose takes all the height there is. */
+export function endless(node: Node): string[] {
   if (isLoose(node)) return [`a Scroll with no end: ${node.props?.testTag ?? kids(node)[0]?.type}`]
-  return node.type === 'Scroll' && node.props?.axis !== 'horizontal'
-    ? []
-    : kids(node).flatMap((one) => endless(one, hugs))
+  return node.type === 'Scroll' && node.props?.axis !== 'horizontal' ? [] : kids(node).flatMap(endless)
 }
 
 /** How wide it is when nothing holds it back. */
@@ -148,8 +145,9 @@ function tall(node: Node, most: number): number {
     // It grows with its words, unless it is of one line.
     const least = Number(props.lines ?? 1)
     const said = { ...node, props: { text: props.value ?? '' } }
-    const lines = least > 1 ? Math.max(least, linesOf(said, room - sides(node) - 24)) : 1
-    return Math.max(44, lines * 20 * letters + 24)
+    // Of one line it has nothing over it and under it but what makes it 44 dp tall.
+    if (least === 1) return Math.max(44, 20 * letters + 4)
+    return Math.max(least, linesOf(said, room - sides(node) - 24)) * 20 * letters + 24
   }
   const all = kids(node)
   const rooms = roomsIn(node, room)

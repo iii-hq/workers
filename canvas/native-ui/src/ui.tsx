@@ -26,7 +26,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { ask } from './actions'
-import { largest, type Place, pageTall } from './fit'
+import { grows, largest, type Place, pageTall } from './fit'
 import type { NoPictures } from './model/api'
 import { wordsWidth } from './model/letters'
 import type { Picture } from './model/library'
@@ -187,43 +187,50 @@ export function Under(props: {
   )
 }
 
+/**
+ * What lies over a surface, so wide (`over`), and keeps its touches. On a phone and a tablet a finger goes through a card
+ * to the surface under it wherever nothing in the card listens: a drag there moved the canvas. A Scroll listens, also
+ * with nothing to scroll, and no screen reader takes it for a button. This one scrolls sideways: it is as tall as what
+ * is in it, and keeps that to what is left, where one that scrolls down takes all the height there is on an iPhone and
+ * gives all the height it wants on Android. A computer keeps what is on a card to the card.
+ */
+export const Keeps = (props: { over?: number; children: JSX.Element }) => (
+  <Show when={props.over && grows()} fallback={props.children}>
+    <Scroll axis="horizontal">{props.children}</Scroll>
+  </Show>
+)
 /** As tall as what is in it, or `height`: then it scrolls, and what is of another begins at its top. */
 export const Upto = (props: {
   height: number | undefined
   of?: string
   testTag?: string
   padding?: [number, number, number, number]
-  /** Over a surface: it keeps every touch (`Keeps`). */
-  over?: boolean
+  over?: number
   children: JSX.Element
 }) => (
   <Show
-    when={props.height || (props.over && isAndroid())}
-    fallback={<Column padding={props.padding}>{props.children}</Column>}
-  >
-    <Show when={props.of ?? 'all'} keyed>
-      {(_of) => (
-        <Scroll
-          testTag={props.testTag}
-          height={props.height ? props.height + (props.padding?.[0] ?? 0) + (props.padding?.[2] ?? 0) : undefined}
-          padding={props.padding}
-        >
+    when={props.height}
+    fallback={
+      <Keeps over={props.over}>
+        <Column width={props.over} padding={props.padding}>
           {props.children}
-        </Scroll>
-      )}
-    </Show>
-  </Show>
-)
-export const isAndroid = (): boolean => iii.env.platform === 'android'
-/**
- * On Android a finger goes through a card to the surface under it wherever nothing in the card listens: a drag there
- * moved the canvas. A Scroll listens, also with nothing to scroll, and no screen reader takes it for a button. The
- * other hosts keep what is on a card to the card. This one, `over` a surface and so wide, scrolls sideways: in one that
- * scrolls down all has the height it wants, and nothing in it is kept to what is left.
- */
-export const Keeps = (props: { over?: number; children: JSX.Element }) => (
-  <Show when={props.over} fallback={props.children}>
-    <Scroll axis="horizontal">{props.children}</Scroll>
+        </Column>
+      </Keeps>
+    }
+  >
+    {(height) => (
+      <Show when={props.of ?? 'all'} keyed>
+        {(_of) => (
+          <Scroll
+            testTag={props.testTag}
+            height={height() + (props.padding?.[0] ?? 0) + (props.padding?.[2] ?? 0)}
+            padding={props.padding}
+          >
+            {props.children}
+          </Scroll>
+        )}
+      </Show>
+    )}
   </Show>
 )
 

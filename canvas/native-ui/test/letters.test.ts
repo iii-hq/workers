@@ -32,13 +32,13 @@ const ALL: [string, object & { width: number; windowClass: 'compact' | 'wide' }]
 ]
 const noneIsCut = (where: string, env: object & { width: number }, inst?: number, height?: number) => {
   const { platform = 'android' } = env as { platform?: string }
-  const [times, isAndroid] = [['macos', 'web'].includes(platform) ? 1 : 2, platform === 'android']
+  const times = ['macos', 'web'].includes(platform) ? 1 : 2
   const tree = host.tree(inst) as Node
   // What stands under the screens on a phone is whole downwards too: less than the window is the app's.
   const { windowClass, height: high } = env as { windowClass?: string; height?: number }
   const under = windowClass === 'compact' && high ? [...heights(tree, env.width, high - 54, times)] : []
   const low = under.filter(([tag]) => tag.startsWith('cut ')).map(([tag, h]) => `${tag}: ${h} is left`)
-  expect([where, ...cut(tree, env.width, height, times), ...endless(tree, isAndroid), ...low]).toEqual([where])
+  expect([where, ...cut(tree, env.width, height, times), ...endless(tree), ...low]).toEqual([where])
 }
 const drafts = (w: World, n: number) => {
   const c = w.canvases.find((one) => one.id === 'checkout') as World['canvases'][0]

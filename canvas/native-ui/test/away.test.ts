@@ -291,28 +291,45 @@ describe('put away, one writes over the canvas', () => {
   })
   const LYING: Env = { windowClass: 'wide', width: 796, height: 350, platform: 'android' }
   const LONG = 'Before the total, or only once one knows what it costs? '.repeat(12)
-  /** What of it a finger goes through on Android: all that isn't in something that listens. */
-  const holes = (node: Node): string[] => {
+  /** What of it a finger goes through on a phone and a tablet: all that isn't in something that listens. */
+  const holes = (node: Node, wide: number): string[] => {
     const { testTag, visible, padding, gap, height } = node.props ?? {}
     // It has some, or as much as what is in it.
     if (height === 0) return [`${node.type} ${testTag ?? ''}, 0 dp tall`]
-    if (visible === false || ['Scroll', 'Button', 'TextField'].includes(node.type)) return []
+    if (visible === false || ['Button', 'TextField'].includes(node.type)) return []
+    // One that scrolls sideways is as wide as what is in it.
+    if (node.type === 'Scroll' && node.props?.axis !== 'horizontal') return []
+    if (node.type === 'Scroll') {
+      const [only] = node.slots?.children ?? []
+      return only?.props?.width === wide ? [] : [`${only?.props?.width} of ${wide} dp`]
+    }
     const all = Object.values(node.slots ?? {}).flat()
     // What is over one that listens, and no taller, lets nothing through to the surface.
     const under = node.type === 'Box' && all.find((n) => n.type === 'Scroll')
     if (under) {
-      const [least, most] = [{ type: 'Column', slots: { children: [under] } }, node].map(
-        (n) =>
-          heights({ type: 'Column', slots: { children: [{ ...n, props: { testTag: 'it' } }] } }, 264, 900, 1).get(
-            'it',
-          ) ?? 0,
-      )
-      return least < most ? [`${most - least} dp over what listens`] : []
+      const page = (n: Node) => ({
+        type: 'Column',
+        slots: { children: [{ type: 'Column', props: { testTag: 'it' }, slots: { children: [n] } }] },
+      })
+      const over = [1, 1.6, 2].flatMap((times) => {
+        const [first, ...more] = [under, ...all.filter((n) => n !== under)].map((n) =>
+          heights(page(n), wide, 9_000, times),
+        )
+        const [tall, ends] = [first.get('it') ?? 0, more[0].get('it') ?? 0]
+        const top = (under.slots?.children[0].props?.padding as number[])[0]
+        // What is under the field is 10 dp under it, however many words there are.
+        const apart = tall - top - (first.get('words') ?? 0) - ends
+        return [
+          ...(ends > tall ? [`${ends - tall} dp over what listens, with letters ${times}`] : []),
+          ...(Math.abs(apart - 10) > 1 ? [`${apart} dp under the field, with letters ${times}`] : []),
+        ]
+      })
+      return [...over, ...holes(under, wide)]
     }
-    const wide = [padding ?? (node.type === 'Card' ? 14 : 0)].flat().map(Number)
+    const around = [padding ?? (node.type === 'Card' ? 14 : 0)].flat().map(Number)
     const between = all.length > 1 ? Number(gap ?? (node.type === 'Card' ? 8 : 0)) : 0
-    const own = !all.length || Math.max(...wide, between) > 1 ? [`${node.type} ${testTag ?? ''}`] : []
-    return [...own, ...all.flatMap(holes)]
+    const own = !all.length || Math.max(...around, between) > 1 ? [`${node.type} ${testTag ?? ''}`] : []
+    return [...own, ...all.flatMap((n) => holes(n, wide))]
   }
   const ASKED: [string, string | null][] = [
     ['a note', null],
@@ -335,15 +352,29 @@ describe('put away, one writes over the canvas', () => {
     await settle()
   }
   describe.each(TOUCH)('and a drag on it moves nothing under it, on %s', (_, env) => {
-    it.each(ASKED)('%s', async (_, question) => {
-      await write(question, env)
-      const [card] = Object.values((host.find('over') as unknown as Node).slots ?? {}).flat() as Node[]
-      expect([card.type, ...holes(card)]).toEqual(['Card'])
-      host.dispose()
-      // An iPad keeps it to the card by itself, and a Scroll would take all the height there is.
-      await write(question, { ...env, platform: 'ipados' })
-      expect(endless(host.find('over') as unknown as Node)).toEqual([])
+    describe.each(['android', env.width === LYING.width ? 'ios' : 'ipados'])('with %s', (platform) => {
+      it.each(ASKED)('%s', async (_, question) => {
+        await write(question, { ...env, platform })
+        for (const said of ['', 'Before the total. '.repeat(30)]) {
+          await host.type('words', said)
+          const over = host.find('over') as unknown as Node
+          const [card] = Object.values(over.slots ?? {}).flat() as Node[]
+          expect([card.type, ...holes(card, Number(over.props?.width) - 2 * 12)]).toEqual(['Card'])
+          // One that scrolls down with no height would take all there is on an iPad.
+          expect(endless(over)).toEqual([])
+        }
+      })
     })
+  })
+  it('a computer keeps what is on a card to the card: nothing in it scrolls but its ready-made words', async () => {
+    await write(null, DESKTOP as never)
+    const scrolls = (node: Node): string[] => [
+      ...(node.type === 'Scroll' ? [String(node.props?.testTag)] : []),
+      ...Object.values(node.slots ?? {})
+        .flat()
+        .flatMap(scrolls),
+    ]
+    expect(scrolls(host.find('over') as unknown as Node)).toEqual(['beginnings'])
   })
   it.each(
     LETTERS,

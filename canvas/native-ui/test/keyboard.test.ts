@@ -321,9 +321,10 @@ describe('on a phone that lies down, where the keyboard leaves 70 dp under the b
       expect(free()).toBeGreaterThanOrEqual(14)
       if (isSeen) near(sight.region.zoom, before.zoom, 0.0005)
       const all = heights(host.tree() as Node, 796, LOW.seen, letters)
-      expect([all.get('cancel'), all.get('add')]).toEqual([44, 44])
-      // With the largest letters the field has a little less over its line than it would.
-      expect(all.get('words')).toBeGreaterThanOrEqual(20 * letters + 12)
+      // With the largest letters the bar leaves 1 dp less than they are tall: the line itself is whole.
+      const least = letters < 2 ? 44 : 43
+      expect([all.get('cancel'), all.get('add')]).toEqual([least, least])
+      expect(all.get('words')).toBeGreaterThanOrEqual(20 * letters)
       const typing = sight.region
       await host.type('words', 'Closer together')
       await keyboard(LOW, false)

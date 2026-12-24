@@ -45,7 +45,7 @@ import {
 } from './model/words'
 import type { Notebook, Unfinished } from './pen'
 import { clock, now, OnScreen } from './store'
-import { Each, FLUSH, isAndroid, isTight, Keeps } from './ui'
+import { Each, FLUSH, isTight, Keeps } from './ui'
 
 /** What the agent asks back about a note and, while nobody answered, the way to answer. */
 export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => void }) => (
@@ -425,7 +425,7 @@ export function WriteNote(props: {
   const pad = () => props.pad ?? [0, 0, 0, 0]
   return (
     <Show
-      when={(props.compact || props.low) && isAndroid()}
+      when={(props.compact || props.low) && grows()}
       fallback={
         <Column gap={10} padding={props.pad} testTag="writing">
           <Show when={!props.compact && !props.low}>
@@ -437,7 +437,7 @@ export function WriteNote(props: {
       }
     >
       {/* The field grows with its words, and a Column gives its children their height in order: many words left the
-          buttons none. Here theirs is around the field, which scrolls in what is left. */}
+          buttons none. Here theirs is around the field, which on Android scrolls in what is left. */}
       <Box testTag="writing" contentAlign="bottomStart">
         <Keeps over={props.over}>
           <Column

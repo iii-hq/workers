@@ -291,7 +291,7 @@ function WriteLow(props: { desk: Desk; over?: boolean }) {
           height={place().height}
           of={desk.asked() ?? undefined}
           padding={[10, PAD, 0, PAD]}
-          over={props.over}
+          over={props.over ? overWidth() : undefined}
         >
           <Asked desk={desk} />
         </Upto>
@@ -383,7 +383,7 @@ function WriteOver(props: { desk: Desk }) {
         <Show
           when={!isLying()}
           fallback={
-            <Upto height={undefined} padding={[5, 6, 5, 6]} over>
+            <Upto height={undefined} padding={[5, 6, 5, 6]} over={overWidth()}>
               <WriteNote desk={desk} line />
             </Upto>
           }
