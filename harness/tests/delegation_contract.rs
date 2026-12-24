@@ -504,8 +504,12 @@ impl Stack {
     }
 }
 
-async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+async fn eventually(what: &str, done: impl FnMut() -> bool) {
+    eventually_within(Duration::from_secs(5), what, done).await;
+}
+
+async fn eventually_within(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -956,4 +960,232 @@ async fn a_send_waits_behind_one_takeover_at_most() {
         .await
         .expect("a takeover gives the lock back");
     assert_eq!(stack.sent(DISPOSE).len(), 1);
+}
+
+/// A one-shot observer of the parent's on the state key `run/go`.
+const AWAITED: &str = "sub_go";
+const VALUE: &str = "written while away";
+
+/// What is stored when a parent waits for a state key and its harness stops.
+async fn killed_waiting_for_a_key() -> Arc<Mutex<Store>> {
+    let stack = Stack::new(true).await;
+    let now = harness::types::message::AgentMessage::now_ms();
+    let binding: Binding = serde_json::from_value(json!({
+        "id": AWAITED, "observer_id": AWAITED,
+        "source": { "function_id": "state::on-changed", "filters": {
+            "input.scope": { "$eq": "run" }, "input.key": { "$eq": "go" } } },
+        "owner": { "session_id": PARENT },
+        "target": { "function_id": "harness::send" },
+        "lifecycle": { "once": true, "expires_at": now + 600_000 },
+        "created_at": now,
+    }))
+    .unwrap();
+    let store = stack.store.clone();
+    store.lock().unwrap().put(
+        "harness_binding",
+        AWAITED,
+        serde_json::to_value(binding).unwrap(),
+    );
+    store
+}
+
+/// How often the harness read the awaited key.
+fn key_reads(stack: &Stack) -> usize {
+    let reads = stack.sent("state::get");
+    reads.iter().filter(|read| read["scope"] == "run").count()
+}
+
+/// How often the harness observed for the awaiting binding.
+fn awaited_observes(stack: &Stack) -> usize {
+    let observes = stack.sent("observe");
+    observes.iter().filter(|o| o["id"] == AWAITED).count()
+}
+
+/// How often the parent was told the awaited value.
+fn told(stack: &Stack) -> usize {
+    let texts = texts(stack, PARENT);
+    texts.iter().filter(|text| text.contains(VALUE)).count()
+}
+
+/// The parent is told the value, and told it once.
+async fn told_once(stack: &Stack) {
+    eventually("the parent is told the value", || told(stack) > 0).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(told(stack), 1, "{:?}", texts(stack, PARENT));
+}
+
+// Prevents: a harness that overflows its stack when the startup sweep delivers a
+// state change it missed: the whole delivery runs inside the sweep, here on this
+// test's thread, whose stack is as big as a worker thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_missed_while_down_is_delivered_by_the_startup_sweep() {
+    let store = killed_waiting_for_a_key().await;
+    store.lock().unwrap().put("run", "go", json!(VALUE));
+    let stack = Stack::over(store).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    assert_eq!(told(&stack), 1, "the sweep delivers it itself");
+    told_once(&stack).await;
+    assert_eq!(key_reads(&stack), 1);
+}
+
+// Prevents: a session never told of a state change that came while the harness
+// was down, because the first read or the claim after the start failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catch_up_that_failed_at_start_is_tried_again() {
+    for failing in [
+        ("state::get", "run"),
+        ("harness::state::compare-and-set", "harness_binding"),
+    ] {
+        let store = killed_waiting_for_a_key().await;
+        {
+            let mut store = store.lock().unwrap();
+            store.put("run", "go", json!(VALUE));
+            store.failing = Some(failing);
+        }
+        let stack = Stack::over(store.clone()).await;
+        harness::bindings::gc::run(&stack.deps).await;
+        assert_eq!(key_reads(&stack), 1, "{failing:?}");
+        assert_eq!(told(&stack), 0, "{failing:?}");
+
+        store.lock().unwrap().failing = None;
+        told_once(&stack).await;
+        assert_eq!(awaited_observes(&stack), 1, "{failing:?}");
+    }
+}
+
+// Prevents: the same loss after the harness was away past the engine's grace
+// period, when it observes the binding again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catch_up_that_failed_after_an_absence_is_tried_again() {
+    let store = killed_waiting_for_a_key().await;
+    let stack = Stack::over(store.clone()).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    let first = stack.deps.observer_handles.get(AWAITED).unwrap();
+    eventually("the key is observed", || {
+        first.state() == ObserverState::Active
+    })
+    .await;
+    assert_eq!(key_reads(&stack), 1);
+
+    {
+        let mut store = store.lock().unwrap();
+        store.put("run", "go", json!(VALUE));
+        store.failing = Some(("state::get", "run"));
+    }
+    let disposed = json!({ "type": "observerstatechanged", "id": AWAITED,
+        "state": "disposed", "fires": 0,
+        "reason": { "code": "OBSERVER_DISCONNECTED", "message": "away too long" } });
+    stack.push.send(disposed).unwrap();
+    eventually("the catch-up reads the key", || key_reads(&stack) == 2).await;
+    assert_eq!(told(&stack), 0);
+
+    store.lock().unwrap().failing = None;
+    told_once(&stack).await;
+    assert_eq!(awaited_observes(&stack), 2);
+}
+
+// Prevents: a catch-up that goes on for a binding that was removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_catch_up_ends_with_its_binding() {
+    let store = killed_waiting_for_a_key().await;
+    store.lock().unwrap().failing = Some(("state::get", "run"));
+    let stack = Stack::over(store.clone()).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    assert_eq!(key_reads(&stack), 1);
+
+    store
+        .lock()
+        .unwrap()
+        .put("harness_binding", AWAITED, Value::Null);
+    // The next two tries would come after one and three seconds.
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    assert_eq!(key_reads(&stack), 1);
+}
+
+// Prevents: a paid turn per try while the claim fails, in a session whose last
+// turn has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catch_up_whose_claim_fails_starts_no_turn() {
+    let store = killed_waiting_for_a_key().await;
+    {
+        let mut store = store.lock().unwrap();
+        let mut turn = store.get("harness_turn", PARENT);
+        turn["status"] = json!("completed");
+        store.put("harness_turn", PARENT, turn);
+        store.put("run", "go", json!(VALUE));
+        store.failing = Some(("harness::state::compare-and-set", "harness_binding"));
+    }
+    let stack = Stack::over(store.clone()).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    // The third try comes after three seconds.
+    let limit = Duration::from_secs(10);
+    eventually_within(limit, "the catch-up is tried three times", || {
+        key_reads(&stack) >= 3
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    assert!(
+        texts(&stack, PARENT).is_empty(),
+        "{:?}",
+        texts(&stack, PARENT)
+    );
+    let turn = store.lock().unwrap().get("harness_turn", PARENT);
+    assert_eq!(turn["turn_id"], "t_p", "{turn}");
+}
+
+// Prevents: a missed state change spent on a session of another harness whose
+// worker connects after this one started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catch_up_waits_for_the_worker_of_its_session() {
+    let store = killed_waiting_for_a_key().await;
+    {
+        let mut store = store.lock().unwrap();
+        store.sessions.get_mut(PARENT).unwrap()["harness"] = json!("cc");
+        store.put("run", "go", json!(VALUE));
+        store.failing = Some((DESCRIBE, ""));
+    }
+    let stack = Stack::over(store.clone()).await;
+    harness::bindings::gc::run(&stack.deps).await;
+    assert_eq!(key_reads(&stack), 1);
+    let binding = store.lock().unwrap().get("harness_binding", AWAITED);
+    assert_eq!(binding["fires"], 0, "{binding}");
+
+    store.lock().unwrap().failing = None;
+    told_once(&stack).await;
+    assert_eq!(stack.sent(TURN).len(), 1);
+}
+
+// Prevents: a missed state change that waits for a worker that is gone, though
+// the turn still recorded as running there takes it into its queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catch_up_queues_behind_a_running_turn_of_a_gone_worker() {
+    let store = killed_waiting_for_a_key().await;
+    {
+        let mut store = store.lock().unwrap();
+        store.sessions.get_mut(PARENT).unwrap()["harness"] = json!("cc");
+        store.put(
+            "harness_ext_turn",
+            PARENT,
+            json!({
+                "session_id": PARENT, "turn_id": "t_cc", "harness": "cc", "namespace": "cc",
+                "name": "Claude Code", "worker": "fake", "status": "running", "started_at": 1,
+            }),
+        );
+        store.put("run", "go", json!(VALUE));
+        store.failing = Some((DESCRIBE, ""));
+    }
+    let stack = Stack::over(store.clone()).await;
+    harness::bindings::gc::run(&stack.deps).await;
+
+    assert!(stack.sent(TURN).is_empty());
+    let store = store.lock().unwrap();
+    let queued: Vec<String> = store
+        .state
+        .iter()
+        .filter(|((scope, _), _)| scope == "harness_queue")
+        .map(|(_, row)| row.to_string())
+        .collect();
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert!(queued[0].contains(VALUE), "{queued:?}");
 }

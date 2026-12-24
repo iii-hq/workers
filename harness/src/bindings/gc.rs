@@ -22,6 +22,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::deps::Deps;
@@ -55,11 +56,12 @@ const RUN_AGAIN_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 /// one): a session whose ancestry never reads must not keep the clock going.
 const BLOCKED_SWEEPS: u32 = 8;
 
-/// How a startup sweep ended.
+/// How a startup sweep, or one more try of a catch-up ([`catch_up_again`]),
+/// ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sweep {
     Done,
-    /// The bindings could not be read.
+    /// The bindings, or what a catch-up needs, could not be read.
     Unread,
     /// A failed read or write left some bindings as they were.
     Blocked,
@@ -132,7 +134,14 @@ async fn run_again<F, Fut>(
 /// observers whose record disappeared — then re-create every surviving
 /// binding's observer from the durable record and deliver one-shot state
 /// observers whose key was written while no observer existed for it.
-async fn sweep_once(deps: &Deps) -> Sweep {
+///
+/// Boxed here, not at the call: it sends notices, and [`run`] would hold that
+/// state in its poll frame more than once, below every delivery of the sweep.
+fn sweep_once(deps: &Deps) -> BoxFuture<'_, Sweep> {
+    Box::pin(sweep_once_inner(deps))
+}
+
+async fn sweep_once_inner(deps: &Deps) -> Sweep {
     let migrated = super::migrate::run(deps).await;
     let store = deps.bindings().await;
     let bindings = match store.list().await {
@@ -392,9 +401,13 @@ async fn recreate_observer(
     }
     super::compose::schedule(deps, &binding);
     drop(_topology);
+    let caught_up = catch_up_state_observer(deps, &binding).await;
+    if caught_up == CatchUp::Unknown {
+        spawn_catch_up_again(deps, &binding.id);
+    }
     Recreated::Settled {
         reattached,
-        caught_up: catch_up_state_observer(deps, &binding).await,
+        caught_up: caught_up == CatchUp::Delivered,
     }
 }
 
@@ -529,20 +542,36 @@ fn state_observer_catchup(binding: &crate::bindings::Binding) -> Option<(String,
     }
 }
 
+/// What one catch-up of a state observer found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatchUp {
+    Delivered,
+    /// Nothing was missed, or this binding does not take it (any more).
+    Nothing,
+    /// Not known or not claimed yet, so worth another try: a read or the
+    /// claim failed, or the session to notify cannot be reached.
+    Unknown,
+}
+
 /// Deliver the notification a lost observer missed: the watched key already holds a
 /// value, so the value read NOW stands in for the missed event (the
 /// `state::on-changed` event shape). Biased deliberately toward firing — a
 /// spurious notification costs one extra turn once, a lost one strands the owner
 /// forever — and the delivery claim keeps it exactly-once against a racing
-/// live fire.
-async fn catch_up_state_observer(deps: &Deps, binding: &crate::bindings::Binding) -> bool {
+/// live fire. A dispatch that fails after the claim is not tried again, as for
+/// a live fire.
+async fn catch_up_state_observer(deps: &Deps, binding: &crate::bindings::Binding) -> CatchUp {
     let Some((scope, key)) = state_observer_catchup(binding) else {
-        return false;
+        return CatchUp::Nothing;
     };
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let value = match crate::state::state_get(&deps.iii, &scope, &key, timeout_ms).await {
-        Ok(v) if !v.is_null() => v,
-        _ => return false,
+        Ok(v) if v.is_null() => return CatchUp::Nothing,
+        Ok(v) => v,
+        Err(error) => {
+            tracing::warn!(binding = %binding.id, %error, "state observer catch-up could not read its key; trying again");
+            return CatchUp::Unknown;
+        }
     };
     let event = json!({
         "type": "state",
@@ -553,8 +582,12 @@ async fn catch_up_state_observer(deps: &Deps, binding: &crate::bindings::Binding
         "new_value": value,
         "replayed": true,
     });
-    let metadata = json!({ "__binding": binding.id });
-    match crate::functions::observer_deliver::handle(deps, event, Some(metadata), None).await {
+    // Asked before the claim: a dispatch that finds no worker spends it.
+    if let Err(error) = notified_session_route(deps, binding).await {
+        tracing::warn!(binding = %binding.id, %error, "state observer catch-up cannot reach its session; trying again");
+        return CatchUp::Unknown;
+    }
+    match crate::functions::observer_deliver::replay(deps, event, &binding.id).await {
         Ok(result) => {
             tracing::info!(
                 binding = %binding.id,
@@ -563,12 +596,78 @@ async fn catch_up_state_observer(deps: &Deps, binding: &crate::bindings::Binding
                 result = ?result,
                 "replayed missed state notification"
             );
-            result.delivered
+            match result.gate.as_deref() {
+                None => CatchUp::Delivered,
+                // The record could not be read or claimed.
+                Some("store") => CatchUp::Unknown,
+                Some(_) => CatchUp::Nothing,
+            }
         }
         Err(e) => {
-            tracing::warn!(binding = %binding.id, error = %e, "state observer catch-up failed");
-            false
+            tracing::warn!(binding = %binding.id, error = %e, "state observer catch-up failed; trying again");
+            CatchUp::Unknown
         }
+    }
+}
+
+/// An error while the session `binding` notifies cannot be reached: another
+/// harness runs it, and that one's worker has not registered yet, say. While
+/// a turn of that harness is still recorded as running, the notification is
+/// queued behind it, worker or not.
+async fn notified_session_route(
+    deps: &Deps,
+    binding: &crate::bindings::Binding,
+) -> Result<(), crate::error::HarnessError> {
+    if binding.target.function_id != crate::functions::SEND_ID {
+        return Ok(());
+    }
+    let session_id = super::expiry::notified_session(binding);
+    let route = crate::functions::harnesses::resolve_route(deps, None, Some(session_id)).await;
+    let Err(error) = route else {
+        return Ok(());
+    };
+    if error.rejected_code().as_deref() == Some("harness_unavailable")
+        && crate::functions::ext_turn::get_record(deps, session_id)
+            .await?
+            .is_some_and(|turn| turn.status == crate::types::turn::TurnStatus::Running)
+    {
+        return Ok(());
+    }
+    Err(error)
+}
+
+/// Catch `binding_id` up again in the background, on the startup sweep's
+/// clock ([`run_again`]), until it is known whether its observer missed a
+/// notification. Its observer stays as it is.
+fn spawn_catch_up_again(deps: &Deps, binding_id: &str) {
+    let (deps, binding_id) = (deps.clone(), binding_id.to_string());
+    let changes = crate::engine_events::subscribe_changes();
+    tokio::spawn(async move {
+        run_again(Sweep::Unread, changes, || {
+            catch_up_again(&deps, &binding_id)
+        })
+        .await;
+    });
+}
+
+/// One more try, from the stored record: done as well once the binding fired,
+/// was removed or ran out. A dead observer is left to [`observe_again`], which
+/// catches up itself.
+async fn catch_up_again(deps: &Deps, binding_id: &str) -> Sweep {
+    if is_dead(deps, binding_id) {
+        return Sweep::Done;
+    }
+    let binding = match deps.bindings().await.get(binding_id).await {
+        Ok(Some(binding)) => binding,
+        Ok(None) => return Sweep::Done,
+        Err(_) => return Sweep::Unread,
+    };
+    if binding.is_exhausted(crate::subscriptions::fired::now_ms()) {
+        return Sweep::Done;
+    }
+    match catch_up_state_observer(deps, &binding).await {
+        CatchUp::Unknown => Sweep::Unread,
+        CatchUp::Delivered | CatchUp::Nothing => Sweep::Done,
     }
 }
 
