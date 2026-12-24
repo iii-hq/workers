@@ -206,9 +206,15 @@ through one is a handoff. A session without a recorded harness records what
 it read as (`metadata.agent`, then `iii`). A session that came back to a
 harness has the current one in the list too; leave it out when you show the
 earlier ones. `session::list`, `session::get`, `session::on-created` and
-`session::on-meta-updated` carry the field, `fork` copies it, and archiving
-keeps it. It is absent when nothing was recorded, which includes every move
-made before the field existed.
+`session::on-meta-updated` carry the field, and archiving keeps it. It is
+absent when nothing was recorded, which includes every move made before the
+field existed.
+
+`fork` keeps the harnesses that ran within the messages it copies, as far as
+these counts tell. They can name a harness that never ran in the fork, or miss
+one that did, in two cases: a harness ran more than once, because only its last
+run is stored, or the session has branches, because the counts cover all of
+them and a fork copies one path.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render

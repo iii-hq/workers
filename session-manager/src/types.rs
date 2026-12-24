@@ -892,6 +892,11 @@ impl SessionMeta {
     /// `message_count` messages: the harnesses that ran within them, with no
     /// count above the fork's own, so its next move still sees which harness
     /// ran. `None` for a fork without messages.
+    ///
+    /// The counts alone decide, so it can name a harness that never ran in the
+    /// fork, or miss one that did: when a harness ran more than once (only its
+    /// last run is stored), and when the session has branches (the counts
+    /// cover all of them, `message_count` only the copied path).
     pub fn earlier_harnesses_for_fork(&self, message_count: u64) -> Option<Vec<EarlierHarness>> {
         if message_count == 0 {
             return None;
