@@ -1782,7 +1782,7 @@ const DENY: [&str; 4] = [
     "shell::workspace::*",
 ];
 /// What calls a function later, or somewhere else, in its own name: the mark that says an agent asked is gone by then.
-/// `iii-permissions.yaml` and `code-runner` refuse the same.
+/// Only a hand-off's own chat is without them: this worker refuses what they call, whoever has it called.
 pub const LATER: [&str; 9] = [
     // The relay's own name goes with it: another one makes a connection look like somebody else's.
     "engine::workers::register",

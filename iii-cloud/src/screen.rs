@@ -278,8 +278,6 @@ fn machines(name: &str) -> bool {
 pub(crate) enum Behind {
     /// What its name says.
     ItsName,
-    /// The worker that runs the person's schedules.
-    Cron,
     /// Something that calls for others. In words, for the person.
     Relay(String),
     /// The engine did not say.
@@ -325,9 +323,6 @@ pub(crate) async fn behind(ctx: &Ctx, name: &str, id: Option<&str>) -> Behind {
     };
     if let Some(f) = functions.iter().find(|f| is_relays(f)) {
         return Behind::Relay(is(f));
-    }
-    if functions.iter().any(|f| f.starts_with("cron::")) {
-        return Behind::Cron;
     }
     // With a screen's name, and something of its own that others call.
     match is_screen(name).then(|| not_its_own(name, &functions)) {

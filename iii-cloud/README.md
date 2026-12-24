@@ -241,9 +241,9 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   the words of a wallet; one under a name in another language (`senha`, `contraseña`); a token whose beginning it
   doesn't know.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
-- **Code that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make a
-  secret is refused, and `code-runner` refuses the last two to the code it runs. That code can still deploy and
-  promote, and reach all four through `engine::queue::enqueue` or a schedule.
+- **A program that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make
+  a secret is refused, and so is one from the code it gives to `code-runner`, from a queue, from a schedule and from an
+  observer that one of those made. `iii call` in a shell is not: it is what you type too.
 
 ## Automatic mode
 
@@ -414,9 +414,12 @@ everything and production stays yours. The page and the hand-off say so
 - A worker that joins this iii to another one (`bridge`) calls there like any program and
   brings the answer back, so it reaches what is yours there (`iii-cloud::deploy` too). Keep
   `bridge.invoke` from your agents.
-- A schedule keeps the name its maker typed, not where it came from. One made or changed
-  through a queue can carry your name, and then it calls what is yours (`iii-cloud::deploy`
-  too). Closing that is for the worker that keeps the schedules.
+- A schedule calls nothing that is yours here (`PERSON_ONLY`), one of your own either: it keeps
+  the name its maker typed, and an agent can have one made with yours. To restart or go back at a
+  time of your choice, let a script of yours call `iii call iii-cloud::api::write`.
+- What an agent puts in a queue is called without its mark, so what your permissions refuse to it
+  or ask you about is reached there: a program (`shell::exec`), and with it `iii call`. This worker
+  can't see that. Whoever keeps the permissions can close it with `!engine::queue::enqueue`.
 
 | Function | Args | Does |
 |---|---|---|

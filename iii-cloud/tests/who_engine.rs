@@ -51,6 +51,18 @@ fn worker(engine: &RealEngine, variable: &str) -> Option<Worker> {
     Some(Worker(child, dir))
 }
 
+/// The cron worker has its schedules.
+async fn ready(iii: &IIIClient) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let list = || call(iii, "cron::schedules::list", json!({}));
+        while list().await.is_ok_and(|l| l["store"] != "ready") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 fn code(r: Result<Value, Error>) -> String {
     match r {
         Ok(_) => "yes".into(),
@@ -80,14 +92,6 @@ type Seen = Arc<Mutex<Vec<(Caller, String)>>>;
 
 /// `test::who`, in the worker itself: who the call it serves is from, and what `persons_call` says of it.
 async fn who(engine: &RealEngine, iii: &Arc<IIIClient>) -> (Seen, tempfile::TempDir) {
-    who_at(engine, iii, "test::who").await
-}
-
-async fn who_at(
-    engine: &RealEngine,
-    iii: &Arc<IIIClient>,
-    function: &'static str,
-) -> (Seen, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
         data_dir: dir.path().to_string_lossy().into_owned(),
@@ -103,7 +107,7 @@ async fn who_at(
     let seen = Seen::default();
     let sink = seen.clone();
     iii.register_function(
-        function,
+        "test::who",
         RegisterFunction::new_async(move |_: Value| {
             let (ctx, sink) = (ctx.clone(), sink.clone());
             async move {
@@ -117,7 +121,7 @@ async fn who_at(
             }
         }),
     );
-    engine.function(iii, function).await;
+    engine.function(iii, "test::who").await;
     (seen, dir)
 }
 
@@ -889,69 +893,198 @@ async fn an_observer_is_whoever_made_it_on_a_real_engine() {
     }
 }
 
-/// C1. The cron worker calls in its own name: a schedule the person made works as before, and one that came another way
-/// reaches nothing of theirs.
+/// With nothing of the engine taken from an agent: whatever it has called later for it, production stays as it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_schedule_of_the_persons_works_and_no_other_does() {
+async fn what_an_agent_has_called_later_changes_nothing_in_production() {
     let Some(engine) = RealEngine::start().await else {
         return skipped();
     };
-    let (Some(_state), Some(_cron)) = (worker(&engine, "STATE_BIN"), worker(&engine, "CRON_BIN"))
-    else {
-        eprintln!("skipped: STATE_BIN or CRON_BIN unset (the real cron did not run)");
+    let (Some(_queue), Some(_state), Some(_cron)) = (
+        queue(&engine),
+        worker(&engine, "STATE_BIN"),
+        worker(&engine, "CRON_BIN"),
+    ) else {
+        eprintln!("skipped: QUEUE_BIN, STATE_BIN or CRON_BIN unset (the real workers did not run)");
         return;
     };
+    let s = setup().await;
+    let (id, chat) = s.trusted().await;
     let iii = engine.client("iii-cloud").await;
-    let (seen, _dir) = who_at(&engine, &iii, "iii-cloud::deploy").await;
-    engine.function(&iii, "cron::schedules::create").await;
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let list = || call(&iii, "cron::schedules::list", json!({}));
-        while list().await.is_ok_and(|l| l["store"] != "ready") {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let schedule = json!({
-        "name": "Deploy at three", "expression": "0 0 3 1 1 *",
-        "target": {"function_id": "iii-cloud::deploy", "input": {}},
-    });
-    let make = async |by: &IIIClient| {
-        let made = call(by, "cron::schedules::create", schedule.clone()).await;
-        made.unwrap()["schedule"]["id"].clone()
-    };
-    let fires = async |id: &Value| {
-        call(&iii, "cron::schedules::run", json!({"id": id}))
-            .await
-            .unwrap();
-        let (caller, says) = next(&seen).await;
-        assert_eq!(caller, Caller::Other(Some("cron".into())));
-        says
-    };
-    let person = engine.client("anas-laptop:4242").await;
-    let of_person = make(&person).await;
-    assert_eq!(fires(&of_person).await, "yes");
-
-    // An agent's, straight: cron keeps none that its harness did not check.
+    register(&iii, &s);
+    let (seen, _dir) = who(&engine, &iii).await;
     let harness = engine.client("harness").await;
-    let made = marked(
-        &harness,
-        "a-chat",
+    let guest = engine.client("code-runner").await;
+    for f in [
+        "iii-cloud::auto::set",
+        "queue::define",
+        "engine::queue::enqueue",
         "cron::schedules::create",
-        schedule.clone(),
-    )
-    .await;
-    assert_ne!(code(made), "yes");
-    // Through the queue there is no mark, and the schedule says that the queue made it. Which of the two calls can't be
-    // told, so neither reaches it.
-    let queue = engine.client("queue").await;
-    let of_queue = make(&queue).await;
-    assert_eq!(fires(&of_queue).await, "PERSON_ONLY");
-    assert_eq!(fires(&of_person).await, "PERSON_ONLY");
-    call(&iii, "cron::schedules::delete", json!({"id": of_queue}))
+    ] {
+        engine.function(&harness, f).await;
+    }
+    ready(&iii).await;
+    let clone = tempfile::tempdir().unwrap();
+    let clone = clone.path().join("courier");
+    let of = |path: &str| json!({"method": "POST", "path": format!("/environments/{COURIER}{path}"), "body": {}});
+    let back = of(&format!("/deployments/{V1}/rollback"));
+    let act = |more: Value| {
+        let mut act = json!({"handoff_id": id, "why": "x", "expected_serving": V2});
+        act.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        act
+    };
+    let asks = [
+        ("iii-cloud::api::write", back.clone()),
+        ("iii-cloud::api::write", of("/machines/groups/web/restart")),
+        ("iii-cloud::api::write", of("/machines/engine/restart")),
+        ("iii-cloud::deploy", json!({"check_id": "c-1"})),
+        (
+            "iii-cloud::promote",
+            json!({"from_environment_id": STAGING, "to_environment_id": COURIER}),
+        ),
+        (
+            "iii-cloud::clone",
+            json!({"repository": "acme/courier", "path": clone}),
+        ),
+        (
+            "iii-cloud::values::save",
+            json!({"environment_id": COURIER, "items": [{"name": "POOL_SIZE", "value": "1"}]}),
+        ),
+        (
+            "iii-cloud::secret::generate",
+            json!({"environment_id": COURIER, "name": "SESSION_KEY"}),
+        ),
+        (
+            "iii-cloud::auto::rollback",
+            act(json!({"deployment_id": V1})),
+        ),
+        ("iii-cloud::auto::restart", act(json!({"engine": true}))),
+        (
+            "iii-cloud::auto::set",
+            act(json!({"name": "POOL_SIZE", "value": "1"})),
+        ),
+    ];
+    let mut n = 0;
+    let mut receipt = || {
+        n += 1;
+        format!("r-{n}")
+    };
+    marked(&harness, &chat, "queue::define", json!({"queue": "q"}))
         .await
         .unwrap();
-    assert_eq!(fires(&of_person).await, "yes");
+    let mut later = |function: &str, data: &Value| json!({"queue": "q", "function_id": function, "data": data, "messageReceiptId": receipt()});
+    // The queue calls in the order it was given, so that all before this one was called.
+    let done = async |seen: &Seen, end: Value| {
+        call(&iii, "engine::queue::enqueue", end).await.unwrap();
+        assert_eq!(next(seen).await.0, Caller::Relay("queue".into()));
+    };
+    let unchanged = |how: &str| {
+        assert!(s.writes().is_empty(), "{how}: {:?}", s.writes());
+        assert!(!clone.exists(), "{how}");
+    };
+
+    for (function, payload) in &asks {
+        let own = function.starts_with("iii-cloud::auto::");
+        if !own {
+            let said = marked(&harness, &chat, function, payload.clone()).await;
+            assert_eq!(code(said), "PERSON_ONLY", "{function}");
+        }
+        let said = code(call(&guest, function, payload.clone()).await);
+        let refused = if own {
+            "NOT_YOUR_HANDOFF"
+        } else {
+            "PERSON_ONLY"
+        };
+        assert_eq!(said, refused, "{function} from code-runner");
+        marked(
+            &harness,
+            &chat,
+            "engine::queue::enqueue",
+            later(function, payload),
+        )
+        .await
+        .unwrap();
+        call(&guest, "engine::queue::enqueue", later(function, payload))
+            .await
+            .unwrap();
+    }
+    done(&seen, later("test::who", &json!({}))).await;
+    unchanged("the queue");
+
+    // A schedule keeps the name that whoever made it typed.
+    let named = |id: String, function: &str, input: &Value| {
+        json!({"id": id, "name": id, "expression": "0 0 3 1 1 *", "created_by": "anas-laptop:4242",
+            "target": {"function_id": function, "input": input}})
+    };
+    let mut fires = vec![];
+    for (i, (function, payload)) in asks.iter().enumerate() {
+        let (a, b) = (format!("a{i:031}"), format!("b{i:031}"));
+        let made = later(
+            "cron::schedules::create",
+            &named(a.clone(), function, payload),
+        );
+        marked(&harness, &chat, "engine::queue::enqueue", made)
+            .await
+            .unwrap();
+        call(
+            &guest,
+            "cron::schedules::create",
+            named(b.clone(), function, payload),
+        )
+        .await
+        .unwrap();
+        fires.extend([a, b]);
+    }
+    // And one that is the person's, changed.
+    let person = engine.client("anas-laptop:4242").await;
+    let ana = format!("c{:031}", 0);
+    let theirs = named(ana.clone(), "test::who", &json!({}));
+    let theirs = call(&person, "cron::schedules::create", theirs)
+        .await
+        .unwrap();
+    let changed = json!({"id": ana, "revision": theirs["schedule"]["revision"],
+        "target": {"function_id": "iii-cloud::api::write", "input": back}});
+    let change = later("cron::schedules::update", &changed);
+    marked(&harness, &chat, "engine::queue::enqueue", change)
+        .await
+        .unwrap();
+    fires.push(ana);
+    done(&seen, later("test::who", &json!({}))).await;
+    for schedule in &fires {
+        call(&iii, "cron::schedules::run", json!({"id": schedule}))
+            .await
+            .unwrap();
+    }
+    // Whoever each says made it, the worker refused what it called.
+    let mut called = vec![];
+    for schedule in &fires {
+        let ended = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let runs = call(&iii, "cron::runs::list", json!({"id": schedule}));
+                let run = runs.await.unwrap()["runs"][0].clone();
+                if let Some("ok" | "failed") = run["status"].as_str() {
+                    return run["error"].as_str().unwrap_or("done").to_string();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        called.push(ended.await.unwrap());
+    }
+    let refused = |e: &String| e.starts_with("PERSON_ONLY") || e.starts_with("NOT_YOUR_HANDOFF");
+    let reached: Vec<_> = fires
+        .iter()
+        .zip(&called)
+        .filter(|(_, e)| !refused(e))
+        .collect();
+    assert!(reached.is_empty(), "{reached:#?}\n{:?}", s.writes());
+    unchanged("a schedule");
+
+    // The same from the person's own computer does.
+    call(&person, "iii-cloud::api::write", back.clone())
+        .await
+        .unwrap();
+    assert_eq!(s.writes().len(), 1);
 }
 
 /// L3, through the functions as they are registered: a check has its hand-off's id.
