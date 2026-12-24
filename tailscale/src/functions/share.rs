@@ -276,7 +276,7 @@ pub fn console_url_from_status(status: Result<Value, String>) -> Result<String, 
 async fn serve_add(config: &WorkerConfig, input: ServeAddInput) -> Result<ShareOutput, String> {
     let target = validate_target(&input.target)?;
     if target.starts_with('/') {
-        guard::allow_path(config, &target)?;
+        guard::allow_file(config, &target)?;
     }
     publish(
         config,
@@ -888,11 +888,12 @@ mod tests {
                 .await
                 .contains("`funnel`")
         );
-        assert!(
-            add(ShareMode::Serve, Some(8443), "/etc")
-                .await
-                .contains("is outside")
-        );
+        // Nor the folder the node's keys are in, or one that holds it.
+        let keys = iii_worker_paths::project_path("data/tailscale/certs");
+        for folder in [std::path::Path::new("/etc"), &keys, keys.parent().unwrap()] {
+            let error = add(ShareMode::Serve, Some(8443), &folder.display().to_string()).await;
+            assert!(error.contains("is outside"), "{error}");
+        }
         assert!(
             add(ShareMode::Serve, Some(8443), local)
                 .await

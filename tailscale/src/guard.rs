@@ -10,7 +10,7 @@
 //! environment, where no `configuration::set` reaches, a missing guard allows nothing, and the
 //! guard the worker started with holds until it restarts ([`on_reload`]).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -166,16 +166,23 @@ pub fn allow_port(config: &WorkerConfig, port: u16) -> Result<(), String> {
 }
 
 /// With a guard set, refuses a path outside `data/tailscale/files` in the project folder: the
-/// one folder a guarded worker reads files from, writes them to and publishes them from.
-pub fn allow_path(config: &WorkerConfig, path: &str) -> Result<(), String> {
+/// one folder a guarded worker sends, receives, shares and publishes files from.
+pub fn allow_file(config: &WorkerConfig, path: &str) -> Result<(), String> {
+    allow_inside(config, "data/tailscale/files", path)
+}
+
+/// With a guard set, refuses a path outside `data/tailscale/certs` in the project folder: the one
+/// folder a guarded worker writes certificates and their keys to. It lies beside the folder for
+/// files, not in it, so that no function here can publish, send or share a key from it.
+pub fn allow_cert(config: &WorkerConfig, path: &str) -> Result<(), String> {
+    allow_inside(config, "data/tailscale/certs", path)
+}
+
+fn allow_inside(config: &WorkerConfig, folder: &str, path: &str) -> Result<(), String> {
     if config.node_guard.is_none() {
         return Ok(());
     }
-    inside(&files_dir(), path)
-}
-
-fn files_dir() -> PathBuf {
-    iii_worker_paths::project_path("data/tailscale/files")
+    inside(&iii_worker_paths::project_path(folder), path)
 }
 
 /// Whether `path` lies in `root`, links followed: no `..`, and the nearest part of it that
@@ -183,7 +190,7 @@ fn files_dir() -> PathBuf {
 fn inside(root: &Path, path: &str) -> Result<(), String> {
     let outside = || {
         refused(&format!(
-            "`{path}` is outside {}, the only folder this worker uses for files",
+            "`{path}` is outside {}, the only folder this worker may use for this",
             root.display()
         ))
     };
@@ -236,7 +243,8 @@ mod tests {
         let config = WorkerConfig::default();
         assert!(allow(&config, NodeAction::Down).is_ok());
         assert!(allow_port(&config, 443).is_ok());
-        assert!(allow_path(&config, "/etc/passwd").is_ok());
+        assert!(allow_file(&config, "/etc/passwd").is_ok());
+        assert!(allow_cert(&config, "/etc/node.key").is_ok());
     }
 
     #[test]
@@ -311,7 +319,27 @@ mod tests {
     }
 
     #[test]
-    fn guarded_paths_stay_in_the_files_folder() {
+    fn a_key_never_lies_where_files_are_published_from() {
+        let config = WorkerConfig::guarded(&[], &[]);
+        let path = |path: &str| {
+            let path = iii_worker_paths::project_path(path);
+            path.display().to_string()
+        };
+        assert!(allow_cert(&config, &path("data/tailscale/certs/node.key")).is_ok());
+        assert!(allow_file(&config, &path("data/tailscale/files/report.pdf")).is_ok());
+        assert!(allow_cert(&config, &path("data/tailscale/files/node.key")).is_err());
+        for around in [
+            "data/tailscale/certs/node.key",
+            "data/tailscale/certs",
+            "data/tailscale",
+            "data",
+        ] {
+            assert!(allow_file(&config, &path(around)).is_err(), "{around}");
+        }
+    }
+
+    #[test]
+    fn guarded_paths_stay_in_their_folder() {
         let base = std::env::temp_dir().join(format!("ts-guard-files-{}", std::process::id()));
         let root = base.join("files");
         let path = |rest: &str| format!("{}/{rest}", root.display());

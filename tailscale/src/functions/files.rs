@@ -251,7 +251,7 @@ async fn file_send(config: &WorkerConfig, input: FileSendInput) -> Result<Comman
     }
     for path in &input.paths {
         validate_absolute(path, "each path")?;
-        guard::allow_path(config, path)?;
+        guard::allow_file(config, path)?;
         if !Path::new(path.trim()).is_file() {
             return Err(format!("{path} is not a file on this host"));
         }
@@ -278,7 +278,7 @@ async fn file_receive(
 ) -> Result<CommandOutput, String> {
     guard::allow(config, NodeAction::FileReceive)?;
     validate_absolute(&input.directory, "directory")?;
-    guard::allow_path(config, &input.directory)?;
+    guard::allow_file(config, &input.directory)?;
     if !Path::new(input.directory.trim()).is_dir() {
         return Err("directory must exist on this host".to_string());
     }
@@ -298,8 +298,8 @@ async fn cert(config: &WorkerConfig, input: CertInput) -> Result<CertOutput, Str
     let domain = validate_name(&input.domain, "domain")?;
     validate_absolute(&input.cert_file, "cert_file")?;
     validate_absolute(&input.key_file, "key_file")?;
-    guard::allow_path(config, &input.cert_file)?;
-    guard::allow_path(config, &input.key_file)?;
+    guard::allow_cert(config, &input.cert_file)?;
+    guard::allow_cert(config, &input.key_file)?;
     let cert_file = input.cert_file.trim().to_string();
     let key_file = input.key_file.trim().to_string();
     let output = run_text(
@@ -350,7 +350,7 @@ async fn drive_share(
     guard::allow(config, NodeAction::Drive)?;
     let name = validate_name(&input.name, "name")?;
     validate_absolute(&input.path, "path")?;
-    guard::allow_path(config, &input.path)?;
+    guard::allow_file(config, &input.path)?;
     let path = input.path.trim().to_string();
     run_text(config, &["drive", "share", &name, &path]).await?;
     drive_list(config, EmptyInput::default()).await
@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_node_guard_refuses_files_unless_named_and_keeps_them_in_its_folder() {
+    async fn the_node_guard_refuses_files_unless_named_and_keeps_them_in_its_folders() {
         use NodeAction::{Cert, Drive, FileReceive, FileSend};
         let refused = on_etc(&WorkerConfig::guarded(&[], &[])).await;
         for (error, action) in
@@ -448,5 +448,35 @@ mod tests {
         }
         // Unsharing names no path, so once allowed it reaches the CLI.
         assert!(unshare.contains("could not start"), "{unshare}");
+    }
+
+    #[tokio::test]
+    async fn a_guarded_cert_writes_neither_file_where_files_are_published_from() {
+        let config = WorkerConfig::guarded(&[], &[NodeAction::Cert]);
+        let write = async |cert_file: &str, key_file: &str| {
+            let path = |file: &str| {
+                let path = iii_worker_paths::project_path("data/tailscale").join(file);
+                path.display().to_string()
+            };
+            let input = CertInput {
+                domain: "node.example.ts.net".into(),
+                cert_file: path(cert_file),
+                key_file: path(key_file),
+            };
+            cert(&config, input).await.map(drop).unwrap_err()
+        };
+        for (cert_file, key_file) in [
+            ("certs/node.crt", "files/node.key"),
+            ("files/node.crt", "certs/node.key"),
+        ] {
+            let error = write(cert_file, key_file).await;
+            assert!(
+                error.contains("is outside") && error.contains("data/tailscale/certs,"),
+                "{error}"
+            );
+        }
+        // Both in their folder: the call reaches the CLI.
+        let error = write("certs/node.crt", "certs/node.key").await;
+        assert!(error.contains("could not start"), "{error}");
     }
 }
