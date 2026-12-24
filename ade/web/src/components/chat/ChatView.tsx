@@ -504,6 +504,12 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/**
+ * Queued messages the person is removing, by entry id, until the harness has
+ * answered. Not per view: a Stop in another one must not take them back.
+ */
+const removals = new Map<string, Promise<unknown>>()
+
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
 /** How long it waits for the draft to be saved. */
@@ -1700,17 +1706,21 @@ export function ChatView({
       const removeQueued = backend.removeQueued
       if (!removeQueued) return
       const conversationId = conversation.id
-      const settle = () =>
+      const settle = () => {
+        removals.delete(id)
         setRemovingQueued((current) => {
           if (!current.has(id)) return current
           const next = new Set(current)
           next.delete(id)
           return next
         })
+      }
       setRemovingQueued((current) => new Set(current).add(id))
       let removed = false
+      const removal = removeQueued(conversationId, id)
+      removals.set(id, removal)
       try {
-        removed = await removeQueued(conversationId, id)
+        removed = await removal
       } catch {
         settle()
         onAppendMessage(
@@ -3844,12 +3854,16 @@ export function ChatView({
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
     // the chat as a message nothing will answer.
     const removeQueued = backend.removeQueued
-    const queued = stopPullBackRef.current
+    // What is being removed is not taken back, but the stop waits until it is
+    // out of the queue, for the same reason.
+    const inStrip = stopPullBackRef.current
+    const queued = inStrip.filter((row) => !removals.has(row.id))
+    const removing = inStrip.flatMap((row) => removals.get(row.id) ?? [])
     const listQueued = queueKnownRef.current ? undefined : backend.listQueued
     if (
       !removeQueued ||
       !conversationsCtx ||
-      (queued.length === 0 && !listQueued)
+      (inStrip.length === 0 && !listQueued)
     ) {
       stopServer()
       return
@@ -3885,7 +3899,7 @@ export function ChatView({
     // What the console does not know of, after an outage: read now, but Stop
     // does not wait long for it once it can go out itself. A message being
     // edited is the composer's.
-    const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
+    const known = [...inStrip, ...queuedDraftsRef.current].map((row) => row.id)
     const takeBackUnknown = async () => {
       await online
       const rows = await Promise.race([
@@ -3903,7 +3917,10 @@ export function ChatView({
       const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
       return takeBack(
         (rows ?? []).filter(
-          (row) => isPersonQueuedRow(row) && !seen.has(row.id),
+          (row) =>
+            isPersonQueuedRow(row) &&
+            !seen.has(row.id) &&
+            !removals.has(row.id),
         ),
       )
     }
@@ -3981,7 +3998,8 @@ export function ChatView({
           )
         }
       })
-      .finally(() => {
+      .finally(async () => {
+        await Promise.allSettled(removing)
         stopServer()
         endStop(conversationId)
       })
