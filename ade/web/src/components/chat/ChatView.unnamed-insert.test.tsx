@@ -49,6 +49,8 @@ let page: Parameters<SetupFn>[0]
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // Lexical measures the caret; jsdom has no layout.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   // A desktop: a chat that opens has the caret.
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: /hover|pointer/.test(query),
