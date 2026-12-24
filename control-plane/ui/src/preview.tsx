@@ -29,7 +29,7 @@ import { GroupList } from './group-list'
 import { Button } from './held'
 import { ACTION_ICON } from './kinds'
 import { useIsPhone } from './media'
-import { actionWord, type Asked, askedReducer, failedResults, kindWord, nothingToDoText, type PreviewEvent, type PreviewState, previewView } from './model'
+import { actionWord, type Asked, askedReducer, failedResults, kindWord, nothingToDoText, outcomeOf, type PreviewEvent, type PreviewState, previewView } from './model'
 import { bulkNote, confirmLabel, isDestructive, previewHeadline, progressive, refusalCopy, sharedNote } from './model-detail'
 import { nameIn, rowKindIn } from './model-work'
 import type { ActivitySummary, Command, PreviewRequest, ProjectRow } from './types'
@@ -44,8 +44,11 @@ export interface PreviewControls {
 
 const LOADING: PreviewState = { phase: 'loading' }
 
+/** Told of each command that was answered. `done`: it did what was asked, or is doing it. */
+export type Settled = (request: PreviewRequest, done: boolean) => void
+
 /** Runs one preview and its confirmation; settles through `onSettled` when the command changed something. */
-export function usePreview(host: Host, request: PreviewRequest | null, onSettled: () => void): PreviewControls {
+export function usePreview(host: Host, request: PreviewRequest | null, onSettled: Settled): PreviewControls {
   const [asked, dispatch] = useReducer(askedReducer<PreviewRequest>, { of: null, state: LOADING } as Asked<PreviewRequest>)
   const [sharedFor, setSharedFor] = useState<PreviewRequest | null>(null)
   // A new request draws once before its preview is asked: until then it is loading, never what the last one ended as.
@@ -81,7 +84,8 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
         if (isStale(answer)) say({ type: 'stale', preview: answer.preview })
         else {
           say({ type: 'executed', command: answer as Command })
-          onSettled()
+          const outcome = outcomeOf(answer as Command)
+          onSettled(request, outcome === 'completed' || outcome === 'working')
         }
       })
       .catch((cause) => say({ type: 'refused', code: errorCode(cause) ?? 'failed', message: errorMessage(cause) }))

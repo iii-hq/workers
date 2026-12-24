@@ -25,6 +25,7 @@ import {
   sayForm,
   scheduleCounts,
   sentNote,
+  isAwaited,
   isBehind,
   scheduleName,
   scheduleWords,
@@ -57,6 +58,11 @@ const one = (over: Wire = {}) => {
   if (!row) throw new Error('not a schedule')
   return row
 }
+/** The newest call of the one schedule, and what Run now was pressed for. */
+const known = (run: Wire | null, asked: { after: string | null; at: number } | null = null) => ({
+  sent: new Map(run ? [['r', readRuns({ runs: [{ id: '1', scheduled_at: run.started_at, ...run }] }).runs[0]!]] : []),
+  asked: new Map(asked ? [['r', asked]] : []),
+})
 const laneFor = (over: Wire, fires: Wire) => {
   const lane = lanesOf(read([wire(over)], [{ id: 'r', fires: [], runs: [], ...fires }]), NOW).get('r')
   if (!lane) throw new Error('no lane')
@@ -98,22 +104,42 @@ describe('the day as a lane', () => {
   })
   it('never says a call of code or of a chat went well unless the engine did (D-139)', () => {
     expect(laneFor(CODE, { fires: [at(0, 6)] })).toMatchObject({ marks: [{ kind: 'sent' }], label: 'Today: 1 called' })
-    const last = (run: Wire) => lastOf(one(CODE), new Map([['r', readRuns({ runs: [{ id: '1', started_at: at(0, 6), ...run }] }).runs[0]!]]))
+    const last = (run: Wire) => lastOf(one(CODE), known({ started_at: at(0, 6), ...run }), NOW)
     expect(last({ status: 'ok', took_ms: 900 })).toMatchObject({ tone: 'ok', word: 'Passed', at: at(0, 6) })
     expect(last({ status: 'failed', error: 'disk full' })).toMatchObject({ tone: 'failed', word: 'Failed', why: 'disk full' })
-    const sent = new Map([['r', readRuns({ runs: [{ id: '1', status: 'sent', started_at: at(0, 6) }] }).runs[0]!]])
-    expect(lastOf(one(CODE), sent)).toMatchObject({ tone: 'sent', word: 'Not confirmed', at: at(0, 6) })
-    expect(lastOf(one({ last: { id: '1', status: 'failed', started_at: at(0, 6), error: 'No answer' } }), sent)).toEqual({ tone: 'failed', word: 'Failed', at: at(0, 6), why: 'No answer' })
-    expect(lastOf(one(), new Map())).toBeNull()
+    const sent = known({ status: 'sent', started_at: at(0, 6) })
+    expect(lastOf(one(CODE), sent, NOW)).toMatchObject({ tone: 'sent', word: 'Not confirmed', at: at(0, 6) })
+    expect(lastOf(one({ last: { id: '1', status: 'failed', started_at: at(0, 6), error: 'No answer' } }), sent, NOW)).toEqual({ tone: 'failed', word: 'Failed', at: at(0, 6), why: 'No answer' })
+    expect(lastOf(one(), known(null), NOW)).toBeNull()
+  })
+  it('a run somebody asked for says it started, at once and until it ends (D-185)', () => {
+    const pressed = { after: '0', at: NOW }
+    const last = (run: Wire | null, asked: typeof pressed | null = pressed, now = NOW) => lastOf(one(CODE), known(run, asked), now)
+    // The one there was is not the one asked for; what is not here yet is waited for.
+    expect(last({ id: '0', status: 'ok', started_at: at(0, 6) })).toEqual({ tone: 'running', word: 'Started', at: null, why: null })
+    expect(lastOf(one(CODE), known(null, { after: null, at: NOW }), NOW)?.word).toBe('Started')
+    expect(isAwaited({ rows: [one(CODE)], ...known({ id: '0', status: 'ok', started_at: at(0, 6) }, pressed) }, NOW)).toBe(true)
+    const byHand = { status: 'sent', started_at: NOW, scheduled_at: null }
+    expect(last(byHand)).toMatchObject({ tone: 'running', word: 'Started', at: NOW })
+    expect(last({ ...byHand, status: 'ok' })).toMatchObject({ tone: 'ok', word: 'Passed' })
+    expect(last({ ...byHand, status: 'failed', error: 'disk full' })).toMatchObject({ tone: 'failed', word: 'Failed', why: 'disk full' })
+    // Nothing says how it ended, for as long as it could have.
+    expect(last(byHand, null, NOW + 10 * 60_000)?.word).toBe('Not confirmed')
+    expect(last({ id: '0', status: 'ok', started_at: at(0, 6) }, pressed, NOW + 10 * 60_000)?.word).toBe('Passed')
+    // A saved one is known by its own log.
+    const saved = (over: Wire) => lastOf(one({ last: { id: '0', status: 'ok', started_at: at(0, 6) }, ...over }), known(null, pressed), NOW)?.word
+    expect([saved({}), saved({ running_ids: ['1'], running: true }), saved({ last: { id: '1', status: 'failed', started_at: NOW } })]).toEqual(['Started', 'Running', 'Failed'])
   })
   it("a chat's schedule is Last run by its own list of calls, whatever the engine counted", () => {
     const chat = one({ origin: 'chat', owner: { kind: 'chat' }, target: undefined, name: undefined, fires: 0 })
     const list = readRuns({ runs: [{ id: '2', status: 'sent', started_at: at(0, 10) }, { id: '1', status: 'sent', started_at: at(0, 9) }] }).runs
-    expect(lastOf(chat, new Map([[chat.id, list[0]!]]))).toMatchObject({ word: 'Not confirmed', at: runAt(list[0]!) })
+    expect(lastOf(chat, { sent: new Map([[chat.id, list[0]!]]), asked: new Map() }, NOW + 60 * 60_000)).toMatchObject({ word: 'Not confirmed', at: runAt(list[0]!) })
     expect(unsaved({ schedules: [wire({ id: 'mine' }), wire({ id: 'c', origin: 'chat' }), wire({ id: 'w', origin: 'code', internal: true })] })).toEqual(['c'])
+    // A worker's housekeeping is read once somebody ran it.
+    expect(unsaved({ schedules: [wire({ id: 'w', origin: 'code', internal: true }), wire({ id: 'x', origin: 'code', internal: true })] }, new Map([['w', { after: null, at: NOW }]]))).toEqual(['w'])
   })
   it('is read again when a time of its own passed, or while an answer may come: no event tells of either', () => {
-    const all = (next_at: number, run: Wire) => ({ rows: [one({ ...CODE, next_at })], sent: new Map([['r', readRuns({ runs: [{ id: '1', ...run }] }).runs[0]!]]) })
+    const all = (next_at: number, run: Wire) => ({ rows: [one({ ...CODE, next_at })], ...known(run) })
     expect(isBehind(all(NOW + 1, { status: 'ok', started_at: NOW - 1000 }), NOW)).toBe(false)
     expect(isBehind(all(NOW - 1, { status: 'ok', started_at: NOW - 1000 }), NOW)).toBe(true)
     expect(isBehind(all(NOW + 1, { status: 'sent', started_at: NOW - 60_000 }), NOW)).toBe(true)
@@ -121,13 +147,15 @@ describe('the day as a lane', () => {
     // It woke its chat: that is all there is to know of it here.
     expect(isBehind(all(NOW + 1, { status: 'sent', session_id: 's-1', started_at: NOW - 60_000 }), NOW)).toBe(false)
     // The cron worker tells of its own schedules.
-    expect(isBehind({ rows: [one({ next_at: NOW - 1 })], sent: new Map() }, NOW)).toBe(false)
+    expect(isBehind({ rows: [one({ next_at: NOW - 1 })], ...known(null) }, NOW)).toBe(false)
   })
   it('says what not confirmed means, and where the answer is when it woke a chat', () => {
     const runs = (run: Wire) => readRuns({ runs: [{ id: '1', status: 'sent', ...run }] }).runs
-    expect(sentNote(runs({}))).toContain('may have failed')
-    expect(sentNote(runs({ session_id: 's-1' }))).toBe('Each run wakes the chat. How its agent did is in the chat.')
-    expect(sentNote(runs({ status: 'ok' }))).toBeNull()
+    expect(sentNote(runs({}), NOW)).toContain('may have failed')
+    // Asked for a moment ago: it says it started, not that it is not confirmed.
+    expect(sentNote(runs({ started_at: NOW }), NOW)).toBeNull()
+    expect(sentNote(runs({ session_id: 's-1' }), NOW)).toBe('Each run wakes the chat. How its agent did is in the chat.')
+    expect(sentNote(runs({ status: 'ok' }), NOW)).toBeNull()
   })
   it('takes the name of the chat that made it, and the way to it', () => {
     const chat = one({ origin: 'chat', owner: { kind: 'chat' }, target: undefined, name: undefined })
@@ -162,9 +190,9 @@ describe('the list', () => {
     expect(split.internal.map((r) => r.id)).toEqual(['own'])
     expect(sortSchedules(split.rows, 'next').map((r) => r.id)).toEqual(['soon', 'late', 'off'])
     expect(sortSchedules(split.rows, 'name').map((r) => r.id)).toEqual(['off', 'late', 'soon'])
-    expect(scheduleCounts(split.rows)).toEqual({ total: 3, failed: 1, paused: 1 })
+    expect(scheduleCounts(split.rows, known(null), NOW)).toEqual({ total: 3, failed: 1, paused: 1 })
     const failed = readRuns({ runs: [{ id: '1', status: 'failed' }] }).runs[0]!
-    expect(scheduleCounts([one(CODE)], new Map([['r', failed]])).failed).toBe(1)
+    expect(scheduleCounts([one(CODE)], { sent: new Map([['r', failed]]), asked: new Map() }, NOW).failed).toBe(1)
     expect(scheduleWords({ total: 1, failed: 0, paused: 0 }).map((w) => `${w.n} ${w.word}`)).toEqual(['1 schedule'])
   })
   it('names it, says what it starts and who owns it', () => {

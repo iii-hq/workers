@@ -10,7 +10,7 @@ import { actionWord, failedResults, nothingToDoText, previewView, sentence } fro
 import { refusalCopy } from './model-detail'
 import { isOutside, stopFailure, stopNote } from './model-outside'
 import { nameIn, rowKindIn } from './model-work'
-import { type PreviewControls, usePreview } from './preview'
+import { type PreviewControls, type Settled, usePreview } from './preview'
 import type { ActivitySummary, PreviewRequest } from './types'
 
 function InlineConfirm({
@@ -215,7 +215,7 @@ export function useQuestion({
   /** What nothing uses any more, for "Review unused". */
   unused: ReadonlySet<string>
   phone: boolean
-  onSettled: () => void
+  onSettled: Settled
   onOpenHistory: () => void
   onOpenPolicies: () => void
   onOpenAttention: () => void

@@ -33,6 +33,14 @@ export interface Schedules {
   clock: Clock
   /** The newest call of each one that is not saved here, from the same list its detail shows. */
   sent: ReadonlyMap<string, Run>
+  /** What Run now was pressed for on this page. */
+  asked: ReadonlyMap<string, AskedRun>
+}
+
+/** Run now was pressed: the newest run there was then, and when. */
+export interface AskedRun {
+  after: string | null
+  at: number
 }
 
 const rowOf = (raw: unknown): ScheduleRow | null => {
@@ -46,6 +54,7 @@ export function readSchedules(listed: unknown, fires: unknown, day: Day, sent: R
   return {
     clock,
     sent,
+    asked: new Map(),
     rows: list(obj(listed)?.schedules).flatMap((raw) => rowOf(raw) ?? []),
     window: readFires(fires, day.from, day.to),
     knownFrom: new Map(list(obj(fires)?.schedules).flatMap((raw) => {
@@ -55,8 +64,8 @@ export function readSchedules(listed: unknown, fires: unknown, day: Day, sent: R
   }
 }
 
-/** Those whose last call has to be asked for: the worker keeps the runs of the saved ones only. */
-export const unsaved = (listed: unknown): string[] => list(obj(listed)?.schedules).flatMap((raw) => rowOf(raw) ?? []).filter((r) => r.origin !== 'saved' && !r.internal).map((r) => r.id)
+/** Those whose last call has to be asked for: the worker keeps the runs of the saved ones only. A worker's housekeeping only once somebody ran it. */
+export const unsaved = (listed: unknown, asked: ReadonlyMap<string, AskedRun> = new Map()): string[] => list(obj(listed)?.schedules).flatMap((raw) => rowOf(raw) ?? []).filter((r) => r.origin !== 'saved' && (!r.internal || asked.has(r.id))).map((r) => r.id)
 
 /** The chat that made it, by name when the control plane knows it: the cron worker may only know that it was a chat. */
 export function ownedBy(row: ScheduleRow, activity: Pick<ActivitySummary, 'chat'> | null): ScheduleRow {
@@ -113,7 +122,15 @@ export function toneOfRun(status: RunStatus): RunTone {
 }
 
 export const runAt = (run: Pick<Run, 'startedAt' | 'scheduledAt'>): number | null => run.startedAt ?? run.scheduledAt
-export const wentOf = (run: Run): string => wentText(run)
+
+/** For how long an answer may still come: after that a call without one is not confirmed. */
+const AWAITED = 10 * MINUTE
+
+/** One somebody asked for, whose end may still come. */
+const isStarted = (run: Run, now: number): boolean => run.status === 'sent' && run.scheduledAt === null && now - (runAt(run) ?? 0) < AWAITED
+
+export const toneOf = (run: Run, now: number): RunTone => (isStarted(run, now) ? 'running' : toneOfRun(run.status))
+export const wentOf = (run: Run, now: number): string => (isStarted(run, now) ? 'Started' : wentText(run))
 
 /** Why it did not go well, when there is something to say. */
 export const whyOf = (run: Run, clock: Clock): string | null => (isBad(run.status) || run.status === 'skipped' || run.status === 'missed' ? noteOf(run, clock) : null)
@@ -122,26 +139,36 @@ export const whyOf = (run: Run, clock: Clock): string | null => (isBad(run.statu
  * The Last run column. Of a schedule written in code or made by a chat the cron worker says how the last call went when
  * the engine does; else it is not confirmed, never that it passed.
  */
-export function lastOf(row: Schedule, sent: ReadonlyMap<string, Run>): { tone: RunTone; word: string; at: number | null; why: string | null } | null {
+export function lastOf(row: Schedule, all: Pick<Schedules, 'sent' | 'asked'>, now: number): { tone: RunTone; word: string; at: number | null; why: string | null } | null {
   if (row.saved?.running.length) return { tone: 'running', word: 'Running', at: null, why: null }
-  const last = row.saved ? row.saved.last : sent.get(row.id)
-  return last ? { tone: toneOfRun(last.status), word: wentText(last), at: runAt(last), why: last.error } : null
+  if (isToCome(row, all, now)) return { tone: 'running', word: 'Started', at: null, why: null }
+  const last = newestOf(row, all.sent)
+  return last ? { tone: toneOf(last, now), word: wentOf(last, now), at: runAt(last), why: last.error } : null
+}
+
+export const newestOf = (row: Schedule, sent: ReadonlyMap<string, Run>): Run | null => (row.saved ? row.saved.last : sent.get(row.id)) ?? null
+
+/** Run now was pressed, and the run it made is not here yet; a saved one is, once it ends. */
+function isToCome(row: Schedule, { sent, asked }: Pick<Schedules, 'sent' | 'asked'>, now: number, within = AWAITED): boolean {
+  const it = asked.get(row.id)
+  return it !== undefined && now - it.at < within && (newestOf(row, sent)?.id ?? null) === it.after
 }
 
 /**
  * No event tells of a run of a schedule in code or of a chat: the list is read again once its next time came, and while
  * how its last call went may still come.
  */
-export function isBehind({ rows, sent }: Pick<Schedules, 'rows' | 'sent'>, now: number): boolean {
-  return rows.some((r) => !r.saved && r.enabled && r.nextAt !== null && r.nextAt <= now) || isAwaited({ sent }, now, 10 * MINUTE)
+export function isBehind(all: Pick<Schedules, 'rows' | 'sent' | 'asked'>, now: number): boolean {
+  return all.rows.some((r) => !r.saved && r.enabled && r.nextAt !== null && r.nextAt <= now) || isAwaited(all, now, AWAITED)
 }
 
-/** Whether a call that went out in the last `within` has no answer yet, and may have one. */
-export const isAwaited = ({ sent }: Pick<Schedules, 'sent'>, now: number, within = MINUTE): boolean => [...sent.values()].some((run) => run.status === 'sent' && !run.sessionId && now - (runAt(run) ?? 0) < within)
+/** Whether a call that went out, or was asked for, in the last `within` has no answer yet, and may have one. */
+export const isAwaited = (all: Pick<Schedules, 'rows' | 'sent' | 'asked'>, now: number, within = MINUTE): boolean =>
+  all.rows.some((row) => isToCome(row, all, now, within)) || [...all.sent.values()].some((run) => run.status === 'sent' && !run.sessionId && now - (runAt(run) ?? 0) < within)
 
 /** What "Not confirmed" means, under the runs that say it. */
-export function sentNote(runs: readonly Run[]): string | null {
-  const sent = runs.find((run) => run.status === 'sent')
+export function sentNote(runs: readonly Run[], now: number): string | null {
+  const sent = runs.find((run) => run.status === 'sent' && (run.sessionId || !isStarted(run, now)))
   if (!sent) return null
   return sent.sessionId ? 'Each run wakes the chat. How its agent did is in the chat.' : 'Not confirmed: it was called, and the engine has no answer from it. It may have failed, or still be running.'
 }
@@ -266,10 +293,10 @@ export function sortSchedules(rows: readonly ScheduleRow[], sort: ScheduleSort):
   return [...rows].sort((a, b) => (sort === 'name' ? byName(a, b) : next(a) === next(b) ? byName(a, b) : next(a) - next(b)))
 }
 
-export function scheduleCounts(rows: readonly ScheduleRow[], sent: ReadonlyMap<string, Run> = new Map()): { total: number; failed: number; paused: number } {
+export function scheduleCounts(rows: readonly ScheduleRow[], all: Pick<Schedules, 'sent' | 'asked'>, now: number): { total: number; failed: number; paused: number } {
   return {
     total: rows.length,
-    failed: rows.filter((r) => r.broken || lastOf(r, sent)?.tone === 'failed').length,
+    failed: rows.filter((r) => r.broken || lastOf(r, all, now)?.tone === 'failed').length,
     paused: rows.filter((r) => !r.broken && !r.enabled && r.origin === 'saved').length,
   }
 }

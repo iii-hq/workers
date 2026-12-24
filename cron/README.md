@@ -229,6 +229,10 @@ chat's schedule has a condition that said no; and `sent` while the engine does
 not say, because the target still works, was not there, or its trace is off or no
 longer kept. A schedule that wakes a chat is never `ok`: the message arrived, and
 how its agent did is in the chat (`session_id`).
+Where `III_DISABLE_TRACE_PAYLOADS` keeps answers out of the traces, a run ended as
+the span of the call did, with the error it has: `ok` or `failed` when the tick made
+one call of the function, never `skipped`, and `sent` when that call may be another
+schedule's.
 
 **At most once.** While the computer's clock goes forward, a scheduled time
 never runs twice, whatever crashes. Before the target is called, the fire is
