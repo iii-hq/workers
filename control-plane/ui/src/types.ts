@@ -376,6 +376,8 @@ export interface CommandResult {
   status: string
   reason?: string | null
   message?: string | null
+  /** As in the preview: `deleted` when the stop deleted it. */
+  effect?: string | null
 }
 
 export interface Command {

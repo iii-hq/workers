@@ -355,7 +355,7 @@ describe('the context block (D-11)', () => {
     const block = contextBlock(contextOf({ project: { id: 'prj_1', name: 'Project A' } })) as string
     expect(block.split('\n')).toEqual(['<iii-context scope="project" project="prj_1">', CONTEXT_BODY, '</iii-context>'])
     expect(CONTEXT_BODY).toBe(
-      "This conversation is about the person's work on this machine. Read it with control-plane::summary::get and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how).",
+      "This conversation is about the person's work on this machine. Read it with control-plane::summary::get, control-plane::activities::list (filter.text finds any work by its name) and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how).",
     )
     expect(block).not.toContain('/>')
   })

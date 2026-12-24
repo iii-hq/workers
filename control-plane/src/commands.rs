@@ -78,7 +78,7 @@ impl Info {
         matches!(self.state.as_str(), "stopped" | "completed" | "failed")
     }
     /// Its name, or what it is when it has none.
-    fn called(&self) -> &str {
+    pub(crate) fn called(&self) -> &str {
         if self.name.is_empty() {
             &self.label
         } else {
@@ -680,9 +680,11 @@ fn store_preview(
                     expires_at
                 ],
             )?;
+            // The person is not asked again about a list they answered, however late (`show_first`).
             conn.execute(
-                "DELETE FROM previews WHERE expires_at < ?1",
-                [now - 3_600_000],
+                "DELETE FROM previews WHERE expires_at < ?1 OR (expires_at < ?2
+                     AND json_extract(requester, '$.actor.session_id') IS NULL)",
+                [now - 7 * 24 * 3_600_000, now - 3_600_000],
             )?;
             Ok(())
         })
@@ -808,6 +810,9 @@ pub async fn execute_as(
     if fresh.plan_hash != stored.1 {
         let preview = store_preview(ctx, &original, &authority, scope.as_ref())?;
         return Ok(json!({ "status": "preview_stale", "preview": preview }));
+    }
+    if let Some(answer) = crate::show_first::holds(ctx, &authority, &fresh).await? {
+        return Ok(answer);
     }
     let command_id = format!("cmd_{}", uuid::Uuid::new_v4().simple());
     let status = if fresh.requires_approval {
@@ -1384,7 +1389,10 @@ pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Auth
                     .collect::<Vec<_>>())
             })
             .unwrap_or_default();
-        let outcome = dispatch_one(ctx, command_id, item, plan, authority, keep).await;
+        let mut outcome = dispatch_one(ctx, command_id, item, plan, authority, keep).await;
+        if let Some(effect) = effect_of(&plan.action, item) {
+            outcome["effect"] = json!(effect);
+        }
         if matches!(outcome["status"].as_str(), Some("completed" | "accepted"))
             && outcome["reason"] != NOT_RUNNING
         {

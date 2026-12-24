@@ -278,6 +278,15 @@ export function lineTitle(action: string, name: string): string {
 
 const PAST: Record<string, string> = { stop: 'Stopped', close: 'Closed', pause: 'Paused', resume: 'Resumed', restart: 'Restarted', run: 'Started', adopt: 'Adopted', remove: 'Removed' }
 
+/** "Stopped 4 · deleted 1 schedule": what doesn't come back is said apart (D-189). `one` names the only thing. */
+export function pastWords(action: string, all: readonly { effect?: string | null }[], one: string | null): string {
+  const past = PAST[action] ?? 'Done'
+  const gone = all.filter((i) => i.effect === 'deleted').length
+  if (gone === 0) return `${past} ${one ?? all.length}`
+  const schedules = `${gone} schedule${gone > 1 ? 's' : ''}`
+  return gone === all.length ? `Deleted ${one ?? schedules}` : `${past} ${all.length - gone} · deleted ${schedules}`
+}
+
 /** "Stopped 4", or the name of the one thing; and who lost what. */
 export function doneWords(action: string, preview: Preview, byId: ReadonlyMap<string, ActivitySummary>): { headline: string; detail: string | null } {
   const ended = endsOf(preview)
@@ -288,7 +297,7 @@ export function doneWords(action: string, preview: Preview, byId: ReadonlyMap<st
   const port = lost ? portLost(lost.activity_id, preview, byId) : null
   const more = preview.impacted.length - 1
   return {
-    headline: `${PAST[action] ?? 'Done'} ${one ? (known ? nameIn(known, byId) : one.name) : ended.length}`,
+    headline: pastWords(action, ended, one && (known ? nameIn(known, byId) : one.name)),
     detail: lost ? `${loser ? nameIn(loser, byId) : lost.name}${more > 0 ? ` and ${more} more` : ''} lost ${port != null ? `:${port}` : 'what it used'}` : null,
   }
 }

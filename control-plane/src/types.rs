@@ -38,8 +38,9 @@ pub struct ActivityFilter {
     pub owner_type: Option<String>,
     pub root_id: Option<String>,
     pub management: Option<String>,
-    /// Default `active`.
+    /// Default `active`; with `text`, `all`, what runs first.
     pub state: Option<ActivityStateFilter>,
+    /// Part of the name.
     pub text: Option<String>,
     /// What started it, as its origin says: the activity id of a schedule
     /// finds the runs of that schedule.

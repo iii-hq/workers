@@ -390,7 +390,14 @@ impl Store {
             clauses.push(format!("kind IN ({})", marks.join(",")));
         }
         const TERMINAL: &str = "('stopped','completed','failed')";
-        match filter.state.unwrap_or(ActivityStateFilter::Active) {
+        let text = filter.text.as_ref().filter(|t| !t.is_empty());
+        // Work looked for by its name is there whether it runs or not: a chat between turns has ended one.
+        let by_name = text.is_some() && filter.state.is_none();
+        let default = match by_name {
+            true => ActivityStateFilter::All,
+            false => ActivityStateFilter::Active,
+        };
+        match filter.state.unwrap_or(default) {
             ActivityStateFilter::Active => {
                 clauses.push(format!("observed_state NOT IN {TERMINAL}"));
             }
@@ -420,7 +427,7 @@ impl Store {
                 ));
             }
         }
-        if let Some(text) = filter.text.as_ref().filter(|t| !t.is_empty()) {
+        if let Some(text) = text {
             let like = format!(
                 "%{}%",
                 text.replace('\\', "\\\\")
@@ -444,8 +451,12 @@ impl Store {
             ListOrder::Recent => "updated_at DESC, id",
             ListOrder::Started => "started_at DESC, id",
         };
+        let first = match by_name {
+            true => format!("observed_state IN {TERMINAL}, "),
+            false => String::new(),
+        };
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS} FROM activities {where_clause} ORDER BY {order_by} LIMIT {} OFFSET {offset}",
+            "SELECT {SUMMARY_COLUMNS} FROM activities {where_clause} ORDER BY {first}{order_by} LIMIT {} OFFSET {offset}",
             limit + 1
         );
         let conn = self.conn();
@@ -587,6 +598,18 @@ mod tests {
             None,
         );
         assert_eq!(by_text.len(), 1, "% and _ in the text are literal");
+        // D-190: a conversation between turns has ended one, and nobody found it by its name.
+        let named = |state| ActivityFilter {
+            text: Some("build".into()),
+            state,
+            ..Default::default()
+        };
+        let ids = |(all, _): (Vec<ActivitySummary>, Option<String>)| -> Vec<String> {
+            all.into_iter().map(|a| a.id).collect()
+        };
+        assert_eq!(ids(list(named(None), None)), ["a", "bb"], "what runs first");
+        let active = Some(ActivityStateFilter::Active);
+        assert_eq!(ids(list(named(active), None)), ["a"]);
         store
             .conn()
             .execute(

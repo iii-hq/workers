@@ -109,6 +109,8 @@ fn some_of(names: &[String]) -> String {
 /// `commands::execute`: stop, pause, resume, restart, close, start, message, delegate.
 pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
     let command = match out {
+        // Nothing was done, and the agent says the list now.
+        Ok(held) if held["status"] == crate::show_first::SHOW_FIRST => return,
         Ok(command) => command,
         Err(error) => {
             return record(
@@ -132,12 +134,17 @@ pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
         _ => "Did it to",
     };
     let results = command["results"].as_array().cloned().unwrap_or_default();
+    // What a start or a delegation took on is still to begin; what was told to stop is on its way.
+    let begins = matches!(command["action"].as_str(), Some("start" | "delegate"));
     let done: Vec<&Value> = results
         .iter()
-        .filter(|r| r["status"] == "completed")
+        .filter(|r| r["status"] == "completed" || (!begins && r["status"] == "accepted"))
         .collect();
-    let first = done
+    let (gone, kept): (Vec<&Value>, Vec<&Value>) =
+        done.iter().partition(|r| r["effect"] == "deleted");
+    let first = kept
         .first()
+        .or(gone.first())
         .copied()
         .or(results.first())
         .and_then(|r| r["activity_id"].as_str());
@@ -159,6 +166,19 @@ pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
                 .or(command["reason"].as_str())
                 .unwrap_or("Nothing changed.");
             (false, why.to_owned())
+        }
+        _ if !gone.is_empty() => {
+            let schedules = match gone.len() {
+                1 => "1 schedule".to_owned(),
+                n => format!("{n} schedules"),
+            };
+            let text = match (kept.len(), gone.len()) {
+                (0, 1) => format!("Deleted {name}."),
+                (0, _) => format!("Deleted {schedules}."),
+                (1, _) => format!("{verb} {name} · deleted {schedules}."),
+                (n, _) => format!("{verb} {n} · deleted {schedules}."),
+            };
+            (true, text)
         }
         _ if done.len() > 1 => (true, format!("{verb} {} activities.", done.len())),
         _ => (true, format!("{verb} {name}.")),

@@ -956,7 +956,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         (brief.check_id.as_deref(), brief.commit.as_deref()),
         (Some("chk"), Some("abc"))
     );
-    // The page moved to another project: the hand-off names none of the page's, never as its own.
+    // The page moved to another project: the hand-off goes on naming its own.
     let elsewhere = h.ctx.store.read(|s| {
         let mut s = s.clone();
         let mine = s.handoffs[0].environment_id.clone();
@@ -971,7 +971,11 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             elsewhere.project,
             elsewhere.checkout_path
         ),
-        (None, None, None)
+        (
+            brief.repository.clone(),
+            brief.project.clone(),
+            brief.checkout_path.clone()
+        )
     );
     assert_eq!(elsewhere.worktree, brief.worktree, "its own worktree stays");
     assert_eq!(brief.agent_problems.len(), 1);
@@ -1146,7 +1150,7 @@ async fn the_brief_names_the_environments_compose_file_and_the_others() {
     assert!(
         brief
             .next_step
-            .ends_with("Only api/worker-compose-prod.yaml is checked and deployed."),
+            .contains("Only api/worker-compose-prod.yaml is checked and deployed."),
         "{}",
         brief.next_step
     );

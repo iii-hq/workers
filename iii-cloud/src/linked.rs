@@ -147,12 +147,18 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
         return Err(CloudError::invalid("at most 20 folders in one call"));
     }
     let ((account, cloud), iii_version) = tokio::join!(read_cloud(ctx), iii_version(ctx));
+    let mut fixes = crate::fix::list(ctx).await;
     let known = account == AccountState::Connected || cloud.read_at.is_some();
     let folders: Vec<FolderStatus> = futures_util::stream::iter(request.folders)
-        .map(|folder| read_folder(ctx, folder, &cloud.projects, &request.chosen, known))
+        .map(|folder| read_folder(ctx, folder, &cloud.projects, &request.chosen, known, &fixes))
         .buffered(AT_ONCE)
         .collect()
         .await;
+    for fix in fixes.iter_mut().filter(|f| is_going(f)) {
+        if is_up_already(&folders, fix).await {
+            (fix.state, fix.why) = (FixState::Stopped, Some("already_live".into()));
+        }
+    }
     for folder in &folders {
         ctx.linked.keep(folder, &cloud.projects, &request.removed);
     }
@@ -161,7 +167,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
         read_at: cloud.read_at,
         iii_version,
         folders,
-        fixes: crate::fix::list(ctx).await,
+        fixes,
     })
 }
 
@@ -458,6 +464,7 @@ async fn read_folder(
     cloud: &[Seen],
     chosen: &[String],
     known: bool,
+    fixes: &[FixStatus],
 ) -> FolderStatus {
     let until = Instant::now() + FOLDER_WAIT;
     let mut out = FolderStatus {
@@ -495,7 +502,7 @@ async fn read_folder(
             if let Some(commits) = within(until, born(&local.root)).await {
                 out.commits = commits;
             }
-            compare(ctx, local, cloud, &mut out, until).await;
+            compare(ctx, local, cloud, &mut out, until, fixes).await;
             if out.projects.is_empty() {
                 out.why = if local.checkout.is_none() {
                     Some(NoProject::NoCommits)
@@ -644,6 +651,7 @@ async fn compare(
     cloud: &[Seen],
     out: &mut FolderStatus,
     until: Instant,
+    fixes: &[FixStatus],
 ) {
     let born: HashSet<&str> = out.commits.iter().map(|c| c.sha.as_str()).collect();
     let oldest = out.commits.iter().map(|c| c.at).min().unwrap_or_default();
@@ -658,9 +666,16 @@ async fn compare(
                 theirs.and_then(|p| p.repository.as_ref()) == Some(&r.to_lowercase())
             })
             .cloned();
+        let sent = sent_from(ctx, &local.root, project);
         for env in &mut project.environments {
             let follows = env.branch.is_some() && env.branch == branch;
-            let compared = env.production || follows;
+            // Of commits an agent has ready for another environment, the ones that go.
+            let mut going = fixes
+                .iter()
+                .filter(|f| is_going(f) && f.environment_id == env.id);
+            let going = going.next().and_then(|f| f.commit.as_deref());
+            let going = going.filter(|_| !env.production && !follows);
+            let compared = env.production || follows || going.is_some() || sent.contains(&env.id);
             let Some((current, served)) = env
                 .current
                 .as_mut()
@@ -696,10 +711,20 @@ async fn compare(
                 let last = within(until, last).await.unwrap_or_default();
                 current.commits = crate::check::commit_lines(&last);
                 if compared && local.checkout.is_some() {
-                    env.not_live =
-                        within(until, not_live(&local.root, &live, env.branch.as_deref()))
-                            .await
-                            .flatten();
+                    let not_live = async {
+                        // The person's own: what the folder and the checked commit both have.
+                        let mut tip = "HEAD".to_owned();
+                        if let Some(commit) = going {
+                            let up = ["merge-base", "--is-ancestor", commit, &served];
+                            if git(&local.root, &up).await.is_err() {
+                                tip = git(&local.root, &["merge-base", "HEAD", commit])
+                                    .await
+                                    .ok()?;
+                            }
+                        }
+                        not_live(&local.root, tip.trim(), &live, env.branch.as_deref()).await
+                    };
+                    env.not_live = within(until, not_live).await.flatten();
                 }
                 if env.production {
                     current.made = within(until, made_here(&local.root, &live, &born, oldest))
@@ -738,13 +763,64 @@ fn is_sha(text: &str) -> bool {
     text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Commits of the person's that an agent has ready, and that wait for their press.
+fn is_going(fix: &FixStatus) -> bool {
+    fix.state == FixState::Ready && fix.about == "unpublished"
+}
+
+/// The environments of `project` that had a fix or a deployment from the folder at `root`: what stayed in it
+/// is theirs to say too.
+fn sent_from(ctx: &Ctx, root: &Path, project: &LinkedProject) -> HashSet<String> {
+    let here = |path: &str| {
+        let path = Path::new(path);
+        path == root || path.canonicalize().is_ok_and(|p| p == root)
+    };
+    ctx.store.read(|s| {
+        let fixes = s.handoffs.iter().chain(&s.ready_fixes).filter_map(|h| {
+            let fix = h.fix.as_ref()?;
+            here(&fix.project.path).then(|| h.environment_id.clone())
+        });
+        let mut sent: HashSet<String> = fixes.collect();
+        let made = s.worker_deploys.iter();
+        for from in made.filter_map(|id| s.deploy_origins.get(id)) {
+            let theirs = from.cloud_project_id.as_ref() == Some(&project.id) && here(&from.path);
+            let mut all = project.environments.iter();
+            let env = all.find(|e| theirs && e.name == from.environment_name);
+            sent.extend(env.map(|e| e.id.clone()));
+        }
+        sent
+    })
+}
+
+/// What `fix` has is live by another way: in another commit, or in one after it. Its own commit says so by
+/// itself, in `current`.
+async fn is_up_already(folders: &[FolderStatus], fix: &FixStatus) -> bool {
+    let of = folders.iter().find_map(|f| {
+        let mut all = f.projects.iter().flat_map(|p| &p.environments);
+        let env = all.find(|e| e.id == fix.environment_id)?;
+        Some((Path::new(f.root.as_ref()?), env.current.as_ref()?))
+    });
+    let (Some((root, live)), Some(commit)) = (of, &fix.commit) else {
+        return false;
+    };
+    let Some(served) = live.sha.as_ref().filter(|sha| is_sha(sha)) else {
+        return false;
+    };
+    if live.commits.iter().any(|c| c.sha == *commit) || live.pull_head.as_ref() == Some(commit) {
+        return false;
+    }
+    let same = ["diff", "--quiet", served, commit];
+    let within = ["merge-base", "--is-ancestor", commit, served];
+    git(root, &same).await.is_ok() || git(root, &within).await.is_ok()
+}
+
 /// `live` is the commit that is served and, after a squash, the head of its pull request.
-async fn not_live(root: &Path, live: &[&str], branch: Option<&str>) -> Option<NotLive> {
+async fn not_live(root: &Path, tip: &str, live: &[&str], branch: Option<&str>) -> Option<NotLive> {
     let count = |args: Vec<String>| async move {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(root, &args).await.ok()?.trim().parse::<u32>().ok()
     };
-    let mut behind = vec!["HEAD".to_owned()];
+    let mut behind = vec![tip.to_owned()];
     behind.extend(live.iter().map(|sha| format!("^{sha}")));
     let base = [&["rev-list".to_owned(), "--count".into()], &behind[..]].concat();
     let total = count(base.clone()).await?;

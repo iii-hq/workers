@@ -23,7 +23,8 @@ Install it with `iii call compose::add worker=control-plane`.
 
 - `control-plane::activities::list` — what runs now (`filter.state` is `active`
   by default; use `terminal` or `all` for what ended). Filter by `project_id`,
-  `kinds`, `provider`, `owner_type`, `root_id`, `management` or `text`.
+  `kinds`, `provider`, `owner_type`, `root_id`, `management` or `text` (part of
+  the name; it finds what ended too).
 - `control-plane::activities::get`, `::graph`, `::history`, `::explain` — one
   activity, the tree around it, its transitions, and why it exists.
 - `control-plane::attention::list` — items that need a person (approvals,
@@ -47,6 +48,8 @@ nothing.
 
 Answer in the language the person wrote in, whatever language you read in.
 
+- Find work they name: `activities::list` with `filter.text`. Idle conversations
+  are there too, and not in the summary: look before you say it isn't there.
 - Approve, deny or answer an item: `control-plane::attention::respond`.
 - Stop, pause, resume or restart work, start new work
   (`{action: "start", target: {project_id}, args: {kind, input}}`; with
@@ -56,8 +59,10 @@ Answer in the language the person wrote in, whatever language you read in.
   {text}}`) or delegate a ticket (`{action: "delegate", target: {activity_id}}`):
   `control-plane::commands::preview`, then `control-plane::commands::execute`
   with its `preview_id`. Before you stop something, say what else the preview
-  shows it affects; with more than one item in `will_apply`, say which ones, by
-  name, before you execute. One that answers `completed` with the reason
+  shows it affects. When it stops, pauses or closes more than one item, or
+  deletes one, say each by name, the deleted ones apart, and wait for their
+  answer: until then `execute` answers `SHOW_FIRST` with that list and runs
+  nothing. Never ask twice about the same list. One that answers `completed` with the reason
   `not_running` had nothing running: it is stopped, not a failure. Of a result
   that is `refused` or `failed`, say its `name` and why. A saved schedule (kind `schedule`, provider `cron`) takes
   `pause`, `resume`, `run` (once, now) and `stop`, which deletes it.

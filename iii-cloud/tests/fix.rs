@@ -2537,6 +2537,127 @@ async fn commits_that_never_left_the_folder_go_with_it_and_need_no_first_turn() 
     assert_eq!(sent["session"]["title"], "Publish commits · production");
 }
 
+/// D-188: what the person asks of a check waits for them as any fix does once it is ready, in any
+/// environment, and they may have left the page by then. A newer check of theirs that is not ready ends that.
+#[tokio::test]
+async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
+    let w = world(&[]).await;
+    let live = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    let commits = |file: &str, message: &str| {
+        std::fs::write(w.repo.checkout.join(file), message).unwrap();
+        git(&w.repo.checkout, &["add", "."]);
+        git(&w.repo.checkout, &["commit", "-m", message]);
+    };
+    commits("swaps", "Explain the swaps");
+    // The page is on an environment that is not production, with a chat of its own.
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(STAGING)),
+        ..Default::default()
+    })
+    .await;
+    w.shows();
+    w.is(AgentPhase::Done).await;
+    let theirs = |id: &str, at: &str, ok: bool| {
+        let mut check = checked(&w.handoff(), "c".into(), "b".into(), None);
+        (check.id, check.checked_at) = (id.into(), format!("2026-12-22T{at}:00Z"));
+        (check.ready, check.deployable) = (false, ok);
+        w.h.ctx.store.update(|s| s.put_check_for(check, false));
+    };
+    theirs("broken", "10:00", false);
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        (h.kind, h.agent.kind, h.fix) = (HandoffKind::Ask, Some(HandoffKind::Ask), None);
+    });
+    let of_the_check = |id: &str| HandoffRequest {
+        kind: HandoffKind::Ready,
+        check_id: Some(id.into()),
+        text: Some("Get it ready.".into()),
+        ..Default::default()
+    };
+    let asked = w.ask(of_the_check("broken")).await;
+    assert!(asked.delivered && !asked.reused, "{asked:?}");
+    assert_eq!(w.fixes().await, [], "nobody but the page waits for it yet");
+
+    let commit = w.passes(Some("fixed")).await;
+    let ready = &w.fixes().await[0];
+    assert_eq!(
+        (&ready.handoff_id, ready.state, &*ready.about),
+        (&asked.id, FixState::Ready, "unpublished")
+    );
+    assert_eq!(
+        (ready.check_id.as_deref(), ready.commit.as_deref()),
+        (Some("passed"), Some(&*commit))
+    );
+    // The page goes on to another project: the deploy is of this one.
+    w.h.ctx.store.update(|s| s.project = Some(page_project()));
+    let of = iii_cloud::check::selected_for(&w.h.ctx, Some(&asked.id)).await;
+    assert_eq!(of.unwrap().project.unwrap().repository, "ada/hello-iii");
+
+    // It is named by the person's commits that go: not by the agent's, nor by one made after.
+    commits("later", "Something else");
+    let status = async |served: &str| {
+        w.server.reset().await;
+        let environment = |id: &str, name: &str| {
+            json!({ "id": id, "name": name, "production": false, "branch": format!("iii-cloud/{name}"),
+                "current": deployment(LIVE, 40, served, "ready") })
+        };
+        let me = json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme"}]});
+        get(&w.server, "/me", me).await;
+        let project = json!({"id": SHOP, "name": "Shop", "endpoint_slug": "shop",
+            "repository": {"id": 1, "full_name": "ada/hello-iii", "default_branch": "main"},
+            "environments": [environment(STAGING, "staging"), environment("other", "other")]});
+        let board = format!("/teams/{ACME}/projects/summary");
+        get(&w.server, &board, json!({ "projects": [project] })).await;
+        w.h.ctx.linked.forget();
+        let request = ProjectStatusRequest {
+            folders: vec![w.repo.checkout.to_string_lossy().into_owned()],
+            chosen: vec![],
+            removed: vec![],
+        };
+        iii_cloud::linked::status(&w.h.ctx, request).await.unwrap()
+    };
+    let told = status(&live).await;
+    let not_live = |at: usize| {
+        let of = told.folders[0].projects[0].environments[at]
+            .not_live
+            .clone()?;
+        let names: Vec<String> = of.commits.into_iter().map(|c| c.message).collect();
+        Some((of.count, names))
+    };
+    assert_eq!(not_live(0), Some((1, vec!["Explain the swaps".to_owned()])));
+    assert_eq!(not_live(1), None, "nobody asked for this one");
+    assert_eq!(told.fixes[0].state, FixState::Ready);
+
+    // Once it is live, what stayed in the folder is said of that environment.
+    let told = status(&commit).await;
+    let left = told.folders[0].projects[0].environments[0].not_live.clone();
+    let left = left.expect("it had a fix from this folder");
+    assert_eq!(
+        (left.count, &*left.commits[0].message),
+        (1, "Something else")
+    );
+
+    // The same went live in another commit: nothing is left to deploy.
+    let tree = format!("{commit}^{{tree}}");
+    let squash = ["commit-tree", &tree, "-p", &live, "-m", "Squashed"];
+    let told = status(&git(&w.repo.checkout, &squash)).await;
+    assert_eq!(
+        (told.fixes[0].state, told.fixes[0].why.as_deref()),
+        (FixState::Stopped, Some("already_live"))
+    );
+
+    // What they check next is broken: this is no longer what they would publish.
+    theirs("again", "12:00", false);
+    let told = &w.fixes().await[0];
+    assert_eq!(
+        (told.state, told.why.as_deref()),
+        (FixState::Failed, Some("not_ready"))
+    );
+    theirs("quick", "13:00", true);
+    assert_eq!(w.fixes().await[0].state, FixState::Ready);
+}
+
 // --- `iii-cloud::handoff::push` ---------------------------------------------------------------
 
 const PULL: &str = "https://github.com/ada/hello-iii/pull/7";
@@ -3845,10 +3966,10 @@ async fn what_the_page_hands_off_leaves_a_ready_fix_with_its_press() {
     }
 }
 
-/// With no other fix to go with, a ready one that the check's own deploy put up stays as it was: what is
-/// live says so, by its commit.
+/// What a check asked for begins over the fix that is ready, as another fix does: once ready too, the first
+/// goes with it, and one press puts up both.
 #[tokio::test]
-async fn a_ready_fix_that_the_check_put_up_names_no_other_fix() {
+async fn a_ready_fix_goes_with_what_the_check_asked_for() {
     let (w, ready) = one_ready_on_the_page().await;
     let request = HandoffRequest {
         kind: HandoffKind::Ready,
@@ -3864,7 +3985,11 @@ async fn a_ready_fix_that_the_check_put_up_names_no_other_fix() {
     let request = deploy_of(&made.id, check, Some(pull));
     iii_cloud::deploy::deploy(&w.h.ctx, request).await.unwrap();
     assert!(w.main_has().contains("one two"), "{}", w.main_has());
-    assert_eq!(w.fixes().await, [ready]);
+    let first = w.fix(&ready.handoff_id).await;
+    assert_eq!(
+        (first.state, first.goes_with.as_ref()),
+        (FixState::Stopped, Some(&made.id))
+    );
 }
 
 /// The page asks for the fix of a deployment as iii cloud does, also in words and with no `target`: it

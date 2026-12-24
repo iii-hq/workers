@@ -53,6 +53,10 @@ it('says by name what a stop from the chat left running, and why (D-97)', async 
   const bare = await card({ command_id: 'c', action: 'stop', status: 'failed', results: [{ activity_id: 'x', status: 'refused', reason: 'odd_code' }] })
   expect(bare).toContain("Not done")
   expect(bare).toContain("Its worker didn't say why.")
+  // What it deleted is said apart, and a list the agent has to show first ran nothing (D-189).
+  const done = (activity_id: string, effect?: string) => ({ activity_id, status: 'completed', effect })
+  expect(await card({ command_id: 'c', action: 'stop', status: 'completed', results: [done('a'), done('b'), done('s', 'deleted')] })).toContain('Stopped 2 · deleted 1 schedule')
+  expect(await card({ status: 'SHOW_FIRST', message: 'Nothing ran yet: …' })).toContain('Nothing ran yet')
 })
 
 it("a card of the chat opens all an agent's command would touch", async () => {
