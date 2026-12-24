@@ -6,17 +6,21 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
+use uuid::Uuid;
 
 use crate::config::WritingConfig;
 use crate::error::WritingError;
 use crate::models::{Candidate, candidates};
 use crate::prompt;
-use crate::router::{COMPLETE_ID, MODELS_ID, PROVIDERS_ID, Router};
+use crate::router::{ABORT_ID, COMPLETE_ID, MODELS_ID, PROVIDERS_ID, Router};
 
-/// Everything together ends before a caller's own 120 seconds.
-const TOTAL: Duration = Duration::from_secs(100);
+/// With the last abort 100 seconds, well before a caller's own 120.
+const TOTAL: Duration = Duration::from_secs(98);
 const LIST_TIMEOUT_MS: u64 = 5_000;
 const COMPLETE_TIMEOUT_MS: u64 = 40_000;
+/// The router can end a completion once it has set it up, which can take 3 s.
+const LEAST_TIME_MS: u64 = 5_000;
+const ABORT_TIMEOUT_MS: u64 = 2_000;
 /// Models asked for one title, when each fails before it answers.
 const MAX_MODELS: usize = 6;
 /// Answers read from one model.
@@ -135,11 +139,10 @@ async fn ask(
     for attempt in 1..=MAX_ANSWERS {
         let left = deadline.saturating_duration_since(Instant::now());
         let timeout_ms = COMPLETE_TIMEOUT_MS.min(left.as_millis() as u64);
-        if timeout_ms < 1_000 {
+        if timeout_ms < LEAST_TIME_MS {
             return Err(Failed::Call("no time left".into()));
         }
-        let answer = router
-            .call(COMPLETE_ID, payload.clone(), timeout_ms)
+        let answer = complete(router, payload.clone(), timeout_ms)
             .await
             .map_err(|error| Failed::Call(reason(&error)))?;
         let message = &answer["message"];
@@ -164,6 +167,27 @@ async fn ask(
         tracing::warn!(model = %candidate, attempt, why = %last, "no title");
     }
     Err(Failed::Answer(last))
+}
+
+/// One completion. The router goes on with one nobody waits for any more, and
+/// the person pays for it, so a timeout ends it there too.
+async fn complete(
+    router: &impl Router,
+    mut payload: Value,
+    timeout_ms: u64,
+) -> Result<Value, Error> {
+    let request_id = format!("writing-{}", Uuid::new_v4());
+    payload["request_id"] = json!(request_id);
+    let answer = router.call(COMPLETE_ID, payload, timeout_ms).await;
+    if let Err(error) = &answer
+        && error.code() == Some("TIMEOUT")
+    {
+        let ended = json!({ "request_id": request_id });
+        if let Err(error) = router.call(ABORT_ID, ended, ABORT_TIMEOUT_MS).await {
+            tracing::warn!(why = %reason(&error), "can't end a completion that took too long");
+        }
+    }
+    answer
 }
 
 /// An error's code, without a message that could repeat the text.
@@ -191,6 +215,7 @@ fn completion(
     now_ms: i64,
 ) -> Value {
     let mut payload = json!({
+        "provider": candidate.provider,
         "model": candidate.model,
         "system_prompt": prompt::title_prompt(&request.kind, &config.title_instructions),
         "messages": [{
@@ -203,9 +228,6 @@ fn completion(
         "retry_max": 1,
         "metadata": { "purpose": "writing-title" },
     });
-    if let Some(provider) = &candidate.provider {
-        payload["provider"] = json!(provider);
-    }
     if let Some(level) = config.thinking.level() {
         payload["thinking_level"] = json!(level);
     }

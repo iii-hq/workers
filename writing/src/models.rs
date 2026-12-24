@@ -3,48 +3,43 @@ use serde_json::Value;
 
 use crate::config::WritingConfig;
 
-/// One model of one provider.
+/// One model of one provider. Always with the provider: the router would pick
+/// one itself for a bare model, and that can be one the person left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    /// `None` leaves the provider to the router (a chosen model without one).
-    pub provider: Option<String>,
+    pub provider: String,
     pub model: String,
 }
 
 impl Candidate {
     fn new(provider: &str, model: &str) -> Self {
         Self {
-            provider: Some(provider.into()),
+            provider: provider.into(),
             model: model.into(),
-        }
-    }
-
-    /// `provider::model`, or a bare model id.
-    fn parse(id: &str) -> Self {
-        match id.split_once("::") {
-            Some((provider, model)) if !provider.is_empty() && !model.is_empty() => {
-                Self::new(provider, model)
-            }
-            _ => Self {
-                provider: None,
-                model: id.into(),
-            },
         }
     }
 }
 
 impl std::fmt::Display for Candidate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.provider {
-            Some(provider) => write!(f, "{provider}::{}", self.model),
-            None => f.write_str(&self.model),
-        }
+        write!(f, "{}::{}", self.provider, self.model)
     }
 }
 
-/// The chosen model, then the fallback order, then every provider's default
-/// model. `providers` and `models` are the router's own lists; a provider
-/// that is down or lacks its key counts for nothing.
+/// `provider::model`, or a bare model name.
+fn split(entry: &str) -> (Option<&str>, &str) {
+    match entry.split_once("::") {
+        Some((provider, model)) if !provider.is_empty() && !model.is_empty() => {
+            (Some(provider), model)
+        }
+        _ => (None, entry),
+    }
+}
+
+/// The chosen model, then the fallback order, and nobody else: a person may
+/// have left a provider out so that it never gets a text. `providers` and
+/// `models` are the router's own lists; a provider that is down or lacks its
+/// key counts for nothing.
 pub fn candidates(config: &WritingConfig, providers: &[Value], models: &[Value]) -> Vec<Candidate> {
     let mut found: Vec<Candidate> = Vec::new();
     let mut add = |candidate: Candidate| {
@@ -52,8 +47,13 @@ pub fn candidates(config: &WritingConfig, providers: &[Value], models: &[Value])
             found.push(candidate);
         }
     };
+    let mut order: Vec<&str> = config.fallback_models.iter().map(|e| e.trim()).collect();
     if let Some(chosen) = config.model_id() {
-        add(Candidate::parse(chosen));
+        match split(chosen) {
+            // Asked even when the lists lack it or didn't come.
+            (Some(provider), model) if model != "default" => add(Candidate::new(provider, model)),
+            _ => order.insert(0, chosen),
+        }
     }
 
     let mut usable: Vec<&Value> = providers.iter().filter(|p| is_usable(p)).collect();
@@ -61,29 +61,23 @@ pub fn candidates(config: &WritingConfig, providers: &[Value], models: &[Value])
     // key, then by id: the same order every time.
     usable.sort_by_key(|p| (!p["credential_env_var"].is_null(), text(p, "id")));
 
-    for entry in &config.fallback_models {
-        let wanted = Candidate::parse(entry.trim());
+    for (only, wanted) in order.into_iter().map(split) {
         for provider in &usable {
             let id = text(provider, "id");
-            if wanted.provider.as_deref().is_some_and(|only| only != id) {
+            if only.is_some_and(|only| only != id) {
                 continue;
             }
-            if wanted.provider.is_some() && wanted.model == "default" {
+            if wanted == "default" {
                 if let Some(model) = default_model(provider) {
                     add(Candidate::new(id, model));
                 }
                 continue;
             }
             for model in models.iter().filter(|m| text(m, "provider") == id) {
-                if is_named(text(model, "id"), &wanted.model) {
+                if is_named(text(model, "id"), wanted) {
                     add(Candidate::new(id, text(model, "id")));
                 }
             }
-        }
-    }
-    for provider in &usable {
-        if let Some(model) = default_model(provider) {
-            add(Candidate::new(text(provider, "id"), model));
         }
     }
     found
@@ -205,9 +199,36 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_can_name_a_providers_default() {
+    fn nobody_outside_the_order_is_asked() {
+        let mut config = WritingConfig {
+            model: Some("local::tiny".into()),
+            fallback_models: Vec::new(),
+            ..WritingConfig::default()
+        };
+        let providers = [
+            provider("local", None, "tiny"),
+            provider("openai", Some("KEY"), "gpt-6.1-terra"),
+        ];
+        let models = [model("openai", "gpt-6-luna")];
+        assert_eq!(names(&config, &providers, &models), ["local::tiny"]);
+        config.fallback_models = vec!["local::default".into()];
+        assert_eq!(names(&config, &providers, &models), ["local::tiny"]);
+        // The router would send a bare name it can't place to its default provider.
+        config.model = Some("tiny".into());
+        config.fallback_models.clear();
+        assert_eq!(names(&config, &providers, &models), [""; 0]);
+        let listed = [model("local", "tiny"), model("openai", "gpt-6-luna")];
+        assert_eq!(names(&config, &providers, &listed), ["local::tiny"]);
+        config.model = Some("openai::default".into());
+        assert_eq!(names(&config, &providers, &[]), ["openai::gpt-6.1-terra"]);
+        config.model = None;
+        assert_eq!(names(&config, &providers, &models), [""; 0]);
+    }
+
+    #[test]
+    fn an_entry_can_name_a_providers_default_or_everybodys() {
         let config = WritingConfig {
-            fallback_models: vec!["zai::default".into()],
+            fallback_models: vec!["zai::default".into(), "default".into(), "glm-mini".into()],
             ..WritingConfig::default()
         };
         let providers = [
@@ -215,8 +236,8 @@ mod tests {
             provider("zai", Some("KEY"), "glm"),
         ];
         assert_eq!(
-            names(&config, &providers, &[]),
-            ["zai::glm", "deepseek::deepseek-flash"]
+            names(&config, &providers, &[model("zai", "glm-mini")]),
+            ["zai::glm", "deepseek::deepseek-flash", "zai::glm-mini"]
         );
     }
 }

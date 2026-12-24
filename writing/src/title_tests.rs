@@ -7,6 +7,8 @@ use super::*;
 struct Fake {
     answers: Mutex<VecDeque<Result<Value, Error>>>,
     asked: Mutex<Vec<Value>>,
+    /// Each with the number of completions asked before it.
+    aborted: Mutex<Vec<(usize, Value)>>,
     lists: bool,
 }
 
@@ -15,6 +17,7 @@ impl Fake {
         Self {
             answers: Mutex::new(answers.into_iter().collect()),
             asked: Mutex::default(),
+            aborted: Mutex::default(),
             lists: true,
         }
     }
@@ -33,6 +36,11 @@ impl Router for Fake {
         if id == COMPLETE_ID {
             self.asked.lock().unwrap().push(payload);
             return self.answers.lock().unwrap().pop_front().expect("an answer");
+        }
+        if id == ABORT_ID {
+            let asked = self.asked.lock().unwrap().len();
+            self.aborted.lock().unwrap().push((asked, payload));
+            return Ok(json!({ "aborted": true }));
         }
         if !self.lists {
             return Err(remote("function_not_found"));
@@ -92,6 +100,21 @@ async fn a_used_up_limit_moves_on_to_the_next_model() {
     let router = Fake::new([limit(), says(r#"{"title":"Dentist call"}"#)]);
     let written = title(&router, &WritingConfig::default()).await.unwrap();
     assert_eq!(written.model, "claude::claude-haiku-5-5");
+}
+
+#[tokio::test]
+async fn a_model_that_takes_too_long_is_ended_before_the_next_is_asked() {
+    let router = Fake::new([Err(Error::Timeout), limit()]);
+    title(&router, &WritingConfig::default()).await.unwrap_err();
+    let asked = router.asked.lock().unwrap();
+    let [slow, next] = asked.as_slice() else {
+        panic!("two models, not {}", asked.len())
+    };
+    assert!(slow["request_id"].is_string());
+    assert_ne!(slow["request_id"], next["request_id"]);
+    // Only the slow one: the other had ended by itself.
+    let aborted = router.aborted.lock().unwrap();
+    assert_eq!(*aborted, [(1, json!({ "request_id": slow["request_id"] }))]);
 }
 
 #[tokio::test]
