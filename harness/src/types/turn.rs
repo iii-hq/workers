@@ -491,6 +491,10 @@ pub struct CallCheckpoint {
     /// what the next one to answer the same hold is told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<AnsweredHold>,
+    /// [`TurnRecord::by_person`] when the agent made the call: what a message
+    /// says while the call waits for an answer changes nothing about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_person: bool,
 }
 
 /// One hold of a call and the answer it got.
@@ -629,6 +633,14 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// Whether the last words this turn took in are the person's, typed in a
+    /// client of theirs or in iii cloud (`send::typed_by_the_person`): not what
+    /// an agent, another worker or a channel sent. A notice (an observer's fire,
+    /// a sub-agent's report) is nobody's words: it changes nothing in the
+    /// middle of a turn, and the turn it begins is not the person's. Each call
+    /// of the agent says it (`clients::engine::TURN_STAMP`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_person: bool,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -1038,6 +1050,7 @@ pub(crate) mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            by_person: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
@@ -1217,6 +1230,7 @@ pub(crate) mod tests {
             pending_at: None,
             namespace: None,
             answers: Vec::new(),
+            by_person: false,
         }
     }
 

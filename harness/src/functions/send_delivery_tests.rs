@@ -468,6 +468,7 @@ async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
             Some("ask:ask-target/q"),
             None,
         ),
+        None,
     )
     .await
     .unwrap();
@@ -486,15 +487,14 @@ async fn only_what_the_harness_writes_has_its_mark() {
     };
     for (key, notice) in [("ask:s/q", false), ("ask-expiry:s/q", true)] {
         stack.reset(key, TurnStatus::Completed).await;
-        handle_ask(&stack.deps, request(key, "Builds", Some(key), None))
-            .await
-            .unwrap();
+        let answer = request(key, "Builds", Some(key), None);
+        handle_ask(&stack.deps, answer, None).await.unwrap();
         assert_eq!(marked(key), notice, "{key}");
     }
     // Who reads the chat knows an answer by the id of its entry.
     stack.reset("s é", TurnStatus::Completed).await;
     let answer = request("s é", "Builds: Isolate", Some("ask:s é/q/1"), None);
-    handle_ask(&stack.deps, answer).await.unwrap();
+    handle_ask(&stack.deps, answer, None).await.unwrap();
     let id = stack.data.lock().unwrap().messages["s é"].last().unwrap()["entry_id"].clone();
     assert_eq!(id, iii_activity::answer_entry_id("s é", "q/1"));
 
@@ -1267,6 +1267,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: None,
             keyed: false,
             inherits_prompt,
             budget_ledger: None,
@@ -1308,6 +1309,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         caller_holds_session_lock: false,
         skills_explicit: false,
         written_at: None,
+        by_person: None,
         keyed: false,
         inherits_prompt: true,
         budget_ledger: None,
@@ -1463,7 +1465,9 @@ async fn an_ask_deleted_during_send_is_not_recreated_or_reported_delivered() {
         .unwrap();
     stack.data.lock().unwrap().delete_on_append = true;
     let answer = serde_json::from_value(json!({"session_id":"s","question_id":"q", "answers":[{"header":"Builds","choice":"Isolate"}],"by":{"channel":"control-plane"}})).unwrap();
-    let closed = crate::ask_store::answer(&stack.deps, answer).await.unwrap();
+    let closed = crate::ask_store::answer(&stack.deps, answer, true)
+        .await
+        .unwrap();
     assert_eq!(
         closed.outcome,
         Some(crate::ask_store::Outcome::NotDelivered)
@@ -1499,6 +1503,7 @@ async fn session_deleted_purges_asks_and_queued_answers() {
     handle_ask(
         &stack.deps,
         request("s", "queued answer", Some("ask:s/q"), None),
+        None,
     )
     .await
     .unwrap();
@@ -3411,6 +3416,7 @@ async fn deliver_on_ledger(
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: None,
             keyed: false,
             inherits_prompt: false,
             budget_ledger: Some(id),
@@ -4957,14 +4963,14 @@ async fn a_session_a_persons_client_creates_stores_where_it_came_from() {
         payload["metadata"][crate::activity::context::METADATA_KEY].clone()
     };
     // A person's client, no origin in the baggage: the Chat.
-    send_and_settle(&stack.deps, request("s-chat", "hello", Some("k1"), None))
-        .await
-        .unwrap();
+    let hello = request("s-chat", "hello", Some("k1"), None);
+    send_and_settle(&stack.deps, hello, false).await.unwrap();
     assert_eq!(ensured(&stack, "s-chat")["started_from"], "chat");
     // The caller said where the work came from: it is kept as it came.
     let slack = iii_activity::ExecutionContext::default().started_from("slack", Some("abc"));
     iii_activity::with_context(&slack, async {
-        send_and_settle(&stack.deps, request("s-slack", "hello", Some("k2"), None)).await
+        let hello = request("s-slack", "hello", Some("k2"), None);
+        send_and_settle(&stack.deps, hello, false).await
     })
     .await
     .unwrap();
@@ -5464,7 +5470,11 @@ mod after_a_stop {
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at));
+        let said = Said {
+            written_at: Some(at),
+            by_person: Some(true),
+        };
+        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, said);
         Box::pin(send).await.unwrap()
     }
 
@@ -6337,6 +6347,7 @@ mod sent_again_after_a_crash {
                 caller_holds_session_lock: false,
                 skills_explicit: false,
                 written_at: Some(1),
+                by_person: None,
                 keyed: true,
                 inherits_prompt: true,
                 budget_ledger: None,
@@ -6576,4 +6587,171 @@ async fn a_snapshot_says_a_session_ended_though_the_event_was_lost() {
     let record = json!(page.activities[0]);
     assert_eq!(record["observed_state"], "stopped");
     assert_eq!(record["finished_at"], 2_004);
+}
+
+/// Whose words a turn goes by ([`TurnRecord::by_person`]), by the door they
+/// came through.
+mod whose_words {
+    use super::*;
+    use iii_activity::CommandStatus;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Door {
+        /// The person, in a client of theirs.
+        Typed,
+        /// `harness::send` of a worker, or of an agent.
+        Worker,
+        Agent,
+        /// An observer's fire, or a sub-agent's report.
+        Notice,
+        /// What the control plane hands over, with nobody it names calling.
+        Relayed,
+    }
+
+    async fn comes(stack: &Stack, door: Door) {
+        let text = "Deploy the fix";
+        let req = request("s", text, Some(&format!("{door:?}")), None);
+        match door {
+            Door::Typed => {
+                let sent = Box::pin(send_and_settle(&stack.deps, req, true)).await;
+                sent.map(|_| ()).unwrap();
+            }
+            Door::Worker => {
+                Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+            }
+            Door::Agent => {
+                Box::pin(handle_from_invoke(&stack.deps, req, "another", false))
+                    .await
+                    .unwrap();
+            }
+            Door::Notice => {
+                let origin = json!({"notification": true, "binding": "sub"});
+                let fired = AgentMessage::user_text(text);
+                inject(&stack.deps, "s", fired, Some("e_fire_sub_1"), Some(&origin))
+                    .await
+                    .unwrap();
+            }
+            Door::Relayed => {
+                let message = message_request("s", "msg-1");
+                let sent = crate::activity::conversation::message(&stack.deps, message).await;
+                assert_eq!(sent.unwrap().status, CommandStatus::Completed);
+            }
+        }
+    }
+
+    async fn turn(stack: &Stack) -> TurnRecord {
+        let turn = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1000).await;
+        turn.unwrap().unwrap()
+    }
+
+    async fn goes_by(status: TurnStatus, by_person: bool) -> Stack {
+        let stack = Stack::new().await;
+        stack.reset("s", status).await;
+        let mut record = turn(&stack).await;
+        record.by_person = by_person;
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        stack
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_is_the_persons_when_they_typed_what_opened_it() {
+        for before in [true, false] {
+            for (door, theirs) in [
+                (Door::Typed, true),
+                (Door::Worker, false),
+                (Door::Agent, false),
+                (Door::Notice, false),
+                (Door::Relayed, false),
+            ] {
+                let stack = goes_by(TurnStatus::Completed, before).await;
+                comes(&stack, door).await;
+                let next = turn(&stack).await;
+                assert_ne!(next.turn_id, "t-s", "{door:?}");
+                assert_eq!(next.by_person, theirs, "{door:?} after {before}");
+            }
+        }
+    }
+
+    /// A message joins a turn that waits for a function; one that generates
+    /// takes it from the queue, whose row says the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn in_the_middle_of_a_turn_the_last_words_count() {
+        for before in [true, false] {
+            for (door, says) in [
+                (Door::Typed, Some(true)),
+                (Door::Worker, Some(false)),
+                (Door::Agent, Some(false)),
+                (Door::Notice, None),
+                (Door::Relayed, Some(false)),
+            ] {
+                let stack = goes_by(TurnStatus::AwaitingFunctions, before).await;
+                comes(&stack, door).await;
+                let same = turn(&stack).await;
+                assert_eq!(same.turn_id, "t-s", "{door:?}");
+                let expected = says.unwrap_or(before);
+                assert_eq!(same.by_person, expected, "{door:?} after {before}");
+
+                let stack = goes_by(TurnStatus::Running, before).await;
+                comes(&stack, door).await;
+                assert_eq!(turn(&stack).await.by_person, before, "not read yet");
+                let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+                let rows = rows.unwrap();
+                let rows: Vec<_> = rows.iter().map(|row| row.by_person).collect();
+                assert_eq!(rows, [says], "{door:?}");
+            }
+        }
+    }
+
+    /// Whoever writes over a message that waits says it then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_written_over_is_whose_wrote_it() {
+        let stack = goes_by(TurnStatus::Running, true).await;
+        comes(&stack, Door::Typed).await;
+        let row = async || {
+            let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+            rows.unwrap().remove(0)
+        };
+        let edit = EditQueuedRequest {
+            session_id: "s".into(),
+            entry_id: row().await.entry_id,
+            message: MessageInput::Text("Deploy the other one".into()),
+        };
+        assert!(edit_queued(&stack.deps, edit).await.unwrap().updated);
+        assert_eq!(row().await.by_person, Some(false), "nobody's client called");
+    }
+
+    /// The person's answer to a card is no new request: the conversation goes
+    /// on by the words it went by. An answer from elsewhere is not theirs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_goes_on_by_the_words_that_were_there() {
+        let ask: crate::ask::AskRequest = serde_json::from_value(json!({"questions":[
+            {"header":"Builds","question":"How?","options":[{"label":"Isolate"},{"label":"Allow-list"}]}
+        ]}))
+        .unwrap();
+        for status in [TurnStatus::Completed, TurnStatus::AwaitingFunctions] {
+            for (before, in_a_client, theirs) in [
+                (true, true, true),
+                (false, true, false),
+                (true, false, false),
+                (false, false, false),
+            ] {
+                let stack = goes_by(status, before).await;
+                crate::ask_store::accept(&stack.deps, "s", "t-s", "q", &ask)
+                    .await
+                    .unwrap();
+                let answer = serde_json::from_value(json!({
+                    "session_id": "s", "question_id": "q", "by": { "channel": "chat" },
+                    "answers": [{ "header": "Builds", "choice": "Isolate" }],
+                }));
+                let answered =
+                    crate::ask_store::answer(&stack.deps, answer.unwrap(), in_a_client).await;
+                assert_eq!(answered.unwrap().by_person, in_a_client);
+                let next = turn(&stack).await;
+                assert_eq!(next.turn_id == "t-s", !status.is_terminal());
+                assert_eq!(next.by_person, theirs, "{status:?} {before} {in_a_client}");
+            }
+        }
+    }
 }

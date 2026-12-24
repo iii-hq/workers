@@ -173,6 +173,10 @@ pub struct Entry {
     pub answer_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<AnswerBy>,
+    /// The person answered it in a client of theirs, or in iii cloud, by who
+    /// calls and not by what `by` says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_person: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -498,6 +502,7 @@ pub async fn accept_card(
         answers: None,
         answer_text: None,
         by: None,
+        by_person: false,
         outcome: None,
         settled_at: None,
         deliver_to,
@@ -706,10 +711,18 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
     })
 }
 
-pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessError> {
+/// `by_person`: see [`Entry::by_person`].
+pub async fn answer(
+    deps: &Deps,
+    req: AnswerRequest,
+    by_person: bool,
+) -> Result<Entry, HarnessError> {
     loop {
         let before = get(deps, &req.session_id, &req.question_id).await?;
-        let next = reserve(&before, req.clone())?;
+        let next = Entry {
+            by_person,
+            ..reserve(&before, req.clone())?
+        };
         if cas(deps, Some(&before), &next).await? {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
@@ -806,7 +819,8 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
                 "options": { "require_existing_session": true } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
-        let sent = crate::functions::send::handle_ask(deps, request).await;
+        let by_person = goes_on_by_the_person(deps, entry).await?;
+        let sent = crate::functions::send::handle_ask(deps, request, by_person).await;
         if let Err(error) = sent {
             exists = deps.session().await.exists(&entry.session_id).await?;
             if exists {
@@ -817,6 +831,21 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
         }
     }
     Ok(exists)
+}
+
+/// Whose words the turn that reads an answer goes by. The person's answer is no
+/// new request: the turn stays as the session was, theirs or not. Anyone
+/// else's ends that, and a card whose time ran out has nobody's.
+async fn goes_on_by_the_person(deps: &Deps, entry: &Entry) -> Result<Option<bool>, HarnessError> {
+    if matches!(&entry.by, Some(by) if by.channel == Channel::Expiry) {
+        return Ok(None);
+    }
+    if !entry.by_person {
+        return Ok(Some(false));
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, &entry.session_id, timeout).await?;
+    Ok(Some(turn.is_some_and(|turn| turn.by_person)))
 }
 
 /// How long `<namespace>::harness::answer` may take.

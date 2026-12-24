@@ -470,7 +470,7 @@ async fn settle(
             // checks.
             let raw = crate::functions::observe::invoke(
                 deps,
-                &engine.in_a_turn(),
+                &engine.in_a_turn(checkpoint.by_person),
                 &policy,
                 &function_id,
                 checkpoint.namespace.as_deref(),
@@ -1058,6 +1058,7 @@ mod tests {
             pending_at: Some(pending_at),
             namespace: None,
             answers: Vec::new(),
+            by_person: false,
         }
     }
 

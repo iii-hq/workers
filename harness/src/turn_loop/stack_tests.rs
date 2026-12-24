@@ -8,6 +8,7 @@ use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
 mod decisions;
+mod whose_words;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
@@ -2166,6 +2167,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 origin: None,
                 channel: None,
                 written_at: None,
+                by_person: None,
                 turn_opts: None,
                 voice: None,
                 queued_at: 1,
@@ -2644,6 +2646,7 @@ async fn queue_three_messages(deps: &Deps) {
             origin: None,
             channel: None,
             written_at: None,
+            by_person: None,
             turn_opts: None,
             voice: None,
             queued_at,
@@ -2735,6 +2738,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             origin,
             channel: None,
             written_at: None,
+            by_person: None,
             turn_opts: None,
             voice: None,
             queued_at,
@@ -3682,6 +3686,7 @@ async fn finalize_t1_after_queueing_a_notification(
         queued_at: 1,
         channel: None,
         written_at: None,
+        by_person: None,
         turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)

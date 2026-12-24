@@ -194,13 +194,14 @@ pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
 }
 
 /// The person ([`person_here`]), or the agent of a conversation they opened,
-/// which does here whatever they do in the Console (SPEC, "Liberar tudo
-/// primeiro"). Never what calls for somebody else, nor any other agent.
+/// when it goes by their words: another agent, a worker or a channel may write
+/// in that conversation too. Never what calls for somebody else, nor any other
+/// agent.
 pub async fn person_or_their_agent(ctx: &Ctx, why: &str) -> Result<(), Error> {
     let Some(session) = current().actor.session_id else {
         return person_here(ctx, why).await;
     };
-    if in_a_turn_of(&session) && is_the_persons(ctx, &session).await? {
+    if asked_in_a_turn_of(&session) && is_the_persons(ctx, &session).await? {
         return Ok(());
     }
     Err(remote("forbidden", why))
@@ -208,12 +209,16 @@ pub async fn person_or_their_agent(ctx: &Ctx, why: &str) -> Result<(), Error> {
 
 const HARNESS: &str = "harness";
 const TURN_STAMP: &str = "__harness_turn";
+/// What it says when the person typed the last words that turn heard: the
+/// harness knows who wrote each message (`TurnRecord::by_person`).
+const BY_PERSON: &str = "person";
 
-/// The harness itself makes this call, for this session's agent in a turn (its
-/// `TURN_STAMP`): not for an observer of it. Through anything else (a queue,
-/// `fp`, `code-runner`, another worker) only the baggage names the session, and
-/// a mark is whatever its sender wrote.
-fn in_a_turn_of(session: &str) -> bool {
+/// The harness itself makes this call, for this session's agent in a turn that
+/// goes by the person's words: not for an observer of it, nor in a turn that
+/// another agent, a worker, a schedule or a channel began. Through anything
+/// else (a queue, `fp`, `code-runner`, another worker) only the baggage names
+/// the session, and a mark is whatever its sender wrote.
+fn asked_in_a_turn_of(session: &str) -> bool {
     let Some(call) = iii_sdk::current_invocation() else {
         return false;
     };
@@ -221,7 +226,7 @@ fn in_a_turn_of(session: &str) -> bool {
     call.activation.is_none()
         && call.caller.and_then(|by| by.worker_name).as_deref() == Some(HARNESS)
         && marks[SESSION_STAMP] == session
-        && marks[TURN_STAMP] == true
+        && marks[TURN_STAMP] == BY_PERSON
 }
 
 /// Whether the person opened a conversation, as `heard::is_the_persons` of the

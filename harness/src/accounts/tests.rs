@@ -1412,7 +1412,11 @@ fn failed_turn(partial: bool) -> TurnRecord {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
     let fake = Fake::with_accounts(json!({})).await;
-    crate::state::put_turn(&fake.deps.iii, &failed_turn(false), TIMEOUT)
+    let failed = TurnRecord {
+        by_person: true,
+        ..failed_turn(false)
+    };
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
         .await
         .unwrap();
     let retried = retry(
@@ -1434,6 +1438,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
     assert_eq!((record.step, record.turn_count), (0, 0));
     assert_eq!(record.failure, None);
     assert_eq!(record.account, None, "its first step resolves anew");
+    assert!(record.by_person, "the same words, once more");
     assert_eq!(
         record.options.provider_options.as_ref().unwrap()["claude-code"],
         json!({ "effort": "high" })

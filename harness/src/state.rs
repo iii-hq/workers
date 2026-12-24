@@ -1157,6 +1157,9 @@ pub struct QueuedMessage {
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// Whose words these are, as `Delivery::by_person` has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_person: Option<bool>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1885,6 +1888,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 written_at: None,
+                by_person: None,
                 turn_opts: None,
                 voice: None,
                 queued_at: at,

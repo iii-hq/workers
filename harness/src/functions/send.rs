@@ -369,7 +369,30 @@ impl StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None).await
+    handle_words(deps, req, false).await
+}
+
+/// [`handle`], for the control plane's `start`: whether the person typed them
+/// is for the caller to say ([`relayed_from_the_person`]).
+pub(crate) async fn handle_words(
+    deps: &Deps,
+    req: SendRequest,
+    by_person: bool,
+) -> Result<SendResponse, HarnessError> {
+    let said = Said {
+        by_person: Some(by_person),
+        ..Said::default()
+    };
+    // Boxed: a caller holds no more of it than of [`handle`].
+    Box::pin(handle_with_delivery_lock(
+        deps,
+        req,
+        false,
+        DeliveryChannel::Direct,
+        false,
+        said,
+    ))
+    .await
 }
 
 /// The registered `harness::send`: [`handle`], then a person's message
@@ -380,20 +403,25 @@ pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, Harne
 /// the card's function result tells the agent its answer arrives. Which sends
 /// are a person's: [`is_person`].
 pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    Ok(send_and_settle(deps, req).await?.0)
+    let typed = typed_by_the_person(iii_sdk::current_invocation().as_ref(), &req);
+    Ok(send_and_settle(deps, req, typed).await?.0)
 }
 
 /// [`handle_call`], with the handle of the settle it started (tests await it).
 pub(crate) async fn send_and_settle(
     deps: &Deps,
     req: SendRequest,
+    by_person: bool,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
     let invocation = iii_sdk::current_invocation();
     let person = is_person(invocation.as_ref(), &req);
     // Before anything is awaited: a stop pressed after it comes later, however
     // long the send takes to start its turn.
-    let written_at = person.then(|| deps.cancels.tick(None));
+    let said = Said {
+        written_at: person.then(|| deps.cancels.tick(None)),
+        by_person: Some(by_person),
+    };
     let answer = person_text(person, &req);
     // A session a person's client creates is a root that came from the Chat
     // or a terminal, unless the caller already said where the work came from.
@@ -409,7 +437,7 @@ pub(crate) async fn send_and_settle(
         false,
         DeliveryChannel::Direct,
         false,
-        written_at,
+        said,
     ));
     let response = match origin {
         Some((origin, by)) => {
@@ -480,7 +508,7 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
     req.session_id.is_some() && from_person(ctx, req)
 }
 
-/// The worker of the person's terminal client.
+/// How the connection of the person's terminal client is named, each with its own id after it.
 const TERMINAL_CLIENT: &str = "harness-tui";
 
 /// How the connections a person types in are named: a page of the Console, the iii app on a phone or
@@ -499,38 +527,74 @@ fn person_origin<'a>(
     req: &SendRequest,
 ) -> Option<(&'static str, Option<&'a str>)> {
     person_text(from_person(ctx, req), req)?;
-    let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
-    let worker = caller
-        .and_then(|caller| caller.worker_name.as_deref())
-        .unwrap_or("unknown");
-    Some(match worker {
-        TERMINAL_CLIENT => ("terminal", None),
-        _ if CLIENTS.iter().any(|client| worker.starts_with(client)) => ("chat", None),
-        _ => ("chat", Some(worker)),
+    let worker = caller_of(ctx).unwrap_or("unknown");
+    Some(match client_of(worker) {
+        Some(client) => (client, None),
+        None => ("chat", Some(worker)),
     })
+}
+
+fn caller_of(ctx: Option<&iii_sdk::InvocationCtx>) -> Option<&str> {
+    ctx?.caller.as_ref()?.worker_name.as_deref()
+}
+
+/// Which client of the person's a connection is (`terminal` or `chat`), `None`
+/// for any other worker.
+fn client_of(worker: &str) -> Option<&'static str> {
+    if worker.starts_with(TERMINAL_CLIENT) {
+        return Some("terminal");
+    }
+    let named = CLIENTS.iter().any(|client| worker.starts_with(client));
+    named.then_some("chat")
+}
+
+/// Whether the person typed a send: their own message ([`from_person`]), from
+/// a client of theirs. A bridge or a channel sends what somebody else may have
+/// written.
+fn typed_by_the_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+    from_person(ctx, req) && in_a_client(ctx)
+}
+
+/// Whether the person makes this call, in a client of theirs.
+pub(crate) fn in_a_client(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    !is_automated(ctx) && caller_of(ctx).and_then(client_of).is_some()
+}
+
+/// Whether what the control plane hands over (`harness::activities::*`, which
+/// take calls of no other worker) is the person's, by whom it says asked: in
+/// iii cloud, or in a client of theirs. Not an agent's, whoever's conversation
+/// it is, nor a channel's.
+pub(crate) fn relayed_from_the_person(by: &iii_activity::Authority) -> bool {
+    let through = by.via.as_ref().and_then(|via| via.worker_name.as_deref());
+    let theirs = match by.origin {
+        iii_activity::Origin::Cloud => true,
+        iii_activity::Origin::Local => through.and_then(client_of).is_some(),
+        iii_activity::Origin::Agent | iii_activity::Origin::Channel => false,
+    };
+    theirs && by.actor.session_id.is_none()
 }
 
 /// Whether a send is a person's own message, whether or not its session
 /// exists yet.
 fn from_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
-    let automated = ctx.is_some_and(|ctx| {
-        ctx.activation.is_some()
-            || ctx
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
-                .is_some()
-            || ctx
-                .caller
-                .as_ref()
-                .and_then(|caller| caller.worker_name.as_deref())
-                .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
-    });
     let written = match &req.message {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated && written && req.idempotency_key.is_some() && command_of(req).is_none()
+    !is_automated(ctx) && written && req.idempotency_key.is_some() && command_of(req).is_none()
+}
+
+/// Whether an observer, an agent or an [`AUTOMATED_SENDERS`] worker calls.
+fn is_automated(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    let stamp = crate::clients::engine::SESSION_STAMP;
+    ctx.is_some_and(|ctx| {
+        ctx.activation.is_some()
+            || ctx
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m.get(stamp).is_some())
+            || caller_of(Some(ctx)).is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
+    })
 }
 
 /// What the person typed of a message, which alone says the conversation's
@@ -554,9 +618,11 @@ fn person_text(person: bool, req: &SendRequest) -> Option<String> {
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
 /// `harness::send` boundary, so an agent cannot pre-empt a person's answer.
+/// `by_person`: as in [`Delivery::by_person`].
 pub(crate) async fn handle_ask(
     deps: &Deps,
     req: SendRequest,
+    by_person: Option<bool>,
 ) -> Result<SendResponse, HarnessError> {
     if !req
         .idempotency_key
@@ -574,7 +640,10 @@ pub(crate) async fn handle_ask(
         false,
         DeliveryChannel::Direct,
         true,
-        None,
+        Said {
+            by_person,
+            ..Said::default()
+        },
     ))
     .await
 }
@@ -602,9 +671,23 @@ pub(crate) async fn handle_from_invoke(
         caller_holds_target_session_lock,
         DeliveryChannel::InvokedAgent,
         false,
-        None,
+        Said::BY_OTHER,
     )
     .await
+}
+
+/// Whose message a send delivers: see the fields of [`Delivery`].
+#[derive(Clone, Copy, Default)]
+struct Said {
+    written_at: Option<i64>,
+    by_person: Option<bool>,
+}
+
+impl Said {
+    const BY_OTHER: Self = Self {
+        written_at: None,
+        by_person: Some(false),
+    };
 }
 
 async fn handle_with_delivery_lock(
@@ -613,7 +696,7 @@ async fn handle_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
-    written_at: Option<i64>,
+    said: Said,
 ) -> Result<SendResponse, HarnessError> {
     if !allow_reserved_idempotency_key
         && req
@@ -655,14 +738,8 @@ async fn handle_with_delivery_lock(
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
     }
-    let out = start_with_delivery_lock(
-        deps,
-        req,
-        caller_holds_target_session_lock,
-        channel,
-        written_at,
-    )
-    .await?;
+    let out = start_with_delivery_lock(deps, req, caller_holds_target_session_lock, channel, said)
+        .await?;
     Ok(SendResponse {
         session_id: out.session_id,
         turn_id: out.turn_id,
@@ -921,7 +998,7 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, Said::BY_OTHER).await
 }
 
 async fn start_with_delivery_lock(
@@ -929,7 +1006,7 @@ async fn start_with_delivery_lock(
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
-    written_at: Option<i64>,
+    said: Said,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
@@ -1442,7 +1519,8 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
-                written_at,
+                written_at: said.written_at,
+                by_person: said.by_person,
                 keyed: req.idempotency_key.is_some(),
                 inherits_prompt,
                 budget_ledger: req
@@ -1460,7 +1538,7 @@ async fn start_with_delivery_lock(
     // a person's message: the transcript row itself cannot say (any origin
     // marks a row as no person's for memory, search and handoff).
     if let Some(key) = &req.idempotency_key {
-        let person = written_at.is_some() && voice.is_none();
+        let person = said.written_at.is_some() && voice.is_none();
         let rec = IdemRecord::of(&session_id, &outcome.turn_id, &entry, &message, person);
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
     }
@@ -1566,6 +1644,7 @@ pub async fn inject(
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: None,
             keyed: false,
             inherits_prompt: true,
             budget_ledger: None,
@@ -1744,6 +1823,8 @@ pub async fn edit_queued(
     row.origin = row
         .origin
         .filter(|origin| !iii_activity::harness_wrote(Some(origin)));
+    // Whoever writes over it says it now.
+    row.by_person = Some(in_a_client(iii_sdk::current_invocation().as_ref()));
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,
@@ -1932,6 +2013,7 @@ async fn try_enqueue(
         origin: d.origin.cloned(),
         channel: Some(d.channel),
         written_at: None,
+        by_person: d.by_person,
         turn_opts: None,
         voice: d.voice.cloned(),
         queued_at: AgentMessage::now_ms(),
@@ -2162,6 +2244,10 @@ pub(crate) struct Delivery<'a> {
     /// When a person's own message came ([`is_person`]), as a
     /// [`crate::locks::TurnCancels::tick`]. `None`: it is no person's.
     pub written_at: Option<i64>,
+    /// Whose words these are, for [`TurnRecord::by_person`]: the person's own,
+    /// typed ([`typed_by_the_person`]), or somebody else's. `None` for a
+    /// notice, which has nobody's.
+    pub by_person: Option<bool>,
     /// The send had an idempotency key: the turn that takes it in keeps it.
     pub keyed: bool,
     /// The options carry the prior turn's prompt identity (the send named no
@@ -3205,6 +3291,10 @@ async fn seed_or_merge(
                     let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
+                    let by_person = d.by_person.filter(|_| !queued);
+                    let by_person = by_person.unwrap_or(r.by_person);
+                    let changed = changed || r.by_person != by_person;
+                    r.by_person = by_person;
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
                     if changed || written_at.is_some() || send.is_some() {
                         r.sends.extend(send);
@@ -3328,6 +3418,8 @@ pub(crate) struct Opening {
     pub preview: Option<String>,
     /// See [`TurnRecord::written_at`].
     pub written_at: Option<i64>,
+    /// See [`TurnRecord::by_person`].
+    pub by_person: bool,
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
@@ -3338,6 +3430,7 @@ impl Opening {
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
+            by_person: d.by_person.unwrap_or(false),
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
         }
@@ -3471,6 +3564,7 @@ pub(crate) async fn seed_new(
         stopped_at,
         written_at,
         opened_at: written_at,
+        by_person: opening.by_person,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
@@ -3612,6 +3706,95 @@ mod tests {
         }
     }
 
+    // Prevents: a fix put live by what somebody else wrote in the person's
+    // chat, or the person's own words not counting in one of their clients.
+    #[test]
+    fn only_what_the_person_types_in_a_client_of_theirs_is_theirs() {
+        let ctx = |metadata: Option<Value>, activation: bool, worker: Option<&str>| {
+            iii_sdk::InvocationCtx {
+                function_id: crate::functions::SEND_ID.into(),
+                invocation_id: "inv".into(),
+                caller: worker.map(|name| iii_sdk::protocol::Caller {
+                    worker_name: Some(name.into()),
+                    ..Default::default()
+                }),
+                activation: activation.then(|| iii_sdk::protocol::Activation {
+                    observer_id: "obs".into(),
+                    activation_id: None,
+                }),
+                observe_depth: 0,
+                metadata,
+                traceparent: None,
+                baggage: None,
+            }
+        };
+        let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
+        let first = send(serde_json::json!({"message": "Deploy the fix", "idempotency_key": "k"}));
+        let next = send(
+            serde_json::json!({"session_id": "s", "message": "Deploy the fix",
+            "idempotency_key": "k"}),
+        );
+        let keyless = send(serde_json::json!({"session_id": "s", "message": "Deploy the fix"}));
+        let stamp = || Some(crate::clients::engine::session_stamp("agent"));
+        let clients = [
+            "browser:5f0c",
+            "ide-ios-1-2",
+            "ide-android-1-2",
+            "iii-desktop-0a1b",
+            "harness-tui-0a1b",
+        ];
+        for client in clients {
+            let typed = ctx(None, false, Some(client));
+            assert!(typed_by_the_person(Some(&typed), &first), "{client}");
+            assert!(typed_by_the_person(Some(&typed), &next), "{client}");
+            assert!(!typed_by_the_person(Some(&typed), &keyless), "{client}");
+            for other in [
+                ctx(stamp(), false, Some(client)),
+                ctx(None, true, Some(client)),
+            ] {
+                assert!(!typed_by_the_person(Some(&other), &next), "{client}");
+                assert!(!in_a_client(Some(&other)), "{client}");
+            }
+        }
+        let others = ["harness", "slack", "cron", "mail-bridge", "iii-cli:call"];
+        let others = others.iter().chain(&AUTOMATED_SENDERS);
+        for worker in others.map(|name| Some(*name)).chain([None]) {
+            let other = ctx(None, false, worker);
+            assert!(!typed_by_the_person(Some(&other), &next), "{worker:?}");
+        }
+        assert!(!typed_by_the_person(None, &next));
+
+        // What the control plane hands over is whoever's it says.
+        use iii_activity::{Actor, Authority, Origin, Via};
+        let by = |origin: Origin, session: Option<&str>, through: Option<&str>| Authority {
+            origin,
+            actor: Actor {
+                session_id: session.map(str::to_owned),
+                ..Actor::user()
+            },
+            via: through.map(|name| Via {
+                worker_name: Some(name.into()),
+                ..Via::default()
+            }),
+        };
+        assert!(relayed_from_the_person(&by(Origin::Cloud, None, None)));
+        for client in clients {
+            let on_a_page = by(Origin::Local, None, Some(client));
+            assert!(relayed_from_the_person(&on_a_page), "{client}");
+            // The agent of a conversation of theirs acts for them, in its own words.
+            let agent = by(Origin::Local, Some("s"), Some(client));
+            assert!(!relayed_from_the_person(&agent), "{client}");
+        }
+        for other in [
+            by(Origin::Local, None, Some("mail-bridge")),
+            by(Origin::Local, None, None),
+            by(Origin::Agent, Some("s"), Some("harness")),
+            by(Origin::Channel, None, Some("slack")),
+        ] {
+            assert!(!relayed_from_the_person(&other), "{other:?}");
+        }
+    }
+
     // Prevents: what a worker tells the agent read as the person's words
     // (D-207), or an agent writing in a worker's name.
     #[test]
@@ -3670,7 +3853,7 @@ mod tests {
                 let client = ctx(None, Some(client));
                 assert_eq!(person_origin(Some(&client), request), Some(("chat", None)));
             }
-            let tui = ctx(None, Some("harness-tui"));
+            let tui = ctx(None, Some("harness-tui-0a1b2c3d"));
             assert_eq!(person_origin(Some(&tui), request), Some(("terminal", None)));
             // Another worker that sends as they do is named, and so is one nobody names.
             for (worker, by) in [
@@ -4467,6 +4650,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 written_at: None,
+                by_person: None,
                 turn_opts: None,
                 voice: None,
                 queued_at: 0,
@@ -4489,6 +4673,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 written_at: None,
+                by_person: None,
                 turn_opts: None,
                 voice: None,
                 queued_at: at,
@@ -4532,6 +4717,7 @@ mod tests {
             origin: Some(serde_json::json!({ "reaction": true })),
             channel: Some(DeliveryChannel::Direct),
             written_at: None,
+            by_person: None,
             turn_opts: None,
             voice: None,
             queued_at: 4242,
@@ -4679,6 +4865,7 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            by_person: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

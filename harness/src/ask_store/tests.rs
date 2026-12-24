@@ -462,7 +462,7 @@ async fn asking_profile_is_stored_and_preserved_when_settled() {
     );
     db.lock().unwrap().metadata = Some(json!({"agent_profile":{"id":"other"}}));
     accept(&deps, "s", "t", "q", &req).await.unwrap();
-    let settled = answer(&deps, response("s", "q")).await.unwrap();
+    let settled = answer(&deps, response("s", "q"), true).await.unwrap();
     assert_eq!(settled.asked_by.as_deref(), Some("backend-engineer"));
     let payload = serde_json::to_value(&settled).unwrap();
     assert_eq!(payload["asked_by"], "backend-engineer");
@@ -514,7 +514,7 @@ async fn accepts_lists_counts_and_preserves_closed_entries_until_purge() {
     .await
     .unwrap();
     assert_eq!(page.entries[0].session_id, "s");
-    answer(&deps, response("s", "q")).await.unwrap();
+    answer(&deps, response("s", "q"), true).await.unwrap();
     assert_eq!(open_count(&deps, "s").await.unwrap(), 0);
     assert_eq!(
         get(&deps, "s", "q").await.unwrap().state,
@@ -547,8 +547,8 @@ async fn concurrent_answers_reserve_once_and_report_the_winning_channel() {
         .await
         .unwrap();
     let (a, b) = tokio::join!(
-        answer(&deps, response("s", "q")),
-        answer(&deps, response("s", "q"))
+        answer(&deps, response("s", "q"), true),
+        answer(&deps, response("s", "q"), true)
     );
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
     let err = a.err().or(b.err()).unwrap().to_string();
@@ -566,7 +566,7 @@ async fn recovery_replays_a_sent_reservation_with_the_same_key() {
         .await
         .unwrap();
     db.lock().unwrap().fail_close = true;
-    assert!(answer(&deps, response("s", "q")).await.is_err());
+    assert!(answer(&deps, response("s", "q"), true).await.is_err());
     assert_eq!(
         get(&deps, "s", "q").await.unwrap().state,
         AskState::Answering
@@ -598,7 +598,7 @@ async fn expiry_block_is_claimed_once_and_still_accepts_a_late_answer() {
         db.lock().unwrap().sends["ask-expiry:s/q"],
         "No answer within 1 min to: Builds. Do not decide it yourself. If you cannot go on without it, finish blocked; the answer will arrive as a message."
     );
-    answer(&deps, response("s", "q")).await.unwrap();
+    answer(&deps, response("s", "q"), true).await.unwrap();
     assert_eq!(
         db.lock().unwrap().idem_reads,
         ["ask-expiry:s/q", "ask-expiry:s/q", "ask:s/q", "ask:s/q"]
@@ -668,7 +668,7 @@ async fn withdrawal_cancels_deadline_and_cannot_close_another_session() {
         AskState::Open
     );
     assert!(
-        answer(&deps, response("s", "q"))
+        answer(&deps, response("s", "q"), true)
             .await
             .unwrap_err()
             .to_string()
@@ -822,7 +822,7 @@ async fn missing_session_does_not_get_recreated_by_an_answer() {
         .await
         .unwrap();
     db.lock().unwrap().gone = true;
-    let entry = answer(&deps, response("s", "q")).await.unwrap();
+    let entry = answer(&deps, response("s", "q"), true).await.unwrap();
     assert_eq!(entry.outcome, Some(Outcome::NotDelivered));
     assert!(db.lock().unwrap().sends.is_empty());
     recover(&deps).await.unwrap();
@@ -978,7 +978,7 @@ async fn a_transient_delivery_error_retries_without_a_reboot_or_worker_event() {
         .await
         .unwrap();
     db.lock().unwrap().fail_send = true;
-    assert!(answer(&deps, response("s", "q")).await.is_err());
+    assert!(answer(&deps, response("s", "q"), true).await.is_err());
     tokio::time::timeout(std::time::Duration::from_secs(4), async {
         loop {
             if get(&deps, "s", "q").await.unwrap().state == AskState::Answered {
@@ -1157,7 +1157,7 @@ async fn answer_during_block_expiry_delivery_is_busy_then_accepts_retry() {
     let before = get(&deps, "s", "q").await.unwrap();
     let reserved = expiry_reservation(&before).unwrap();
     assert!(cas(&deps, Some(&before), &reserved).await.unwrap());
-    let error = answer(&deps, response("s", "q")).await.unwrap_err();
+    let error = answer(&deps, response("s", "q"), true).await.unwrap_err();
     assert!(
         error
             .to_string()
@@ -1165,7 +1165,7 @@ async fn answer_during_block_expiry_delivery_is_busy_then_accepts_retry() {
     );
     assert_eq!(open_count(&deps, "s").await.unwrap(), 1);
     deliver_once(&deps, reserved).await.unwrap();
-    let answered = answer(&deps, response("s", "q")).await.unwrap();
+    let answered = answer(&deps, response("s", "q"), true).await.unwrap();
     assert_eq!(answered.outcome, Some(Outcome::Answered));
     assert_eq!(
         db.lock().unwrap().idem_reads,
@@ -1181,7 +1181,7 @@ async fn answer_retries_reservation_when_expiry_completed_after_its_read() {
         .await
         .unwrap();
     db.lock().unwrap().expire_on_reserve = true;
-    let entry = answer(&deps, response("s", "q")).await.unwrap();
+    let entry = answer(&deps, response("s", "q"), true).await.unwrap();
     assert_eq!(entry.outcome, Some(Outcome::Answered));
     assert_eq!(db.lock().unwrap().idem_reads, ["ask:s/q", "ask:s/q"]);
     server.abort();
@@ -1262,7 +1262,7 @@ async fn an_answer_to_a_worker_card_goes_to_its_namespace() {
     .await
     .unwrap();
 
-    let entry = answer(&deps, permission_answer("q")).await.unwrap();
+    let entry = answer(&deps, permission_answer("q"), true).await.unwrap();
 
     assert_eq!(entry.state, AskState::Answered);
     assert_eq!(entry.outcome, Some(Outcome::Answered));
@@ -1310,7 +1310,9 @@ async fn an_undelivered_answer_settles_not_delivered_without_retry() {
         .await
         .unwrap();
 
-        let entry = answer(&deps, permission_answer(question)).await.unwrap();
+        let entry = answer(&deps, permission_answer(question), true)
+            .await
+            .unwrap();
 
         assert_eq!(entry.state, AskState::Answered, "{question}");
         assert_eq!(entry.outcome, Some(Outcome::NotDelivered), "{question}");
@@ -1467,7 +1469,9 @@ async fn answered_worker_card(deps: &Deps, db: &Arc<Mutex<Store>>, question: &st
     )
     .await
     .unwrap();
-    answer(deps, permission_answer(question)).await.unwrap()
+    answer(deps, permission_answer(question), true)
+        .await
+        .unwrap()
 }
 
 fn needs_you(deps: &Deps) -> Vec<crate::needs_you::Item> {
@@ -1517,7 +1521,7 @@ async fn a_worker_answer_says_who_answered() {
     .unwrap();
     let mut req = permission_answer("q");
     req.by.user = Some("Pixel · 3f2a".into());
-    answer(&deps, req).await.unwrap();
+    answer(&deps, req, true).await.unwrap();
     assert_eq!(
         db.lock().unwrap().worker_answers[0]["by"],
         json!({"channel": "chat", "user": "Pixel · 3f2a"})
@@ -1598,7 +1602,7 @@ async fn only_the_owning_worker_relays_an_answered_card() {
     );
 
     db.lock().unwrap().worker_answer = json!({"delivered": true});
-    answer(&deps, permission_answer("q")).await.unwrap();
+    answer(&deps, permission_answer("q"), true).await.unwrap();
     // `decoy` is connected, and registers another worker's functions.
     db.lock()
         .unwrap()
@@ -1723,7 +1727,7 @@ async fn a_relay_state_set_during_delivery_survives_the_close() {
     .await
     .unwrap();
 
-    let entry = answer(&deps, permission_answer("q")).await.unwrap();
+    let entry = answer(&deps, permission_answer("q"), true).await.unwrap();
 
     assert_eq!(
         (entry.state, entry.outcome),
@@ -1869,7 +1873,7 @@ async fn an_open_card_needs_you_until_it_settles() {
             "answers": [{"header": "Permission", "choice": "Reject"}], "dismissed": false})
     );
 
-    answer(&deps, permission_answer("q")).await.unwrap();
+    answer(&deps, permission_answer("q"), true).await.unwrap();
     assert!(needs_you(&deps).is_empty());
 
     get(&deps, "s", "q").await.unwrap();
@@ -2078,7 +2082,7 @@ async fn a_failed_relay_read_does_not_stop_recovery() {
         .await
         .unwrap();
     db.lock().unwrap().fail_close = true;
-    assert!(answer(&deps, response("s", "r")).await.is_err());
+    assert!(answer(&deps, response("s", "r"), true).await.is_err());
     db.lock().unwrap().fail_ask_reads = 1;
     Box::pin(recover(&deps)).await.unwrap();
     assert_eq!(db.lock().unwrap().fail_ask_reads, 0);
@@ -2128,7 +2132,7 @@ async fn a_multi_select_answer_gives_the_relay_its_pick() {
         "question_id": "q", "answers": [{"header": "Permission", "choices": ["Allow once"]}],
         "by": {"channel": "chat"}}))
     .unwrap();
-    answer(&deps, answered).await.unwrap();
+    answer(&deps, answered, true).await.unwrap();
 
     let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
         .await
@@ -2299,7 +2303,7 @@ async fn ask_events_name_the_conversations_root() {
     .unwrap();
     let mut answer_req = permission_answer("q");
     answer_req.session_id = "child".into();
-    answer(&deps, answer_req).await.unwrap();
+    answer(&deps, answer_req, true).await.unwrap();
     relay(
         &deps,
         RelayRequest {
@@ -2836,7 +2840,7 @@ async fn send_settled(
     deps: &Deps,
     req: crate::functions::send::SendRequest,
 ) -> crate::functions::send::SendResponse {
-    let (response, settle) = Box::pin(crate::functions::send::send_and_settle(deps, req))
+    let (response, settle) = Box::pin(crate::functions::send::send_and_settle(deps, req, true))
         .await
         .unwrap();
     if let Some(settle) = settle {
@@ -2965,7 +2969,7 @@ async fn a_persons_message_settles_the_card_it_answers() {
         // The message is the answer: nothing delivered beside it.
         assert!(db.sends.is_empty(), "{:?}", db.sends);
     }
-    let late = answer(&deps, response("s", "q")).await.unwrap_err();
+    let late = answer(&deps, response("s", "q"), true).await.unwrap_err();
     assert!(
         late.to_string().contains("already answered by message"),
         "{late}"
@@ -2988,7 +2992,7 @@ async fn a_caller_cannot_answer_as_the_next_message() {
     .unwrap();
     let mut forged = response("s", "q");
     forged.by.channel = Channel::Message;
-    let error = answer(&deps, forged).await.unwrap_err();
+    let error = answer(&deps, forged, true).await.unwrap_err();
     assert!(
         error.to_string().contains("set by the harness only"),
         "{error}"
@@ -3136,9 +3140,11 @@ async fn an_unkeyed_send_settles_nothing() {
     asked_ago(&db, "s", "q", 1_000);
     let unkeyed: crate::functions::send::SendRequest =
         serde_json::from_value(json!({"session_id": "s", "message": "Builds: Isolate"})).unwrap();
-    let (_, settle) = Box::pin(crate::functions::send::send_and_settle(&deps, unkeyed))
-        .await
-        .unwrap();
+    let (_, settle) = Box::pin(crate::functions::send::send_and_settle(
+        &deps, unkeyed, true,
+    ))
+    .await
+    .unwrap();
     assert!(settle.is_none());
     assert_eq!(state_of(&db, "s", "q"), "open");
 
@@ -3236,9 +3242,13 @@ async fn the_send_answers_before_its_settle_and_a_failed_settle_is_retried() {
     asked_ago(&db, "s", "first", 1_000);
     asked_ago(&db, "s", "second", -60_000);
 
-    let (sent, settle) = Box::pin(send_and_settle(&deps, person_send("s", "Builds: Isolate")))
-        .await
-        .unwrap();
+    let (sent, settle) = Box::pin(send_and_settle(
+        &deps,
+        person_send("s", "Builds: Isolate"),
+        true,
+    ))
+    .await
+    .unwrap();
     assert!(sent.accepted);
     // Nothing has yielded since the send answered: its settle has not run.
     assert_eq!(state_of(&db, "s", "first"), "open");
@@ -3251,6 +3261,7 @@ async fn the_send_answers_before_its_settle_and_a_failed_settle_is_retried() {
     let (_, settle) = Box::pin(send_and_settle(
         &deps,
         person_send("s", "Builds: Allow-list"),
+        true,
     ))
     .await
     .unwrap();

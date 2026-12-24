@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use iii_activity::{Actor, Authority, Origin, activity_id};
+use iii_activity::{Authority, Origin, activity_id};
 use iii_sdk::Error;
 use rusqlite::params;
 use schemars::JsonSchema;
@@ -211,7 +211,10 @@ pub async fn open_for_person(
     ctx: &Arc<Ctx>,
     request: ChatOpenRequest,
 ) -> Result<ChatOpenResponse, Error> {
-    if crate::authority::current_in(ctx).origin != Origin::Local {
+    // The conversation starts as whoever asks: the person, or the agent of one
+    // of theirs, whose words are not the person's.
+    let by = crate::authority::current_in(ctx);
+    if by.origin != Origin::Local {
         return Err(remote(
             "forbidden",
             "Only a person opens a conversation with a scope.",
@@ -252,11 +255,7 @@ pub async fn open_for_person(
             message: request.message,
             title: request.title,
             agent: request.agent,
-            by: Authority {
-                origin: Origin::Local,
-                actor: Actor::user(),
-                via: None,
-            },
+            by,
             started_from: "chat".into(),
             started_from_ref: None,
         },

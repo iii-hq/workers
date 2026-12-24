@@ -4924,27 +4924,29 @@ async fn the_person_and_the_agent_of_their_conversation_put_a_fix_live_and_nobod
         }
     };
 
-    // As the harness makes a call of an agent's: with the session in the mark, and that it is of a turn.
-    let marked = |by: Arc<IIIClient>, chain: Option<&str>, session: &str, action: &str, turn| {
-        let agent = ExecutionContext {
-            session_id: chain.map(str::to_owned),
-            ..ExecutionContext::default()
+    // As the harness makes a call of an agent's: with the session in the mark, and whose words its turn goes by.
+    let marked =
+        |by: Arc<IIIClient>, chain: Option<&str>, session: &str, action: &str, turn: Value| {
+            let agent = ExecutionContext {
+                session_id: chain.map(str::to_owned),
+                ..ExecutionContext::default()
+            };
+            let request = CallRequest {
+                function_id: RESPOND.into(),
+                payload: json!({ "item_id": item["id"], "action_id": action }),
+                action: None,
+                timeout_ms: Some(20_000),
+            };
+            let mut marks = json!({ "__harness_session": session });
+            if !turn.is_null() {
+                marks["__harness_turn"] = turn;
+            }
+            async move { with_context(&agent, by.call(request.metadata(marks))).await }
         };
-        let request = CallRequest {
-            function_id: RESPOND.into(),
-            payload: json!({ "item_id": item["id"], "action_id": action }),
-            action: None,
-            timeout_ms: Some(20_000),
-        };
-        let mut marks = json!({ "__harness_session": session });
-        if turn {
-            marks["__harness_turn"] = json!(true);
-        }
-        async move { with_context(&agent, by.call(request.metadata(marks))).await }
-    };
-    let asks = |by: Arc<IIIClient>, session: &str, action: &str, turn| {
+    let asks = |by: Arc<IIIClient>, session: &str, action: &str, turn: Value| {
         marked(by, Some(session), session, action, turn)
     };
+    let person = || json!("person");
     until(10, || async {
         let list = call(&harness, "engine::functions::list", json!({}))
             .await
@@ -4958,33 +4960,36 @@ async fn the_person_and_the_agent_of_their_conversation_put_a_fix_live_and_nobod
     .await
     .expect("they are there");
     for (session, _) in &others {
-        let said = reason(asks(harness.clone(), session, "deploy", true).await);
+        let said = reason(asks(harness.clone(), session, "deploy", person()).await);
         assert_eq!(said, "forbidden", "{session}");
     }
     // Not through what calls for somebody else, whatever mark it writes, nor by the baggage alone.
     for name in ["fp", "sandbox-code-runner-2", "mail"] {
         let by = connect(url, name).await;
-        let said = reason(asks(by, "in-the-console", "deploy", true).await);
+        let said = reason(asks(by, "in-the-console", "deploy", person()).await);
         assert_eq!(said, "forbidden", "{name}");
     }
-    // Nor what an observer of theirs calls, which the harness makes for their conversation too.
-    let observed = asks(harness.clone(), "in-the-console", "deploy", false).await;
-    assert_eq!(reason(observed), "forbidden");
+    // Nor in a turn that somebody else's words, or nobody's, began in their conversation. An older
+    // harness doesn't say whose they are, and what an observer of theirs calls has no such mark.
+    for turn in [json!("other"), json!(true), Value::Null] {
+        let said = asks(harness.clone(), "in-the-console", "deploy", turn.clone()).await;
+        assert_eq!(reason(said), "forbidden", "{turn}");
+    }
     // Nor what another conversation set off in the name of theirs.
     let named = marked(
         harness.clone(),
         Some("of-slack"),
         "in-the-console",
         "deploy",
-        true,
+        person(),
     )
     .await;
     assert_eq!(reason(named), "forbidden");
-    let again = asks(harness.clone(), "in-the-console", "check_again", true).await;
+    let again = asks(harness.clone(), "in-the-console", "check_again", person()).await;
     assert_eq!(reason(again), "forbidden", "that one is the person's alone");
     // While it can't be told, nobody is the person.
     *handed.lock().unwrap() = false;
-    let unknown = asks(harness.clone(), "in-the-console", "deploy", true).await;
+    let unknown = asks(harness.clone(), "in-the-console", "deploy", person()).await;
     assert_eq!(reason(unknown), "caller_unknown");
     *handed.lock().unwrap() = true;
     for relay in [
@@ -5021,7 +5026,7 @@ async fn the_person_and_the_agent_of_their_conversation_put_a_fix_live_and_nobod
     for (n, (session, _)) in theirs.iter().enumerate() {
         // One that waited for the person's OK is called after it, out of the turn's chain.
         let chain = (n > 0).then_some(*session);
-        let said = reason(marked(harness.clone(), chain, session, "deploy", true).await);
+        let said = reason(marked(harness.clone(), chain, session, "deploy", person()).await);
         assert_eq!(said, "values_changed", "{session}");
         assert_eq!(
             linked.deploy.lock().unwrap().asked.len(),

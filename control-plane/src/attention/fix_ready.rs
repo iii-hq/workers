@@ -742,7 +742,7 @@ async fn ask_again(
     Ok(())
 }
 
-const ONLY_YOU_DEPLOY: &str = "Only the person, or the agent of a conversation they opened, puts a fix live. The person presses \"Deploy the fix\" in Activity on this machine, or in iii cloud.";
+const ONLY_YOU_DEPLOY: &str = "Only the person puts a fix live, or the agent of a conversation they opened when they ask for it there in their own words. The person presses \"Deploy the fix\" in Activity on this machine, or in iii cloud.";
 
 /// "Deploy the fix", from the item: the person's, on the screen or in words to the agent of their conversation.
 pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {

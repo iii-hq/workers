@@ -864,6 +864,7 @@ async fn attention_respond(
         ));
     };
     let by = answer_by(&request.by.actor.id);
+    let theirs = crate::functions::send::relayed_from_the_person(&request.by);
     let outcome = match route(target, request.action_id.as_str()) {
         Route::Resolve {
             item_id,
@@ -873,7 +874,10 @@ async fn attention_respond(
         Route::Answer {
             session_id,
             question_id,
-        } => answer_ask(deps, &session_id, &question_id, request.input.as_ref(), by).await,
+        } => {
+            let input = request.input.as_ref();
+            answer_ask(deps, &session_id, &question_id, input, by, theirs).await
+        }
         Route::Dismiss {
             session_id,
             question_id,
@@ -1045,6 +1049,7 @@ async fn answer_ask(
     question_id: &str,
     input: Option<&Value>,
     by: crate::ask_store::AnswerBy,
+    by_person: bool,
 ) -> Result<(), Refusal> {
     let entry = crate::ask_store::find(deps, session_id, question_id)
         .await?
@@ -1065,6 +1070,7 @@ async fn answer_ask(
             dismissed: false,
             by,
         },
+        by_person,
     )
     .await?;
     Ok(())

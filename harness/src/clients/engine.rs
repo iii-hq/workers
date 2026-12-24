@@ -110,12 +110,17 @@ impl std::fmt::Display for DispatchError {
 /// `metadata`, sees the session id.
 pub const SESSION_STAMP: &str = "__harness_session";
 
-/// Beside [`SESSION_STAMP`], `true` on a call the session's agent makes in a
-/// turn of it. Not on what the harness calls for a session otherwise: an
-/// observer's target, or `harness::function::call`, whose caller names the
-/// session. A callee that lets a conversation's agent act for the person goes
-/// by it (`control-plane`).
+/// Beside [`SESSION_STAMP`], on a call the session's agent makes in a turn of
+/// it: whose words the turn had last taken in then (`TurnRecord::by_person`),
+/// [`BY_PERSON`] or [`BY_OTHER`]. Not on what the harness calls for a session
+/// otherwise: an observer's target, or `harness::function::call`, whose caller
+/// names the session. A callee that lets a conversation's agent act for the
+/// person goes by it (`control-plane`).
 pub const TURN_STAMP: &str = "__harness_turn";
+/// The person typed them, in a client of theirs or in iii cloud.
+pub const BY_PERSON: &str = "person";
+/// An agent, another worker or a channel sent them, or a notice began the turn.
+pub const BY_OTHER: &str = "other";
 
 /// The call metadata of a call made for `session_id`.
 pub fn session_stamp(session_id: &str) -> Value {
@@ -129,8 +134,9 @@ pub struct EngineClient {
     compose: ComposeScope,
     /// The session [`Self::dispatch`] calls for, stamped on each call.
     session: Option<String>,
-    /// Those calls are the agent's own, in a turn ([`TURN_STAMP`]).
-    in_a_turn: bool,
+    /// Those calls are the agent's own, in a turn: whether it goes by the
+    /// person's words ([`TURN_STAMP`]).
+    in_a_turn: Option<bool>,
 }
 
 impl EngineClient {
@@ -140,14 +146,15 @@ impl EngineClient {
             timeout_ms,
             compose: ComposeScope::from_env(),
             session: None,
-            in_a_turn: false,
+            in_a_turn: None,
         }
     }
 
-    /// This client, dispatching what an agent calls in its turn.
-    pub fn in_a_turn(&self) -> Self {
+    /// This client, dispatching what an agent calls in its turn, which goes
+    /// by the person's words or not.
+    pub fn in_a_turn(&self, by_person: bool) -> Self {
         Self {
-            in_a_turn: true,
+            in_a_turn: Some(by_person),
             ..self.clone()
         }
     }
@@ -197,8 +204,8 @@ impl EngineClient {
         let mut request = request.namespace(target_namespace);
         if let Some(session) = &self.session {
             let mut stamp = session_stamp(session);
-            if self.in_a_turn {
-                stamp[TURN_STAMP] = json!(true);
+            if let Some(by_person) = self.in_a_turn {
+                stamp[TURN_STAMP] = json!(if by_person { BY_PERSON } else { BY_OTHER });
             }
             request = request.metadata(stamp);
         }
@@ -1176,16 +1183,20 @@ mod tests {
             .await
             .unwrap();
         engine.dispatch("svc::work", None, json!({})).await.unwrap();
-        let turns = engine.in_a_turn().for_session("s_1");
-        turns.dispatch("svc::work", None, json!({})).await.unwrap();
+        for by_person in [true, false] {
+            let turn = engine.in_a_turn(by_person).for_session("s_1");
+            turn.dispatch("svc::work", None, json!({})).await.unwrap();
+        }
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent.len(), 4, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
-        let of_a_turn = json!({ SESSION_STAMP: "s_1", TURN_STAMP: true });
-        assert_eq!(sent[2]["metadata"], of_a_turn);
+        for (call, whose) in sent[2..].iter().zip(["person", "other"]) {
+            let of_a_turn = json!({ SESSION_STAMP: "s_1", "__harness_turn": whose });
+            assert_eq!(call["metadata"], of_a_turn);
+        }
     }
 }

@@ -235,8 +235,7 @@ pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStar
     let (started_from, started_from_ref) = started_from(&by);
     let person = Authority {
         origin: Origin::Local,
-        actor: by.actor,
-        via: None,
+        ..by
     };
     let launched = launch(
         ctx,

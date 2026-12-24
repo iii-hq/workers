@@ -847,6 +847,13 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "by_person": {
+            "description": "Whose words these are, as `Delivery::by_person` has it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "channel": {
             "anyOf": [
               {

@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use iii_activity::{
-    ActivityRecord, CommandRequest, CommandResponse, CommandStatus, ExecutionContext, Handlers,
-    KindManifest, MessageRequest, MessageResponse, ObservedState, Origin, ProviderManifest,
-    ProviderRuntime, SnapshotPage, StartRequest, StartResponse, TranscriptMessage,
-    TranscriptRequest, TranscriptResponse, with_context,
+    ActivityRecord, Actor, CommandRequest, CommandResponse, CommandStatus, ExecutionContext,
+    Handlers, KindManifest, MessageRequest, MessageResponse, ObservedState, Origin,
+    ProviderManifest, ProviderRuntime, SnapshotPage, StartRequest, StartResponse,
+    TranscriptMessage, TranscriptRequest, TranscriptResponse, with_context,
 };
 use iii_sdk::{Error, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
@@ -265,7 +265,10 @@ async fn new_work_is_the_persons_and_says_where_it_came_from() {
     );
     let seen = w.starts.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].request.by.origin, Origin::Local);
+    let by = &seen[0].request.by;
+    assert_eq!((by.origin, &by.actor), (Origin::Local, &Actor::user()));
+    // Through what they asked: the harness takes the words of a client of theirs only for theirs.
+    assert!(by.via.as_ref().is_some_and(|via| via.worker_name.is_some()));
     let project = seen[0].request.project.as_ref().expect("a project");
     assert_eq!(project.id, "p1");
     assert_eq!(project.folders, vec!["/work/app"]);
@@ -350,6 +353,10 @@ async fn what_the_person_started_is_listed_until_they_open_it() {
         .as_str()
         .unwrap()
         .to_owned();
+    // The agent of their conversation starts as them, in its own words.
+    let by = w.starts.lock().unwrap().last().unwrap().request.by.clone();
+    assert_eq!(by.origin, Origin::Local);
+    assert_eq!(by.actor.session_id, Some(chat.clone()));
     // A session a channel started is nobody's here: its agent starts nothing.
     let mut from_channel = record("agent.session", "s-slack", Some("p1"));
     from_channel.context.started_from = Some("slack".into());
@@ -632,6 +639,9 @@ async fn a_conversation_has_its_scope_before_its_session_starts() {
         Some(session.as_str())
     );
     assert_eq!(seen[0].context.started_from.as_deref(), Some("chat"));
+    let by = &seen[0].request.by;
+    assert_eq!((by.origin, &by.actor), (Origin::Local, &Actor::user()));
+    assert!(by.via.as_ref().is_some_and(|via| via.worker_name.is_some()));
     let message = seen[0].request.input["message"].as_str().unwrap();
     assert!(
         message.starts_with("<iii-context scope=\"project\" project=\"p1\">\n"),
@@ -729,6 +739,17 @@ async fn a_conversation_reads_every_project_whatever_its_scope_and_acts_as_the_p
     .await
     .unwrap();
     assert_eq!(listed["activity"]["chat_scope"], "company");
+
+    // One that it opens for them starts in its own words, not in theirs.
+    let another = json!({ "scope": { "type": "company" }, "message": "Look at p2" });
+    with_context(
+        &agent(&company),
+        call(&w.person, "control-plane::chat::open", another),
+    )
+    .await
+    .unwrap();
+    let by = w.starts.lock().unwrap().last().unwrap().request.by.clone();
+    assert_eq!(by.actor.session_id, Some(company.clone()));
 
     // It answers items and acts anywhere, as the person does.
     let answer = with_context(

@@ -361,7 +361,10 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         crate::ask_store::ANSWER_ID,
         "Answer a durable ask; only human console/operator calls may answer.",
-        |d, r| async move { crate::ask_store::answer(&d, r).await },
+        |d, r| async move {
+            let theirs = send::in_a_client(iii_sdk::current_invocation().as_ref());
+            crate::ask_store::answer(&d, r, theirs).await
+        },
     );
     register_internal(
         iii,

@@ -67,8 +67,11 @@ payloads included. Each call the harness makes for a session (an agent's call,
 a deferred call, `harness::function::call`, a binding's target call) carries
 the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
 call metadata. A call of the session's own agent, made in a turn or released
-from a hold, also carries `"__harness_turn": true`; a binding's target call and
-`harness::function::call` don't. A binding's observer captures `[input, output, caller,
+from a hold, also carries `"__harness_turn"`: `"person"` when the last words the
+turn had taken in were typed by the person (a page of the Console, the app,
+`harness-tui` or iii cloud), and `"other"` when an agent, another worker or a
+channel sent them, or an observer, a schedule or a child's report began the
+turn. A binding's target call and `harness::function::call` don't carry it. A binding's observer captures `[input, output, caller,
 metadata]`, so the envelope carries that stamp beside the engine-stamped
 `caller.worker_name`. After the binding lookup and the deletion guard, before
 conditions and the claim, the delivery hop decides; the first rule that matches

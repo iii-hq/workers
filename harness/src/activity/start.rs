@@ -213,7 +213,8 @@ pub async fn start(deps: &Deps, request: StartRequest) -> Result<StartResponse, 
     // says where the work came from (`console`, `chat`, `cloud`).
     let root = root_context(&iii_activity::ExecutionContext::current());
     // Boxed: a send's future is deep, and the context keeps it twice.
-    let send = Box::pin(crate::functions::send::handle(deps, send));
+    let by_person = crate::functions::send::relayed_from_the_person(&request.by);
+    let send = Box::pin(crate::functions::send::handle_words(deps, send, by_person));
     let sent = iii_activity::with_context(&root, send).await?;
     Ok(StartResponse {
         external_id: sent.session_id,

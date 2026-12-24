@@ -2067,6 +2067,7 @@ async fn generate_step(
     {
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
         record.written_at = record.written_at.max(durable.written_at);
+        record.by_person = durable.by_person;
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
@@ -2283,6 +2284,7 @@ fn restore_checkpoints(
                     pending_at: None,
                     namespace: None,
                     answers: Vec::new(),
+                    by_person: record.by_person,
                 });
             }
         }
@@ -3134,6 +3136,7 @@ async fn finish_step(
                         pending_at: None,
                         namespace: call.namespace.clone(),
                         answers: Vec::new(),
+                        by_person: record.by_person,
                     },
                 );
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
@@ -3163,6 +3166,7 @@ async fn finish_step(
                     pending_at: None,
                     namespace: call.namespace.clone(),
                     answers: Vec::new(),
+                    by_person: record.by_person,
                 },
             );
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
@@ -3185,7 +3189,7 @@ async fn finish_step(
                 ) {
                 Box::pin(crate::functions::observe::invoke(
                     deps,
-                    &engine.in_a_turn(),
+                    &engine.in_a_turn(record.by_person),
                     &policy,
                     &call.function_id,
                     call.namespace.as_deref(),
@@ -3199,7 +3203,8 @@ async fn finish_step(
                 .await
             } else {
                 let dispatch = {
-                    let (deps, engine, policy) = (deps.clone(), engine.in_a_turn(), policy.clone());
+                    let engine = engine.in_a_turn(record.by_person);
+                    let (deps, policy) = (deps.clone(), policy.clone());
                     let (function_id, args) = (call.function_id.clone(), eff_args.clone());
                     let (session_id, options) = (record.session_id.clone(), record.options.clone());
                     let call_namespace = call.namespace.clone();
@@ -3723,8 +3728,8 @@ async fn drain_rows(
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
-/// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
-/// that they speak. True when something was new.
+/// ([`crate::bindings::note_fired_observer`]), when a person last wrote, whose
+/// words came last and that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
@@ -3735,9 +3740,16 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
 
 fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     let written_at = rows.iter().filter_map(|row| row.written_at).max();
-    let new = written_at > record.written_at;
+    let by_person = last_words(rows).unwrap_or(record.by_person);
+    let new = written_at > record.written_at || by_person != record.by_person;
     record.written_at = record.written_at.max(written_at);
+    record.by_person = by_person;
     new
+}
+
+/// Whose words came last ([`TurnRecord::by_person`]), `None` when no row has any.
+fn last_words(rows: &[crate::state::QueuedMessage]) -> Option<bool> {
+    rows.iter().rev().find_map(|row| row.by_person)
 }
 
 /// Finalize drain: a message that parked after the loop's last in-step queue
@@ -3765,6 +3777,11 @@ async fn drain_queued_best_effort(
     )
     .await;
     note_delivered(record, &rows);
+    // The turn is over, and these open the next one: with nobody's words, it
+    // is not the person's. The second sweep adds to what the first found.
+    if count_model_visible(&rows) > 0 && !record.continues {
+        record.by_person = last_words(&rows).unwrap_or(false);
+    }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -3823,6 +3840,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            by_person: record.by_person,
             ..Default::default()
         },
         &lineage,
@@ -5305,6 +5323,7 @@ fn checkpoint_pending(
             pending_at: Some(AgentMessage::now_ms()),
             namespace: call.namespace.clone(),
             answers: Vec::new(),
+            by_person: record.by_person,
         },
     );
 }
@@ -5329,6 +5348,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             pending_at: None,
             namespace: record.calls.get(call_id).and_then(|c| c.namespace.clone()),
             answers: Vec::new(),
+            by_person: record.by_person,
         },
     );
 }
@@ -9165,6 +9185,7 @@ mod tests {
             origin: None,
             channel: None,
             written_at: None,
+            by_person: None,
             turn_opts: None,
             voice: None,
             queued_at: 0,

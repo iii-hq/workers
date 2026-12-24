@@ -107,15 +107,26 @@ fn said(answer: Result<Value, Error>) -> String {
     }
 }
 
-/// As the harness makes an agent's call in a turn: with its marks, and the session in the baggage.
+/// As the harness makes an agent's call in a turn that the person's words began.
 async fn marked(iii: &IIIClient, chat: &str, function: &str, payload: Value) -> String {
+    in_a_turn(iii, chat, "person", function, payload).await
+}
+
+/// With its marks, one of them whose words the turn goes by, and the session in the baggage.
+async fn in_a_turn(
+    iii: &IIIClient,
+    chat: &str,
+    whose: &str,
+    function: &str,
+    payload: Value,
+) -> String {
     let request = iii_sdk::CallRequest {
         function_id: function.into(),
         payload,
         action: None,
         timeout_ms: Some(20_000),
     };
-    let marked = request.metadata(json!({ "__harness_session": chat, "__harness_turn": true }));
+    let marked = request.metadata(json!({ "__harness_session": chat, "__harness_turn": whose }));
     let turn = ExecutionContext {
         session_id: Some(chat.into()),
         ..ExecutionContext::default()
@@ -184,6 +195,9 @@ async fn the_control_plane_puts_a_fix_live_for_the_person_and_the_agent_of_their
         let through = marked(&harness, chat, RESPOND, press.clone()).await;
         assert_eq!(through, "forbidden");
     }
+    // The agent of their conversation too, when somebody else wrote there.
+    let others = in_a_turn(&harness, THEIRS, "other", RESPOND, press.clone()).await;
+    assert_eq!(others, "forbidden");
     // Through a worker that calls what it is told, in its own name.
     for relay in ["queue", "code-runner", "cron"] {
         let by = engine.client(relay).await;

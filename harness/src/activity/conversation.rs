@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::clients::session::{LoadedEntry, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::SendRequest;
+use crate::functions::send::{self, SendRequest};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -82,14 +82,16 @@ pub async fn message(
     if is_stopped(&summary) {
         return Ok(refused("stopped"));
     }
-    let send: SendRequest = serde_json::from_value(json!({
+    let message: SendRequest = serde_json::from_value(json!({
         "session_id": request.external_id,
         "message": request.text,
         "idempotency_key": request.message_id,
         "options": { "require_existing_session": true },
     }))
     .map_err(invalid)?;
-    match crate::functions::send::handle_call(deps, send).await {
+    let by_person = send::relayed_from_the_person(&request.by);
+    // Boxed, as in `send_and_settle`.
+    match Box::pin(send::send_and_settle(deps, message, by_person)).await {
         Ok(_) => Ok(MessageResponse {
             status: CommandStatus::Completed,
             reason: None,
