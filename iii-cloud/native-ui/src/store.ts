@@ -645,9 +645,19 @@ export const groupsAsk = (e: Place): Ask<readonly Group[]> =>
   cloudAsk(`groups ${e.id}`, MINUTE, `${envPath(e)}/machines`, readGroups)
 export const commitsAsk = (e: Place): Ask<readonly Commit[]> =>
   cloudAsk(`commits ${e.id}`, 2 * MINUTE, `${envPath(e)}/commits`, readCommits)
-/** Names, and what a variable is worth; of a secret only whether it is there. The worker reads several things for one answer. */
+/**
+ * Names, and what a variable is worth; of a secret only whether it is there. The worker reads several things for one
+ * answer. A page reads it by itself, and shows nothing of the files here: 1Password isn't asked for them.
+ */
 export const valuesAsk = (e: Place, can = true): Ask<Values> => {
-  const asks = workerAsk(`values ${e.id}`, 5 * MINUTE, FN.values, { environment_id: e.id }, readValues, 30)
+  const asks = workerAsk(
+    `values ${e.id}`,
+    5 * MINUTE,
+    FN.values,
+    { environment_id: e.id, unasked: true },
+    readValues,
+    30,
+  )
   return can ? asks : { ...asks, run: () => Promise.reject(new Refusal('function_not_found', '', 0)) }
 }
 /** What a commit would need and change there. It is a heavy question: once every five minutes at most, by the commit. */

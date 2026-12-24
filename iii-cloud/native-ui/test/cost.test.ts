@@ -77,6 +77,17 @@ describe('a page that stays open', () => {
     expect(slow.reduce((sum, [, n]) => sum + n, 0)).toBeLessThan(20)
     expect([...by].filter(([, n]) => n > 12.2)).toEqual([])
   })
+  it('has no env file of this machine opened for a page: nobody asked for one', async () => {
+    host = await app(moving(), { env: DESK })
+    for (const page of ['values', 'versions', 'day']) {
+      const at = await host.mount(page, { id: 'shop-prod' } as never)
+      await host.tick(6 * MINUTE)
+      await host.unmount(at)
+    }
+    const asked = called(host, 'iii-cloud::values')
+    expect(asked.length).toBeGreaterThan(1)
+    expect(asked.filter((p) => p.unasked !== true)).toEqual([])
+  })
   it('never asks a worker for what it says it doesn’t have', async () => {
     const w = moving()
     w.without.add('iii-cloud::values')

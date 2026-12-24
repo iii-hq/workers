@@ -1218,6 +1218,7 @@ export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolea
   )
 }
 
+const VEILED = 'An older iii app gets new lines with secrets as [redacted]. Update it to read them whole.'
 /** The hours, the lines, who speaks. */
 export function StreamColumn(props: {
   place: LogPlace
@@ -1228,7 +1229,8 @@ export function StreamColumn(props: {
   /** Back to what it says in short, where no tabs offer it. */
   onShort?: () => void
 }) {
-  const unhidden = () => props.place.said().value?.unhidden
+  const unhidden = () =>
+    [props.place.said().value?.unhidden, props.stream.feed.veiled() ? VEILED : null].filter(Boolean).join(' ')
   /** The lines have at least half of the page: too low for the hours, or a keyboard may stand in it. */
   const bare = () => low() || cramped() || (room() === 'phone' && props.place.typing())
   return (

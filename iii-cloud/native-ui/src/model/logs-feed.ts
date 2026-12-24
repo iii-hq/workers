@@ -92,6 +92,8 @@ export interface Feed {
   live: Accessor<boolean>
   /** `stream`: each line as it is written; `asked`: every few seconds; null: neither now. */
   how: Accessor<'stream' | 'asked' | null>
+  /** A line that came by itself has something hidden: the worker does so for an app whose lines others may read. */
+  veiled: Accessor<boolean>
   /** Lines written since it stopped following. */
   waiting: Accessor<number>
   /**
@@ -136,6 +138,7 @@ export function useFeed(
   const [at, setAt] = createSignal<{ at: number | null; turn: number }>({ at: from, turn: 0 })
   const [lines, setLines] = createSignal<readonly LogLine[]>([])
   const [holes, setHoles] = createSignal<readonly Hole[]>([])
+  const [veiled, setVeiled] = createSignal(false)
   const [live, setLive] = createSignal(from === null)
   const [how, setHow] = createSignal<ReturnType<Feed['how']>>(null)
   const [waiting, setWaiting] = createSignal(0)
@@ -215,6 +218,7 @@ export function useFeed(
       setDown(false)
       setLines([])
       setHoles([])
+      setVeiled(false)
       on = null
       early = false
       setStands('opening')
@@ -393,6 +397,7 @@ export function useFeed(
       }
       const l = readLogLine(event.line)
       if (l) held.push(l)
+      if (l && `${l.text}${l.body}`.includes('[redacted]')) setVeiled(true)
       soon ??= setTimeout(flush, 300)
     })
     // Observe first, then open it: nothing falls between.
@@ -428,6 +433,7 @@ export function useFeed(
     holes,
     live: () => live() && at().at === null,
     how,
+    veiled,
     waiting,
     stands,
     busy,

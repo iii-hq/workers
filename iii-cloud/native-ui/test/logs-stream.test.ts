@@ -89,6 +89,27 @@ const event = (more: Json) =>
   } as never)
 
 describe('as it is written', () => {
+  it('says why a line that comes by itself has something hidden, until all is read again', async () => {
+    for (const options of [PHONE, DESK]) {
+      await open(speaking(), { env: options })
+      say(written(2000, 'connected with pw=1'))
+      await host.tick(1000)
+      expect(read(host, 'unhidden')).toEqual([])
+      say(written(3000, 'connected with [redacted]'))
+      await host.tick(1000)
+      expect(texts()).toContain('connected with [redacted]')
+      expect(read(host, 'unhidden')).toEqual([
+        'An older iii app gets new lines with secrets as [redacted]. Update it to read them whole.',
+      ])
+      // Read again, they are whole.
+      await host.env({ visible: false })
+      await host.tick(1000)
+      await host.env({ visible: true })
+      await host.tick(1500)
+      expect(read(host, 'unhidden')).toEqual([])
+      if (options === PHONE) host.dispose()
+    }
+  })
   it('opens at the present: two pages, and then each line by itself', async () => {
     await open(speaking())
     expect(asked().slice(0, 2)).toEqual([
