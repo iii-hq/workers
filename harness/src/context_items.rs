@@ -108,10 +108,24 @@ pub struct PullRequestItem {
     /// `passing`, `failing` or `pending`; absent without checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,
+    /// How many of its checks run, passed and failed; absent without checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_counts: Option<CheckCounts>,
     /// The newest entry naming it.
     pub entry_id: String,
     /// `created` (a `github::pr::create` result) or `mentioned`.
     pub source: String,
+}
+
+/// `total` is `passed` + `failed` + `running`. A check that is skipped,
+/// neutral or out of date (`STALE`) is in none of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckCounts {
+    pub total: u32,
+    pub passed: u32,
+    /// Cancelled and timed out ones too.
+    pub failed: u32,
+    pub running: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1227,6 +1241,7 @@ fn aggregate(
                         title: None,
                         state: None,
                         checks: None,
+                        check_counts: None,
                         entry_id: entry.entry_id.clone(),
                         source: if hit.created { "created" } else { "mentioned" }.into(),
                     });
@@ -1743,6 +1758,7 @@ struct PrReading {
     title: Option<String>,
     state: Option<String>,
     checks: Option<String>,
+    check_counts: Option<CheckCounts>,
 }
 
 /// When a PR was read, and what was read (`None`: the read failed).
@@ -1765,36 +1781,77 @@ fn pr_state(state: &str, draft: bool) -> &'static str {
     }
 }
 
-/// One word for a PR's checks from `statusCheckRollup` (check runs carry
-/// `status`/`conclusion`, commit statuses `state`): the worst wins.
-pub fn summarize_checks(rollup: &[Value]) -> Option<&'static str> {
+fn check_field<'a>(check: &'a Value, key: &str) -> &'a str {
+    check.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// What a check says: (failed, running, passed), none of them for a skipped
+/// one. Check runs carry `status`/`conclusion`, commit statuses `state`.
+fn check_outcome(check: &Value) -> (bool, bool, bool) {
+    let upper = |key: &str| check_field(check, key).to_ascii_uppercase();
+    let (conclusion, status, state) = (upper("conclusion"), upper("status"), upper("state"));
+    let failed = matches!(
+        conclusion.as_str(),
+        "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+    ) || matches!(state.as_str(), "FAILURE" | "ERROR");
+    let running = !failed
+        && ((!status.is_empty() && status != "COMPLETED")
+            || matches!(state.as_str(), "PENDING" | "EXPECTED"));
+    let passed = !failed && !running && (conclusion == "SUCCESS" || state == "SUCCESS");
+    (failed, running, passed)
+}
+
+/// Whether `newer` is a later run of the same check as `older`. GitHub gives a
+/// run that has not started no time, or the year 1.
+fn supersedes(newer: &Value, older: &Value) -> bool {
+    let name = check_field(older, "name");
+    let started = |check: &Value| {
+        let at = check_field(check, "startedAt");
+        (!at.is_empty() && !at.starts_with("0001-")).then(|| at.to_string())
+    };
+    if name.is_empty()
+        || name != check_field(newer, "name")
+        || check_field(older, "workflowName") != check_field(newer, "workflowName")
+    {
+        return false;
+    }
+    match (started(newer), started(older)) {
+        (Some(newer), Some(older)) => newer > older,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
+/// A PR's checks from `statusCheckRollup`; `None` without any. It lists every
+/// run of a check. An earlier one that passed or was cancelled gives way to
+/// the later one. One that failed counts: the rollup does not say which event
+/// each ran for, so it may still stand.
+pub fn count_checks(rollup: &[Value]) -> Option<CheckCounts> {
     if rollup.is_empty() {
         return None;
     }
-    let upper = |v: &Value, key: &str| {
-        v.get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_uppercase()
-    };
-    let mut pending = false;
+    let mut counts = CheckCounts::default();
     for check in rollup {
-        let conclusion = upper(check, "conclusion");
-        let status = upper(check, "status");
-        let state = upper(check, "state");
-        if matches!(
-            conclusion.as_str(),
-            "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
-        ) || matches!(state.as_str(), "FAILURE" | "ERROR")
-        {
-            return Some("failing");
+        let (failed, running, passed) = check_outcome(check);
+        let cancelled = check_field(check, "conclusion").eq_ignore_ascii_case("CANCELLED");
+        if (passed || cancelled) && rollup.iter().any(|other| supersedes(other, check)) {
+            continue;
         }
-        let check_run_open = !status.is_empty() && status != "COMPLETED";
-        if check_run_open || matches!(state.as_str(), "PENDING" | "EXPECTED") {
-            pending = true;
-        }
+        counts.failed += u32::from(failed);
+        counts.running += u32::from(running);
+        counts.passed += u32::from(passed);
     }
-    Some(if pending { "pending" } else { "passing" })
+    counts.total = counts.passed + counts.failed + counts.running;
+    Some(counts)
+}
+
+/// One word for them: the worst wins.
+fn checks_word(counts: CheckCounts) -> &'static str {
+    match counts {
+        CheckCounts { failed: 1.., .. } => "failing",
+        CheckCounts { running: 1.., .. } => "pending",
+        _ => "passing",
+    }
 }
 
 fn parse_pr_view(stdout: &str) -> Option<PrReading> {
@@ -1809,13 +1866,15 @@ fn parse_pr_view(stdout: &str) -> Option<PrReading> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let check_counts = count_checks(&rollup);
     Some(PrReading {
         title: view
             .get("title")
             .and_then(Value::as_str)
             .map(str::to_string),
         state: Some(pr_state(state, draft).to_string()),
-        checks: summarize_checks(&rollup).map(str::to_string),
+        checks: check_counts.map(|counts| checks_word(counts).to_string()),
+        check_counts,
     })
 }
 
@@ -1898,6 +1957,7 @@ async fn read_pr_states(deps: &Deps, prs: &mut [PullRequestItem]) {
             pr.title = reading.title.clone();
             pr.state = reading.state.clone();
             pr.checks = reading.checks.clone();
+            pr.check_counts = reading.check_counts;
         }
     }
 }

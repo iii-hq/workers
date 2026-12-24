@@ -1586,8 +1586,9 @@ reads.
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
 count), `pull_requests` (GitHub PR URLs in user and assistant text and in
-function results, `source: created` for `github::pr::create`; `state` and
-`checks` read through `github::exec` when the github worker is present,
+function results, `source: created` for `github::pr::create`; `state`,
+`checks` and `check_counts` (`total`, `passed`, `failed`, `running`; skipped
+checks are in none) read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
 (http(s) URLs in user and assistant text, `source: "text"`, with a `count` and
 the Markdown link text as `title`; and the pages a successful `web::fetch` of

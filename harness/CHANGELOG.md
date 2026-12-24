@@ -4,6 +4,9 @@
 
 ### Added
 
+- `harness::context-items` counts a pull request's checks: `check_counts {total, passed, failed,
+  running}` beside the word in `checks`. Skipped and neutral checks are in none of them. An
+  earlier run of a check that was cancelled no longer makes `checks` say `failing`.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
