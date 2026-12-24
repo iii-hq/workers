@@ -10,6 +10,7 @@ mod agent_shared_prompt_prefix;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
 mod ask_open_answer;
+mod ask_without_entry;
 mod autocompact_turn_end;
 mod binding_prefix_append_only;
 mod call_argument_contract;
@@ -88,6 +89,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),
         ask_open_answer::scenario(),
+        ask_without_entry::scenario(),
         autocompact_turn_end::scenario(),
         binding_prefix_append_only::scenario(),
         child_discovery_granted::scenario(),
