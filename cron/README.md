@@ -377,6 +377,15 @@ chat was made and its id, with a harness worker that records it. A message it
 sends into a chat somebody chose names the schedule too, for a harness that keeps
 who sent a message; the chat stays as it is.
 
+### A late run
+
+A run that starts five minutes or more after its time (it makes up for a missed
+one, or waited behind another) says so at the end of its prompt: for when it was
+planned and what time it is, on the schedule's clock. The agent of "remind me at
+16:00" then knows that 16:00 was two days ago. A prompt that starts with `/` is
+sent as it is: words after a command are part of it. How long a prompt then waits
+in the queue of a busy chat is not known when it is sent, and not said.
+
 ### A run that fails before its agent starts
 
 A prompt is for its run. When the run is `failed` before its agent has started on

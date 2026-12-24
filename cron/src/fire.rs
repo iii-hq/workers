@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, TimeDelta, Utc};
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -137,6 +138,34 @@ pub fn chat_of(definition: &Definition) -> Option<String> {
     }
 }
 
+/// From this long after its time a run tells its agent that it is late.
+const LATE: TimeDelta = TimeDelta::minutes(5);
+
+/// The prompt of a run of `scheduled_at` that starts `now`. A late one says
+/// for when it was, and what time it is: "remind me at 16:00" two days later
+/// is another message. A command stays as it is: words after it are its own.
+fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
+    let planned = DateTime::from_timestamp_millis(scheduled_at);
+    let (Some(planned), Some(now)) = (planned, DateTime::from_timestamp_millis(now)) else {
+        return agent.prompt.clone();
+    };
+    if now - planned < LATE || agent.prompt.trim_start().starts_with('/') {
+        return agent.prompt.clone();
+    }
+    let tz = definition.timezone();
+    let on_its_clock = |at: DateTime<Utc>| {
+        at.with_timezone(&tz)
+            .format("%A, %-d %B %Y, %H:%M")
+            .to_string()
+    };
+    format!(
+        "{}\n\n(This scheduled run is late. It was planned for {}, and it is now {}, {tz} time.)",
+        agent.prompt,
+        on_its_clock(planned),
+        on_its_clock(now),
+    )
+}
+
 impl Firing<'_> {
     /// Makes the call and waits for how it went.
     pub async fn run(&self, bus: &dyn Bus) -> Outcome {
@@ -231,12 +260,14 @@ impl Firing<'_> {
         let Some(session_id) = chat_of(self.definition) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
+        let asked_at = Utc::now().timestamp_millis();
+        let prompt = prompt(agent, self.definition, self.scheduled_at, asked_at);
         // Without an `idempotency_key`: the harness takes a send with one for a
         // person's own message, which answers what the chat is asking. A run
         // is sent once.
         let mut request = json!({
             "session_id": session_id,
-            "message": agent.prompt,
+            "message": prompt,
             // A run that fails is over: another harness does not keep its
             // prompt for later. An older one ignores this.
             "options": { "drop_if_refused": true },
@@ -539,8 +570,6 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    use chrono::Utc;
-
     use super::*;
     use crate::bus::Answer;
     use crate::definition::Wanted;
@@ -690,11 +719,16 @@ mod tests {
     }
 
     async fn run(harness: &Harness, definition: &Definition) -> Outcome {
+        run_of(harness, definition, Utc::now()).await
+    }
+
+    /// The run of the time `planned`.
+    async fn run_of(harness: &Harness, definition: &Definition, planned: DateTime<Utc>) -> Outcome {
         Firing {
             definition,
             authority: None,
             run_id: "r1",
-            scheduled_at: 1000,
+            scheduled_at: planned.timestamp_millis(),
         }
         .run(harness)
         .await
@@ -829,6 +863,48 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn a_late_run_tells_its_agent_for_when_it_was() {
+        let mut schedule = schedule(None, None);
+        schedule.timezone = "America/Sao_Paulo".to_string();
+        let Work::Agent { agent } = &schedule.target else {
+            panic!("it starts an agent");
+        };
+        let at = |time: &str| {
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let planned = at("2026-12-24T19:00:00Z");
+        let told = |now: &str| prompt(agent, &schedule, planned, at(now));
+        assert_eq!(told("2026-12-24T19:00:01Z"), "Look at the failed runs");
+        assert_eq!(told("2026-12-24T19:04:59Z"), "Look at the failed runs");
+        assert_eq!(
+            told("2026-12-26T13:12:00Z"),
+            "Look at the failed runs\n\n(This scheduled run is late. It was planned for Thursday, \
+             24 December 2026, 16:00, and it is now Saturday, 26 December 2026, 10:12, \
+             America/Sao_Paulo time.)"
+        );
+        // What follows a command is part of it.
+        let command = AgentWork {
+            prompt: "/compact".to_string(),
+            ..agent.clone()
+        };
+        let days_later = at("2026-12-26T13:12:00Z");
+        assert_eq!(prompt(&command, &schedule, planned, days_later), "/compact");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_run_sends_what_it_has_to_say() {
+        let harness = Harness::with(&[json!({ "status": "completed" })]);
+        let planned = Utc::now() - TimeDelta::hours(2);
+        run_of(&harness, &schedule(Some("chat-7"), None), planned).await;
+        let sent = harness.sent();
+        let message = sent["message"].as_str().unwrap();
+        let late = "Look at the failed runs\n\n(This scheduled run is late. ";
+        assert!(message.starts_with(late), "{message}");
     }
 
     #[tokio::test(start_paused = true)]
