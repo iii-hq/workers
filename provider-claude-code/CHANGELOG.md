@@ -13,12 +13,23 @@
   answer.
 - **`harness.models`** in `config.yaml`: models of your own (`id`,
   `display_name?`, `efforts?`). One with the id of a reported model wins.
-- **The chosen effort reaches `claude --effort` by its own name.** A turn may
-  carry `model_options`, or from an older client `reasoning_effort`, read
-  before `thinking_level`, which has no word for `max`. It needs a harness that
-  sends them. Default after another effort restarts without one. An effort the model does not have is
-  lowered and the conversation says so; a word that is no effort fails the
-  turn.
+- **Each model has its options in the picker**: `option_descriptors` on a row
+  of `claude-code::harness::models`, with the effort, Ultracode, fast mode,
+  thinking and the context window, where the model has them. Claude Code itself
+  says which it has and what each is at for you, with your `settings.json`.
+- **What you pick reaches Claude Code.** A turn may carry `model_options`
+  (`[{ id, value }]`), read before `thinking_level`, which has no word for
+  `max`; it needs a harness that sends them. From an older client the exact
+  effort comes as `reasoning_effort`. The effort goes to
+  `claude --effort`, the window into the model's name, and the switches into the
+  conversation's own settings file, never into yours. A pick stays until it
+  changes, also through a restart of the worker and a move to another account.
+  Another switch restarts the session once, under the same Claude session id. An
+  option the model does not have is ignored and an effort it does not have is
+  lowered, and the conversation says so; any other wrong value fails the turn.
+  An agent's sub-agent cannot turn on Ultracode or fast mode this way.
+- **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
+  settings, for that conversation. Before, Claude Code ran at the variable's.
 
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
