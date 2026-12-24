@@ -79,10 +79,9 @@ async fn a_worktree_a_chat_works_in_stays() {
         // Its name only starts the same.
         assert_eq!(paths(&answer.removed), [ab.as_path()]);
     }
-    // A folder that has them all inside.
-    let answer = sweep_in(31, unused(&r.repo, &[top], false)).await;
-    assert_eq!((answer.removed.len(), answer.kept.len()), (0, 2));
-    assert!(a.exists() && ab.exists());
+    // A chat further up, such as in the home folder, keeps none of them.
+    let answer = sweep_in(31, unused(&r.repo, &[top], true)).await;
+    assert_eq!((answer.removed.len(), answer.kept.len()), (2, 0));
 }
 
 #[tokio::test]

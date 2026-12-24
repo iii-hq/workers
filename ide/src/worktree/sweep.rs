@@ -22,8 +22,8 @@ pub const SWEEP_FN_ID: &str = "shell::worktree::sweep";
 pub struct SweepRequest {
     /// Any folder inside the repository, or inside one of its worktrees.
     pub path: String,
-    /// The folders chats still work in, as absolute paths. A worktree that
-    /// has one of them inside, or is inside one, stays.
+    /// The folders chats still work in, as absolute paths. A worktree that is
+    /// one of them, or has one inside, stays.
     pub in_use: Vec<String>,
     /// Only worktrees last used longer ago than this many days go.
     pub unused_days: NonZeroU32,
@@ -127,8 +127,9 @@ async fn look_at(
         return Ok(None);
     };
     let here = comparable(folder);
-    let touches = |used: &PathBuf| used.starts_with(&here) || here.starts_with(used);
-    if rule.in_use.iter().any(touches) {
+    // Not the other way round: one chat in the home folder would keep them all.
+    // What it did in a worktree left its traces there, or changes.
+    if rule.in_use.iter().any(|used| used.starts_with(&here)) {
         return Ok(Some(Fate::Stays("it is in use".into())));
     }
     let unused = Duration::from_secs(u64::from(rule.unused_days) * 86_400);

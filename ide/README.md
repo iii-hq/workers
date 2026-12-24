@@ -404,7 +404,7 @@ The answer is `{ path, branch? }`. `branch` is the one that went too: the branch
 | Field | Meaning |
 |-------|---------|
 | `path` | Any folder in the repository, or in one of its worktrees. |
-| `in_use` | Required: every folder a chat still works in, as absolute paths. A worktree that has one of them inside, or is inside one, stays. |
+| `in_use` | Required: every folder a chat still works in, as absolute paths. A worktree that is one of them, or has one inside, stays. A folder further up, such as the home folder, keeps nothing. |
 | `unused_days` | At least 1. Only a worktree last used longer ago than this goes. |
 
 It answers `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. Worktrees without the mark are in neither list. The last use is the newest time of: git's files for the worktree (`HEAD`, its log, the index, the last fetch and commit message), the mark, which `create` renews when it hands out a worktree that is there already, the worktree's folder, and the files and folders directly in it. A worktree that cannot be read, or whose times cannot be told, stays.

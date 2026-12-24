@@ -774,8 +774,8 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
             "Console-only: remove every worktree of the repository `path` is in that \
              shell::worktree::create made, that was last used more than `unused_days` days ago \
              and that nothing gets lost with, as shell::worktree::remove judges it. `in_use` \
-             lists every folder a chat still works in, as absolute paths: a worktree with one of \
-             them inside, or inside one, stays. `dry_run: true` changes nothing. Returns \
+             lists every folder a chat still works in, as absolute paths: a worktree that \
+             is one of them, or has one inside, stays. `dry_run: true` changes nothing. Returns \
              { removed: [{ path, branch? }], kept: [{ path, why }] }.",
         )
         .metadata(serde_json::json!({ "internal": true })),
