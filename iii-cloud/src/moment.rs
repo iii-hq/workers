@@ -793,11 +793,13 @@ pub(crate) fn sum<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u64, u64) {
     parts.into_iter().fold((0, 0), add)
 }
 
-/// The shortest period of iii cloud's that has all of the time since so long ago, how many seconds its parts are of, and
-/// how many it has. The last part goes on now, so the first began less than a whole period ago.
-pub(crate) fn period(age: chrono::Duration) -> (&'static str, i64, i64) {
+/// The shortest period of iii cloud's that has all of the time since `start`, how many seconds its parts are of, and how
+/// many it has. The last part goes on now, so the first began less than a whole period ago.
+pub(crate) fn period(now: DateTime<Utc>, start: DateTime<Utc>) -> (&'static str, i64, i64) {
     let all = [("1h", 300, 12), ("24h", 900, 96), ("7d", 7200, 84)];
-    let has = |(_, step, parts): &(_, i64, i64)| age.num_seconds() < step * (parts - 1);
+    let has = |(_, step, parts): &(_, i64, i64)| {
+        start.timestamp() >= (now.timestamp().div_euclid(*step) + 1 - parts) * step
+    };
     all.into_iter().find(has).unwrap_or(all[2])
 }
 
@@ -808,7 +810,7 @@ pub(crate) async fn counted(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Res<Counted> {
-    let (period, ..) = period(ctx.cloud_time() - start);
+    let (period, ..) = period(ctx.cloud_time(), start);
     let body = ctx
         .call(&Req::get(format!("{base}/traffic")).query("period", period))
         .await?;
@@ -1241,10 +1243,13 @@ mod tests {
     /// iii cloud's hour ends with the part that goes on now: at 12:04 it begins at 11:05.
     #[test]
     fn a_period_has_all_of_the_time_it_is_asked_for() {
-        let of = |seconds| period(chrono::Duration::seconds(seconds)).0;
-        assert_eq!([of(0), of(3299)], ["1h", "1h"]);
-        assert_eq!([of(3300), of(85_499)], ["24h", "24h"]);
-        assert_eq!([of(85_500), of(9_999_999)], ["7d", "7d"]);
+        let of = |start: &str| {
+            let at = |t: &str| time(&format!("2026-12-{t}Z")).unwrap();
+            period(at("08T12:04:00"), at(start)).0
+        };
+        assert_eq!([of("08T12:00:00"), of("08T11:05:00")], ["1h", "1h"]);
+        assert_eq!([of("08T11:04:59"), of("07T12:15:00")], ["24h", "24h"]);
+        assert_eq!([of("07T12:14:59"), of("01T09:00:00")], ["7d", "7d"]);
     }
 
     #[test]

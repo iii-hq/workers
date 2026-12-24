@@ -347,7 +347,7 @@ impl Town {
 
     /// As iii cloud tells them: an hour in parts of 5 minutes, a day in parts of 15, and 2 hours after that.
     fn count(&self, window: Span, now: At) -> Counted {
-        let (_, step, parts) = moment::period(now - window.0);
+        let (_, step, parts) = moment::period(now, window.0);
         let (read, told) = self.readings();
         let end = now.timestamp().div_euclid(step) * step + step;
         let since = end - parts * step;
