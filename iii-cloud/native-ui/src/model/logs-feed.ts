@@ -556,7 +556,8 @@ export function useFeed(
         )
       alive = setTimeout(look, CHECK)
     }
-    let stood = 0
+    // Also where one ends before its answer is there.
+    let stood = Date.now()
     /** iii cloud ends each after five minutes, the worker after half an hour or when nobody answers it: another is opened. */
     const reopen = () => {
       short = Date.now() - stood < MINUTE ? short + 1 : 0

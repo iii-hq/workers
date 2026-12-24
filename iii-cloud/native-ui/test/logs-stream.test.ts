@@ -640,6 +640,18 @@ describe('as it is written', () => {
     await host.tick(500)
     expect([streams()[0], read(host, 'follows')]).toEqual([n + 1, ['Live']])
   })
+  it('waits before the next one also where a stream ends before the worker answered that it began', async () => {
+    await open(speaking({ [FOLLOW]: () => new Promise(() => {}) }))
+    let ended = 0
+    for (let i = 0; i < 4 * 60; i++) {
+      if (streams()[0] > ended) {
+        ended = streams()[0]
+        await event({ type: 'end', reason: 'stream_ended' })
+      }
+      await host.tick(500)
+    }
+    expect([ended >= 2, ended <= 6]).toEqual([true, true])
+  })
   it('asks from the last line it heard on, counts none of the ones that are there, and waits for nothing it left', async () => {
     const log: Log = { more: [], down: false }
     await open(speaking({}, log))
