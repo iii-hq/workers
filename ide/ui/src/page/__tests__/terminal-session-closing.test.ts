@@ -25,7 +25,12 @@ vi.mock('react', () => ({
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }))
 
-import { saveRecoverableTerminalLease } from '../terminal-leases'
+import {
+  loadRecoverableTerminalLeases,
+  loadTerminalLeases,
+  saveRecoverableTerminalLease,
+  saveTerminalLease,
+} from '../terminal-leases'
 import { createTerminalOutputRouter } from '../terminal-output-router'
 import { useTerminalSession } from '../terminal-session'
 import { createTerminalConnectionCoordinator } from '../terminal-session-state'
@@ -50,7 +55,7 @@ afterEach(() => {
 })
 
 /** The first attach waits for the test; any later one finds the shell gone. */
-function mountPane(storageKey: string, options: { closing?: boolean; chat?: string; refusals?: Record<string, string> } = {}) {
+function mountPane(storageKey: string, options: { closing?: boolean; chat?: string; refusals?: Record<string, string>; store?: Storage } = {}) {
   const calls: string[] = []
   let failFirstAttach: (error: Error) => void = () => undefined
   let finishFirstAttach: () => void = () => undefined
@@ -86,7 +91,7 @@ function mountPane(storageKey: string, options: { closing?: boolean; chat?: stri
   } as never
   const coordinator = createTerminalConnectionCoordinator(() => 'request-1')
   coordinator.closing = options.closing ?? false
-  saveRecoverableTerminalLease(null, storageKey, {
+  saveRecoverableTerminalLease(options.store ?? null, storageKey, {
     paneId: 'pane-1',
     sessionId: 'session-1',
     reconnectToken: 'reconnect-1',
@@ -99,7 +104,7 @@ function mountPane(storageKey: string, options: { closing?: boolean; chat?: stri
     root: '/repo',
     visible: true,
     router: createTerminalOutputRouter(host),
-    leaseStore: null,
+    leaseStore: options.store ?? null,
     storageKey,
     connectionCoordinator: coordinator,
     chatRef: options.chat ? { current: options.chat } : undefined,
@@ -161,6 +166,58 @@ describe('a closing terminal pane', () => {
     await settle()
 
     expect(hooks.restart?.mock.calls).toHaveLength(1)
+  })
+})
+
+describe('two windows of one browser', () => {
+  function sharedStorage(): Storage {
+    const values = new Map<string, string>()
+    return {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+      removeItem: (key: string) => void values.delete(key),
+    } as Storage
+  }
+
+  /** The other window has taken the terminal, and stored its own token. */
+  async function takenByTheOther(key: string) {
+    const store = sharedStorage()
+    const pane = mountPane(key, {
+      store,
+      refusals: {
+        'shell::pty::close': 'terminal session credentials are invalid',
+        'shell::pty::attach': 'terminal reconnect token is invalid',
+        'shell::pty::adopt': 'terminal session is attached',
+      },
+    })
+    pane.finishFirstAttach()
+    await settle()
+    const theirs = { paneId: 'pane-1', sessionId: 'session-1', reconnectToken: 'theirs', lastSequence: 3 }
+    saveTerminalLease(store, key, theirs)
+    return { ...pane, store, theirs }
+  }
+
+  // What this window reads next decides what it does: a leftover is ended, and
+  // a pane that starts fresh attaches to it.
+  it.each(['close', 'forget'] as const)('%s leaves the other its lease, unseen here', async (leave) => {
+    const key = `shared-${leave}`
+    const { session, store, theirs } = await takenByTheOther(key)
+
+    await session[leave]()
+
+    expect(loadTerminalLeases(store, key)).toEqual([theirs])
+    expect(loadRecoverableTerminalLeases(store, key)).toEqual([])
+    // Nor once the other has started another shell there.
+    saveTerminalLease(store, key, { ...theirs, sessionId: 'session-2', reconnectToken: 'next' })
+    expect(loadRecoverableTerminalLeases(store, key)).toEqual([])
+  })
+
+  it('sees its own shell in that pane again', async () => {
+    const { session, store, theirs } = await takenByTheOther('shared-again')
+    session.forget()
+    const own = { ...theirs, sessionId: 'session-3', reconnectToken: 'mine' }
+    saveRecoverableTerminalLease(store, 'shared-again', own)
+    expect(loadRecoverableTerminalLeases(store, 'shared-again')).toEqual([own])
   })
 })
 

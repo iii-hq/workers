@@ -639,12 +639,17 @@ export const TerminalWorkspace = forwardRef<
   // with no session, which never attached).
   const closeDisconnected = useCallback(async () => {
     const ended: string[] = []
+    const messages: string[] = []
     for (const paneId of Object.keys(state.panes)) {
       const session = sessionsRef.current.get(paneId)
       if (session?.status === 'disconnected') {
         // Its program may run on in another pane: only the pane goes, as with
         // its own X.
-        session.forget()
+        try {
+          session.forget()
+        } catch (error) {
+          messages.push(errorMessage(error))
+        }
         removePane(paneId)
       } else if (
         session === undefined ||
@@ -655,6 +660,9 @@ export const TerminalWorkspace = forwardRef<
       }
     }
     await closePanes(ended)
+    if (messages.length > 0) {
+      setError((shown) => [shown, ...messages].filter(Boolean).join('; '))
+    }
   }, [closePanes, removePane, state.panes])
 
   useImperativeHandle(ref, () => ({ closeDisconnected }), [closeDisconnected])

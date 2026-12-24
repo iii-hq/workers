@@ -91,7 +91,12 @@ export function useChatTerminals(options: ChatTerminalsOptions): boolean {
       )
       if (held?.reconnectToken !== reconnectToken) return
       try {
-        removeRecoverableTerminalLease(leaseStore, storageKey, paneId)
+        removeRecoverableTerminalLease(
+          leaseStore,
+          storageKey,
+          paneId,
+          reconnectToken,
+        )
       } catch {
         // It stays in storage, and is looked at again next time.
       }

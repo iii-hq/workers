@@ -2774,7 +2774,8 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::advance(presence::GRACE - StdDuration::from_secs(1)).await;
         assert!(!detached());
-        tokio::time::advance(StdDuration::from_secs(1)).await;
+        // A timer rings on the next whole millisecond.
+        tokio::time::advance(StdDuration::from_millis(1_001)).await;
         waiting.await.unwrap();
         assert!(detached());
 
