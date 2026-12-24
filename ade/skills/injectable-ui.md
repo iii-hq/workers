@@ -238,7 +238,7 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Two subpaths **bundle** (React-free code the console itself uses):
+These subpaths **bundle** (code the console itself uses):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
@@ -248,6 +248,10 @@ Two subpaths **bundle** (React-free code the console itself uses):
   `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/private-text` — `PrivateText`, `PrivateSentence`,
+  `PrivateEmails`, `withoutEmails`: an email, a phone number, an IP address or an account's ID,
+  covered until the pointer is on it. Never write one out, also not in a
+  tooltip.
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 

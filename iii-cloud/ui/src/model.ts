@@ -749,7 +749,7 @@ function whoStarted(cloud: CloudDeployment | null | undefined, s: Status, member
   if (uid) {
     if (uid === s.connection.user?.id) return 'you'
     const u = members?.members.find((m) => m.user.id === uid)?.user
-    return u?.name ?? u?.github_login ?? u?.email ?? 'a teammate'
+    return u?.name ?? u?.github_login ?? 'a teammate'
   }
   return cloud?.triggered_by.api_key_id ? 'an API key' : null
 }

@@ -205,7 +205,7 @@ limit. Add provider and Configure push the picker's provider pages into the same
 (the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
 `lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
 harness's marks a chat, a model's stands only beside the model's name. An email,
-an address or an account's ID is `PrivateText`, never plain text or a tooltip. A logo drawn as `<img>` says
+an address or an account's ID is `PrivateText` (`@iii-dev/console-ui/private-text`), never plain text or a tooltip. A logo drawn as `<img>` says
 `data-broadcast-safe`; every other picture is blank in broadcast mode. A field for a secret that can be shown says `data-broadcast-field`, which keeps it covered there. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
 a dashed edge is `border border-dashed border-edge`. On phones, the empty-state toolbar remains visible;

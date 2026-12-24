@@ -1,5 +1,6 @@
 import type { ConfigFormProps, Host, JsonValue } from '@iii-dev/console-ui'
 import { Input, Select, SettingsField, SettingsList, SettingsRow, SettingsSection } from '@iii-dev/console-ui'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import { useEffect, useState } from 'react'
 import { expiresIn } from './model'
 import type { Status } from './types'
@@ -87,7 +88,7 @@ export function createConfigForm(host: Host) {
                 <Input {...p} className="iii-cloud-mono" value={text('gh_bin')} onChange={(v) => set('gh_bin', v)} />
               )}
             />
-            <SettingsRow label="Account" description={signedIn} />
+            <SettingsRow label="Account" description={<PrivateEmails text={signedIn} />} />
           </SettingsList>
         </SettingsSection>
         <SettingsSection title="Deploy and local run">
