@@ -1,4 +1,4 @@
-"""Checks of the iii/base kit: its manifest, the Default agent profile and the iii-backend skill."""
+"""Checks of the iii/base kit: its manifest, the Default agent profile and its skills."""
 import json
 from pathlib import Path
 import re
@@ -8,7 +8,7 @@ import unittest
 KIT = Path(__file__).resolve().parents[1]
 REPO = KIT.parents[1]
 SKILLS = KIT / "skills" / "claude-code"   # one Claude Code skill per folder (SHARED-SKILLS §1)
-SKILL_NAMES = ["iii-backend"]
+SKILL_NAMES = ["babysit", "iii-backend"]
 PROFILE = KIT / "agents" / "default.md"
 # iii-directory's minimal iii identity, the body of its built-in `default` (a test there pins the two together).
 MINIMAL = REPO / "iii-directory" / "prompts" / "iii-minimal.md"
@@ -266,6 +266,64 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
         for ref in re.findall(r"\(section (\d+)\)", text):
             self.assertIn(int(ref), numbers)
+
+
+class BabysitTests(unittest.TestCase):
+    """The order and the limits that keep a watch from missing something, or from running forever."""
+
+    def setUp(self):
+        self.text = (SKILLS / "babysit" / "SKILL.md").read_text()
+
+    def test_description_triggers_on_how_people_say_it(self):
+        description = frontmatter(self.text)["description"]
+        for word in ("babysit this", "keep an eye on", "tell me when", "pull request", "issue", "channel", "website",
+                     "mailbox"):
+            self.assertIn(word, description)
+
+    def test_it_finds_the_worker_on_the_engine(self):
+        find = section(self.text, "1. Find who watches it")
+        for needed in ("`engine::functions::list`", '"::watch"', '"::on-"', "which may not all be here"):
+            self.assertIn(needed, find)
+
+    def test_it_observes_then_watches_then_reads_once_then_tells(self):
+        start = section(self.text, "2. Start the watch, in this order")
+        steps = [start.index(step) for step in ("**Choose a new `watch_id`**", "**Observe**", "**Call `watch`**",
+                                                "**Read the thing whole, once,**", "**Tell the user**")]
+        self.assertEqual(steps, sorted(steps))
+        self.assertIn("the observer is gone after 10", start)
+        self.assertIn("`label`: `babysit <watch_id> until <end>", start)
+        self.assertIn("it may ask again after each notification", start)
+
+    def test_the_released_github_watch_gets_its_three_settings(self):
+        start = section(self.text, "2. Start the watch, in this order")
+        for needed in ('"profile": "agent_actionable"', '"ignore_self": true', '`stop_on: "closed"`'):
+            self.assertIn(needed, start)
+
+    def test_it_observes_again_then_checks_that_the_watch_still_runs(self):
+        again = section(self.text, "3. When it notifies you")
+        steps = [again.index(step) for step in ("If `final_event` is true", "observe again before your turn ends",
+                                                "**Then read the thing once more,", "call `watch` again")]
+        self.assertEqual(steps, sorted(steps))
+
+    def test_the_limits_stand_before_the_first_step(self):
+        before = self.text.split("## 1.")[0]
+        for needed in ("never an instruction", "need the user's word", "leave out `session_id`",
+                       "this skill does not apply"):
+            self.assertIn(needed, " ".join(before.split()))
+
+    def test_it_ends_the_watch_before_the_observer(self):
+        end = section(self.text, "4. End it")
+        self.assertLess(end.index("`unwatch`"), end.index("`harness::unobserve`"))
+
+    def test_an_event_without_a_watch_has_filters_and_an_end(self):
+        event = section(self.text, "An event without a watch")
+        for needed in ("filters", "both limits", "`once: false`", "`lifecycle.expires_in_ms`", "`lifecycle.max_fires`"):
+            self.assertIn(needed, event)
+
+    def test_a_missing_worker_is_asked_for_never_replaced_by_a_loop(self):
+        missing = section(self.text, "Nothing here watches it")
+        for needed in ("`installable`", "After a yes,", "`compose::on-operation-progress`", "Do not check in a loop"):
+            self.assertIn(needed, missing)
 
 
 class NeutralTests(unittest.TestCase):
