@@ -77,6 +77,9 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// The connected workers `engine::workers::info` knows, by name: the
+    /// connection's id and the functions it registered.
+    pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -275,6 +278,14 @@ impl Data {
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
+            "engine::workers::info" => {
+                let name = p["name"].as_str().unwrap_or_default();
+                let (id, functions) = self.workers.get(name).ok_or("not_found")?;
+                Ok(json!({
+                    "worker": {"id": id, "name": name},
+                    "functions": functions.iter().map(|f| json!({"function_id": f})).collect::<Vec<_>>()
+                }))
+            }
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
@@ -410,7 +421,12 @@ impl Stack {
                     match result {
                         Ok(value) => reply["result"] = value,
                         Err(error) => {
-                            reply["error"] = json!({"code":"offline_denied","message":error})
+                            let code = if error == "not_found" {
+                                "not_found"
+                            } else {
+                                "offline_denied"
+                            };
+                            reply["error"] = json!({"code":code,"message":error})
                         }
                     }
                     reply
