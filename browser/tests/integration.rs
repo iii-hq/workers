@@ -2903,8 +2903,15 @@ fn recording_http_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<Ve
 /// tunnelled HTTP request itself with a page titled `title`, recording
 /// `host:port request-line` for each.
 fn recording_socks5_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
-    use std::io::{Read, Write};
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    recording_socks5_proxy_on(listener, title)
+}
+
+fn recording_socks5_proxy_on(
+    listener: TcpListener,
+    title: &'static str,
+) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
     let addr = listener.local_addr().expect("local addr");
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
@@ -5199,4 +5206,50 @@ async fn no_tab_reaches_a_blocked_host_however_it_is_written() {
     client.shutdown_async().await;
     assert!(seen_v4.lock().unwrap().is_empty(), "{seen_v4:?}");
     assert!(seen_v6.lock().unwrap().is_empty(), "{seen_v6:?}");
+}
+
+/// An IPv6 exception and a proxy at an IPv6 address stay reachable from tabs
+/// although a pattern covers them.
+#[tokio::test]
+async fn an_ipv6_exception_to_blocked_hosts_stays_reachable() {
+    let v6 = || required::required(TcpListener::bind("[::1]:0").ok(), "an IPv6 loopback");
+    let (Some(one), Some(two)) = (v6(), v6()) else {
+        return;
+    };
+    let (service, seen) = serve_recording_on(one);
+    let (elsewhere, never) = serve_recording();
+    let seed = "browser:\n  blocked_hosts: ['::*', '127.*']\n  allowed_hosts: ['::1']\n  scrapling:\n    allow_loopback: true\n";
+    let Some(h) = boot_seeded(seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let opened = json!({ "url": format!("{service}/opened") });
+    assert_eq!(tab_error(&client, opened).await, None);
+    let other = json!({ "url": elsewhere });
+    assert!(tab_error(&client, other).await.is_some());
+    // The worker's own requests take the same exception.
+    let page = json!({ "url": format!("{service}/fetched") });
+    ask(&client, "browser::fetch", page)
+        .await
+        .expect("excepted");
+    client.shutdown_async().await;
+    drop(h);
+    let mut seen = seen.lock().unwrap().clone();
+    seen.retain(|path| path != "/favicon.ico");
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen, ["/fetched", "/opened"]);
+    assert!(never.lock().unwrap().is_empty(), "{never:?}");
+
+    let (proxy, through) = recording_socks5_proxy_on(two, "via-proxy");
+    let seed = format!("browser:\n  allowed_proxies: ['{proxy}']\n  blocked_hosts: ['::*']\n");
+    let h = boot_seeded(&seed).await.expect("booted before");
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let tab = json!({ "incognito": true, "proxy": proxy, "url": "http://outside.test/" });
+    assert_eq!(tab_error(&client, tab).await, None);
+    assert!(!through.lock().unwrap().is_empty());
+    client.shutdown_async().await;
 }

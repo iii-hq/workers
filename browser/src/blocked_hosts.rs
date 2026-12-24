@@ -118,6 +118,9 @@ fn allowed(entry: &str) -> Result<String, &'static str> {
     if !entry.chars().all(|c| plain(c) || matches!(c, '[' | ']')) {
         return Err(SHAPE);
     }
+    if entry.starts_with('[') && !entry.contains("]:") {
+        return Err("has brackets without a port: write ::1, or [::1]:443");
+    }
     as_in_a_url(entry).ok_or(SHAPE)
 }
 
@@ -160,6 +163,16 @@ fn patterns(cfg: &WorkerConfig) -> Vec<String> {
     all
 }
 
+/// The rule that leaves a host where it is. Chromium reads the target as host
+/// and port, so an IPv6 address has brackets there, and none in the pattern.
+fn keep(host: &str) -> String {
+    if !host.starts_with('[') && is_ipv6(host) {
+        format!("MAP {host} [{host}]")
+    } else {
+        format!("MAP {host} {host}")
+    }
+}
+
 /// Chromium's `--host-resolver-rules`, or None while nothing is blocked. Only
 /// `^NOTFOUND` ends a lookup; anything else is a name that DNS is asked for. The
 /// first rule that matches counts: what stays reachable stands first, the
@@ -175,7 +188,7 @@ pub fn resolver_rules(cfg: &WorkerConfig) -> Option<String> {
         .filter_map(|proxy| as_in_a_url(proxy.split_once("://")?.1));
     let rules: Vec<String> = exceptions(cfg)
         .chain(proxies)
-        .map(|host| format!("MAP {host} {host}"))
+        .map(|host| keep(&host))
         .chain(
             patterns(cfg)
                 .iter()
@@ -377,6 +390,14 @@ mod tests {
         }
         assert!(rules.allows("auth.inside.example", 443));
         assert!(!rules.allows("anything.example", 443));
+
+        let rules = HostRules::new(&WorkerConfig {
+            blocked_hosts: vec!["*".into()],
+            allowed_hosts: vec!["::1".into(), "[2001:db8::1]:443".into()],
+            ..WorkerConfig::default()
+        });
+        assert!(!rules.blocks("::1", 80) && !rules.blocks("2001:db8::1", 443));
+        assert!(rules.blocks("2001:db8::1", 80));
 
         let none = HostRules::new(&WorkerConfig::default());
         assert!(!none.blocks("127.0.0.1", 3113));
@@ -586,10 +607,40 @@ mod tests {
         ] {
             assert!(blocked(never).is_err(), "{never}");
         }
-        let allowed = check_patterns(&WorkerConfig {
-            allowed_hosts: vec!["*.inside.example".into()],
-            ..WorkerConfig::default()
-        });
-        assert!(allowed.is_err());
+        let allowed = |host: &str| {
+            check_patterns(&WorkerConfig {
+                allowed_hosts: vec![host.to_string()],
+                ..WorkerConfig::default()
+            })
+        };
+        assert!(allowed("[::1]").unwrap_err().contains("write ::1"));
+        for bad in ["*.inside.example", "", "a.example:", "a.example:70000"] {
+            assert!(allowed(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Exceptions and proxies stay reachable in IPv6 too: the target of a rule
+    /// has brackets, the pattern only with a port.
+    #[test]
+    fn an_ipv6_address_stays_reachable() {
+        let rules = |host: &str, proxy: &str| {
+            let cfg = WorkerConfig {
+                blocked_hosts: vec!["*".into()],
+                allowed_hosts: vec![host.into()],
+                allowed_proxies: vec![proxy.into()],
+                ..WorkerConfig::default()
+            };
+            assert_eq!(check_patterns(&cfg), Ok(()));
+            resolver_rules(&cfg).unwrap()
+        };
+        assert_eq!(
+            rules("0:0:0:0:0:0:0:1", "socks5://[::1]"),
+            "MAP ::1 [::1], MAP [::1]:1080 [::1]:1080, MAP * ^NOTFOUND"
+        );
+        assert_eq!(
+            rules("[::0001]:0443", "socks5://[::ffff:127.0.0.1]:81"),
+            "MAP [::1]:443 [::1]:443, MAP [::ffff:7f00:1]:81 [::ffff:7f00:1]:81, \
+             MAP * ^NOTFOUND"
+        );
     }
 }
