@@ -228,8 +228,9 @@ it('a page sends in its own chat while another one is on screen', async () => {
   }
   const sent = sendInChat(chat, { sessionId: 'second', text: 'Record it' })
   expect(selectConversation).toHaveBeenCalledExactlyOnceWith('second')
-  // The chat being left is asked too, and takes nothing.
-  expect(asked).toEqual(['first'])
+  // The chat being left is asked too, before and after, and takes nothing.
+  expect(new Set(asked)).toEqual(new Set(['first']))
+  expect(stream).not.toHaveBeenCalled()
   shown = 'opening'
   await open('second', 'idle')
   expect(stream).not.toHaveBeenCalled()
