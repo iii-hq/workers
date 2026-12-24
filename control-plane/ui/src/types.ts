@@ -88,6 +88,18 @@ export interface AttentionAction {
   open?: { page_id: string; context?: Record<string, unknown> } | null
 }
 
+/** What a fix's sending to GitHub would do: `call.words` is its title. */
+export interface Sends {
+  /** What can be taken back, in one line. */
+  undo: string
+  /** In the agent's words, with the files and what was tested. Last, the files it said nothing of. */
+  changes: { what?: string; files: { file: string }[]; tested?: 'seen' | 'said' | 'no'; with?: string }[]
+  more_files?: number
+  repository: string
+  branch: string
+  message?: string
+}
+
 export interface AttentionItem {
   id: string
   activity_id: string | null
@@ -104,6 +116,8 @@ export interface AttentionItem {
   subject?: { type: string; value: string } | null
   /** On an approval: what it would do. `words` is one line for the person, null when the machine has none; `cut` when there is more to it than they say. `function_id` is null when it isn't an agent's call. `will_apply`, read one at a time, is all an agent's command would touch; without it, that changed. */
   call?: { function_id: string | null; words: string | null; arguments: string | null; asked_by: string | null; cut?: boolean; will_apply?: PreviewItem[] } | null
+  /** What the machine learnt of the request after it came. */
+  asked?: { sends?: Sends } | null
   actions: AttentionAction[]
   state: string
   created_at: number | null

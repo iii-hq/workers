@@ -184,6 +184,7 @@ mod tests {
             every_time: false,
             why: None,
             removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

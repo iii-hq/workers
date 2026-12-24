@@ -383,7 +383,10 @@ fix's own branch, checks that commit and, when nothing blocks it, runs the app h
 request, or leaves the open one, which the push updated. It deploys nothing.
 
 What the call says is what happens. It names the repository, the branch, every file, the commit's message and
-whether it opens a pull request. When the approval gate asks, it writes its line from that. The worker compares it with
+whether it opens a pull request. When the approval gate asks you, this worker writes the request from that, for a person: "Send
+Fix #10 to GitHub and open its pull request", a line for each change with its files and whether it was tested, and what
+can be taken back (a branch and a pull request, which can be closed: nothing goes live). The branch and the whole message
+are one press away. The Console, this page, the chat and iii cloud show the same words. The worker compares the call with
 the worktree and with GitHub before the first commit, whether a person was asked or not. Nothing is committed or sent when:
 
 - the call does not come from the chat the fix was handed to, or that chat only reads now (its first turn, a risk you

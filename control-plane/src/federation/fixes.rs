@@ -332,7 +332,7 @@ pub struct Changed {
     pub more_files: u32,
 }
 
-fn is_zero(number: &u32) -> bool {
+pub(crate) fn is_zero(number: &u32) -> bool {
     *number == 0
 }
 
@@ -365,15 +365,19 @@ pub struct ChangedFile {
     pub is: Option<String>,
 }
 
-impl Changed {
+impl Change {
     /// As a browser reads it: what this version does not know of a test is not known.
-    fn known(mut self) -> Self {
-        for change in &mut self.changes {
-            change.what = change.what.as_deref().and_then(asked::told);
-            if !["seen", "said", "no"].contains(&change.tested.as_deref().unwrap_or_default()) {
-                (change.tested, change.with, change.at) = (None, None, None);
-            }
+    pub(crate) fn known(&mut self) {
+        self.what = self.what.as_deref().and_then(asked::told);
+        if !["seen", "said", "no"].contains(&self.tested.as_deref().unwrap_or_default()) {
+            (self.tested, self.with, self.at) = (None, None, None);
         }
+    }
+}
+
+impl Changed {
+    fn known(mut self) -> Self {
+        self.changes.iter_mut().for_each(Change::known);
         self
     }
 

@@ -62,6 +62,7 @@ import {
 } from './model'
 import { StepList, useNow } from './parts'
 import type { Route } from './route'
+import { SendsView } from './SendsView'
 import type {
   AgentFeed,
   AgentRun,
@@ -984,6 +985,7 @@ function OkCard({
       <div className="iii-cloud-mini-ask" role="status">
         <Eyebrow>Waits for your OK</Eyebrow>
         <p>{`Your agent ${wantsTo(held)}.`}</p>
+        {held.sends ? <SendsView sends={held.sends} /> : null}
         {decided !== null ? (
           <p className="iii-cloud-mini-note">
             {decided ? 'Approved. Your agent goes on.' : "Denied. Your agent is told, and doesn't do it."}
@@ -999,7 +1001,7 @@ function OkCard({
             ) : (
               chat('Open chat', 'primary')
             )}
-            {held.words && held.words_cut ? chat('See all of it', 'ghost') : null}
+            {held.words && held.words_cut && !held.sends ? chat('See all of it', 'ghost') : null}
             <Button variant="secondary" disabled={busy} onClick={() => onAnswer(false)}>
               Deny
             </Button>

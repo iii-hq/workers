@@ -554,6 +554,21 @@ export type HeldCall = {
   words?: string | null
   /** The call does more than the words say. */
   words_cut?: boolean
+  /** Of a sending of a fix, all of what it would do. */
+  sends?: Sends | null
+}
+
+/** What a sending of a fix would do, as the worker writes it for the person. */
+export type Sends = {
+  title: string
+  /** What can be taken back, in one line. */
+  undo: string
+  /** In the agent's words, with the files and what was tested. Last, the files it said nothing of. */
+  changes: { what?: string; files: { file: string }[]; tested?: 'seen' | 'said' | 'no'; with?: string }[]
+  more_files?: number
+  repository: string
+  branch: string
+  message: string
 }
 
 export type AgentRun = {

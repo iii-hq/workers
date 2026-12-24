@@ -53,6 +53,33 @@ beforeEach(() => {
 })
 afterEach(() => act(() => root.unmount()))
 
+describe('a sending of a fix that waits', () => {
+  const title = 'Send Fix #10 to GitHub and open its pull request'
+  const undo = 'It makes a branch and a pull request, which can be closed. Nothing goes live.'
+  const push = {
+    ...approval, subject: { type: 'function_id', value: 'iii-cloud::handoff::push' },
+    call: { function_id: 'iii-cloud::handoff::push', words: title, arguments: null, asked_by: 'Fix #10 · production', cut: true },
+    asked: { sends: { undo, repository: 'ada/loja-api', branch: 'iii-cloud/ready-production', message: 'Add the comma\n\nSame cause.',
+      changes: [{ what: 'Adds the comma', files: [{ file: 'brindes.py' }], tested: 'said', with: 'pytest' }, { files: [{ file: 'extra.py' }] }], more_files: 2 } },
+  } as unknown as AttentionItem
+
+  it('says what changes and what can be taken back, and opens where it goes in its row', async () => {
+    for (const phone of [false, true]) {
+      await act(async () => root.render(<NeedsYouRow key={String(phone)} entry={{ item: push, activity: null, tone: 'wait', pin: 1 } as unknown as QueueEntry} handlers={handlers} narrow={phone} now={1_000_000} step={null} onActing={() => undefined} />))
+      expect(box.textContent).toContain('send Fix #10 to GitHub and open its pull request')
+      expect([...box.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Adds the comma · brindes.py · Tested with pytest, the agent says', 'Also changes, with no word of the agent · extra.py', '2 more files'])
+      expect(box.textContent).toContain(undo)
+      expect(box.textContent).not.toContain('iii-cloud/ready-production')
+      expect(button('See all of it')).toBeUndefined()
+      await act(async () => button('Details')?.click())
+      expect([...box.querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual(['ada/loja-api', 'iii-cloud/ready-production', 'Add the comma\n\nSame cause.'])
+      expect(sent).toEqual([])
+      await act(async () => button('Show less')?.click())
+      expect(box.querySelectorAll('dd')).toHaveLength(0)
+    }
+  })
+})
+
 describe("an agent's command that waits", () => {
   const names = Array.from({ length: 8 }, (_, i) => `Work ${i + 1}`)
   const stop = {

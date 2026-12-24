@@ -63,6 +63,174 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FileIs": {
+        "enum": [
+          "new",
+          "deleted"
+        ],
+        "type": "string"
+      },
+      "FixChange": {
+        "description": "A change of a fix.",
+        "properties": {
+          "at": {
+            "description": "With `seen`: when that ended, in Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "files": {
+            "items": {
+              "$ref": "#/definitions/FixFile"
+            },
+            "type": "array"
+          },
+          "tested": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Tested"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: nobody said."
+          },
+          "what": {
+            "description": "The agent's words for it. Absent: it said nothing of these files.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "with": {
+            "description": "The command, as the agent ran it, or `run`: the app, run here by this worker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "type": "object"
+      },
+      "FixFile": {
+        "description": "A file a fix changed, as git has it.",
+        "properties": {
+          "added": {
+            "description": "Lines. Absent: the file is not text.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "is": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FileIs"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: it was there before, and still is."
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "Sends": {
+        "description": "What a sending of a fix would do, in the words of the request for the person's OK.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "changes": {
+            "description": "What the agent says it changed and tested, with the files; without its word, the commit's first line. Last, the files it said nothing of.",
+            "items": {
+              "$ref": "#/definitions/FixChange"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "The commit's message, with no e-mail address of a co-author.",
+            "type": "string"
+          },
+          "more_files": {
+            "description": "The files that are not in `changes`.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "title": {
+            "description": "\"Send Fix #10 to GitHub and open its pull request\".",
+            "type": "string"
+          },
+          "undo": {
+            "description": "What can be taken back, in one line.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "changes",
+          "message",
+          "repository",
+          "title",
+          "undo"
+        ],
+        "type": "object"
+      },
+      "Tested": {
+        "description": "Whether a change was tested, and who says it.",
+        "oneOf": [
+          {
+            "description": "This machine saw what the agent says tests it run after the last edit of its files, and pass.",
+            "enum": [
+              "seen"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says so, and this machine did not see it.",
+            "enum": [
+              "said"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says it did not test it.",
+            "enum": [
+              "no"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "properties": {
       "allowed": {
         "description": "The person's press covers this call: it needs no OK.",
@@ -74,6 +242,17 @@
           "string",
           "null"
         ]
+      },
+      "sends": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Sends"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Of any other sending: what it would do, for the person, if they are asked."
       },
       "unreadable": {
         "description": "Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent. Its arguments can't be read, or there is nothing new to send.",

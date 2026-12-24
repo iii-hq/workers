@@ -40,6 +40,7 @@ pub(crate) mod queue;
 pub mod redact;
 pub mod run;
 pub mod secret;
+pub mod sends;
 pub mod snapshot;
 pub mod sse;
 pub mod status;

@@ -2879,6 +2879,104 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
     }
 }
 
+/// A fix that asks to send its branch says what changes, where it goes and what can be taken back, in the
+/// machine and in the person's browser; the browser reads no name of a field. With Conversations off, the
+/// agent's words stay here: the files and what was tested go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sending_says_what_changes_and_never_that_nobody_knows_if_it_can_be_undone() {
+    let Some(mut w) = rig().await else { return };
+    let chat = |on: bool| json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": on });
+    w.share(chat(true)).await;
+    w.reads_back.store(true, Ordering::SeqCst);
+    let mut asking = session("s1", Some("p1"));
+    asking.started_at = Some(iii_activity::now_ms());
+    w.put(asking).await;
+    let a = w.a.clone();
+    w.keys(&[&a]).await;
+    let (what, message) = (sentinel("what"), sentinel("message"));
+    let title = "Send Fix #10 to GitHub and open its pull request";
+    let undo = "It makes a branch and a pull request, which can be closed. Nothing goes live.";
+    let sends = json!({
+        "title": title, "undo": undo, "repository": "ada/loja-api", "branch": "iii-cloud/ready-production",
+        "message": message,
+        "changes": [
+            { "what": what, "files": [{ "file": "brindes.py" }], "tested": "no" },
+            { "files": [{ "file": "extra.py" }], "tested": "tomorrow" },
+        ],
+    });
+    let id = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.c1@1700");
+    let mut held = attention(&id, "s1", "approval", &["approve", "deny"]);
+    held.subject = Some(AttentionSubject {
+        kind: "function_id".into(),
+        value: "iii-cloud::handoff::push".into(),
+        words: Some(title.into()),
+        words_cut: true,
+    });
+    *w.pending.lock().unwrap() = json!({ "pending": {
+        "function_id": "iii-cloud::handoff::push", "pending_at": 1700, "sends": sends,
+        "arguments_excerpt": { "handoff_id": "h1", "cause_found": true, "changes": [{ "tested": "no" }] } } });
+    w.raise(held).await;
+    let mut said = sends.clone();
+    said.as_object_mut().unwrap().remove("title");
+    // What this version does not know of a test is not known.
+    said["changes"][1].as_object_mut().unwrap().remove("tested");
+    let get = |id: String| {
+        let person = w.person.clone();
+        async move {
+            let request = json!({ "item_id": id });
+            let item = call(&person, "control-plane::attention::get", request)
+                .await
+                .ok()?;
+            Some(item.get("item").cloned().unwrap_or(item))
+        }
+    };
+    let item = until(10, || async {
+        let item = get(id.clone()).await?;
+        item["asked"]["sends"].is_object().then_some(item)
+    });
+    let item = item.await.expect("what it sends");
+    assert_eq!(
+        item["asked"],
+        json!({ "sends": said }),
+        "and no `undo` that is not known"
+    );
+    let arguments = item["call"]["arguments"].as_str().unwrap();
+    let arguments: Value = serde_json::from_str(arguments).unwrap();
+    assert_eq!(
+        arguments,
+        json!({
+            "What changes": format!("{what} · brindes.py · Not tested\nAlso changes, with no word of the agent · extra.py"),
+            "Repository": "ada/loja-api", "Branch": "iii-cloud/ready-production", "Commit message": message,
+        })
+    );
+
+    let mut bare = said.clone();
+    bare.as_object_mut().unwrap().remove("message");
+    bare["changes"][0].as_object_mut().unwrap().remove("what");
+    for (on, sends) in [(true, &said), (false, &bare)] {
+        w.share(chat(on)).await;
+        let told = json!({ "words": title, "cut": true, "sends": sends });
+        let view = until(10, || async {
+            let view = w.names(json!([])).await;
+            let (_, items) = w.open_names(&a, &view)?;
+            (items[&id] == told).then_some(view)
+        });
+        let view = view.await.expect("the same in the browser's set");
+        assert!(!view.to_string().contains(&what));
+    }
+
+    w.plane.kill();
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    for said in [&what, &message] {
+        assert!(!log.contains(said.as_str()), "the log has {said}");
+        for file in std::fs::read_dir(w.root.path().join("data")).unwrap() {
+            let file = file.unwrap().path();
+            let kept = std::fs::read(&file).unwrap_or_default();
+            assert!(!contains(&kept, said), "{} has it", file.display());
+        }
+    }
+}
+
 /// What was decided, by whom and from which browser, goes sealed; what the person wrote is on no disk of
 /// this machine, and comes back from the harness after a restart.
 #[tokio::test(flavor = "multi_thread")]

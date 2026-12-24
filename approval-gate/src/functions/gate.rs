@@ -196,7 +196,13 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
                     retire_held(deps, &input.session_id, &call.id, &why).await;
                     Ok(deny(&why))
                 }
-                _ => Ok(hold(deps, &input, &call, every_time, started).await),
+                answer => {
+                    let sends = match answer {
+                        Some(fixes::Answer::Asks(sends)) => Some(sends),
+                        _ => None,
+                    };
+                    Ok(hold(deps, &input, &call, every_time, sends, started).await)
+                }
             }
         }
     }
@@ -310,6 +316,7 @@ async fn hold(
     input: &HookInput,
     call: &HookCall,
     every_time: bool,
+    sends: Option<serde_json::Value>,
     started: std::time::Instant,
 ) -> HookOutput {
     let iii = deps.iii.as_ref();
@@ -355,7 +362,10 @@ async fn hold(
         fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
 
     let pending_at = now_ms();
-    let told = words::of_call(call, input.metadata.as_ref());
+    let told = match &sends {
+        Some(sends) => words::of_sending(sends),
+        None => words::of_call(call, input.metadata.as_ref()),
+    };
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
         turn_id: input.turn_id.clone(),
@@ -372,6 +382,7 @@ async fn hold(
             .clone()
             .filter(|why| !why.trim().is_empty()),
         removes: words::removes(call, input.metadata.as_ref()),
+        sends,
         pending_at,
         session_title,
         session_description,
@@ -878,6 +889,7 @@ mod tests {
             every_time: false,
             why: None,
             removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -1030,7 +1042,7 @@ mod tests {
                 .checked_sub(HOOK_BUDGET)
                 .expect("the clock is past the hook budget");
             let HookOutput::Deny { reason } =
-                hold(&stack.deps, &input, &call, false, started).await
+                hold(&stack.deps, &input, &call, false, None, started).await
             else {
                 panic!("expected deny");
             };

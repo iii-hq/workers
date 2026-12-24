@@ -17,7 +17,7 @@ import {
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Bot, ChevronDown, ChevronRight, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
+import { Bot, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
@@ -128,7 +128,7 @@ import {
   wayOf,
   workingOnIds,
 } from './model'
-import { Dot, ErrorPanel, Mono, Notice, PageAction, PressNote, Spinner, useNow } from './parts'
+import { Dot, ErrorPanel, Mono, Notice, PageAction, PressNote, Spinner, Summary, useNow } from './parts'
 import type { Route } from './route'
 import type { AgentRun, ChatContext, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
@@ -322,16 +322,6 @@ export function NoChatNote() {
       This console has no agent chat, so the buttons that start your agent are off. Fix this in your files and check
       again, or tell your agent yourself in its own tool.
     </p>
-  )
-}
-
-/** The line of a `<details>`: the design system's chevron instead of the browser's marker. */
-function Summary({ children }: { children: ReactNode }) {
-  return (
-    <summary className="iii-cloud-cs-sum">
-      <ChevronRight className="iii-cloud-cs-sumchev" aria-hidden />
-      {children}
-    </summary>
   )
 }
 

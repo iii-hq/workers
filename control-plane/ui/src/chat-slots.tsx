@@ -35,7 +35,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { executePreview, isStale, respond } from './api'
 import { chatScope, whyNot } from './api-company'
 import { answersOf, askedBy, askOf } from './approval'
-import { AskWords, CommandList } from './approval-view'
+import { AskWords, CommandList, SendsView } from './approval-view'
 import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, askingOf, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, rowNote, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
@@ -311,7 +311,8 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
           )
         )}
       </span>
-      {listed && phase !== 'done' && <CommandList host={host} item={item} projectName={projectName} />}
+      {phase !== 'done' && <SendsView item={item} whole={listed} />}
+      {listed && phase !== 'done' && !item.asked?.sends && <CommandList host={host} item={item} projectName={projectName} />}
       {dialog}
       {problem && <span className="cp-co-nprob">{problem}</span>}
     </div>

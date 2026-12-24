@@ -19,7 +19,7 @@ import {
 import { type ReactNode, useState } from 'react'
 import { respond } from './api'
 import { answersOf, askedBy, askOf } from './approval'
-import { AskWords, CommandList } from './approval-view'
+import { AskWords, CommandList, SendsView } from './approval-view'
 import { whyNot } from './api-company'
 import { askingOf, rowNote } from './company'
 import { nameOfWork } from './first'
@@ -224,7 +224,8 @@ export function QueueCard({ entry, big, over = false, handlers }: { entry: Queue
           ))}
         </div>
       )}
-      {listed && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
+      <SendsView item={item} whole={listed} />
+      {listed && !item.asked?.sends && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
       {dialog}
       {asking && (
         <AnswerDialog

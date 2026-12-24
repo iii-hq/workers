@@ -6511,6 +6511,113 @@ impl World {
 
 const EDIT: &str = "coder::update-file";
 
+/// What the person reads before they say yes to a sending: which fix it is, what changes, where it goes and
+/// what can be taken back. No name of a field, no address of a co-author, no secret.
+#[tokio::test]
+async fn a_sending_says_to_the_person_what_it_does() {
+    let w = fix_from(AskedFrom::Machine).await;
+    w.changes_the_release();
+    w.write("src/extra.ts", "export {}\n");
+    w.write(".env", "API_KEY=abcdef0123456789\n");
+    let mut arguments = w.sending().await.arguments;
+    arguments["files"] = json!(["release.sh", "src/extra.ts"]);
+    arguments["message"] = json!(
+        "Point the release at the new script\n\nSame cause, key abcdef0123456789.\n\nCo-authored-by: Ana <ana@loja.com>"
+    );
+    arguments["changes"] = json!([
+        { "what": "The release runs the script that exists", "files": ["./release.sh"], "tested": "no" },
+    ]);
+    let says = async |arguments: &Value| {
+        let said = w.said_of_sending("chat-1", arguments).await;
+        said.sends.expect("it is a sending")
+    };
+    let sends = says(&arguments).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub and open its pull request"
+    );
+    assert_eq!(
+        sends.undo,
+        "It makes a branch and a pull request, which can be closed. Nothing goes live."
+    );
+    let told = |sends: &Sends| {
+        let of = |c: &FixChange| {
+            let files: Vec<String> = c.files.iter().map(|f| f.file.clone()).collect();
+            (
+                c.what.clone().unwrap_or_default(),
+                files.join(" "),
+                c.tested,
+            )
+        };
+        sends.changes.iter().map(of).collect::<Vec<_>>()
+    };
+    let first = "The release runs the script that exists".to_owned();
+    assert_eq!(
+        told(&sends),
+        [
+            (first, "release.sh".to_owned(), Some(Tested::No)),
+            (String::new(), "src/extra.ts".to_owned(), None),
+        ],
+        "a file the agent said nothing of is said too"
+    );
+    assert_eq!(
+        sends.message,
+        "Point the release at the new script\n\nSame cause, key [redacted].\n\nCo-authored-by: Ana"
+    );
+    assert_eq!(
+        (sends.repository, sends.branch),
+        ("acme/shop".into(), w.handoff().branch)
+    );
+
+    // With nothing told of its changes, the commit's first line says what they are.
+    arguments["changes"] = json!([]);
+    let sends = says(&arguments).await;
+    let first = "Point the release at the new script".to_owned();
+    assert_eq!(
+        told(&sends),
+        [(first, "release.sh src/extra.ts".into(), None)]
+    );
+
+    // No pull request, and one that is open already.
+    arguments["pull_request"] = json!(false);
+    let sends = says(&arguments).await;
+    assert_eq!(sends.title, "Send Fix #41 to GitHub");
+    assert_eq!(
+        sends.undo,
+        "It makes a branch, which can be deleted. Nothing goes live."
+    );
+    arguments["pull_request"] = json!(true);
+    w.h.ctx.store.update(|s| {
+        let pull = FixPull {
+            number: 12,
+            url: String::new(),
+            commit: String::new(),
+        };
+        s.handoffs[0].fix.as_mut().unwrap().pull = Some(pull);
+    });
+    let sends = says(&arguments).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub and update pull request #12"
+    );
+
+    // The chat of something else is told what the call says, and not whose fix it names.
+    let said = w.said_of_sending("chat-of-another", &arguments).await;
+    let sends = said.sends.unwrap();
+    assert_eq!(
+        sends.title,
+        "Send the agent's changes to GitHub and open their pull request"
+    );
+    // One that can't be read asks nobody, and nothing else is a sending.
+    let said = w
+        .said_of_sending("chat-1", &json!({ "message": "Fix" }))
+        .await;
+    assert!(said.unreadable.is_some() && said.sends.is_none());
+    let edit = w.call(EDIT, json!({ "path": "release.sh", "ops": [] }));
+    let said = iii_cloud::leave::allows(&w.h.ctx, edit).await.unwrap();
+    assert_eq!(said.sends, None);
+}
+
 of_both_buttons!(the_press_lets_a_fix_change_its_copy_and_send_it);
 async fn the_press_lets_a_fix_change_its_copy_and_send_it(button: AskedFrom) {
     let w = fix_from(button).await;

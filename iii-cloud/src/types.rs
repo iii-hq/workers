@@ -1629,6 +1629,28 @@ pub struct HandoffAllows {
     /// Its arguments can't be read, or there is nothing new to send.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
+    /// Of any other sending: what it would do, for the person, if they are asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<Sends>,
+}
+
+/// What a sending of a fix would do, in the words of the request for the person's OK.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct Sends {
+    /// "Send Fix #10 to GitHub and open its pull request".
+    pub title: String,
+    /// What can be taken back, in one line.
+    pub undo: String,
+    /// What the agent says it changed and tested, with the files; without its word, the commit's first
+    /// line. Last, the files it said nothing of.
+    pub changes: Vec<FixChange>,
+    /// The files that are not in `changes`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+    pub repository: String,
+    pub branch: String,
+    /// The commit's message, with no e-mail address of a co-author.
+    pub message: String,
 }
 
 /// What a hand-off with a `target` keeps besides the usual.

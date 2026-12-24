@@ -189,6 +189,14 @@ are not what that function takes, or when the fix has nothing new to send. The
 hook denies the call with that reason, and the agent goes on from it. It holds for a call that
 `always_ask` or the `policy` sends to a person too, and never lets a call go on.
 
+**A sending that a person decides is written for them.** Which fix it is and what
+became of its pull request only that worker knows, so its answer says it in
+`sends`: a title ("Send Fix #10 to GitHub and open its pull request"), each
+change with its files and whether it was tested, what can be taken back, and the
+repository, the branch and the commit's message. The record keeps it as `sends`,
+with the title as its `words`. Without that answer `words` is the commit's first
+line. Either way `words_cut` is true: the files are not in the line.
+
 A call that goes on this way is what the fix did, not what the person
 approved: the hook answers `continue` with `annotations.without_ok`
 (`{ did, handoff_id }`), which the harness keeps with the result. So is a
@@ -423,7 +431,7 @@ are counted per function and reason) and unordered. Reconcile with one
 
 | Function | Args | Called when | Event (`input` and `output`) |
 |---|---|---|---|
-| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy. `words` says what the call does, and to what, in one line, for the person who decides; it may carry a command or a path, so a channel leaves it out |
+| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy. `words` says what the call does, and to what, in one line, for the person who decides; it may carry a command or a path, so a channel leaves it out. `sends`: of a fix's sending, all of what the person decides on |
 | `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, pending_at, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny; `pending_at` tells which hold ended, since the same call can be held again |
 | `approval::on-answered` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a person answered a held call through `approval::resolve`, from any surface (once for each hold, also when the allowed call is held again for something else; never for a call a rule let through or a purge) | `AnsweredEvent { session_id, function_call_id, pending_at, decision: "allow" \| "deny", session_metadata?, answered_at }` — what the person said, with nothing of what was asked |
 

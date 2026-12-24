@@ -2,8 +2,8 @@ import { Badge, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
 import { Check, ChevronUp, Cloud, Folder, Hash, Laptop, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
-import { answersOf, askedBy, askOf, SEE_ALL, SEE_LIST } from './approval'
-import { AskWords, CommandList } from './approval-view'
+import { answersOf, askedBy, askOf, SEE_ALL } from './approval'
+import { AskWords, CommandList, SendsView } from './approval-view'
 import { fetchRecords, respond } from './api'
 import { whyNot } from './api-company'
 import { askingOf, channelTrail, closedWords, commitsOf, doneWords, isTerminalWait, questionText, rowNote, terminalWaitText } from './company'
@@ -213,7 +213,7 @@ export function NeedsYouRow({
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
   const note = rowNote(item, handlers.channels)
-  const more = answersOf(item).find((a) => a === SEE_ALL || a === SEE_LIST)
+  const more = answersOf(item).find((a) => a === SEE_ALL || a.id === 'see_list')
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
     setPhase('done')
@@ -351,11 +351,12 @@ export function NeedsYouRow({
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}
         {narrow && !done && more && (
-          <Button size="lg" variant="ghost" className="cp-wk-all" aria-expanded={more === SEE_LIST ? listed : undefined} onClick={() => void act(more)}>
+          <Button size="lg" variant="ghost" className="cp-wk-all" aria-expanded={more.id === 'see_list' ? listed : undefined} onClick={() => void act(more)}>
             {listed ? 'Show less' : more.label}
           </Button>
         )}
-        {listed && !done && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
+        {!done && <SendsView item={item} whole={listed} />}
+        {listed && !done && !item.asked?.sends && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
         {problem && <p className="cp-wk-note is-alert">{problem}</p>}
         {note && !done && (!problem || isAboutChannel(item)) && <p className="cp-wk-note">{note}</p>}
         {under && <div className="cp-wk-under">{phoneActions}</div>}

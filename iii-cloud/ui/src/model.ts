@@ -16,6 +16,7 @@ import type {
   Members,
   Problem,
   Run,
+  Sends,
   Stage,
   Status,
   WorkerError,
@@ -916,6 +917,25 @@ export const wantsTo = ({ words, function_id: fn, namespace: ns }: HeldCall) => 
       ? `call ${fn}`
       : 'do something that needs your OK'
   return `wants to ${what}${ns ? `, in ${ns}` : ''}`
+}
+
+/** The call with which a fix sends its branch to GitHub. */
+export const PUSH_ID = 'iii-cloud::handoff::push'
+
+/** One line for each change of a sending: "Adds the comma · brindes.py · Not tested". */
+export function sendLines(sends: Sends): string[] {
+  const tested = ({ tested, with: how }: Sends['changes'][number]) => {
+    if (tested === 'no') return 'Not tested'
+    if (tested !== 'said') return null
+    if (!how) return 'Tested, the agent says'
+    return how === 'run' ? 'Tested when it runs here' : `Tested with ${how}, the agent says`
+  }
+  const lines = sends.changes.map((c) => {
+    const what = c.what ?? (sends.changes.length > 1 ? 'Also changes, with no word of the agent' : null)
+    return [what, c.files.map((f) => f.file).join(', '), tested(c)].filter(Boolean).join(' · ')
+  })
+  const more = sends.more_files ?? 0
+  return more > 0 ? [...lines, `${more} more ${more === 1 ? 'file' : 'files'}`] : lines
 }
 
 /**

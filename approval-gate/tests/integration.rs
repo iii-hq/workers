@@ -1038,6 +1038,70 @@ async fn a_sending_that_cannot_be_read_goes_back_to_the_agent_and_asks_nobody() 
     .await;
 }
 
+/// The person reads a sending in the words of the worker that makes it: which fix it is, what changes,
+/// where it goes. A worker that does not say it, or says only how to call it, leaves the call's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sending_waits_in_the_words_of_the_worker_that_makes_it() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let sends = json!({
+            "title": "Send Fix #10 to GitHub and open its pull request",
+            "undo": "It makes a branch and a pull request, which can be closed. Nothing goes live.",
+            "changes": [{ "what": "Adds the comma", "files": [{ "file": "brindes.py" }], "tested": "no" }],
+            "repository": "ada/loja-api", "branch": "iii-cloud/ready-production", "message": "Add the comma",
+        });
+        let answer = json!({ "allowed": false, "handoff_id": null, "sends": sends });
+        let said = Arc::new(Mutex::new(answer.clone()));
+        let says = said.clone();
+        stack.iii.register_function(
+            ALLOWS,
+            RegisterFunction::new_async(move |_: Value| {
+                let answer = says.lock().unwrap().clone();
+                async move { Ok::<_, Error>(answer) }
+            }),
+        );
+        settle().await;
+        let held = async || {
+            let all = approval_gate::pending::list_all(stack.iii.as_ref());
+            let mut all = all.await.unwrap();
+            assert_eq!(all.len(), 1);
+            let one = all.remove(0);
+            let (session, id) = (&one.session_id, &one.function_call_id);
+            let gone = approval_gate::pending::delete_with_gate(stack.iii.as_ref(), session, id);
+            gone.await.unwrap();
+            serde_json::to_value(one).unwrap()
+        };
+        let arguments = || json!({ "message": "Add the comma\n\nMore.", "pull_request": true });
+        // Whatever has it ask: nothing decided it, or it always asks.
+        let plain = stack.config.read().await.as_ref().clone();
+        let always = WorkerConfig {
+            always_ask: vec![SENDS.into()],
+            ..plain.clone()
+        };
+        for cfg in [always, plain] {
+            *stack.config.write().await = cfg.into();
+            let answer = asked(&stack, "s_fix", SENDS, arguments()).await;
+            assert_eq!(answer["decision"], "hold");
+            let one = held().await;
+            assert_eq!(one["words"], "Send Fix #10 to GitHub and open its pull request");
+            assert_eq!(one["sends"], sends);
+            assert_eq!(one["words_cut"], true, "the files are not in the line");
+        }
+        // No such words: the commit's first line, and no line break as a sign.
+        *said.lock().unwrap() = json!({ "allowed": false, "handoff_id": null });
+        asked(&stack, "s_fix", SENDS, arguments()).await;
+        let one = held().await;
+        assert_eq!(one["words"], "Send “Add the comma” to GitHub and open its pull request");
+        assert_eq!(one.get("sends"), None);
+        // Of a sending only.
+        *said.lock().unwrap() = answer;
+        asked(&stack, "s_fix", CHANGES[0], json!({ "path": "a.ts" })).await;
+        let one = held().await;
+        assert_ne!(one["words"], sends["title"]);
+        assert_eq!(one.get("sends"), None);
+    })
+    .await;
+}
+
 /// The way back for who wants to be asked before the code leaves the machine, as the README of
 /// `iii-cloud` says it: the sending asks, every time, and the fix goes on changing its copy.
 #[tokio::test(flavor = "multi_thread")]

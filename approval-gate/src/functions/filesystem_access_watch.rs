@@ -233,6 +233,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
             .clone()
             .filter(|why| !why.trim().is_empty()),
         removes: words::removes(call, input.metadata.as_ref()),
+        sends: None,
         pending_at: now_ms(),
         session_title,
         session_description,
@@ -564,6 +565,7 @@ mod tests {
                 every_time: false,
                 why: None,
                 removes: None,
+                sends: None,
                 pending_at: 100,
                 session_title: None,
                 session_description: None,
@@ -617,6 +619,7 @@ mod tests {
             every_time: false,
             why: None,
             removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

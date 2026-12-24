@@ -5,6 +5,8 @@
 //! change of the item. The disk is counted once and not again: it says what was true when it was
 //! asked. The agent's words are only in memory, and are read again after a restart. Nothing of it is a
 //! ground to allow or to refuse. Absent is "not known".
+//!
+//! Of a fix's sending to GitHub, the worker that makes it says what it would do ([`Sends`]).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -20,6 +22,7 @@ use tokio::sync::Semaphore;
 use super::loss::{self, Kind, Undo};
 use super::{Pending, held_ids, pending_of, touch};
 use crate::ctx::Ctx;
+use crate::federation::fixes::{Change, is_zero};
 use crate::ingest::{ATTENTION, Emit};
 use crate::messages::cut_words;
 use crate::started::{plain_lines, transcript};
@@ -63,6 +66,78 @@ pub struct Question {
     pub on_machine: bool,
 }
 
+/// What a fix's sending to GitHub would do; its title is the line of the request. Nothing of it goes live,
+/// so whether it can be undone is said in `undo`, and never as "not known".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sends {
+    pub undo: String,
+    /// What changes, in the agent's words, with its files and whether it was tested. Last, the files it
+    /// said nothing of.
+    pub changes: Vec<Change>,
+    /// The files that are not in `changes`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+    pub repository: String,
+    pub branch: String,
+    /// The commit's message: the agent's words too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl Sends {
+    /// As the gate holds it. `None` for what this version cannot read.
+    pub(super) fn of(said: &Value) -> Option<Self> {
+        let mut sends: Self = serde_json::from_value(said.clone()).ok()?;
+        for change in &mut sends.changes {
+            change.known();
+        }
+        sends.message = sends.message.map(|message| clean(&message));
+        (!sends.branch.is_empty()).then_some(sends)
+    }
+
+    /// One line for each change: "Adds the comma · brindes.py · Not tested".
+    pub fn lines(&self) -> Vec<String> {
+        let line = |change: &Change| {
+            let files: Vec<&str> = change.files.iter().map(|f| f.file.as_str()).collect();
+            let what = change.what.clone().or_else(|| {
+                let alone = self.changes.len() == 1;
+                (!alone).then(|| "Also changes, with no word of the agent".to_owned())
+            });
+            let tested = match (change.tested.as_deref(), change.with.as_deref()) {
+                (Some("no"), _) => Some("Not tested".to_owned()),
+                (Some("said"), Some("run")) => Some("Tested when it runs here".to_owned()),
+                (Some("said"), Some(with)) => Some(format!("Tested with {with}, the agent says")),
+                (Some("said"), None) => Some("Tested, the agent says".to_owned()),
+                _ => None,
+            };
+            let files = (!files.is_empty()).then(|| files.join(", "));
+            [what, files, tested]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let more = match self.more_files {
+            0 => None,
+            1 => Some("1 more file".to_owned()),
+            n => Some(format!("{n} more files")),
+        };
+        self.changes.iter().map(line).chain(more).collect()
+    }
+
+    /// In place of the call's arguments, for who shows those with their names.
+    pub fn labelled(&self) -> String {
+        json!({
+            "What changes": self.lines().join("\n"),
+            "Repository": self.repository,
+            "Branch": self.branch,
+            "Commit message": self.message,
+        })
+        .to_string()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,14 +155,28 @@ pub struct Asked {
     pub seen_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Question>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<Sends>,
 }
 
 impl Asked {
     /// Without what is of the conversation: the agent's words and the question.
     pub fn unsaid(self) -> Self {
+        let sends = self.sends.map(|mut sends| {
+            sends
+                .changes
+                .iter_mut()
+                .for_each(|change| change.what = None);
+            sends.changes.retain(|change| !change.files.is_empty());
+            Sends {
+                message: None,
+                ..sends
+            }
+        });
         Self {
             why: None,
             question: None,
+            sends,
             ..self
         }
     }
@@ -133,16 +222,20 @@ fn kept(conn: &Connection, id: &str) -> rusqlite::Result<Option<Asked>> {
         .query_row([id], |r| r.get(0))
         .optional()?;
     let counted = counted.and_then(|counted| serde_json::from_str::<Asked>(&counted).ok());
-    let why: Option<Option<String>> = conn
-        .prepare_cached("SELECT why FROM asked_why WHERE item_id = ?1")?
-        .query_row([id], |r| r.get(0))
+    let said: Option<(Option<String>, Option<String>)> = conn
+        .prepare_cached("SELECT why, sends FROM asked_why WHERE item_id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
-    Ok(match (counted, why) {
+    Ok(match (counted, said) {
         (None, None) => None,
-        (counted, why) => Some(Asked {
-            why: why.flatten(),
-            ..counted.unwrap_or_default()
-        }),
+        (counted, said) => {
+            let (why, sends) = said.unwrap_or_default();
+            Some(Asked {
+                why,
+                sends: sends.and_then(|sends| serde_json::from_str(&sends).ok()),
+                ..counted.unwrap_or_default()
+            })
+        }
     })
 }
 
@@ -239,13 +332,14 @@ async fn learn(ctx: &Arc<Ctx>, id: &str) {
     if (held && held_ids(id).is_none()) || (open.heard && (open.counted || !held)) {
         return;
     }
-    let (mut why, mut removes) = (None, None);
+    let (mut why, mut removes, mut sends) = (None, None, None);
     if held {
         let Some(pending) = held_here(ctx, id).await else {
             return;
         };
         why = pending["why"].as_str().and_then(told);
         removes = Removes::of(&pending["removes"]);
+        sends = Sends::of(&pending["sends"]);
     }
     if why.is_none()
         && let Some(activity) = &open.activity
@@ -253,13 +347,17 @@ async fn learn(ctx: &Arc<Ctx>, id: &str) {
         why = last_words(ctx, activity, open.since).await;
     }
     let count = match removes {
-        _ if !held || open.counted => return keep(ctx, id, &why, None).await,
+        _ if !held || open.counted => return keep(ctx, id, (&why, &sends), None).await,
+        // Its own words say what can be taken back.
+        None if sends.is_some() => {
+            return keep(ctx, id, (&why, &sends), Some(&Asked::default())).await;
+        }
         None => {
             let unknown = Asked {
                 undo: Some(Undo::Unknown),
                 ..Asked::default()
             };
-            return keep(ctx, id, &why, Some(&unknown)).await;
+            return keep(ctx, id, (&why, &sends), Some(&unknown)).await;
         }
         Some(removes) => removes,
     };
@@ -270,12 +368,12 @@ async fn learn(ctx: &Arc<Ctx>, id: &str) {
     let counted = match tokio::time::timeout(SOON, &mut counting).await {
         Ok(counted) => counted,
         Err(_) => {
-            keep(ctx, id, &why, None).await;
+            keep(ctx, id, (&why, &sends), None).await;
             counting.await
         }
     };
     if let Ok(counted) = counted {
-        keep(ctx, id, &why, Some(&counted)).await;
+        keep(ctx, id, (&why, &sends), Some(&counted)).await;
     }
 }
 
@@ -292,12 +390,20 @@ async fn held_here(ctx: &Ctx, id: &str) -> Option<Value> {
 }
 
 /// Keeps what was learnt and tells it, unless the item was answered meanwhile.
-async fn keep(ctx: &Ctx, id: &str, why: &Option<String>, counted: Option<&Asked>) {
+async fn keep(
+    ctx: &Ctx,
+    id: &str,
+    (why, sends): (&Option<String>, &Option<Sends>),
+    counted: Option<&Asked>,
+) {
+    let told = sends.as_ref().map(|sends| json!(sends).to_string());
     let written = ctx.store.with_tx(|c| {
         let open = "FROM attention WHERE id = ?1 AND state = 'open'";
         let heard = c.execute(
-            &format!("INSERT OR REPLACE INTO asked_why (item_id, why) SELECT id, ?2 {open}"),
-            params![id, why],
+            &format!(
+                "INSERT OR REPLACE INTO asked_why (item_id, why, sends) SELECT id, ?2, ?3 {open}"
+            ),
+            params![id, why, told],
         )?;
         if let Some(counted) = counted {
             c.execute(
@@ -308,7 +414,7 @@ async fn keep(ctx: &Ctx, id: &str, why: &Option<String>, counted: Option<&Asked>
         Ok(heard > 0)
     });
     match written {
-        Ok(true) if why.is_some() || counted.is_some() => {
+        Ok(true) if why.is_some() || sends.is_some() || counted.is_some() => {
             // The names of a machine with much work are told every 30 seconds: a person who decides now
             // does not wait for the next.
             ctx.federation.names.renew();

@@ -225,7 +225,7 @@ impl Store {
         // on the disk.
         conn.execute_batch(
             "PRAGMA temp_store = MEMORY;
-             CREATE TEMP TABLE asked_why (item_id TEXT PRIMARY KEY, why TEXT) WITHOUT ROWID;
+             CREATE TEMP TABLE asked_why (item_id TEXT PRIMARY KEY, why TEXT, sends TEXT) WITHOUT ROWID;
              CREATE TEMP TABLE fix_changes (handoff_id TEXT PRIMARY KEY, changes TEXT) WITHOUT ROWID;",
         )?;
         let store = Self {
