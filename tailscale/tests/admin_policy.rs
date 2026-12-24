@@ -992,3 +992,21 @@ async fn of_one_policy_kept_on_two_tailnets_this_ones_is_restored() {
     roll_back(&w, &here.rollback_id, false).await.unwrap();
     assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
 }
+
+#[tokio::test]
+async fn a_state_worker_that_does_not_admit_to_memory_is_refused() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    let first = save(&w, CLOSED).await.unwrap();
+    let before = kept(&w);
+    // It would answer `durable: true` whatever it does with the record.
+    w.engine.lock().unwrap().old_state = true;
+    for error in [
+        save(&w, OPEN).await.unwrap_err(),
+        roll_back(&w, &first.rollback_id, true).await.unwrap_err(),
+    ] {
+        assert!(error.starts_with("rollback_unavailable:"), "{error}");
+        assert!(error.contains("0.24.0"), "{error}");
+    }
+    assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
+    assert_eq!(kept(&w), before);
+}

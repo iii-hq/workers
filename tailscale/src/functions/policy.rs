@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{FunctionSpec, register_api_fn, spec};
+use crate::api::credentials::lists_function;
 use crate::api::{Api, Body, HUJSON, Request, WORKER_NAME, hujson};
 
 pub const GET_ID: &str = "tailscale::policy::get";
@@ -496,6 +497,7 @@ async fn save(
             expected, current.etag
         ));
     }
+    require_state_that_admits_memory(api).await?;
     let id = rollback_id(&current.policy, &current.etag);
     let (before, previous) = read_kept(api).await?.unzip();
     let earlier = before.map_or_else(Vec::new, |mut before| {
@@ -647,6 +649,26 @@ async fn tailnet_identity(api: &Api) -> Result<String, String> {
         .find_map(|name| name.trim_end_matches('.').split_once('.'))
         .map(|(_, domain)| format!("tailnet:{}", domain.to_ascii_lowercase()))
         .ok_or_else(|| unknown("it has no device of its own to tell it by".to_string()))
+}
+
+/// Refuses a `state` worker from before 0.24.0: it answers `durable: true` for a record it holds
+/// in memory alone, and nothing in that answer gives it away. `state::entries` came in the same
+/// release as `volatile`, which does. The version a worker reports is no proof: a released one
+/// can report the release before it.
+async fn require_state_that_admits_memory(api: &Api) -> Result<(), String> {
+    const SINCE_0_24: &str = "state::entries";
+    let listed = (api.engine())(
+        "engine::functions::list".to_string(),
+        json!({ "prefix": "state::" }),
+    )
+    .await
+    .map_err(|error| {
+        format!("rollback_unavailable: which `state` worker is there could not be read ({error}); nothing was saved")
+    })?;
+    if lists_function(&listed, SINCE_0_24) {
+        return Ok(());
+    }
+    Err("rollback_unavailable: this needs a `state` worker of 0.24.0 or newer, since an older one does not say when it keeps everything in memory; nothing was saved".to_string())
 }
 
 /// Make the scope this worker's alone, so no other worker can plant a version to "roll back" to.

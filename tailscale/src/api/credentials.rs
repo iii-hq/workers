@@ -228,7 +228,7 @@ fn parse_hook_answer(answer: &Value) -> Option<(String, Duration)> {
         .map(|key| (key, DEFAULT_LIFETIME))
 }
 
-fn lists_function(listed: &Value, function_id: &str) -> bool {
+pub(crate) fn lists_function(listed: &Value, function_id: &str) -> bool {
     let items = match listed {
         Value::Array(items) => items.as_slice(),
         Value::Object(map) => map

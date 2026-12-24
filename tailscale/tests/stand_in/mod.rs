@@ -21,6 +21,8 @@ pub struct Engine {
     pub state: HashMap<(String, String), Value>,
     /// Scopes claimed by a worker (`state::claim-namespace`).
     pub claimed: Vec<String>,
+    /// A `state` worker from before 0.24.0, without `state::entries`.
+    pub old_state: bool,
     /// How each `tailscale::state::compare-and-set` ends, in order; `Persisted` once empty.
     pub flushes: VecDeque<Flush>,
     /// Every call made, in order: (function id, payload).
@@ -58,11 +60,17 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         .push((function_id.to_string(), payload.clone()));
     let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
     match function_id {
-        "engine::functions::list" => Ok(json!({ "functions": if engine.token_hook.is_some() {
-            json!([{ "function_id": "auth::get_token" }])
-        } else {
-            json!([])
-        }})),
+        "engine::functions::list" => {
+            let mut functions = vec!["state::get"];
+            functions.extend(engine.token_hook.is_some().then_some("auth::get_token"));
+            functions.extend((!engine.old_state).then_some("state::entries"));
+            let functions: Vec<Value> = functions
+                .into_iter()
+                .filter(|id| id.starts_with(&text("prefix")))
+                .map(|id| json!({ "function_id": id }))
+                .collect();
+            Ok(json!({ "functions": functions }))
+        }
         "auth::get_token" => engine
             .token_hook
             .clone()

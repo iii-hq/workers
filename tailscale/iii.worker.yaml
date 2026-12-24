@@ -12,6 +12,6 @@ description: Tailscale as an iii worker — tailscale::* functions for connectiv
 dependencies:
   configuration: "latest"
   ade: "latest"
-  # 0.24.0 or newer: policy::set saves nothing unless `state` says the version it
-  # replaces is persisted.
+  # 0.24.0 or newer: policy::set and rollback refuse an older one, and save nothing
+  # unless `state` says the version they replace is persisted.
   state: "latest"
