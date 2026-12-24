@@ -494,10 +494,16 @@ A backend takes its own credentials at startup.
 **Checking for unused items.** Only the configured backend worker in the
 same namespace can call `secrets::backend-references` with `{}`. It returns
 `{"references": [...]}` with just the current references to that worker's
-items. This internal function refuses observers and fails if it cannot verify
-the index, including when the vault file is missing. Treat any error as an
-unknown result. A write in progress can still commit a new reference after this
-snapshot. Absence alone is never permission to delete an item.
+items. This internal function refuses observers. If `vault.json` is missing
+when the call reads it, or the index cannot be verified, the call fails.
+Treat any error as an unknown result.
+
+At startup, `secrets` can create an empty vault if `vault.json` is missing.
+If the original file was lost or its volume was not mounted at startup,
+the call can return `{"references": []}` even if the original vault
+referenced backend items. A write in progress can also commit a reference
+after this snapshot. Never delete an item just because its reference is
+absent, even if the list is empty.
 
 Before every call, `secrets` checks who would receive it:
 `engine::functions::info` must name the worker `backend` names, and
