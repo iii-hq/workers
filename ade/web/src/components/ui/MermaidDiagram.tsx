@@ -1,21 +1,22 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react'
 import { Button } from '@/components/ui/Button'
 import { ImageViewer } from '@/components/ui/ImageViewer'
-import { type Theme, useTheme } from '@/hooks/use-theme'
+import { useTheme } from '@/hooks/use-theme'
 import { cachedMermaidSvg, renderMermaid } from '@/lib/mermaid'
 
 export const MermaidStreamingContext = createContext(false)
 
-type DiagramResult = {
-  source: string
-  theme: Theme
-} & ({ url: string; error?: never } | { error: true; url?: never })
+type DiagramResult = { source: string } & (
+  | { url: string; error?: never }
+  | { error: true; url?: never }
+)
 
 export function MermaidDiagram({ source }: { source: string }) {
   const streaming = useContext(MermaidStreamingContext)
@@ -31,34 +32,43 @@ export function MermaidDiagram({ source }: { source: string }) {
   // remounting in the transcript's window does not flash or change its height.
   useLayoutEffect(() => {
     // Incomplete fences and syntax are expected during streaming. Do not load
-    // Mermaid or show parse errors until the assistant finishes its message.
+    // the renderer or show parse errors until the assistant finishes its message.
     if (streaming) return
     let active = true
-    let url: string | undefined
     const show = (svg: string) => {
       if (!active) return
       // SVG as an image is inert: no scripts, event handlers, interactive
-      // links or HTML injection into the chat DOM. Do not bind Mermaid events.
-      url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
-      setResult({ source, theme, url })
+      // links or HTML injection into the chat DOM.
+      const url = URL.createObjectURL(
+        new Blob([svg], { type: 'image/svg+xml' }),
+      )
+      setResult({ source, url })
     }
     const cached = cachedMermaidSvg(source, theme)
     if (cached !== undefined) show(cached)
     else {
       void renderMermaid(source, theme).then(show, () => {
-        if (active) setResult({ source, theme, error: true })
+        if (active) setResult({ source, error: true })
       })
     }
     return () => {
       active = false
-      if (url) URL.revokeObjectURL(url)
     }
   }, [source, theme, streaming])
 
-  const current =
-    !streaming && result?.source === source && result.theme === theme
-      ? result
-      : null
+  // Released once another picture has taken its place, not before: Expand can
+  // still load it while the next one is being drawn.
+  const shownUrl = result?.url
+  useEffect(
+    () => () => {
+      if (shownUrl) URL.revokeObjectURL(shownUrl)
+    },
+    [shownUrl],
+  )
+
+  // After a theme switch the old picture stays until the new one replaces it:
+  // without a picture the row would collapse for a moment.
+  const current = !streaming && result?.source === source ? result : null
   useLayoutEffect(() => {
     if (!current?.url) return
     const figure = figureRef.current

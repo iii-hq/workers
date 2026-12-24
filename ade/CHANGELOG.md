@@ -10,6 +10,10 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- **Diagrams draw much faster, in the ADE's own colours.** Mermaid sources are drawn with
+  `pele` instead of `mermaid`: the text stays the same, the pictures look a little different. A
+  theme switch recolours a diagram in place, without drawing it again or moving the page. A formula
+  (`$$…$$`) in a sequence diagram now shows as its text, and a node's `img` is never drawn.
 
 ### Added
 
@@ -74,8 +78,7 @@
   storage link is one too.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
-  finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
-  its script and `data:` through; a diagram with a remote `img` shows its source instead.
+  finished one never shows them.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
