@@ -32,6 +32,10 @@
       "types": "./configuration.d.mts",
       "default": "./configuration.mjs"
     },
+    "./chat": {
+      "types": "./chat.d.mts",
+      "default": "./chat.mjs"
+    },
     "./format": {
       "types": "./format.d.mts",
       "default": "./format.mjs"
@@ -65,6 +69,8 @@
     "ui-classes.d.mts",
     "configuration.mjs",
     "configuration.d.mts",
+    "chat.mjs",
+    "chat.d.mts",
     "format.mjs",
     "format.d.mts",
     "hooks.mjs",

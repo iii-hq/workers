@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { sendInChat } from '@iii-dev/console-ui/chat'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -43,6 +44,7 @@ import { ChatView } from './ChatView'
 const MODEL = 'openai::gpt-6-astra'
 const queueMessage = vi.fn()
 const stream = vi.fn(async function* () {})
+const selectConversation = vi.fn()
 let root: Root
 let stop: () => void
 let page: Parameters<SetupFn>[0]
@@ -74,7 +76,9 @@ beforeEach(async () => {
   stop = startUiLoader(
     client,
     { iii: client, components: {}, tokens: [] } as unknown as ConsoleApi,
-    {} as ConversationAdapter,
+    {
+      selectConversation: (id: string) => selectConversation(id),
+    } as ConversationAdapter,
     {
       baseUrl: new URL('http://console.test/'),
       importModule: async () => ({
@@ -205,4 +209,39 @@ it('a card answers in its own chat after a refused message there, though the oth
   )
   expect(stream).not.toHaveBeenCalled()
   expect(box('second')?.textContent).toBe('')
+})
+
+it('a page sends in its own chat while another one is on screen', async () => {
+  drafts.set('first', 'half a thought')
+  await open('first', 'idle')
+  selectConversation.mockReset()
+  // The page asks again on its own clock; the chat answers once it is shown
+  // and has the caret, however long that takes here.
+  let shown = 'first'
+  const asked: string[] = []
+  const chat: typeof page.chat = {
+    ...page.chat,
+    compose: (draft) => {
+      asked.push(shown)
+      return shown === 'opening' ? 'unavailable' : page.chat.compose(draft)
+    },
+  }
+  const sent = sendInChat(chat, { sessionId: 'second', text: 'Record it' })
+  expect(selectConversation).toHaveBeenCalledExactlyOnceWith('second')
+  // The chat being left is asked too, and takes nothing.
+  expect(asked).toEqual(['first'])
+  shown = 'opening'
+  await open('second', 'idle')
+  expect(stream).not.toHaveBeenCalled()
+  shown = 'second'
+  await act(async () => {
+    expect(await sent).toBe(true)
+  })
+  await settle()
+  expect(stream).toHaveBeenCalledExactlyOnceWith(
+    'Record it',
+    MODEL,
+    expect.objectContaining({ sessionId: 'second' }),
+  )
+  expect(drafts.get('first')).toBe('half a thought')
 })

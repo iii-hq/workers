@@ -61,6 +61,11 @@ export function StepContent({ host, tour, step }: { host: Host; tour: TourContro
               </Button>
             ) : null}
           </div>
+          {tour.notSent?.stepId === step.id ? (
+            <p className="learn-note learn-note--todo" role="status">
+              {tour.notSent.note}
+            </p>
+          ) : null}
           <Prompt text={step.ask.text} />
         </div>
       ) : null}

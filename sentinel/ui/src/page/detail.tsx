@@ -19,6 +19,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import type { Host } from '@iii-dev/console-ui'
+import { sendInChat } from '@iii-dev/console-ui/chat'
 import {
   Ban,
   ChevronDown,
@@ -213,10 +214,14 @@ export function GroupDetailView({
     })
   const askForDiagnosis = () => {
     if (!session) return
-    host.chat?.selectConversation?.(session)
-    host.chat?.compose?.({
+    void sendInChat(host.chat, {
+      sessionId: session,
       text: 'Record what you have so far with sentinel::diagnosis::record, even if the confidence is low.',
-      submit: true,
+    }).then((sent) => {
+      if (sent) return
+      const failed = 'The chat did not open, so nothing was sent. Open the investigation and ask there.'
+      announce(failed)
+      setNotice(failed)
     })
   }
 
