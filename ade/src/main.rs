@@ -226,7 +226,8 @@ async fn main() -> Result<()> {
         );
     }
 
-    let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()));
+    let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()))
+        .with_cloud(ade::cloud::Cloud::from_env());
     let server_handle = server::start(cfg.http_port, state.clone()).await?;
     let apply_lock: configuration::ApplyLock = Arc::new(tokio::sync::Mutex::new(()));
 

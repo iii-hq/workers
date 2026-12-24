@@ -101,7 +101,22 @@ interface UiLoaderOptions {
   baseUrl?: URL
   /** Test seam; production uses a cache-busted dynamic import. */
   importModule?: (url: string) => Promise<{ default?: SetupFn }>
+  /**
+   * Read each asset over the engine (`ade::ui::serve`) into a blob URL
+   * instead of from this origin's `/ui`. Defaults to on for a saved engine
+   * (the engine switcher): this origin's ADE worker serves its own
+   * engine's assets, not the ones this tab's engine announces.
+   */
+  assetsViaEngine?: boolean
 }
+
+/** What `ade::ui::serve` answers. */
+interface ServedAsset {
+  content: string
+  content_type?: string
+}
+
+const SERVE_ASSET_FN = 'ade::ui::serve'
 
 export interface ConversationAdapter {
   selectConversation(sessionId: string): void
@@ -602,7 +617,10 @@ export function startUiLoader(
   // Asset URLs resolve against the DOCUMENT base (the console supports
   // arbitrary subpath mounting); the loader itself lives in a Vite chunk
   // under assets/, so module-relative resolution would be wrong.
-  const base = options.baseUrl ?? new URL('.', document.baseURI)
+  const assetBase = client.connection?.assetBase
+  const base =
+    options.baseUrl ??
+    (assetBase ? new URL(assetBase) : new URL('.', document.baseURI))
   const importModule =
     options.importModule ??
     ((url: string) =>
@@ -630,7 +648,46 @@ export function startUiLoader(
     }
   }
 
+  // A saved engine's assets come over the engine, unless they have a base of
+  // their own (an iii Cloud computer's console, read through this worker).
+  const viaEngine =
+    options.assetsViaEngine ??
+    (client.connection?.saved !== undefined && assetBase === undefined)
+  /** Blob URLs of assets read over the engine, by path. */
+  const blobs = new Map<string, string>()
+
+  function releaseBlob(path: string) {
+    const url = blobs.get(path)
+    if (url === undefined) return
+    blobs.delete(path)
+    URL.revokeObjectURL(url)
+  }
+
+  /** Where to load `path` from: this origin's `/ui`, or a blob of what the engine serves. */
+  async function assetHref(path: string, hash?: string): Promise<string> {
+    if (!viaEngine) {
+      return hash === undefined
+        ? new URL(`ui/${path}`, base).href
+        : assetUrl(path, hash)
+    }
+    const served = await client.call<ServedAsset>(
+      SERVE_ASSET_FN,
+      { path },
+      { timeoutMs: 15_000 },
+    )
+    const type =
+      served.content_type ??
+      (path.endsWith('.css') ? 'text/css' : 'text/javascript')
+    // Stopped while the engine answered: nothing to allocate, nothing left.
+    if (!active) throw new Error('ui loader stopped')
+    const url = URL.createObjectURL(new Blob([served.content], { type }))
+    releaseBlob(path)
+    blobs.set(path, url)
+    return url
+  }
+
   function dispose(path: string) {
+    releaseBlob(path)
     modules.delete(path)
     const entry = loaded.get(path)
     if (!entry) return
@@ -645,12 +702,7 @@ export function startUiLoader(
   /** A module whose push has not arrived yet still resolves unversioned;
    *  the server 404s an unregistered path, so the import rejects. */
   function importAsset(path: string): Promise<unknown> {
-    const hash = modules.get(path)
-    return importModule(
-      hash === undefined
-        ? new URL(`ui/${path}`, base).href
-        : assetUrl(path, hash),
-    )
+    return assetHref(path, modules.get(path)).then(importModule)
   }
 
   async function applyScript(path: string, hash: string) {
@@ -664,7 +716,7 @@ export function startUiLoader(
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(assetUrl(path, hash))
+      const mod = await importModule(await assetHref(path, hash))
       if (typeof mod.default !== 'function') {
         throw new Error('no default setup() export')
       }
@@ -681,12 +733,26 @@ export function startUiLoader(
     }
   }
 
-  function applyStyle(path: string, hash: string) {
+  async function applyStyle(path: string, hash: string) {
+    let href: string
+    try {
+      href = await assetHref(path, hash)
+    } catch (err) {
+      if (active) {
+        console.error(`[iii-ui] failed to read stylesheet ${path}@${hash}`, err)
+      }
+      return
+    }
+    // The loader stopped while this was read: no link outlives its cleanup.
+    if (!active) {
+      if (href.startsWith('blob:')) URL.revokeObjectURL(href)
+      return
+    }
     const previous = loaded.get(path)
     const link = document.createElement('link')
     link.rel = 'stylesheet'
     link.dataset.iiiUiAsset = path
-    link.href = assetUrl(path, hash)
+    link.href = href
     if (previous?.kind === 'style') {
       // Vite's link-swap: remove the old sheet only once the new one is in,
       // so there is no flash of unstyled extension.
@@ -715,7 +781,7 @@ export function startUiLoader(
     const current = loaded.get(path)
     if (current?.hash === hash) return // dedupe (replay, reconnect sync)
     if (kind === 'style') {
-      applyStyle(path, hash)
+      await applyStyle(path, hash)
     } else {
       await applyScript(path, hash)
     }
@@ -788,7 +854,13 @@ export function startUiLoader(
   // to expose that kill switch and lets built-in forms fall back instead of
   // waiting forever.
   void client
-    .call<{ disabled?: boolean }>('ade::ui-manifest', {}, { timeoutMs: 5_000 })
+    .call<{ disabled?: boolean }>(
+      'ade::ui-manifest',
+      {},
+      // An engine elsewhere (an iii Cloud computer is ~250ms a call away)
+      // answers late while the page boots; don't call it unavailable early.
+      { timeoutMs: client.connection?.saved ? 15_000 : 5_000 },
+    )
     .then((manifest) => {
       if (active && !receivedInitialSync && manifest.disabled) {
         setUiAssetsStatus('unavailable')
@@ -805,6 +877,7 @@ export function startUiLoader(
     offObserver()
     offHandler()
     for (const path of [...loaded.keys()]) dispose(path)
+    for (const path of [...blobs.keys()]) releaseBlob(path)
     setUiAssetsStatus('unavailable')
   }
 }
