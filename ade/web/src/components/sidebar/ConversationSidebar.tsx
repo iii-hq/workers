@@ -31,7 +31,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
-import { useUnsentRows } from '@/hooks/use-unsent-rows'
+import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -589,6 +589,7 @@ export function ConversationSidebar({
   /* What was written and never sent leads the list, whatever it is filtered
  or grouped by. */
   const unsent = useUnsentRows(conversations, activeId)
+  const unsentText = useUnsentTexts(conversations, activeId)
 
   /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
@@ -944,6 +945,7 @@ export function ConversationSidebar({
         agentSwitch={agentSwitch}
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
+        unsentText={unsentText.get(c.id)}
         pinned={pinned.has(c.id)}
         onTogglePin={group.archived ? undefined : () => undoable.pin(c.id)}
         archived={depth === 0 && archivedChats.has(c.id)}

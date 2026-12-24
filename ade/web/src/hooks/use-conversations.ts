@@ -237,6 +237,8 @@ const DRAFT_SAVE_DEBOUNCE_MS = 500
 /** How long after a metadata event its session's updated_at is read back;
  * a burst on one session (a move, then its echo) is read once. */
 const UPDATED_AT_READ_DELAY_MS = 300
+/** A browser that sent a draft has saved its emptied composer by then. */
+const SENT_DRAFT_READ_DELAY_MS = DRAFT_SAVE_DEBOUNCE_MS + 1_000
 
 /** One queued `session::set-draft` write. `attachmentIds` is the parked list
  *  when the chips changed; absent on a text-only save, which leaves the
@@ -1484,6 +1486,22 @@ export function applyConversationMetadataEvent(
   )
 }
 
+/** What the session holds unsent now: another browser changed or sent it. */
+export function withServerDraft(
+  conversation: Conversation,
+  meta: Pick<SessionMeta, 'draft' | 'draft_attachments'>,
+): Conversation {
+  if (conversation.draft) return conversation
+  return {
+    ...conversation,
+    draftText: meta.draft || undefined,
+    draftAttachments: reconcileDraftAttachments(
+      conversation.draftAttachments,
+      draftAttachmentsFromMeta(meta),
+    ),
+  }
+}
+
 /** The session's own updated_at, read back after a metadata event: it only
  * ever moves a conversation's time forward, and a write that kept it
  * (touch: false) leaves the row's age and place alone. */
@@ -2635,29 +2653,60 @@ export function useConversations(
   const updatedAtReadTimersRef = useRef(
     new Map<string, ReturnType<typeof setTimeout>>(),
   )
+  /** This tab is the one writing the draft: its composer is open, or what is
+      in it (nothing, after a send) hasn't reached the session yet. */
+  const writesDraft = useCallback((id: string): boolean => {
+    if (watchCountsRef.current.has(id)) return true
+    if (
+      pendingDraftRef.current?.id === id ||
+      draftSaveChainRef.current.has(id) ||
+      draftUploadChainRef.current.has(id)
+    )
+      return true
+    const files = draftAttachmentsRef.current.get(id)
+    if (files && hasUnstoredDraftAttachments(files)) return true
+    const typed = draftTextsRef.current.get(id)
+    if (typed === undefined) return false
+    const saved =
+      lastSavedDraftRef.current.get(id)?.text ??
+      conversationsRef.current.find((c) => c.id === id)?.draftText ??
+      ''
+    return typed !== saved
+  }, [])
   const readUpdatedAt = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, after = UPDATED_AT_READ_DELAY_MS) => {
       const timers = updatedAtReadTimersRef.current
-      const pending = timers.get(sessionId)
+      const key = `${after}:${sessionId}`
+      const pending = timers.get(key)
       if (pending) clearTimeout(pending)
       timers.set(
-        sessionId,
+        key,
         setTimeout(() => {
-          timers.delete(sessionId)
+          timers.delete(key)
+          const wrote = writesDraft(sessionId)
           void getSession(sessionId).then(
             (meta) => {
-              if (meta)
-                patchConversation(sessionId, (conversation) =>
-                  withServerUpdatedAt(conversation, meta),
-                )
+              if (!meta) return
+              // A read that left before a save landed knows the older draft.
+              const follows = !wrote && !writesDraft(sessionId)
+              if (follows) {
+                draftTextsRef.current.delete(sessionId)
+                draftAttachmentsRef.current.delete(sessionId)
+                lastSavedDraftRef.current.delete(sessionId)
+                publishLiveDraft(sessionId, undefined)
+              }
+              patchConversation(sessionId, (conversation) => {
+                const timed = withServerUpdatedAt(conversation, meta)
+                return follows ? withServerDraft(timed, meta) : timed
+              })
             },
             // The next list read or event brings the time; nothing to show.
             () => undefined,
           )
-        }, UPDATED_AT_READ_DELAY_MS),
+        }, after),
       )
     },
-    [patchConversation],
+    [patchConversation, writesDraft],
   )
   useEffect(() => {
     const timers = updatedAtReadTimersRef.current
@@ -3394,6 +3443,15 @@ export function useConversations(
           patchConversation(event.session_id, (current) =>
             applyConversationStatusEvent(current, event),
           )
+          // A turn began in a chat with something unsent: another browser may
+          // have sent just that, and saving a draft makes no event.
+          if (
+            event.status === 'working' &&
+            (conversation?.draftText ||
+              conversation?.draftAttachments ||
+              draftTextsRef.current.get(event.session_id))
+          )
+            readUpdatedAt(event.session_id, SENT_DRAFT_READ_DELAY_MS)
           if (!known) {
             const requireWatched =
               (watchCountsRef.current.get(event.session_id) ?? 0) > 0
