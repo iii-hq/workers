@@ -660,7 +660,10 @@ impl Worker {
         // and what it held went with the one before.
         let gone = fate.is_none() && !reached;
         // One that could not be answered: its relay ends.
-        let failed = held.choice.filter(|_| held.phase == Phase::Closing);
+        let failed = match held.choice.filter(|_| held.phase == Phase::Closing) {
+            Some(choice) => Some(self.stands_as(id, choice).await),
+            None => None,
+        };
         let receipt = failed.map(|choice| {
             let detail = match gone {
                 true => crate::cli::permit::CLOSED_IN_TERMINAL,
@@ -855,11 +858,23 @@ impl Worker {
             }
         };
         tracing::info!(session = %id, %question, detail, "the choice about a held message was given");
-        self.need_ended(question, "chosen_in_chat", Some(label));
+        let choice = self.stands_as(id, choice).await;
+        self.need_ended(question, "chosen_in_chat", Some(choice.label()));
         // The card reads "applying" until this is taken.
         let receipt = applied(id, question, choice, detail);
         self.held_done(id, question, Some(receipt.clone())).await;
         self.send_due(id, &receipt).await
+    }
+
+    /// `choice` as its card says it went: one that keeps something for later
+    /// messages only where that stands, else a delivery and no more.
+    async fn stands_as(&self, id: &str, choice: Choice) -> Choice {
+        let stands = match choice {
+            Choice::AlwaysHere => self.peers_ruled(id),
+            Choice::AlwaysEverywhere => (self.inbox_get().await).is_ok_and(|s| s["always"] == true),
+            _ => true,
+        };
+        if stands { choice } else { Choice::Deliver }
     }
 
     /// Writes what `choice` keeps for later messages, once ([`Grant`]).

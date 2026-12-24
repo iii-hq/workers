@@ -1314,57 +1314,159 @@ fn accepts(root: &Path) -> bool {
     crate::cli::inbox::accepts(&root.join("slot"))
 }
 
+const HERE: &str = "Always deliver in this conversation";
+const EVERYWHERE: &str = "Always deliver in every conversation";
+
+/// A card whose answer, one that keeps something for later messages, was
+/// kept and could not be given.
+async fn kept_not_given(root: &Path, everywhere: bool) -> (Arc<Worker>, String) {
+    let w = worker(root);
+    for flag in ["strict", "stuck"] {
+        std::fs::write(root.join(flag), "").unwrap();
+    }
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    w.with("c1", |s| {
+        let h = s.held.as_mut().unwrap();
+        h.request = held::card(&h.dialog, &h.sender, None, true, 1, None);
+        let options = h.request["questions"][0]["options"].as_array_mut().unwrap();
+        options.push(json!({ "label": HERE }));
+    });
+    let label = if everywhere { EVERYWHERE } else { HERE };
+    assert_eq!(choose(&w, &question, label)["delivered"], true);
+    ticks(&w, "failed", |w| phase(w) == Some(Phase::Failed)).await;
+    // Kept for later messages, this one not given yet.
+    assert_eq!(
+        (accepts(root), w.peers_ruled("c1")),
+        (everywhere, !everywhere)
+    );
+    (w, question)
+}
+
+/// What the harness was last told about a card: its state, its choice and
+/// how it went.
+fn last_told(w: &Worker) -> [Value; 3] {
+    let relay = calls_to(w, "harness::ask::relay").pop().unwrap();
+    ["state", "choice", "detail"].map(|key| relay[key].clone())
+}
+
 // Prevents: "Always" written again after the person took it back, by the
-// Try again of the card it was chosen on.
+// Try again of the card it was chosen on; or that card saying "From now on,
+// every conversation gets messages without asking" of a message delivered
+// and no more.
 #[tokio::test]
 async fn what_was_taken_back_stays_so_when_the_answer_is_given_again() {
-    // Off, the setting taken out by hand, and the rule removed.
-    for (everywhere, by_hand) in [(true, false), (true, true), (false, false)] {
+    enum Back {
+        No,
+        Off,
+        ByHand,
+        /// While the worker was down, in the middle of keeping it.
+        Midway,
+    }
+    for (everywhere, back) in [
+        (true, Back::Off),
+        (true, Back::ByHand),
+        (true, Back::Midway),
+        (true, Back::No),
+        (false, Back::Off),
+        (false, Back::Midway),
+        (false, Back::No),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
-        let w = worker(root);
-        for flag in ["strict", "stuck"] {
-            std::fs::write(root.join(flag), "").unwrap();
+        let (w, question) = kept_not_given(root, everywhere).await;
+        let settings = root.join("slot/settings.json");
+        let stays = matches!(back, Back::No);
+        let midway = matches!(back, Back::Midway);
+        match back {
+            Back::No => {}
+            Back::Off if everywhere => drop(w.inbox_set(false).await.unwrap()),
+            _ if everywhere => std::fs::write(&settings, "{}").unwrap(),
+            _ => {
+                let listed = w.permissions_list("c1").unwrap();
+                let groups = listed["groups"].as_array().unwrap();
+                let rule = groups.iter().find(|g| g["where"] == "session").unwrap();
+                let rule = rule["rules"][0]["id"].as_str().unwrap().to_string();
+                w.permissions_remove("c1", &rule).await.unwrap();
+            }
         }
-        hold(root, 1, "one");
-        let question = card(&w, 1).await;
-        let label = match everywhere {
-            true => "Always deliver in every conversation",
-            false => "Always deliver in this conversation",
-        };
-        w.with("c1", |s| {
-            let h = s.held.as_mut().unwrap();
-            h.request = held::card(&h.dialog, &h.sender, None, true, 1, None);
-            let options = h.request["questions"][0]["options"].as_array_mut().unwrap();
-            options.push(json!({ "label": "Always deliver in this conversation" }));
-        });
-        assert_eq!(choose(&w, &question, label)["delivered"], true);
-        ticks(&w, "failed", |w| phase(w) == Some(Phase::Failed)).await;
-        // Kept for later messages, this one not given yet.
-        assert_eq!(
-            (accepts(root), w.peers_ruled("c1")),
-            (everywhere, !everywhere)
-        );
-        if by_hand {
-            std::fs::write(root.join("slot/settings.json"), "{}").unwrap();
-        } else if everywhere {
-            w.inbox_set(false).await.unwrap();
-        } else {
-            let listed = w.permissions_list("c1").unwrap();
-            let groups = listed["groups"].as_array().unwrap();
-            let rule = groups.iter().find(|g| g["where"] == "session").unwrap();
-            let rule = rule["rules"][0]["id"].as_str().unwrap().to_string();
-            w.permissions_remove("c1", &rule).await.unwrap();
+        if midway {
+            let over = [(settings, Value::Null)].into_iter().filter(|_| everywhere);
+            let writing = Grant::Writing(over.collect());
+            w.with("c1", |s| s.held.as_mut().unwrap().grant = writing);
         }
         std::fs::remove_file(root.join("stuck")).unwrap();
         // Over a restart too.
         let w = restarted(&w, root).await;
         w.attach("c1", "ab12cd34").await.unwrap();
+        if midway {
+            assert_eq!(w.retry_held("c1", &question).await, Some(false));
+            let [state, _, why] = last_told(&w);
+            assert_eq!(state, "failed");
+            assert!(why.as_str().unwrap().contains("delivers only this one"));
+        }
         assert_eq!(w.retry_held("c1", &question).await, Some(true));
         assert_eq!(typed(root).last().unwrap(), "deliver 1");
-        assert_eq!((accepts(root), w.peers_ruled("c1")), (false, false));
+        assert_eq!(
+            (accepts(root), w.peers_ruled("c1")),
+            (stays && everywhere, stays && !everywhere)
+        );
+        let said = match (stays, everywhere) {
+            (false, _) => "Deliver",
+            (true, true) => EVERYWHERE,
+            (true, false) => HERE,
+        };
+        assert_eq!(last_told(&w), ["applied", said, "delivered"]);
         w.stop();
     }
+}
+
+// Prevents: the same words on a card that failed, once its dialog was
+// answered in the terminal.
+#[tokio::test]
+async fn a_card_closed_in_the_terminal_says_always_only_where_it_stands() {
+    for off in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = kept_not_given(root, true).await;
+        if off {
+            w.inbox_set(false).await.unwrap();
+        }
+        std::fs::remove_file(root.join("msgs/1")).unwrap();
+        ticks(&w, "closed", |w| {
+            phase(w).is_none() && last_told(w)[0] == "applied"
+        })
+        .await;
+        let said = if off { "Deliver" } else { EVERYWHERE };
+        assert_eq!(last_told(&w), ["applied", said, "declined"]);
+        w.stop();
+    }
+}
+
+// Prevents: what a message was delivered with told otherwise, because the
+// person took it back before the harness could be told.
+#[tokio::test]
+async fn what_is_taken_back_after_the_delivery_is_told_as_it_was() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    std::fs::write(root.join("strict"), "").unwrap();
+    reply(&w, "harness::ask::relay", |p| {
+        match p["state"] == "applied" {
+            true => json!({ "__error": "timeout" }),
+            false => json!({}),
+        }
+    });
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    choose(&w, &question, EVERYWHERE);
+    ticks(&w, "given", |w| phase(w).is_none()).await;
+    w.inbox_set(false).await.unwrap();
+    assert!(!accepts(root));
+    let w = restarted(&w, root).await;
+    assert_eq!(w.retry_held("c1", &question).await, Some(true));
+    assert_eq!(last_told(&w), ["applied", EVERYWHERE, "delivered"]);
+    w.stop();
 }
 
 // Prevents: a worker that starts again in the middle of that answer writing
@@ -1435,6 +1537,11 @@ async fn a_restart_in_the_middle_never_writes_the_setting_again() {
             }
         }
         assert_eq!(typed(root), ["deliver 1"]);
+        let said = match then {
+            Then::Whole | Then::NotBegun => EVERYWHERE,
+            _ => "Deliver",
+        };
+        assert_eq!(last_told(&w), ["applied", said, "delivered"]);
         w.stop();
     }
 }
