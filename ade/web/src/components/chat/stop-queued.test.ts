@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
+  missingFromComposer,
   pullBackQueued,
   pulledBackNotice,
 } from './stop-queued'
@@ -84,5 +85,26 @@ describe('filesWithPulledBack', () => {
       ['c', 'two\n\ntyped'],
       ['d', 'typed'],
     ])
+  })
+})
+
+describe('missingFromComposer', () => {
+  const file = { id: 'a', name: 'a', size: 1, type: 'text/plain', offset: 2 }
+  const copy = { id: '1', text: 'the plums', attachments: [file] }
+
+  it.each([
+    ['nothing, when words and file are there', 'the plums', [file], null],
+    ['nothing, with more written around it', 'And the plums!', [file], null],
+    ['all of it, when both are gone', '', [], copy],
+    ['all of it, beside longer words', 'the plumsy ones', [], copy],
+    ['the words alone', '', [file], { ...copy, attachments: [] }],
+    [
+      'the file alone',
+      'the plums',
+      [],
+      { ...copy, text: '', attachments: [{ ...file, offset: 0 }] },
+    ],
+  ])('is %s', (_what, typed, attached, missing) => {
+    expect(missingFromComposer(copy, typed, attached)).toEqual(missing)
   })
 })

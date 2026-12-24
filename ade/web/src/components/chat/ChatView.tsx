@@ -312,6 +312,7 @@ import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
+  missingFromComposer,
   pullBackQueued,
   pulledBackNotice,
   type QueuedRow,
@@ -505,6 +506,16 @@ const composerCleared = () => Promise.resolve()
  * a Stop and a failed send can both bring one back, from two views of a chat.
  */
 const backInComposer = new Set<string>()
+
+/**
+ * What was put back of messages that may have arrived, by entry id. One that
+ * did can wait in the queue: a Stop that takes it out brings back what the
+ * person has deleted of this copy by then.
+ */
+const unsureCopies = new Map<
+  string,
+  QueuedRow & { attachments: Attachment[] }
+>()
 
 /**
  * Remount the composers of each chat's open views, also for a draft that a
@@ -2625,13 +2636,12 @@ export function ChatView({
       const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
       // Added to what is there: the composer may hold newer text, and a
       // message the side panel sends never was its draft.
-      putBack(conversation.id, [
-        {
-          id: 'not-sent',
-          text: payload.text.slice(lead),
-          attachments: shiftOffsets(payload.attachments, -lead),
-        },
-      ])
+      const copy = {
+        id: 'not-sent',
+        text: payload.text.slice(lead),
+        attachments: shiftOffsets(payload.attachments, -lead),
+      }
+      putBack(conversation.id, [copy])
       // At once: a key pressed before the composer is replaced would save
       // the old one's text over what was just put back.
       flushSync(() => {
@@ -2639,6 +2649,7 @@ export function ChatView({
           refill()
         }
       })
+      return copy
     },
     [conversationsCtx, putBack, conversation.id],
   )
@@ -2840,12 +2851,23 @@ export function ChatView({
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
         if (arrived) return false
         if (backInComposer.has(userMsg.id)) return true
-        backInComposer.add(userMsg.id)
         const unsure = Boolean(backend.hasMessage) && arrived === undefined
         conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
           keepRow: unsure,
         })
-        restoreDraft(payload)
+        const copy = restoreDraft(payload)
+        if (unsure && copy) {
+          unsureCopies.set(userMsg.id, {
+            ...copy,
+            id: userMsg.id,
+            // Deleting a file from the draft deletes what was stored of it.
+            attachments: copy.attachments.map(({ attachmentId, ...a }) =>
+              a.file ? a : { ...a, attachmentId },
+            ),
+          })
+        } else {
+          backInComposer.add(userMsg.id)
+        }
         const content = unsure
           ? `${notice}. It may have arrived: look before you send it again.`
           : notice
@@ -3723,19 +3745,44 @@ export function ChatView({
     void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
       .then((outcome) => {
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
-        const kept = outcome.kept.filter((row) => !isBack(row))
-        const restored = outcome.restored.filter((row) => !isBack(row))
+        const kept = outcome.kept.filter(
+          (row) => !isBack(row) && !unsureCopies.has(row.id),
+        )
+        const back = outcome.restored.filter((row) => !isBack(row))
+        let typed = conversationsCtx.getDraftText(conversationId) ?? ''
+        const attached = [
+          ...(conversationsCtx.getDraftAttachments(conversationId) ?? []),
+        ]
+        const restored: typeof back = []
+        // Last those with a copy, which can also stand in another row: the
+        // same words, sent again.
+        for (const row of [
+          ...back.filter((r) => !unsureCopies.has(r.id)),
+          ...back.filter((r) => unsureCopies.has(r.id)),
+        ]) {
+          const copy = unsureCopies.get(row.id)
+          unsureCopies.delete(row.id)
+          const missing = copy
+            ? missingFromComposer(copy, typed, attached)
+            : row
+          if (!missing) continue
+          restored.push(missing)
+          typed = draftWithPulledBack(typed, [missing])
+          attached.push(...(missing.attachments ?? []))
+        }
         // These already went to the agent: shown as sent, as the flush would.
         for (const row of kept) {
           if (row.draft) onAppendMessage(conversationId, row.draft)
         }
-        if (restored.length === 0) return
-        for (const row of restored) backInComposer.add(row.id)
-        putBack(conversationId, restored)
-        setComposerGeneration((generation) => generation + 1)
+        for (const row of back) backInComposer.add(row.id)
+        if (back.length === 0) return
+        if (restored.length > 0) {
+          putBack(conversationId, restored)
+          setComposerGeneration((generation) => generation + 1)
+        }
         onAppendMessage(
           conversationId,
-          makeSystemNotice(pulledBackNotice(restored.length)),
+          makeSystemNotice(pulledBackNotice(back.length)),
         )
       })
       .finally(stopServer)

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import type { LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
@@ -32,7 +33,9 @@ vi.mock('./MessageList', async (importOriginal) => ({
   MessageList: () => null,
 }))
 
+import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
+import { loadEditorText } from './LexicalShell'
 
 const MODEL = 'openai::gpt-6-astra'
 const chat: Conversation = {
@@ -103,8 +106,17 @@ const settle = () =>
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 
+let commands: PageCommand[]
+const register: PageCommandsApi['register'] = (rows) => {
+  commands.push(...rows)
+  return () => {
+    commands = commands.filter((command) => !rows.includes(command))
+  }
+}
+
 async function open(conversation: Conversation, backend: Partial<ChatBackend>) {
   const noop = vi.fn()
+  commands = []
   await act(async () =>
     root.render(
       <TooltipProvider>
@@ -113,6 +125,7 @@ async function open(conversation: Conversation, backend: Partial<ChatBackend>) {
           backend={{ id: 'mock', ...backend } as unknown as ChatBackend}
           modelOptions={[{ id: MODEL, label: 'Astra' }]}
           catalogLoading={false}
+          commands={{ register } as PageCommandsApi}
           onUpdateModel={noop}
           onUpdateThinkingLevel={noop}
           onUpdateWorkingDir={noop}
@@ -253,6 +266,95 @@ it('when nobody can tell whether it arrived, the message is back and the notice 
   expect(notices().join()).toContain('It may have arrived')
   // The chat stops waiting, but the row stays: it may be a real one.
   expect(settled).toEqual([true])
+})
+
+describe('a message that may have arrived, and did', () => {
+  /** Sent, its answer lost, and in the harness's queue after all. */
+  async function queuedUnsure(file?: string) {
+    let queued: { id: string; text: string }[] = []
+    let ring = () => {}
+    if (!file) draft.text = 'And the plums'
+    await open(working, {
+      queueMessage: vi.fn(async (text, _model, options) => {
+        queued = [...queued, { id: `e_idem_${options?.messageId}`, text }]
+        throw new Error('timed out')
+      }),
+      hasMessage: async () => undefined,
+      listQueued: async () => queued,
+      onQueuedMessage: (_id: string, listener: () => void) => {
+        ring = listener
+        return () => {}
+      },
+      removeQueued: vi.fn(async (_session: string, id: string) => {
+        const had = queued.some((row) => row.id === id)
+        queued = queued.filter((row) => row.id !== id)
+        return had
+      }),
+      abortRun: vi.fn(async () => {}),
+    } as unknown as Partial<ChatBackend>)
+    if (file) await write('And the plums', file)
+    await send()
+    expect(notices().join()).toContain('It may have arrived')
+    await act(async () => ring())
+    await settle()
+    return {
+      ring: () => act(async () => ring()),
+      queued: () => queued.length,
+    }
+  }
+  async function rewrite(text: string) {
+    const { __lexicalEditor } = editor() as unknown as {
+      __lexicalEditor: LexicalEditor
+    }
+    await act(async () => loadEditorText(__lexicalEditor, text))
+    await settle()
+  }
+  /** Escape: with a copy in the composer its button sends, it does not stop. */
+  const stop = async () => {
+    await act(async () => {
+      for (const command of commands) {
+        if (command.id === 'stop') command.run?.()
+      }
+    })
+    await settle()
+  }
+  const times = (text: string) => (draft.text ?? '').split(text).length - 1
+  const back = 'It is back in the composer'
+
+  it('comes back with its file when its copy was deleted and Stop unqueues it', async () => {
+    const { queued } = await queuedUnsure('plan.txt')
+    await rewrite('')
+    expect(files()).toEqual([])
+    await stop()
+    expect(queued()).toBe(0)
+    expect(editor().textContent).toContain('And the plums')
+    expect(files()).toEqual(['plan.txt'])
+    expect(notices().join()).toContain(back)
+  })
+
+  it.each(['And the plums', 'First: And the plums\nand more'])(
+    'does not come back a second time while its copy still stands there: %j',
+    async (typed) => {
+      const { queued } = await queuedUnsure()
+      await rewrite(typed)
+      await stop()
+      expect(queued()).toBe(0)
+      expect(draft.text).toBe(typed)
+      expect(notices().join()).toContain(back)
+    },
+  )
+
+  it('comes back once when its copy was sent again and Stop unqueues both', async () => {
+    const { ring, queued } = await queuedUnsure()
+    await send()
+    await ring()
+    await settle()
+    expect(queued()).toBe(2)
+    await rewrite('')
+    await stop()
+    expect(queued()).toBe(0)
+    expect(times('And the plums')).toBe(1)
+  })
 })
 
 it('a Stop while the queue is refusing brings the message back once', async () => {

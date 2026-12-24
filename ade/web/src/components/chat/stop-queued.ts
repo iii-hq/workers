@@ -89,6 +89,40 @@ export function filesWithPulledBack(
   return [...files, ...(attached ?? []).map((a) => ({ ...a, offset: start }))]
 }
 
+/**
+ * What the composer lacks by now of `copy`, a message put back earlier: its
+ * words, unless they still stand there with anything written around them,
+ * and the files that were taken out. `null` when it is all there.
+ */
+export function missingFromComposer<
+  Row extends QueuedRow & { attachments: Attachment[] },
+>(
+  copy: Row,
+  typed: string,
+  attached: readonly Pick<Attachment, 'id'>[],
+): Row | null {
+  const text = copy.text.trim()
+  const around = typed.split(text)
+  const there =
+    text === '' ||
+    around
+      .slice(1)
+      .some(
+        (after, i) =>
+          !/[\p{L}\p{N}]$/u.test(around[i]) && !/^[\p{L}\p{N}]/u.test(after),
+      )
+  const files = copy.attachments.filter(
+    (a) => !attached.some((b) => b.id === a.id),
+  )
+  if (there && files.length === 0) return null
+  return {
+    ...copy,
+    text: there ? '' : copy.text,
+    // A place in words that stand elsewhere now says nothing.
+    attachments: there ? files.map((a) => ({ ...a, offset: 0 })) : files,
+  }
+}
+
 /** The notice that says where the pulled-back messages went. */
 export function pulledBackNotice(count: number): string {
   return count === 1
