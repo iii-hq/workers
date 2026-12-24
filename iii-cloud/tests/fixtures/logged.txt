@@ -171,7 +171,7 @@
 + GET https://files.acme.example/a.png?se=2027-01-01&sig=[*]&sp=r 200 in 12ms
 - {"image":"https://acme.s3.example/a?X-Amz-Date=20261223&X-Amz-Signature=plainwords","size":57}
 + {"image":"https://acme.s3.example/a?X-Amz-Date=20261223&X-Amz-Signature=[*]","size":57}
-- GET https://acme.example/in?page_token=plainwords 200
+- GET https://acme.example/in?page_token=test 200
 + GET https://acme.example/in?page_token=[*] 200
 - opened https://acme.example/#access_token=plainwords
 + opened https://acme.example/#access_token=[*]
