@@ -706,11 +706,7 @@ export function startUiLoader(
     hash?: string,
     { wanted, retries }: LoadOptions = {},
   ): Promise<string> {
-    if (!viaEngine) {
-      if (hash === undefined) return new URL(`ui/${path}`, base).href
-      const url = assetUrl(path, hash)
-      return retries ? `${url}&retry=${retries}` : url
-    }
+    if (!viaEngine) return assetUrl(path, hash, retries)
     const served = await client.call<ServedAsset>(
       SERVE_ASSET_FN,
       { path },
@@ -738,14 +734,27 @@ export function startUiLoader(
     disposeEntry(entry)
   }
 
-  function assetUrl(path: string, hash: string): string {
-    return new URL(`ui/${path}?v=${hash}`, base).href
+  /** `retries` gives each try after a failed one an address of its own. */
+  function assetUrl(path: string, hash?: string, retries = 0): string {
+    const url = new URL(`ui/${path}`, base)
+    if (hash !== undefined) url.searchParams.set('v', hash)
+    if (retries > 0) url.searchParams.set('retry', String(retries))
+    return url.href
   }
 
   /** A module whose push has not arrived yet still resolves unversioned;
    *  the server 404s an unregistered path, so the import rejects. */
-  function importAsset(path: string): Promise<unknown> {
-    return assetHref(path, modules.get(path)).then(importModule)
+  async function importAsset(path: string): Promise<unknown> {
+    try {
+      return await importModule(
+        await assetHref(path, modules.get(path), {
+          retries: failures.get(path),
+        }),
+      )
+    } catch (err) {
+      failures.set(path, (failures.get(path) ?? 0) + 1)
+      throw err
+    }
   }
 
   async function applyScript(

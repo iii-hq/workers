@@ -1066,6 +1066,49 @@ describe('module assets (ade::ui::asset kind module)', () => {
     harness.stop()
   })
 
+  it('asks again at an address of its own after an import failed', async () => {
+    let host: Parameters<SetupFn>[0] | undefined
+    let up = false
+    const importModule = vi.fn(async (url: string): Promise<UiModule> => {
+      if (url.includes('/page.js')) {
+        return {
+          default(next: Parameters<SetupFn>[0]) {
+            host = next
+          },
+        }
+      }
+      if (!up) throw new Error('404')
+      return {}
+    })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'w/heavy.js', kind: 'module', hash: 'one' },
+        { path: 'w/page.js', kind: 'script', hash: 'one' },
+      ],
+    })
+    await vi.waitFor(() => expect(host).toBeDefined())
+    importModule.mockClear()
+    // The caller hears of the failure, and decides when to try again.
+    await expect(host?.importModule?.('w/heavy.js')).rejects.toThrow('404')
+    await expect(host?.importModule?.('w/heavy.js')).rejects.toThrow('404')
+    up = true
+    await expect(host?.importModule?.('w/heavy.js')).resolves.toEqual({})
+    // Not registered at all: the bare address gets one of its own as well.
+    up = false
+    await expect(host?.importModule?.('w/gone.js')).rejects.toThrow('404')
+    await expect(host?.importModule?.('w/gone.js')).rejects.toThrow('404')
+    expect(importModule.mock.calls.map(([url]) => url)).toEqual([
+      `${base}/w/heavy.js?v=one`,
+      `${base}/w/heavy.js?v=one&retry=1`,
+      `${base}/w/heavy.js?v=one&retry=2`,
+      `${base}/w/gone.js`,
+      `${base}/w/gone.js?retry=1`,
+    ])
+    harness.stop()
+  })
+
   it('disposes a script whose path becomes a module', async () => {
     const teardown = vi.fn()
     const harness = createHarness({
