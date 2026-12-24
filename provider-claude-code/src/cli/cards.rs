@@ -1067,7 +1067,7 @@ impl Worker {
     /// (it offers to accept them all, in its default mode), and that no `ask`
     /// rule of the person's names. A command in the terminal always asks.
     async fn changes_its_fix(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         event: &Value,
         req: &Request,
@@ -1079,8 +1079,17 @@ impl Worker {
         let only_an_edit = rules::EDIT_TOOLS.contains(&req.tool.as_str())
             && event["permission_mode"] == "default"
             && req.suggestions.iter().any(rules::accepts_edits);
-        let turn = self.with(id, |s| s.turn_id()).flatten();
-        let Some(turn) = turn.filter(|_| only_an_edit && !self.wants_edits_asked(id)) else {
+        if !only_an_edit || self.wants_edits_asked(id) {
+            return false;
+        }
+        // Another call's card may have ended the turn: the edit is of that
+        // same turn, as the next card is (`turn_for_card`).
+        let look = |s: &mut Sess| (s.turn_id(), s.waking || !s.asks.is_empty());
+        let turn = match self.with(id, look) {
+            Some((None, true)) => self.turn_for_card(id).await,
+            looked => looked.and_then(|(turn, _)| turn),
+        };
+        let Some(turn) = turn else {
             return false;
         };
         let question = json!({
@@ -1382,6 +1391,35 @@ mod tests {
         assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
         assert_eq!(reports().len(), 2);
         hook.abort();
+    }
+
+    // Prevents: a sub-agent's edit of the fix's own copy asking the person,
+    // or missing from the history, because another one's card ended the turn.
+    #[tokio::test]
+    async fn a_fix_goes_on_changing_its_copy_while_another_card_waits() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        tests_support::reply(
+            &w,
+            ALLOWS,
+            |_| json!({ "allowed": true, "handoff_id": "h1" }),
+        );
+        tests_support::reply(&w, "harness::status", |_| json!({ "turn_id": "t1" }));
+        let command = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = None);
+
+        let output = w.on_hook(recorded("edit", &cwd, "r2"), Abort::default());
+        assert_eq!(
+            output.await.unwrap()["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "allow" })
+        );
+        assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
+        assert_eq!(calls_to(&w, ALLOWS)[0]["turn_id"], "t1");
+        let reports = calls_to(&w, "harness::turn::report");
+        let told = |r: &Value| r["file_changed_by_the_fix"] == true && r["turn_id"] == "t1";
+        assert_eq!(reports.iter().filter(|r| told(r)).count(), 1);
+        command.abort();
     }
 
     // Prevents: the press reaching anything but an edit Claude Code asks

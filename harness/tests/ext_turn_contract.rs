@@ -462,7 +462,7 @@ async fn a_worker_tells_a_file_that_a_fix_changed() {
         }
         assert_eq!(stack.call(REPORT_ID, data).await, Ok(json!({ "ok": true })));
     }
-    let told = || -> Vec<Value> {
+    let events = || -> Vec<Value> {
         let events = stack.store.lock().unwrap().events.clone();
         let of_a_fix = |event: &Value| event["op"] == "file_changed_by_the_fix";
         let activity = events
@@ -470,12 +470,35 @@ async fn a_worker_tells_a_file_that_a_fix_changed() {
             .filter(|(function, _)| function == changed);
         activity.map(|(_, event)| event).filter(of_a_fix).collect()
     };
-    eventually("the history hears of the file", || !told().is_empty()).await;
+    eventually("the history hears of the file", || !events().is_empty()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let told = told();
+    let told = events();
     assert_eq!(told.len(), 1, "{told:?}");
     let activity = format!("default:harness:agent.session:{session_id}");
     assert_eq!(told[0]["activity_id"], json!(activity));
+
+    // One sub-agent's card ends the turn, and another goes on with the fix.
+    let card = json!({ "session_id": session_id, "turn_id": turn_id, "question_id": "q1",
+        "request": { "questions": [{ "header": "Permission", "question": "Run ls",
+            "options": [{ "label": "Allow once" }, { "label": "Reject" }] }] } });
+    let opened = stack.call("harness::ask::open", card).await;
+    assert!(opened.is_ok(), "{opened:?}");
+    stack.report(&session_id, &turn_id, "completed").await;
+    let its_file = json!({ "session_id": session_id, "turn_id": turn_id, "kind": "progress",
+        "file_changed_by_the_fix": true });
+    assert_eq!(
+        stack.call(REPORT_ID, its_file.clone()).await,
+        Ok(json!({ "ok": true }))
+    );
+    eventually("the history hears of that file too", || events().len() == 2).await;
+    // No card waits: the turn is over.
+    let gone = json!({ "session_id": session_id, "question_id": "q1" });
+    let withdrawn = stack.call("harness::ask::withdraw", gone).await;
+    assert!(withdrawn.is_ok(), "{withdrawn:?}");
+    assert_eq!(
+        stack.call(REPORT_ID, its_file).await,
+        Ok(json!({ "ok": false, "stale": true }))
+    );
 }
 
 // Prevents: a message sent mid-turn appended into the running transcript,

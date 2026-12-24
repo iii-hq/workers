@@ -1393,6 +1393,21 @@ pub async fn report(
     };
     let live = (record.status == TurnStatus::Running).then(|| record.turn_id.clone());
     if live.as_deref() != Some(req.turn_id.as_str()) {
+        // Its last turn ended on a card that still waits, and another of the
+        // agent's sub-agents went on with the fix (as in [`ask_open`]).
+        if live.is_none()
+            && req.file_changed_by_the_fix
+            && record.turn_id == req.turn_id
+            && crate::ask_store::waits_on_worker(deps, session_id, &record.namespace).await?
+        {
+            let op = iii_activity::EventOp::FileChangedByTheFix;
+            deps.activity.tell_of_a_fix(deps, session_id, op, 1).await;
+            return Ok(TurnReportResponse {
+                ok: true,
+                stale: false,
+                live_turn_id: None,
+            });
+        }
         return Ok(TurnReportResponse::stale(live));
     }
     match req.kind {
