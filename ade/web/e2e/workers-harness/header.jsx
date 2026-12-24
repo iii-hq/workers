@@ -11,12 +11,26 @@ const parameters = new URLSearchParams(location.search)
 
 // `header=worker`: a worker's page that opens first, its number and the
 // machine's name; `header=none`: a console with no such worker. `tabs=mine`:
-// a person with tabs to come back to. `needs=0`: nothing needs them.
+// a person with tabs to come back to; `tabs=wide`: the one in front holds
+// several screens. `needs=0`: nothing needs them.
 if (parameters.get('tabs') === 'mine')
   harness.layout = {
     tabs: [
       { id: 'tab-1', columns: 1, screens: ['traces'] },
       { id: 'tab-2', columns: 1, screens: ['ext:page-a'] },
+    ],
+    activeTabId: 'tab-1',
+  }
+
+if (parameters.get('tabs') === 'wide')
+  harness.layout = {
+    tabs: [
+      {
+        id: 'tab-1',
+        columns: 4,
+        screens: ['ext:page-a', 'chat', 'traces', 'chat'],
+      },
+      { id: 'tab-2', columns: 1, screens: ['chat'] },
     ],
     activeTabId: 'tab-1',
   }

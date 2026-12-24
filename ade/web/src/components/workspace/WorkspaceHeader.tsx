@@ -202,9 +202,11 @@ export function WorkspaceHeader({
                 tab.id === workspace.activeTabId ? 'page' : undefined
               }
               onClick={() => workspace.activateTab(tab.id)}
-              className="flex h-control-touch min-w-28 flex-1 items-center justify-center gap-2 px-3 text-sm whitespace-nowrap text-muted-foreground focus-visible:ring-inset border-b-2 border-transparent aria-[current]:border-foreground aria-[current]:font-medium aria-[current]:text-foreground"
+              className="flex h-control-touch min-w-28 flex-auto items-center justify-center gap-2 px-3 text-sm whitespace-nowrap text-muted-foreground focus-visible:ring-inset border-b-2 border-transparent aria-[current]:border-foreground aria-[current]:font-medium aria-[current]:text-foreground"
             >
-              {tabLabel(tab, extPageTitles)}
+              <span className="min-w-0 truncate">
+                {tabLabel(tab, extPageTitles)}
+              </span>
               <NeedsCount count={tabNeeds(tab, pageNeeds)} />
             </Pressable>
           ))}

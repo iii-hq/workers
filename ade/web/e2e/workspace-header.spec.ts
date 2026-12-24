@@ -69,6 +69,24 @@ for (const width of [1440, 390]) {
         await fits(page, phone)
       })
 
+      if (phone)
+        test('a long name starts at its start and gives way to its number', async ({
+          page,
+        }) => {
+          await open(page, `header=worker&tabs=wide&theme=${theme}`)
+          const wide = tab(page, /^Activity \+ chat/)
+          await expect(wide.locator('[data-needs]')).toBeInViewport({
+            ratio: 1,
+          })
+          const starts = await wide.evaluate((button) => {
+            const name = document.createRange()
+            name.selectNodeContents(button)
+            return name.getBoundingClientRect().left
+          })
+          expect(starts).toBeGreaterThanOrEqual(12)
+          await fits(page, phone)
+        })
+
       test('names the machine, and says where the person is and where the others are', async ({
         page,
       }) => {
