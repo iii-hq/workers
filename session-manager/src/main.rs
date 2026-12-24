@@ -154,9 +154,16 @@ async fn main() -> Result<()> {
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("session-manager shutting down");
-    // Retire the bridge relay and remote connection too, if a bridge runtime
-    // is live.
-    state.runtime.read().await.close_bridge().await;
+    {
+        let runtime = state.runtime.read().await;
+        // Tokio waits for a running trim before the process ends.
+        if let Some(fs_store) = &runtime.fs_store {
+            fs_store.retire();
+        }
+        // Retire the bridge relay and remote connection too, if a bridge
+        // runtime is live.
+        runtime.close_bridge().await;
+    }
     iii.shutdown_async().await;
     Ok(())
 }

@@ -311,6 +311,11 @@ async fn swap_runtime(state: &AppState, new_runtime: SessionRuntime) {
     *state.ctx.config_cell.write().await = new_runtime.config.clone();
     let old_runtime = {
         let mut guard = state.runtime.write().await;
+        // The new store may be on the same folder, under another spelling or
+        // after a bridge in between.
+        if let Some(fs_store) = &guard.fs_store {
+            fs_store.retire();
+        }
         std::mem::replace(&mut *guard, new_runtime)
     };
 
@@ -658,6 +663,7 @@ mod tests {
         let tmp2 = tempfile::tempdir().unwrap();
         let state = fs_state(tmp1.path());
         let store_before = state.runtime.read().await.store.clone();
+        let fs_before = state.runtime.read().await.fs_store.clone().unwrap();
 
         apply_runtime(&state, fs_config(tmp2.path()))
             .await
@@ -668,6 +674,9 @@ mod tests {
             !Arc::ptr_eq(&store_before, &store_after),
             "store must be rebuilt on a data_dir change"
         );
+        assert!(fs_before.is_retired(), "the old store must stop trimming");
+        let fs_after = state.runtime.read().await.fs_store.clone().unwrap();
+        assert!(!fs_after.is_retired());
     }
 
     fn session(session_id: &str, metadata: Option<serde_json::Value>) -> SessionMeta {
