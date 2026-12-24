@@ -346,6 +346,17 @@
   }
 }
 
+/* A pull request's or an issue's symbol, in front of its link: out of the
+   line's flow, so no line ends between it and the link's first word. */
+.chat-link-mark {
+  position: relative;
+  padding-left: 19px;
+}
+.chat-link-mark > svg {
+  position: absolute;
+  left: 0;
+  bottom: 1px;
+}
 /* The ↗ after a web link: it leaves the app (a new tab). Quiet until the
    link is hovered, and never underlined with the text. */
 .chat-prose .chat-link-arrow {

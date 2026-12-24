@@ -24,6 +24,7 @@ import remarkGfm from 'remark-gfm'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
+import { useItemLink } from '@/components/chat/linked-item-look'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
@@ -352,6 +353,10 @@ function StorageLinkButton({
     `[`iii://storage/…`](iii://storage/…)` is one button, not two nested. */
 const InsideStorageLink = createContext(false)
 
+/** Inside a web link: an address in backticks there is the link's text, not a
+    link in a link. */
+const InsideLink = createContext(false)
+
 /** Inline code that is exactly one storage reference (no spaces around or in it). */
 const STORAGE_TOKEN_RE = /^iii:\/\/storage\/\S+$/i
 
@@ -395,6 +400,8 @@ function LinkTarget({
   title,
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
+  const picture = useContext(PictureButtonSlot) !== undefined
+  const item = useItemLink(picture ? undefined : href)
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
     return (
@@ -426,11 +433,12 @@ function LinkTarget({
     <a
       href={href}
       className={cn(linkClassName, className)}
-      title={title}
+      title={title ?? item.description}
       target="_blank"
       rel="noopener noreferrer"
     >
-      {children}
+      {item.mark}
+      <InsideLink.Provider value>{children}</InsideLink.Provider>
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
   )
@@ -478,6 +486,9 @@ function InlineCode({
 }) {
   const openFile = useOpenMessageFile()
   const insideStorageLink = useContext(InsideStorageLink)
+  const insideLink = useContext(InsideLink)
+  const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
+  const item = useItemLink(kind.kind === 'url' ? kind.href : undefined)
   const storage =
     text !== null && !insideStorageLink && STORAGE_TOKEN_RE.test(text)
       ? parseStorageLink(text)
@@ -491,16 +502,16 @@ function InlineCode({
       </StorageLinkButton>
     )
   }
-  const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
-  if (kind.kind === 'url') {
+  if (kind.kind === 'url' && !insideLink) {
     return (
       <a
         href={kind.href}
         target="_blank"
         rel="noopener noreferrer"
-        title={`open ${kind.href}`}
+        title={item.description ?? `open ${kind.href}`}
         className="chat-inline-code-link"
       >
+        {item.mark}
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>

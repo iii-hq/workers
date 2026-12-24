@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest'
+import { readItemAddress } from './item-address'
+
+// The cases of `harness/src/linked_items/tests.rs`: both must read an address
+// the same way.
+describe('the address of a pull request or an issue', () => {
+  it.each([
+    [
+      'https://github.com/Acme/Shop/pull/482/files#diff-1',
+      'pull_request',
+      'https://github.com/Acme/Shop/pull/482',
+    ],
+    [
+      'https://github.com/acme/shop/issues/7?x=1',
+      'issue',
+      'https://github.com/acme/shop/issues/7',
+    ],
+    [
+      'https://code.example.com:8443/acme/shop/pull/3',
+      'pull_request',
+      'https://code.example.com:8443/acme/shop/pull/3',
+    ],
+    [
+      'https://gitlab.example.com/a/b/shop/-/merge_requests/12/diffs',
+      'pull_request',
+      'https://gitlab.example.com/a/b/shop/-/merge_requests/12',
+    ],
+    [
+      'https://code.example.com/a/shop/-/issues/incident/5',
+      'issue',
+      'https://code.example.com/a/shop/-/issues/5',
+    ],
+    [
+      'https://gitlab.com/a/shop/-/work_items/5',
+      'issue',
+      'https://gitlab.com/a/shop/-/work_items/5',
+    ],
+    [
+      'https://bitbucket.org/acme/shop/pull-requests/9/diff',
+      'pull_request',
+      'https://bitbucket.org/acme/shop/pull-requests/9',
+    ],
+    [
+      'https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12/overview',
+      'pull_request',
+      'https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12',
+    ],
+    [
+      'https://code.example.com/users/ada/repos/till/pull-requests/3',
+      'pull_request',
+      'https://code.example.com/users/ada/repos/till/pull-requests/3',
+    ],
+    [
+      'https://codeberg.org/acme/shop/issues/4',
+      'issue',
+      'https://codeberg.org/acme/shop/issues/4',
+    ],
+    [
+      'https://acme.atlassian.net/browse/shop-7?focusedCommentId=1',
+      'issue',
+      'https://acme.atlassian.net/browse/SHOP-7',
+    ],
+    [
+      'https://acme.atlassian.net/jira/software/projects/SHOP/boards/1?selectedIssue=SHOP-7',
+      'issue',
+      'https://acme.atlassian.net/browse/SHOP-7',
+    ],
+    [
+      'https://acme.atlassian.net/jira/software/c/projects/SHOP/issues/SHOP-7',
+      'issue',
+      'https://acme.atlassian.net/browse/SHOP-7',
+    ],
+    [
+      'https://acme.atlassian.net/jira/core/projects/SHOP/issues/?selectedIssue=shop-7',
+      'issue',
+      'https://acme.atlassian.net/browse/SHOP-7',
+    ],
+    [
+      'http://jira.example.com/jira/browse/SHOP-7',
+      'issue',
+      'http://jira.example.com/jira/browse/SHOP-7',
+    ],
+    [
+      'https://linear.app/acme/issue/ENG-123/fix-the-till',
+      'issue',
+      'https://linear.app/acme/issue/ENG-123',
+    ],
+    [
+      'http://gitea:3000/acme/shop/issues/7',
+      'issue',
+      'http://gitea:3000/acme/shop/issues/7',
+    ],
+  ])('%s is a %s', (address, kind, page) => {
+    expect(readItemAddress(address)).toEqual({ kind, page })
+    expect(readItemAddress(page)?.page).toBe(page)
+  })
+
+  it.each([
+    'https://github.com/acme/shop',
+    'https://github.com/acme/shop/pulls',
+    'https://github.com/acme/shop/pull/0',
+    'https://github.com/acme/shop/pull/7a',
+    'https://example.com/acme/shop/issues/7',
+    'https://gitlab.com/groups/acme/shop/-/work_items/5',
+    'https://github.com/acme/shop/pulls/7',
+    'https://code.example.com/projects/SHOP/repos/till/browse/release-7',
+    'https://notlinear.app/acme/issue/ENG-1',
+    'https://example.com/browse/main',
+    'https://example.com/?selectedIssue=SHOP-7',
+    'https://example.com/jira/software/c/projects/SHOP/issues/SHOP-7',
+    'https://acme.atlassian.net/jira/software/c/projects/SHOP/issues',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'acme/shop#7',
+    'https://github.com/acme/shop/issues',
+    'https://github.com/acme/shop/pull/new/fix',
+    'https://notgithub.com/acme/shop/issues/7',
+    'https://pages.codeberg.example/acme/shop/issues/7',
+    'https://gitlab.com/groups/acme/-/issues/7',
+    'mailto:a@example.com',
+    '#482',
+  ])('%s is none', (address) => {
+    expect(readItemAddress(address)).toBeNull()
+  })
+})

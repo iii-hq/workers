@@ -11,6 +11,7 @@ import {
   sideChatOf,
 } from '@/lib/chat-aside'
 import { getIiiClient } from '@/lib/iii-client'
+import { readItemAddress } from '@/lib/item-address'
 import type { Conversation } from '@/types/chat'
 
 export const LINKED_ITEMS_KEY = 'linked_items'
@@ -111,6 +112,10 @@ export function linkedItems(
 
 export const isPullRequest = (item: LinkedItem) => item.kind === 'pull_request'
 
+/** The service's own word for where it stands, else ours. */
+export const linkedItemState = (item: LinkedItem): string | null =>
+  item.state ? (item.state.name ?? STATE_LABEL[item.state.category]) : null
+
 /** Closed without the work being done: it must not look finished. */
 export const isDropped = (item: LinkedItem) =>
   item.state?.category === 'closed' &&
@@ -138,17 +143,18 @@ export function linkHolder<
 
 /**
  * Whether an address is the item's own page or, for a pull request or an
- * issue, one below it (its files tab). What is below another page, such as a
- * whole repository, is something else.
+ * issue, another one of it: its files tab, a comment, a ticket over its board.
+ * What is below another page, such as a whole repository, is something else.
  */
 export function isPageOf(item: LinkedItem, address: string): boolean {
   const own = item.url?.toLowerCase()
+  if (!own) return false
   const other = address.toLowerCase()
-  if (!own || !other.startsWith(own)) return false
-  const rest = other.slice(own.length)
+  if (other === own) return true
+  if (!isPullRequest(item) && item.kind !== 'issue') return false
   return (
-    !rest ||
-    ((isPullRequest(item) || item.kind === 'issue') && /^[/?#]/.test(rest))
+    readItemAddress(address)?.page.toLowerCase() === own ||
+    (other.startsWith(own) && /^[/?#]/.test(other.slice(own.length)))
   )
 }
 
