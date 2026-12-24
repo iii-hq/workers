@@ -66,7 +66,9 @@ observer of a function sessions share (`coder::read-file`, an MCP tool,
 payloads included. Each call the harness makes for a session (an agent's call,
 a deferred call, `harness::function::call`, a binding's target call) carries
 the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
-call metadata. A binding's observer captures `[input, output, caller,
+call metadata. A call of the session's own agent, made in a turn or released
+from a hold, also carries `"__harness_turn": true`; a binding's target call and
+`harness::function::call` don't. A binding's observer captures `[input, output, caller,
 metadata]`, so the envelope carries that stamp beside the engine-stamped
 `caller.worker_name`. After the binding lookup and the deletion guard, before
 conditions and the claim, the delivery hop decides; the first rule that matches

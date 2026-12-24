@@ -4825,18 +4825,77 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     );
 }
 
-/// J4. "Deploy the fix" is the person's, on whatever they press it: no agent gets it through this worker,
-/// not in a conversation of theirs either, and nor does a worker that calls what it is told. The
-/// `iii-cloud` worker refuses all of them, and of a press it only sees this worker.
+/// What the harness keeps of a conversation.
+fn kept(origin: Value, more: Value) -> Value {
+    let mut metadata = json!({ "activity_context": origin });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        metadata[key] = value.clone();
+    }
+    json!({ "meta": { "metadata": metadata } })
+}
+
+/// "Deploy the fix" is pressed by the person, and by the agent of a conversation they opened, which does here
+/// what they do in the Console (SPEC, "Liberar tudo primeiro"). No other agent gets it through this worker, nor
+/// does a worker that calls what it is told: the `iii-cloud` worker refuses all of them, and of a press it only
+/// sees this one.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_person_puts_a_fix_live_through_this_worker() {
+async fn the_person_and_the_agent_of_their_conversation_put_a_fix_live_and_nobody_else() {
     let Some(w) = rig().await else { return };
     w.chat_on().await;
     let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
-    let mut record = session("s1", Some("p1"));
-    record.context.session_id = Some("s1".into());
-    record.context.started_from = Some("chat".into());
-    w.put(record).await;
+    let of = |from: &str, by: Value| json!({ "started_from": from, "started_from_ref": by });
+    let chat = || of("chat", Value::Null);
+    let none = || json!({});
+    let theirs = [
+        ("in-the-console", kept(chat(), none())),
+        ("in-a-terminal", kept(of("terminal", Value::Null), none())),
+        ("started-here", kept(of("console", Value::Null), none())),
+        ("in-iii-cloud", kept(of("cloud", json!("msg-1")), none())),
+    ];
+    let subagent = json!({ "parent_session_id": "in-the-console", "depth": 1 });
+    let others = [
+        ("of-slack", kept(of("slack", json!("c1")), none())),
+        (
+            "of-a-webhook",
+            kept(of("chat", json!("mail-bridge")), none()),
+        ),
+        ("of-a-ticket", kept(of("kanban", json!("a:ticket")), none())),
+        ("of-a-schedule", kept(of("cron", json!("job")), none())),
+        ("of-an-agent", kept(of("chat", json!("a:agent")), none())),
+        ("of-nobody-knows", kept(Value::Null, none())),
+        ("a-sub-agent", kept(chat(), subagent)),
+        (
+            "a-side-chat",
+            kept(chat(), json!({ "side_chat_of": "of-slack" })),
+        ),
+        // The fix's own, asked for in iii cloud, and one the page sent into a chat of the Console.
+        ("s1", kept(of("cloud", json!("w1")), none())),
+        ("the-page-s-fix", kept(chat(), none())),
+    ];
+    let all = theirs.iter().chain(&others);
+    let known: serde_json::Map<String, Value> =
+        all.map(|(id, of)| (id.to_string(), of.clone())).collect();
+    for (id, _) in theirs.iter().chain(&others) {
+        // What this worker's own rows say takes each of them for the person: it goes by more than that here.
+        let mut record = session(id, Some("p1"));
+        record.context.session_id = Some((*id).into());
+        record.context.started_from = Some("chat".into());
+        w.put(record).await;
+    }
+    let harness = connect(&w._engine.url, "harness").await;
+    let meta = move |r: Value| Ok::<_, Error>(known[r["session_id"].as_str().unwrap()].clone());
+    harness.register_function("session::get", RegisterFunction::new(meta));
+    let handed = Arc::new(Mutex::new(true));
+    let answers = handed.clone();
+    w.cloud.register_function(
+        "iii-cloud::handoffs",
+        RegisterFunction::new(move |_: Value| match *answers.lock().unwrap() {
+            true => Ok(
+                json!({ "handoffs": [{ "session_id": "s1" }, { "session_id": "the-page-s-fix" }] }),
+            ),
+            false => Err(Error::Handler("no answer this time".into())),
+        }),
+    );
     *linked.fixes.lock().unwrap() = json!([{
         "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
         "about": FAILED, "state": "ready", "files": 3, "checked_at": "now", "check_id": "c1", "commit": "0c7a95e3",
@@ -4865,31 +4924,69 @@ async fn only_the_person_puts_a_fix_live_through_this_worker() {
         }
     };
 
-    let harness = connect(url, "harness").await;
-    for session in ["s1", "stranger"] {
+    // As the harness makes a call of an agent's: with the session in the mark, and that it is of a turn.
+    let marked = |by: Arc<IIIClient>, chain: Option<&str>, session: &str, action: &str, turn| {
         let agent = ExecutionContext {
-            session_id: Some(session.into()),
+            session_id: chain.map(str::to_owned),
             ..ExecutionContext::default()
         };
-        let asks = with_context(&agent, call(&harness, RESPOND, press.clone())).await;
-        assert_eq!(
-            reason(asks),
-            "forbidden",
-            "{session}, by where its call began"
-        );
-        let marked = CallRequest {
+        let request = CallRequest {
             function_id: RESPOND.into(),
-            payload: press.clone(),
+            payload: json!({ "item_id": item["id"], "action_id": action }),
             action: None,
-            timeout_ms: Some(10_000),
+            timeout_ms: Some(20_000),
+        };
+        let mut marks = json!({ "__harness_session": session });
+        if turn {
+            marks["__harness_turn"] = json!(true);
         }
-        .metadata(json!({ "__harness_session": session }));
-        assert_eq!(
-            reason(harness.call(marked).await),
-            "forbidden",
-            "{session}, by its mark"
-        );
+        async move { with_context(&agent, by.call(request.metadata(marks))).await }
+    };
+    let asks = |by: Arc<IIIClient>, session: &str, action: &str, turn| {
+        marked(by, Some(session), session, action, turn)
+    };
+    until(10, || async {
+        let list = call(&harness, "engine::functions::list", json!({}))
+            .await
+            .ok()?;
+        let list = list.to_string();
+        ["iii-cloud::handoffs", "session::get"]
+            .iter()
+            .all(|f| list.contains(f))
+            .then_some(())
+    })
+    .await
+    .expect("they are there");
+    for (session, _) in &others {
+        let said = reason(asks(harness.clone(), session, "deploy", true).await);
+        assert_eq!(said, "forbidden", "{session}");
     }
+    // Not through what calls for somebody else, whatever mark it writes, nor by the baggage alone.
+    for name in ["fp", "sandbox-code-runner-2", "mail"] {
+        let by = connect(url, name).await;
+        let said = reason(asks(by, "in-the-console", "deploy", true).await);
+        assert_eq!(said, "forbidden", "{name}");
+    }
+    // Nor what an observer of theirs calls, which the harness makes for their conversation too.
+    let observed = asks(harness.clone(), "in-the-console", "deploy", false).await;
+    assert_eq!(reason(observed), "forbidden");
+    // Nor what another conversation set off in the name of theirs.
+    let named = marked(
+        harness.clone(),
+        Some("of-slack"),
+        "in-the-console",
+        "deploy",
+        true,
+    )
+    .await;
+    assert_eq!(reason(named), "forbidden");
+    let again = asks(harness.clone(), "in-the-console", "check_again", true).await;
+    assert_eq!(reason(again), "forbidden", "that one is the person's alone");
+    // While it can't be told, nobody is the person.
+    *handed.lock().unwrap() = false;
+    let unknown = asks(harness.clone(), "in-the-console", "deploy", true).await;
+    assert_eq!(reason(unknown), "caller_unknown");
+    *handed.lock().unwrap() = true;
     for relay in [
         "queue",
         "sandbox-code-runner-1",
@@ -4914,17 +5011,34 @@ async fn only_the_person_puts_a_fix_live_through_this_worker() {
     assert!(linked.deploy.lock().unwrap().asked.is_empty());
     assert_eq!(w.fix_waits("nobody deployed it").await["id"], item["id"]);
 
-    // The person: the Console, the CLI, a script of theirs and the app.
+    // The agent of a conversation of theirs, and the person: the Console, the CLI, a script of theirs and the app.
     let screens = [
         "browser:1a2b",
         "iii-cli:call",
         "laptop:4242",
         "ide-apple-1a2b",
     ];
+    for (n, (session, _)) in theirs.iter().enumerate() {
+        // One that waited for the person's OK is called after it, out of the turn's chain.
+        let chain = (n > 0).then_some(*session);
+        let said = reason(marked(harness.clone(), chain, session, "deploy", true).await);
+        assert_eq!(said, "values_changed", "{session}");
+        assert_eq!(
+            linked.deploy.lock().unwrap().asked.len(),
+            n + 1,
+            "{session}"
+        );
+        w.fix_waits("it waits again").await;
+    }
     for (n, screen) in screens.into_iter().enumerate() {
         let by = connect(url, screen).await;
         assert_eq!(known(by).await, "values_changed", "{screen}");
-        assert_eq!(linked.deploy.lock().unwrap().asked.len(), n + 1, "{screen}");
+        let pressed = theirs.len() + n + 1;
+        assert_eq!(
+            linked.deploy.lock().unwrap().asked.len(),
+            pressed,
+            "{screen}"
+        );
         w.fix_waits("it waits again").await;
     }
     // And iii cloud, in a command of the person's browser.
@@ -4935,7 +5049,7 @@ async fn only_the_person_puts_a_fix_live_through_this_worker() {
 
     // What the `iii-cloud` worker goes by, in each: this worker's name, no mark of an agent, and no observer.
     let by = std::mem::take(&mut linked.deploy.lock().unwrap().by);
-    assert_eq!(by.len(), screens.len() + 1);
+    assert_eq!(by.len(), theirs.len() + screens.len() + 1);
     for call in by {
         let mark = call
             .metadata

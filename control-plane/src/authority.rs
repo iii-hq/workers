@@ -15,7 +15,8 @@ use iii_activity::{
     Actor, Authority, ExecutionContext, IIICLOUD_REFERENCE, Origin, Via, caller_functions,
 };
 use iii_sdk::Error;
-use serde_json::Value;
+use iii_sdk::protocol::CallRequest;
+use serde_json::{Value, json};
 
 use rusqlite::OptionalExtension;
 
@@ -179,10 +180,7 @@ pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
     }
     let registers = caller_functions(&ctx.iii).await.map_err(|error| {
         tracing::warn!(%error, "could not tell who asks for what only the person does");
-        remote(
-            "caller_unknown",
-            "Could not check who is asking, so nothing changed. Try again in a minute.",
-        )
+        cannot_tell()
     })?;
     let not_the_person = registers.iter().any(|function| {
         function["function_id"] == IIICLOUD_REFERENCE
@@ -193,6 +191,87 @@ pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
         return Err(remote("forbidden", why));
     }
     Ok(())
+}
+
+/// The person ([`person_here`]), or the agent of a conversation they opened,
+/// which does here whatever they do in the Console (SPEC, "Liberar tudo
+/// primeiro"). Never what calls for somebody else, nor any other agent.
+pub async fn person_or_their_agent(ctx: &Ctx, why: &str) -> Result<(), Error> {
+    let Some(session) = current().actor.session_id else {
+        return person_here(ctx, why).await;
+    };
+    if in_a_turn_of(&session) && is_the_persons(ctx, &session).await? {
+        return Ok(());
+    }
+    Err(remote("forbidden", why))
+}
+
+const HARNESS: &str = "harness";
+const TURN_STAMP: &str = "__harness_turn";
+
+/// The harness itself makes this call, for this session's agent in a turn (its
+/// `TURN_STAMP`): not for an observer of it. Through anything else (a queue,
+/// `fp`, `code-runner`, another worker) only the baggage names the session, and
+/// a mark is whatever its sender wrote.
+fn in_a_turn_of(session: &str) -> bool {
+    let Some(call) = iii_sdk::current_invocation() else {
+        return false;
+    };
+    let marks = call.metadata.unwrap_or_default();
+    call.activation.is_none()
+        && call.caller.and_then(|by| by.worker_name).as_deref() == Some(HARNESS)
+        && marks[SESSION_STAMP] == session
+        && marks[TURN_STAMP] == true
+}
+
+/// Whether the person opened a conversation, as `heard::is_the_persons` of the
+/// `iii-cloud` worker tells it: in the Console, the app, a terminal or iii
+/// cloud, by the origin the harness keeps of it and never by what it says. The
+/// words of any other (a channel, a schedule, a webhook, a ticket, another
+/// worker) may be anybody's. No sub-agent, side chat or fix counts. An error
+/// when it can't be told now.
+async fn is_the_persons(ctx: &Ctx, session: &str) -> Result<bool, Error> {
+    let (chat, handed) = tokio::try_join!(
+        ask(ctx, "session::get", json!({ "session_id": session })),
+        ask(ctx, "iii-cloud::handoffs", json!({})),
+    )?;
+    let kept = &chat["meta"]["metadata"];
+    let from = &kept["activity_context"];
+    let opened = match from["started_from"].as_str() {
+        // iii cloud's own names what they asked for there.
+        Some("cloud") => true,
+        // With a reference, an agent or a worker opened it.
+        Some("chat" | "terminal" | "console") => from["started_from_ref"].is_null(),
+        _ => false,
+    };
+    let of_another = kept["side_chat_of"].is_string() || kept["parent_session_id"].is_string();
+    // One iii cloud asked for has its origin, and one the page sent may be in a
+    // chat of the Console: the worker knows them all.
+    let a_fix = match handed["handoffs"].as_array() {
+        Some(all) => all.iter().any(|h| h["session_id"] == session),
+        None => return Err(cannot_tell()),
+    };
+    Ok(opened && !of_another && !a_fix)
+}
+
+async fn ask(ctx: &Ctx, function: &str, payload: Value) -> Result<Value, Error> {
+    let request = CallRequest {
+        function_id: function.into(),
+        payload,
+        action: None,
+        timeout_ms: Some(10_000),
+    };
+    ctx.iii.call(request).await.map_err(|error| {
+        tracing::warn!(%error, function, "could not tell whose conversation asks");
+        cannot_tell()
+    })
+}
+
+fn cannot_tell() -> Error {
+    remote(
+        "caller_unknown",
+        "Could not check who is asking, so nothing changed. Try again in a minute.",
+    )
 }
 
 /// How the engine names the connection of a console's page (`iii-browser-sdk`).

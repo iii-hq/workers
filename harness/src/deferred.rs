@@ -470,7 +470,7 @@ async fn settle(
             // checks.
             let raw = crate::functions::observe::invoke(
                 deps,
-                &engine,
+                &engine.in_a_turn(),
                 &policy,
                 &function_id,
                 checkpoint.namespace.as_deref(),

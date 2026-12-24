@@ -110,6 +110,13 @@ impl std::fmt::Display for DispatchError {
 /// `metadata`, sees the session id.
 pub const SESSION_STAMP: &str = "__harness_session";
 
+/// Beside [`SESSION_STAMP`], `true` on a call the session's agent makes in a
+/// turn of it. Not on what the harness calls for a session otherwise: an
+/// observer's target, or `harness::function::call`, whose caller names the
+/// session. A callee that lets a conversation's agent act for the person goes
+/// by it (`control-plane`).
+pub const TURN_STAMP: &str = "__harness_turn";
+
 /// The call metadata of a call made for `session_id`.
 pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
@@ -122,6 +129,8 @@ pub struct EngineClient {
     compose: ComposeScope,
     /// The session [`Self::dispatch`] calls for, stamped on each call.
     session: Option<String>,
+    /// Those calls are the agent's own, in a turn ([`TURN_STAMP`]).
+    in_a_turn: bool,
 }
 
 impl EngineClient {
@@ -131,6 +140,15 @@ impl EngineClient {
             timeout_ms,
             compose: ComposeScope::from_env(),
             session: None,
+            in_a_turn: false,
+        }
+    }
+
+    /// This client, dispatching what an agent calls in its turn.
+    pub fn in_a_turn(&self) -> Self {
+        Self {
+            in_a_turn: true,
+            ..self.clone()
         }
     }
 
@@ -178,7 +196,11 @@ impl EngineClient {
         // Target the resolved namespace; the SDK defaults it when none is named.
         let mut request = request.namespace(target_namespace);
         if let Some(session) = &self.session {
-            request = request.metadata(session_stamp(session));
+            let mut stamp = session_stamp(session);
+            if self.in_a_turn {
+                stamp[TURN_STAMP] = json!(true);
+            }
+            request = request.metadata(stamp);
         }
         let call = self.iii.call(request);
         let result = match baseline {
@@ -1154,12 +1176,16 @@ mod tests {
             .await
             .unwrap();
         engine.dispatch("svc::work", None, json!({})).await.unwrap();
+        let turns = engine.in_a_turn().for_session("s_1");
+        turns.dispatch("svc::work", None, json!({})).await.unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent.len(), 3, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
+        let of_a_turn = json!({ SESSION_STAMP: "s_1", TURN_STAMP: true });
+        assert_eq!(sent[2]["metadata"], of_a_turn);
     }
 }

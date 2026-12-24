@@ -3185,7 +3185,7 @@ async fn finish_step(
                 ) {
                 Box::pin(crate::functions::observe::invoke(
                     deps,
-                    &engine,
+                    &engine.in_a_turn(),
                     &policy,
                     &call.function_id,
                     call.namespace.as_deref(),
@@ -3199,7 +3199,7 @@ async fn finish_step(
                 .await
             } else {
                 let dispatch = {
-                    let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
+                    let (deps, engine, policy) = (deps.clone(), engine.in_a_turn(), policy.clone());
                     let (function_id, args) = (call.function_id.clone(), eff_args.clone());
                     let (session_id, options) = (record.session_id.clone(), record.options.clone());
                     let call_namespace = call.namespace.clone();

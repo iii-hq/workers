@@ -670,20 +670,20 @@ fn refused(reason: &str, message: &str) -> Value {
     json!({ "status": "refused", "message": message, "reason": reason })
 }
 
-/// An agent answers many items for the person, in a conversation of theirs, but never what the `iii-cloud` worker
-/// keeps for the person alone: that worker sees only this one call, and can't tell who asked it to.
-async fn only_the_person(ctx: &Ctx, why: &str) -> Result<(), Value> {
-    let who = crate::authority::person_here(ctx, why).await;
-    who.map_err(|error| match error {
+/// The `iii-cloud` worker keeps both presses for the person, and sees only this worker: who asks is told here.
+fn no(error: iii_sdk::Error) -> Value {
+    match error {
         iii_sdk::Error::Remote { code, message, .. } => refused(&code, &message),
         error => refused("failed", &error.to_string()),
-    })
+    }
 }
 
-/// The person's "Ask to check it again", from the item: it would renew what a fix may do with no OK.
+/// The person's "Ask to check it again", from the item. An agent answers many items for the person, in a
+/// conversation of theirs, but never this one: it would renew what a fix may do with no OK.
 pub(super) async fn check_again(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
-    if let Err(no) = only_the_person(ctx, "Only the person asks to check it again.").await {
-        return no;
+    let why = "Only the person asks to check it again.";
+    if let Err(error) = crate::authority::person_here(ctx, why).await {
+        return no(error);
     }
     let press = match crate::authority::on_the_page() {
         true => Press::Page,
@@ -742,12 +742,12 @@ async fn ask_again(
     Ok(())
 }
 
-const ONLY_YOU_DEPLOY: &str = "Only the person puts a fix live, with \"Deploy the fix\": in Activity on this machine, or in iii cloud.";
+const ONLY_YOU_DEPLOY: &str = "Only the person, or the agent of a conversation they opened, puts a fix live. The person presses \"Deploy the fix\" in Activity on this machine, or in iii cloud.";
 
-/// The person's "Deploy the fix", from the item.
+/// "Deploy the fix", from the item: the person's, on the screen or in words to the agent of their conversation.
 pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
-    if let Err(no) = only_the_person(ctx, ONLY_YOU_DEPLOY).await {
-        return no;
+    if let Err(error) = crate::authority::person_or_their_agent(ctx, ONLY_YOU_DEPLOY).await {
+        return no(error);
     }
     let item = item_of(ctx, id);
     let sent = match &item {

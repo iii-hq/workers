@@ -1,6 +1,7 @@
 //! The real control plane (`CONTROL_PLANE_BIN`: `cargo build` in `../control-plane`) and this worker on a real engine
 //! (`III_ENGINE_BIN`); skipped when either is unset. It asks this worker for what is the person's, and this worker goes by
-//! where a call comes from: a press gets through, whatever the person presses it on, and an agent gets nothing by it.
+//! where a call comes from: a press gets through, whatever the person presses it on, and so do their words to the agent
+//! of a conversation they opened. No other agent gets anything by it.
 
 mod support;
 
@@ -10,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_activity::{
-    ActivityRecord, Handlers, KindManifest, ObservedState, ProviderManifest, ProviderRuntime,
-    SnapshotPage,
+    ActivityRecord, ExecutionContext, Handlers, KindManifest, ObservedState, ProviderManifest,
+    ProviderRuntime, SnapshotPage,
 };
 use iii_cloud::types::{AgentPhase, HandoffKind};
 use iii_sdk::{Error, IIIClient, RegisterFunction};
@@ -45,8 +46,16 @@ fn control_plane(engine: &RealEngine) -> Option<Plane> {
     Some(Plane(child, dir))
 }
 
-/// The harness as the control plane knows it: the project of this folder, and the chat of the fix.
-async fn harness(engine: &RealEngine, s: &Setup, chat: &str) -> (Arc<IIIClient>, ProviderRuntime) {
+/// The conversation the person opened in the Console.
+const THEIRS: &str = "s-theirs";
+
+/// The harness as the control plane knows it: the project of this folder, the person's conversation, and the chats of
+/// the fixes, which it keeps as opened in the same way.
+async fn harness(
+    engine: &RealEngine,
+    s: &Setup,
+    fixes: &[&str],
+) -> (Arc<IIIClient>, ProviderRuntime) {
     let iii = engine.client("harness").await;
     let folder = s.checkout.to_string_lossy().into_owned();
     iii.register_function(
@@ -56,21 +65,25 @@ async fn harness(engine: &RealEngine, s: &Setup, chat: &str) -> (Arc<IIIClient>,
             Ok::<_, Error>(json!({ "projects": [courier] }))
         }),
     );
-    let mut record = ActivityRecord::new(
-        "default",
-        "harness",
-        "agent.session",
-        chat,
-        "Fix the release",
+    let from_chat = json!({ "activity_context": { "started_from": "chat" } });
+    iii.register_function(
+        "session::get",
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, Error>(json!({ "meta": { "metadata": from_chat, "status": "working" } }))
+        }),
     );
-    record.observed_state = ObservedState::Running;
-    record.context.project_id = Some("proj_1".into());
-    record.context.session_id = Some(chat.into());
-    // The person's own chat, whose agent answers other items for them.
-    record.context.started_from = Some("chat".into());
-    let held = record.clone();
+    let chats = fixes.iter().chain(&[THEIRS]).map(|chat| {
+        let mut record =
+            ActivityRecord::new("default", "harness", "agent.session", *chat, "A chat");
+        record.observed_state = ObservedState::Running;
+        record.context.project_id = Some("proj_1".into());
+        record.context.session_id = Some(chat.to_string());
+        record.context.started_from = Some("chat".into());
+        record
+    });
+    let held: Vec<ActivityRecord> = chats.collect();
     let handlers = Handlers::new(move |_| {
-        let activities = vec![held.clone()];
+        let activities = held.clone();
         async move {
             Ok::<_, Error>(SnapshotPage {
                 activities,
@@ -95,7 +108,7 @@ fn said(answer: Result<Value, Error>) -> String {
     }
 }
 
-/// As the harness makes an agent's call: with the mark.
+/// As the harness makes an agent's call in a turn: with its marks, and the session in the baggage.
 async fn marked(iii: &IIIClient, chat: &str, function: &str, payload: Value) -> String {
     let request = iii_sdk::CallRequest {
         function_id: function.into(),
@@ -103,8 +116,12 @@ async fn marked(iii: &IIIClient, chat: &str, function: &str, payload: Value) -> 
         action: None,
         timeout_ms: Some(20_000),
     };
-    let marked = request.metadata(json!({ "__harness_session": chat }));
-    said(iii.call(marked).await)
+    let marked = request.metadata(json!({ "__harness_session": chat, "__harness_turn": true }));
+    let turn = ExecutionContext {
+        session_id: Some(chat.into()),
+        ..ExecutionContext::default()
+    };
+    said(iii_activity::with_context(&turn, iii.call(marked)).await)
 }
 
 /// "Fix ready", as the person's screen lists it: with its button.
@@ -131,7 +148,7 @@ async fn waits(person: &IIIClient, iii: &IIIClient) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_control_plane_puts_a_fix_live_for_the_person_and_for_no_agent() {
+async fn the_control_plane_puts_a_fix_live_for_the_person_and_the_agent_of_their_conversation() {
     let Some(engine) = RealEngine::start().await else {
         eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
         return;
@@ -148,7 +165,8 @@ async fn the_control_plane_puts_a_fix_live_for_the_person_and_for_no_agent() {
     let live = s.start(fix()).await;
     let iii = engine.client("iii-cloud").await;
     register(&iii, &s);
-    let (harness, _runtime) = harness(&engine, &s, &chat).await;
+    let live = live.session_id.unwrap();
+    let (harness, _runtime) = harness(&engine, &s, &[&chat, &live]).await;
     let person = engine.client("browser:1a2b").await;
     for f in ["iii-cloud::deploy", RESPOND] {
         engine.function(&person, f).await;
@@ -157,13 +175,13 @@ async fn the_control_plane_puts_a_fix_live_for_the_person_and_for_no_agent() {
     let press = json!({ "item_id": item["id"], "action_id": "deploy" });
     let deploy = json!({ "handoff_id": id });
 
-    // An agent: straight to this worker, and through the control plane.
-    for chat in [Some(&chat), live.session_id.as_ref()]
-        .into_iter()
-        .flatten()
-    {
+    // An agent straight to this worker, the one of their conversation too.
+    for chat in [&chat, &live, THEIRS] {
         let straight = marked(&harness, chat, "iii-cloud::deploy", deploy.clone()).await;
         assert_eq!(straight, "PERSON_ONLY");
+    }
+    // The agent of a fix, through the control plane: this worker says whose chat it is.
+    for chat in [&chat, &live] {
         let through = marked(&harness, chat, RESPOND, press.clone()).await;
         assert_eq!(through, "forbidden");
     }
@@ -189,8 +207,11 @@ async fn the_control_plane_puts_a_fix_live_for_the_person_and_for_no_agent() {
     assert_eq!(waits(&person, &iii).await["id"], item["id"]);
     assert!(s.writes().is_empty(), "{:?}", s.writes());
 
-    // The person, on the Console: this worker takes the press from the control plane, as far as this machine's `gh`,
-    // which has no account here.
+    // The agent of the person's conversation, and the person on the Console: this worker takes the press from the
+    // control plane, as far as this machine's `gh`, which has no account here.
+    let theirs = marked(&harness, THEIRS, RESPOND, press.clone()).await;
+    assert_eq!(theirs, "gh_failed");
+    assert_eq!(waits(&person, &iii).await["id"], item["id"]);
     let answer = said(call(&person, RESPOND, press).await);
     assert_eq!(answer, "gh_failed");
 }
