@@ -85,14 +85,14 @@ describe('parseEnv', () => {
   // The Rust file reader keeps a quote that never closes as plain text (the fixture); a pasted text reads it as
   // unread, with no value, and the keys after it still read.
   const unclosed = (v: string) => v.startsWith('"') || v.startsWith("'")
-  it.each(envCases as { text: string; expected: { name: string; value: string }[] }[])('reads the shared case %#', ({
-    text,
-    expected,
-  }) => {
-    expect(parseEnv(text)).toEqual(
-      expected.map((e) => (unclosed(e.value) ? { name: e.name, value: '', unread: true } : e)),
-    )
-  })
+  it.each(envCases as { text: string; expected: { name: string; value: string }[] }[])(
+    'reads the shared case %#',
+    ({ text, expected }) => {
+      expect(parseEnv(text)).toEqual(
+        expected.map((e) => (unclosed(e.value) ? { name: e.name, value: '', unread: true } : e)),
+      )
+    },
+  )
 
   it('a quote that never closes swallows nothing: the keys after it still read', () => {
     expect(parseEnv('JWT_SECRET="abc\\"\nSTRIPE_KEY=sk_live_123\nSENTRY_DSN="https://x"\nLAST=1')).toEqual([
@@ -233,6 +233,8 @@ describe('the groups', () => {
     expect(byText(row, 'Show')?.getAttribute('aria-pressed')).toBe('false')
     await click(byText(row, 'Show'))
     expect(input('SESSION_SECRET').hasAttribute('data-masked')).toBe(false)
+    // In the console's broadcast mode it stays covered.
+    expect(input('SESSION_SECRET').hasAttribute('data-broadcast-field')).toBe(true)
     await click(byText(row, 'Hide'))
     expect(input('SESSION_SECRET').hasAttribute('data-masked')).toBe(true)
     await click(byText(row, 'One line'))

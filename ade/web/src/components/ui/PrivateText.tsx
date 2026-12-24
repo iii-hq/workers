@@ -1,4 +1,5 @@
 import { Fragment, useState } from 'react'
+import { useBroadcasting } from '@/lib/broadcast/store'
 import { cn } from '@/lib/utils'
 import { Pressable } from './Pressable'
 
@@ -56,7 +57,7 @@ export interface PrivateTextProps {
  * A personal detail (an account's email, an address), covered until the
  * pointer is on it, so it isn't in every screenshot. A tap, a click or Enter
  * keeps it shown until the next one. The real text is only in the page while
- * it shows.
+ * it shows. In broadcast mode nothing shows it.
  */
 export function PrivateText({
   value,
@@ -66,11 +67,13 @@ export function PrivateText({
   className,
 }: PrivateTextProps) {
   const [hovered, setHovered] = useState(false)
+  const broadcasting = useBroadcasting()
   // The value it was kept shown for: another one starts covered.
   const [keptFor, setKeptFor] = useState<string | null>(null)
-  if (keptFor !== null && keptFor !== value) setKeptFor(null)
-  const kept = held || keptFor === value
-  const shown = hovered || kept
+  if (keptFor !== null && (broadcasting || keptFor !== value)) setKeptFor(null)
+  const kept = !broadcasting && (held || keptFor === value)
+  // One careless move of the pointer would show it to everybody watching.
+  const shown = !broadcasting && (hovered || kept)
   // One grid cell for both texts: showing the real one never makes the box
   // narrower, or it would slip from under the pointer and flicker.
   const text = (
@@ -118,10 +121,17 @@ export function PrivateText({
   return (
     <Pressable
       {...props}
-      aria-label={shown ? `${value} (${what})` : `Show ${what}`}
+      aria-label={
+        broadcasting
+          ? `${what} hidden in broadcast mode`
+          : shown
+            ? `${value} (${what})`
+            : `Show ${what}`
+      }
       aria-pressed={kept}
+      aria-disabled={broadcasting || undefined}
       className={cn('rounded-xs', box)}
-      onClick={() => setKeptFor(kept ? null : value)}
+      onClick={() => setKeptFor(kept || broadcasting ? null : value)}
     >
       {text}
     </Pressable>

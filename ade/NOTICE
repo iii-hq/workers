@@ -13,8 +13,9 @@ OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 (https://simpleicons.org, CC0 1.0).
 
 The made-up text under a hidden detail (`madeUpText` in
-web/src/components/ui/PrivateText.tsx) is T3 Code's too, from commit
-0c3fffa211b. T3 Code is under this license:
+web/src/components/ui/PrivateText.tsx) and broadcast mode's masks and patterns
+(web/src/lib/broadcast: mask.ts, sensitive.ts and broadcast.css) are T3 Code's
+too, from commit 0c3fffa211b, changed as the files say. T3 Code is under this license:
 
 MIT License
 

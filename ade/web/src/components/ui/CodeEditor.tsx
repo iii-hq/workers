@@ -1,6 +1,7 @@
 import type * as monacoNs from 'monaco-editor'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
+import { useBroadcasting } from '@/lib/broadcast/store'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
@@ -502,7 +503,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       completions,
       fill = false,
       lineNumbers = false,
-      wordWrap = true,
+      wordWrap: wantsWordWrap = true,
       minimap = false,
       fontSize,
       selectionActions: callerActions,
@@ -513,6 +514,9 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     },
     ref,
   ) => {
+    // A wrapped line is several lines to broadcast mode, which would hide
+    // only a part of a key or miss it.
+    const wordWrap = !useBroadcasting() && wantsWordWrap
     const hostRef = React.useRef<HTMLDivElement>(null)
     const fallbackRef = React.useRef<HTMLTextAreaElement>(null)
     const editorRef = React.useRef<monacoNs.editor.IStandaloneCodeEditor>(null)

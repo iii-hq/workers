@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { Sheet } from '@/components/ui/Sheet'
+import { BroadcastBadge } from '@/components/workspace/BroadcastBadge'
 import {
   hashForSettingsLanding,
   hashForStandalone,
@@ -15,6 +16,7 @@ import {
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useThemePreference } from '@/hooks/use-theme'
+import { isBroadcasting, setBroadcasting } from '@/lib/broadcast/store'
 import {
   ConversationsProvider,
   type InjectableUiRuntime,
@@ -64,6 +66,7 @@ export function Standalone({
   }, [route])
   const narrowSettings = useMediaQuery('(max-width: 639px)')
   useKeybindings({
+    'app.broadcast': () => setBroadcasting(!isBroadcasting()),
     'app.settings': () => {
       if (settingsOpen) tryNavigate(closeSettings)
       else window.location.hash = hashForSettingsLanding(narrowSettings)
@@ -87,6 +90,7 @@ export function Standalone({
           ) : null}
         </div>
         <ExtOverlays />
+        {settingsOpen ? null : <BroadcastBadge floating />}
         {settingsOpen ? (
           <ConfigurationOverlay
             theme={theme}
