@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import type { OlderConversations } from '@/hooks/use-older-conversations'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -77,6 +78,7 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
+import { OlderChats } from './OlderChats'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -85,6 +87,8 @@ import './conversation-tree.css'
 
 interface ConversationSidebarProps {
   conversations: Conversation[]
+  /** The chats past the end of `conversations`, read as the list is scrolled. */
+  older?: OlderConversations
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -258,6 +262,7 @@ function loadListView(): ConversationListView {
 
 export function ConversationSidebar({
   conversations,
+  older,
   activeId,
   narrow = false,
   toggleGutter = false,
@@ -1096,7 +1101,11 @@ export function ConversationSidebar({
     >
       {item.kind === 'empty' ? (
         <div className={cn(uiClasses.treeItem, 'conversation-project-empty')}>
-          <span className={uiClasses.treeItemLabel}>No conversations yet</span>
+          <span className={uiClasses.treeItemLabel}>
+            {older?.hasMore
+              ? 'No recent conversations'
+              : 'No conversations yet'}
+          </span>
         </div>
       ) : item.kind === 'more' ? (
         <Pressable
@@ -1237,7 +1246,11 @@ export function ConversationSidebar({
         {sections.length === 0 ? (
           <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
             {started.length === 0 ? (
-              'No chats yet. Start one with New chat.'
+              older?.hasMore ? (
+                'No recent chats.'
+              ) : (
+                'No chats yet. Start one with New chat.'
+              )
             ) : (
               <>
                 {/* Every chat is hidden by the kind filter, not missing:
@@ -1281,6 +1294,9 @@ export function ConversationSidebar({
               : items.map(renderItem)}
           </div>
         )}
+        {older ? (
+          <OlderChats older={older} shown={roots.length} scrollRef={listRef} />
+        ) : null}
       </div>
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
