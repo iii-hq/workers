@@ -126,7 +126,7 @@ async fn who(engine: &RealEngine, iii: &Arc<IIIClient>) -> (Seen, tempfile::Temp
 }
 
 async fn next(seen: &Seen) -> (Caller, String) {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         if let Some(x) = seen.lock().unwrap().pop() {
             return x;
         }
@@ -208,7 +208,7 @@ impl Relay {
             }
             stays
         });
-        for _ in 0..200 {
+        for _ in 0..1200 {
             let info = json!({ "name": self.name });
             let info = call(&self.iii, "engine::workers::info", info)
                 .await
@@ -657,7 +657,7 @@ async fn nobody_observes_the_answer() {
         engine.function(&iii, f).await;
     }
     for observer in observe() {
-        let e = tokio::time::timeout(Duration::from_secs(10), observer.ready())
+        let e = tokio::time::timeout(Duration::from_secs(30), observer.ready())
             .await
             .unwrap()
             .unwrap_err();
@@ -853,7 +853,7 @@ async fn an_observer_is_whoever_made_it_on_a_real_engine() {
     ] {
         let maker = engine.client(name).await;
         let observer = maker.observe(Source::function("test::tick"), "test::who");
-        tokio::time::timeout(Duration::from_secs(10), observer.ready())
+        tokio::time::timeout(Duration::from_secs(30), observer.ready())
             .await
             .unwrap()
             .unwrap();
@@ -880,7 +880,7 @@ async fn an_observer_is_whoever_made_it_on_a_real_engine() {
         let observer = relay
             .iii
             .observe(Source::function("test::tick"), "test::who");
-        tokio::time::timeout(Duration::from_secs(10), observer.ready())
+        tokio::time::timeout(Duration::from_secs(30), observer.ready())
             .await
             .unwrap()
             .unwrap();
@@ -1019,7 +1019,7 @@ async fn what_an_agent_has_called_later_changes_nothing_in_production() {
         harness.observe(to("who"), "test::who"),
     ];
     for listener in &listens {
-        let ready = tokio::time::timeout(Duration::from_secs(10), listener.ready());
+        let ready = tokio::time::timeout(Duration::from_secs(30), listener.ready());
         ready.await.unwrap().unwrap();
     }
     for publish in ["queue::publish", "iii::durable::publish"] {

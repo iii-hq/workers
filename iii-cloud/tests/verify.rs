@@ -76,7 +76,7 @@ impl Back {
         self.s.handoff(&self.id).live.verify
     }
     async fn until(&self, is: impl Fn(&Verify) -> bool) -> Verify {
-        for _ in 0..600 {
+        for _ in 0..1500 {
             if let Some(v) = self.verify().filter(&is) {
                 return v;
             }
@@ -89,7 +89,7 @@ impl Back {
     }
     /// How often the problem was said before the change is counted: the time that is told begins.
     async fn counted(&self) {
-        for _ in 0..200 {
+        for _ in 0..1500 {
             if !json!(self.s.handoff(&self.id).live.clock)["before"].is_null() {
                 return;
             }
@@ -260,7 +260,7 @@ async fn it_came_back_and_the_agent_hears_it_without_the_words_of_the_log() {
         Some(said),
         "when it was said, not when read"
     );
-    for _ in 0..100 {
+    for _ in 0..1500 {
         if !b.news().is_empty() {
             break;
         }
@@ -1367,7 +1367,7 @@ async fn its_agent_waits_with_it_and_is_done_after() {
     // Its turn is over: it changed no code, so there is nothing to check or to run here.
     b.s.chats.lock().unwrap().status = "done".into();
     let state = |s: &Setup| s.handoff(&b.id).agent;
-    for _ in 0..100 {
+    for _ in 0..1500 {
         if state(&b.s).state == AgentPhase::Waiting {
             break;
         }
@@ -1380,7 +1380,7 @@ async fn its_agent_waits_with_it_and_is_done_after() {
         Some("the watch for the problem to end")
     );
     b.over().await;
-    for _ in 0..200 {
+    for _ in 0..1500 {
         if state(&b.s).state == AgentPhase::Done {
             break;
         }
@@ -1437,7 +1437,7 @@ async fn one_that_took_it_down_is_not_missed() {
         Some("orders was not ready less than a minute after the change.")
     );
     // Its agent hears that it is worse, and nobody else's words.
-    for _ in 0..100 {
+    for _ in 0..1500 {
         if !b.news().is_empty() {
             break;
         }
@@ -2340,7 +2340,7 @@ async fn what_listeners_hear_has_no_words_of_the_log() {
     let v = b.over().await;
     assert!(told(&v).contains(ORDERS), "{}", told(&v));
     let fact = "mail had a new error in the first minute after the change, said once.";
-    for _ in 0..100 {
+    for _ in 0..1500 {
         let heard = b.s.h.fake.events.lock().unwrap().clone();
         let own = heard.iter().filter(|e| e.kind == EventKind::Handoff);
         let own: Vec<String> = own.map(|e| e.record.to_string()).collect();

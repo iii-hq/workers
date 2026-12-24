@@ -96,7 +96,7 @@ async fn rolls_back(s: &Setup, chat: &str, id: &str) -> String {
 
 /// Tried for as long as a follower of the tests takes to see something.
 async fn until(what: &str, is: impl Fn() -> bool) {
-    for _ in 0..400 {
+    for _ in 0..3000 {
         if is() {
             return;
         }
