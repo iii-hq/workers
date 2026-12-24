@@ -145,7 +145,7 @@ consoles: feature-detect them.
 | Surface | What it is |
 |---|---|
 | `host.pages` | `register({ id, title, configurationId?, render })` registers a page the workspace opens through `host.panels.open` or `ade::workspace::open { screen: "ext:<id>" }`, plus a nav entry. `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })` places any workspace screen, built-in ones like `traces` included, in this browser's tab without a bus round trip (optional on older consoles: feature-detect, fall back to `ade::workspace::open`); `#/worker/<scope>[/<id>]` renders it alone (Testing below). `render` receives `PageRenderProps` (below). Set `configurationId` when the worker has a configuration entry; the host places the one settings action in `PageHeader`. Never mount `WorkerConfigurationDialog` yourself. |
-| `host.functionCalls` | Chat/trace renderers. Match only the worker's function ids; return `null` to fall through. `message.description` is the harness's short activity label. `metadata: { display: true }` keeps a successful rich artifact visible while raw details stay collapsed. If raw data can contain secrets, implement a pure, total, cycle-safe `redactRaw`; the raw tab and copy action otherwise expose the original input/output. `rowSummary` returns plain text for the collapsed row's title and the line under it, for calls whose function id says little (acp-client's `agent::execute` names the command and its exit code), and `failed: true` gives a settled call the error status when its output is no `{ error }` envelope (a command that exited nonzero); the agent's description, a pending approval and a gate denial still win. |
+| `host.functionCalls` | Chat/trace renderers. Match only the worker's function ids; return `null` to fall through. `message.description` is the harness's short activity label. `metadata: { display: true }` keeps a successful rich artifact visible while raw details stay collapsed. If raw data can contain secrets, implement a pure, total, cycle-safe `redactRaw`; the raw tab and copy action otherwise expose the original input/output. `rowSummary` words the collapsed row, see *Say what happened* below. |
 | `host.observerRenderers?` | Layered observer presentation; see below. |
 | `host.configForms` | The deliberate form for one configuration entry in global Settings. There is no schema-generated fallback: every configurable worker registers one. The host owns dirty tracking, validation, save, reset and the SaveBar; honor `focusField`. `{ layout: 'full' }` only for a workbench that owns its scrolling. Form anatomy and primitives: `ade/design-console-ui` › Configuration forms. |
 | `host.providerConfigForms?` | Replace the form body for one exact `llm-router` provider id inside the model picker; provider-owned OAuth, device flow or companion login. Never solicit a plaintext API key. Props: `ProviderConfigFormProps`. |
@@ -218,6 +218,54 @@ describes the future event:
 Observe receipts and active-observer surfaces show `label`; show `action`
 only when `activity.kind === 'fired'`. Action affects presentation only.
 
+### Say what happened: `rowSummary`
+
+Word every call your worker's agents make. A row says in plain words what
+happened, names the thing it happened to, and lets the reader click it:
+
+```ts
+import { actionTitle, callState } from '@iii-dev/console-ui/row-words'
+
+rowSummary(message) {
+  const card = cardOf(message.input) // your own reader; the shape is not checked
+  if (!card) return null
+  return {
+    title: actionTitle(callState(message), ['move', 'moving', 'moved'], card.title),
+    link: { text: card.title, to: { page: 'kanban', context: { card: card.id } } },
+  }
+}
+```
+
+- `callState` reads the call: `waiting` (for the person's approval), `running`,
+  `done`, `failed`, `declined` (refused, it never ran), `stopped` (cut off, its
+  effects are unknown), `unread` (it ended in an error that is not loaded yet)
+  and `unanswered` (the turn ended first, it may never have started).
+  `actionTitle` puts the verb in that tense: "Moving Ship it", "Moved
+  Ship it", "Failed to move Ship it", "Declined to move Ship it", "Stopped
+  moving Ship it".
+- `title` replaces the function id and the agent's own `description`, which
+  then stands under it. Return `null` when you cannot say it better, and the
+  description leads again.
+- `subtitle` is the line under the title, such as `exit 1`. Leave it out and a
+  failed call says why, one the turn left without a result says that, any other
+  shows the agent's description. A pending approval and a denial always keep the
+  console's line.
+- `failed: true` is for a settled call whose output is no `{ error }` envelope,
+  such as a command that exited nonzero. Look for these in your output: a
+  success that holds a failure must not read as done.
+- `link.text` is the part of the title to click, word for word. `link.to` is
+  one of `{ session }`, `{ file, line? }` (opens in the IDE), `{ page, context? }`
+  and `{ url }` (http or https). Where the target cannot be opened, the text
+  stays plain.
+- For calls on files, `namedFiles(paths)` gives the name with its link, or "3
+  files". `failedEntries(results)` finds what failed in a batch that itself
+  succeeded.
+- For commands, `commandFailure(output)` says why one did not succeed, and
+  `withoutSecrets(line)` takes the usual credentials out. Use it for every
+  command and error line you put on a row.
+- The input can be half written while the call streams, and the output missing.
+  Everything is plain text; the console cuts it to one line.
+
 ### Shared components, hooks, format, icons
 
 `packages/console-ui/index.d.ts` is the only list of runtime exports: page
@@ -238,7 +286,7 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Two subpaths **bundle** (React-free code the console itself uses):
+These subpaths **bundle** (React-free code the console itself uses):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
@@ -248,6 +296,8 @@ Two subpaths **bundle** (React-free code the console itself uses):
   `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `namedFiles`,
+  `failedEntries`, `commandFailure`, `withoutSecrets` (*Say what happened* above).
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
@@ -366,7 +416,7 @@ Six specifiers stay external because the console's import map serves them:
 `react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`,
 `@iii-dev/console-ui`, `lucide-react`. The driver matches them **exactly**
 (`workerUiExternalsPlugin`) because esbuild's `external` list would also
-externalize `@iii-dev/console-ui/format` and `/hooks`, which must bundle.
+externalize `@iii-dev/console-ui/format`, `/row-words` and `/hooks`, which must bundle.
 Everything else bundles in. Only those six exist in the import map: a
 dependency importing another bare react-family specifier (`react-dom/server`)
 fails at `import()` time. A custom pipeline imports
