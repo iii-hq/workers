@@ -27,7 +27,11 @@ vi.mock('@/components/workspace/pane-controls', () => ({
 }))
 vi.mock('@/pages/Configuration', () => ({}))
 vi.mock('@/pages/Workers', () => ({}))
-vi.mock('@/pages/TracesV2', () => ({}))
+vi.mock('@/pages/TracesV2', () => ({
+  TracesV2: ({ visible }: { visible?: boolean }) => (
+    <span data-page="traces">{String(visible)}</span>
+  ),
+}))
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -64,6 +68,7 @@ it('updates mounted pages when their tab, column or layout changes', async () =>
         left: [
           { id: 'left', screen: 'ext:one' },
           { id: 'other', screen: 'ext:two' },
+          { id: 'traces', screen: 'traces' },
         ],
       },
     }
@@ -91,24 +96,26 @@ it('updates mounted pages when their tab, column or layout changes', async () =>
   try {
     await show('ext:one', 0)
     const first = pages()[0]
-    expect(states()).toEqual(['true', 'false', 'true'])
+    expect(states()).toEqual(['true', 'false', 'false', 'true'])
+    await show('traces', 0)
+    expect(states()).toEqual(['false', 'false', 'true', 'true'])
     await show('ext:two', 0)
-    expect(states()).toEqual(['false', 'true', 'true'])
+    expect(states()).toEqual(['false', 'true', 'false', 'true'])
     await act(() => {
       phone.matches = true
       phone.dispatchEvent(new Event('change'))
     })
-    expect(states()).toEqual(['false', 'true', 'false'])
+    expect(states()).toEqual(['false', 'true', 'false', 'false'])
     await show('ext:one', 1)
-    expect(states()).toEqual(['false', 'false', 'true'])
+    expect(states()).toEqual(['false', 'false', 'false', 'true'])
     await act(() => {
       phone.matches = false
       phone.dispatchEvent(new Event('change'))
     })
-    expect(states()).toEqual(['true', 'false', 'true'])
+    expect(states()).toEqual(['true', 'false', 'false', 'true'])
     expect(pages()[0]).toBe(first)
     await act(() => closeRight?.())
-    expect(states()).toEqual(['true', 'false', 'false'])
+    expect(states()).toEqual(['true', 'false', 'false', 'false'])
 
     await act(() => root.render(<ExtPage pageId="one" />))
     expect(states()).toEqual(['true'])

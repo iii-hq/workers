@@ -34,6 +34,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import {
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -81,13 +82,20 @@ import {
 import { useTraceFilters } from './hooks/useTraceFilters'
 import { GROUP_SAMPLE_LIMIT, useTraceGroups } from './hooks/useTraceGroups'
 import { useTraceViews } from './hooks/useTraceViews'
-import { type TracesHost, TracesProvider, useTraceSource } from './host'
+import {
+  type TracesHost,
+  TracesProvider,
+  useOnVisibilityChange,
+  useTraceSource,
+  VisibilityChangeContext,
+} from './host'
 import { turnTracesFor } from './lib/followTurn'
 import {
   defaultLabelAttribute,
   FUNCTION_GROUP_BY,
   groupsFromList,
 } from './lib/groupTraces'
+import { createHeldFeed } from './lib/heldFeed'
 import { seedSessions, seedTrace } from './lib/sessionSeed'
 import { internalFamilyOf } from './lib/spanLabel'
 import { isTraceLive } from './lib/timelineSpans'
@@ -208,24 +216,52 @@ export interface TracesViewProps extends TracesHost {
   subscribeFocus?: (listener: (traceId: string) => void) => () => void
   /** Without it, Escape closes the span panel, then the trace detail. */
   commands?: TracesCommands
+  /**
+   * Whether anybody can see the page. A host that keeps it mounted behind
+   * another pane passes `false` there: the page then hears of no change, so
+   * it asks the source for nothing, and catches up once it is seen.
+   */
+  visible?: boolean
 }
 
 export function TracesView({
   source,
   settings,
   functionCallRenderers,
+  visible = true,
   ...page
 }: TracesViewProps) {
+  // Nothing to keep before it was first seen, so nothing is mounted.
+  const [wasSeen, setWasSeen] = useState(visible)
+  if (visible && !wasSeen) setWasSeen(true)
+  const held = useMemo(() => createHeldFeed(source), [source])
+  useEffect(() => {
+    held.hold(!visible)
+  }, [held, visible])
+  if (!wasSeen) return null
   return (
     <TracesProvider
-      source={source}
+      source={held.source}
       settings={settings}
       functionCallRenderers={functionCallRenderers}
     >
-      <TracesPage {...page} />
+      <VisibilityChangeContext value={held.onVisibilityChange}>
+        <PageAsLastSeen {...page} visible={visible} />
+      </VisibilityChangeContext>
     </TracesProvider>
   )
 }
+
+/**
+ * The page with the props it was last seen with: a chat the host switches to
+ * meanwhile is followed once, when the page is seen again.
+ */
+const PageAsLastSeen = memo(
+  ({ visible: _visible, ...page }: Omit<TracesViewProps, keyof TracesHost>) => (
+    <TracesPage {...page} />
+  ),
+  (_before, { visible }) => visible === false,
+)
 
 function TracesPage({
   initialTraceId,
@@ -234,8 +270,9 @@ function TracesPage({
   sessions,
   subscribeFocus,
   commands,
-}: Omit<TracesViewProps, keyof TracesHost>) {
+}: Omit<TracesViewProps, keyof TracesHost | 'visible'>) {
   const source = useTraceSource()
+  const onVisibilityChange = useOnVisibilityChange()
   // Internal spans stay hidden until some surface grows a toggle. Pause is
   // the Activity strip's Live badge (see `LiveFeedProvider` below).
   const [showSystem] = useState(false)
@@ -719,11 +756,17 @@ function TracesPage({
   // its own late error. Progressive rendering makes this guard load-bearing
   // — a stale sweep now touches state on every page, not just at the end.
   const seedSeqRef = useRef(0)
+  // The trace whose opening read has not answered yet. A silent reload that
+  // supersedes it answers for it: without spans it says so, where the
+  // skeleton would stay up.
+  const openingRef = useRef<string | null>(null)
   const loadTraceSpans = useCallback(
     async (traceId: string, opts?: { silent?: boolean }) => {
       const seq = ++seedSeqRef.current
       const stale = () => seedSeqRef.current !== seq
       const silent = opts?.silent ?? false
+      if (!silent) openingRef.current = traceId
+      const isOpening = openingRef.current === traceId
       // Newest seed owns the progress chip from the start — a superseded
       // sweep's last reading must not survive the switch.
       setSeedProgress(null)
@@ -793,13 +836,17 @@ function TracesPage({
 
         detailSpansRef.current = detailSpans
         const wf = rebuildDetail(traceId)
-        if (wf) setIsLoadingSpans(false)
-        if (!wf && !silent) {
+        if (wf) {
+          // An earlier read may have failed.
+          setSpansError(null)
+          setIsLoadingSpans(false)
+        }
+        if (!wf && isOpening) {
           setSpansError('no span data available for this trace')
         }
       } catch (err) {
         if (stale() || err === superseded) return
-        if (!silent) {
+        if (isOpening) {
           setSpansError(
             err instanceof Error ? err.message : 'failed to load trace',
           )
@@ -807,7 +854,10 @@ function TracesPage({
       } finally {
         if (!stale()) {
           setSeedProgress(null)
-          if (!silent) setIsLoadingSpans(false)
+          if (isOpening) {
+            openingRef.current = null
+            setIsLoadingSpans(false)
+          }
         }
       }
     },
@@ -824,7 +874,9 @@ function TracesPage({
     let active = true
     let inFlight = false
     let rerun = false
+    const isTabHidden = () => document.visibilityState === 'hidden'
     const refresh = () => {
+      if (isTabHidden()) return
       if (inFlight) {
         rerun = true
         return
@@ -853,11 +905,16 @@ function TracesPage({
         refresh()
       },
     )
+    // Changes in a hidden tab are not read, so read once it is back.
+    const offVisibility = onVisibilityChange(() => {
+      if (!isPausedRef.current) refresh()
+    })
     return () => {
       active = false
       stop?.()
+      offVisibility()
     }
-  }, [selectedTraceId, loadTraceSpans, source])
+  }, [selectedTraceId, loadTraceSpans, source, onVisibilityChange])
 
   // ── Scroll anchoring across accordion swaps ──
   // Selecting a trace while another's detail is expanded ABOVE it removes a

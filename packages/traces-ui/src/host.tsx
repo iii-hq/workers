@@ -15,6 +15,7 @@ import type {
   TracesGroupByResponse,
   TracesResponse,
 } from './api/traces'
+import { type OnVisibilityChange, onVisibilityChange } from './lib/heldFeed'
 
 /**
  * The read side of a trace store. `createEngineTraceSource` implements it
@@ -148,6 +149,14 @@ function useTracesHost(): TracesHost {
 
 export function useTraceSource(): TraceSource {
   return useTracesHost().source
+}
+
+/** How the page hears of the browser tab: `TracesView` holds it with the feed. */
+export const VisibilityChangeContext =
+  createContext<OnVisibilityChange>(onVisibilityChange)
+
+export function useOnVisibilityChange(): OnVisibilityChange {
+  return useContext(VisibilityChangeContext)
 }
 
 export function useTracesSettings(): TracesSettingsStore | undefined {
