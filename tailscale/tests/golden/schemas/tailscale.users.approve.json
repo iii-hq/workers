@@ -29,14 +29,20 @@
             ]
           },
           "currently_connected": {
-            "description": "Whether any of their devices is connected now.",
-            "type": "boolean"
+            "description": "Whether any of their devices is connected now; `null` when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "device_count": {
-            "description": "Devices the user owns.",
+            "description": "Devices the user owns; `null` when the API does not say.",
             "format": "uint64",
             "minimum": 0.0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "display_name": {
             "description": "Display name.",
@@ -71,8 +77,6 @@
           }
         },
         "required": [
-          "currently_connected",
-          "device_count",
           "display_name",
           "id",
           "kind",
