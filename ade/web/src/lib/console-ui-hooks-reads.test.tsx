@@ -197,6 +197,23 @@ describe('reading again', () => {
     expect(page.now.data).toBe('two')
   })
 
+  it('leaves a slow read alone that began after the event', async () => {
+    const page = await open()
+    await page.event()
+    await pass(2_000)
+    // The second read knows of the event. The first one ends beside it.
+    await page.reads[0].answer('one')
+    await pass(3_000)
+    await look(true)
+    await look(false)
+    await pass(30_000)
+    expect(page.reads).toHaveLength(2)
+    await page.reads[1].answer('two')
+    await pass(60_000)
+    expect(page.reads).toHaveLength(2)
+    expect(page.now).toMatchObject({ data: 'two', fresh: true })
+  })
+
   it('refresh reads at once and drops what was on its way', async () => {
     const page = await open()
     await page.refresh()
@@ -298,6 +315,65 @@ describe('reading again', () => {
     expect(page.reads).toHaveLength(1)
     await page.render(['b'])
     expect(page.reads).toHaveLength(2)
+  })
+
+  it('keeps an event until a read that began after it has answered', async () => {
+    const page = await open()
+    await page.event()
+    await pass(2_000)
+    await page.reads[1].fail(GONE)
+    await page.reads[0].answer('from before the event')
+    expect(page.now.data).toBe('from before the event')
+    await pass(1_000)
+    expect(page.reads).toHaveLength(3)
+    await page.reads[2].answer('from after it')
+    await pass(120_000)
+    expect(page.reads).toHaveLength(3)
+    expect(page.now).toMatchObject({ data: 'from after it', fresh: true })
+  })
+
+  it('keeps an event of the background too, until the page is fresh', async () => {
+    const page = await open()
+    await look(true)
+    await page.event()
+    await look(false)
+    await pass(2_000)
+    await page.reads[1].fail(GONE)
+    await page.reads[0].answer('from before the event')
+    expect(page.now.fresh).toBe(false)
+    await pass(1_000)
+    await page.reads[2].answer('from after it')
+    expect(page.now).toMatchObject({ data: 'from after it', fresh: true })
+  })
+
+  it('pauses beside a read that hangs, too', async () => {
+    const page = await open()
+    for (let t = 0; t < 10_000; t += 200) {
+      await page.event()
+      for (const read of page.reads.slice(1)) await read.fail(GONE)
+      await pass(200)
+    }
+    // After 2 s beside the one that hangs, then after pauses of 1, 2 and 4 s.
+    expect(page.reads).toHaveLength(5)
+  })
+
+  it('refresh does not forget an event that waits', async () => {
+    const page = await open()
+    await page.reads[0].answer('one')
+    await page.event()
+    await page.event()
+    await page.refresh()
+    await page.reads[2].fail(GONE)
+    await pass(1_000)
+    expect(page.reads).toHaveLength(4)
+    await page.reads[3].answer('two')
+    await pass(60_000)
+    expect(page.reads).toHaveLength(4)
+    // Without one, a failed refresh is the person's to repeat.
+    await page.refresh()
+    await page.reads[4].fail(GONE)
+    await pass(60_000)
+    expect(page.reads).toHaveLength(5)
   })
 
   it('reads once after a lost connection', async () => {
@@ -403,17 +479,37 @@ describe('onEvent', () => {
     expect(error).toHaveBeenCalledTimes(1)
   })
 
-  it('reads once more when a read was on its way', async () => {
-    const page = await open({ onEvent })
-    await page.reads[0].answer(rows(1))
+  it('puts the row into an answer from before the event too', async () => {
+    const page = await open({ onEvent, remember: ['a'] })
+    await page.reads[0].answer(rows(1, 1))
     await page.event({})
     await page.event({ row: { id: 'r0', n: 2 } })
-    expect(page.now.data).toEqual(rows(2))
-    // From before the event.
+    await page.event({ row: { id: 'r0', n: 3 } })
+    expect(page.now.data).toEqual(rows(3, 1))
+    // From before both events, and with something new of its own.
+    await page.reads[1].answer(rows(1, 5))
+    expect(page.now).toMatchObject({ data: rows(3, 5), fresh: true })
+    expect(page.seen).not.toContainEqual(rows(1, 5))
+    await pass(60_000)
+    expect(page.reads).toHaveLength(2)
+    // A later read knows of them: nothing is put in any more.
+    onEvent.mockClear()
+    await page.refresh()
+    await page.reads[2].answer(rows(3, 6))
+    expect(onEvent).not.toHaveBeenCalled()
+    await page.close()
+    const next = await open({ remember: ['a'], iii: page.iii })
+    expect(next.now.data).toEqual(rows(3, 6))
+  })
+
+  it('reads again when the row does not fit into that answer', async () => {
+    const page = await open({ onEvent })
+    await page.reads[0].answer(rows(1, 1))
+    await page.event({})
+    await page.event({ row: { id: 'r1', n: 2 } })
     await page.reads[1].answer(rows(1))
+    expect(page.now.data).toEqual(rows(1))
     expect(page.reads).toHaveLength(3)
-    await page.reads[2].answer(rows(2))
-    expect(page.now.data).toEqual(rows(2))
   })
 
   it('takes a row in the background too, and stays fresh', async () => {

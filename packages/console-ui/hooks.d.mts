@@ -82,8 +82,9 @@ export interface WorkerLiveOptions<T> {
    * Puts what an event tells into `data` without a read, for events that carry
    * the changed row. Return the new data, never `data` changed in place, or
    * undefined whenever you are not sure (a filter, a page of a longer list,
-   * counts beside it): it is read again then. Events can come twice and out of
-   * order: compare the row's own number or time.
+   * counts beside it): it is read again then. An event can be given twice and
+   * out of order (also to the answer of a read that was on its way): compare
+   * the row's own number or time.
    */
   onEvent?: (data: T, event: unknown) => T | undefined
 }

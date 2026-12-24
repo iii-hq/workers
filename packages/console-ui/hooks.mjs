@@ -155,6 +155,16 @@ export function useCopyFlash(text, ms = 1400) {
 
 const NOT_SETTLED = { memory: null, key: undefined, answer: undefined, error: null }
 
+/** The data with what `event` tells, or undefined when it has to be read. */
+function putIn(onEvent, data, event) {
+  try {
+    return onEvent(data, event)
+  } catch (err) {
+    console.error('[console-ui] onEvent failed, the data is read again', err)
+    return undefined
+  }
+}
+
 const isHidden = () => typeof document !== 'undefined' && document.hidden
 
 /**
@@ -228,18 +238,21 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
   useEffect(() => memory?.hold(), [memory])
 
   const readsRef = useRef(null)
+  /** Events put into the data while a read was on its way: its answer may be
+   *  from before them. `after` is the last read that had begun. */
+  const putInRef = useRef([])
+  /** The question an event was still to be read for when its reads ended. */
+  const unreadRef = useRef(null)
   const heard = useCallback((event) => {
     const asked = askedRef.current
     const reads = readsRef.current
     const base = asked?.shown
     if (asked?.onEvent && base) {
-      let data
-      try {
-        data = asked.onEvent(base.data, event)
-      } catch (err) {
-        console.error('[console-ui] onEvent failed, the data is read again', err)
-      }
+      const data = putIn(asked.onEvent, base.data, event)
       if (data !== undefined) {
+        const oldest = reads?.oldest()
+        putInRef.current = putInRef.current.filter(({ after }) => after >= oldest)
+        if (oldest !== undefined) putInRef.current.push({ event, after: lastRead.current })
         // Still the answer of the read it is based on: as fresh as that one,
         // and overruled by whatever a later one comes to.
         const answer = { ...base, data }
@@ -252,8 +265,6 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
               : was,
           )
         } else setShows((n) => n + 1)
-        // An answer on its way may be from before the event.
-        if (reads?.busy()) reads.event()
         return
       }
     }
@@ -319,12 +330,21 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
           })
           .then(
             (data) => {
+              const asked = askedRef.current
+              const same = asked.memory === memory && asked.key === key
               const answer = { data, order, at: Date.now() }
+              if (same && asked.onEvent) {
+                for (const { event, after } of putInRef.current) {
+                  if (after < n) continue
+                  const next = putIn(asked.onEvent, answer.data, event)
+                  if (next !== undefined) answer.data = next
+                  else if (!overtaken()) reads.event()
+                }
+              }
               memory?.settle(key, order, answer)
               if (!overtaken()) {
                 onScreen = n
-                const asked = askedRef.current
-                if (asked.memory === memory && asked.key === key) {
+                if (same) {
                   asked.shown = answer
                   asked.own = true
                 }
@@ -365,11 +385,13 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
       hidden: isHidden,
       onReading: setReading,
       onStale: () => setStaleAfter(lastRead.current),
+      // An event that waited when the page was refreshed is not read yet.
+      unread: unreadRef.current?.memory === memory && unreadRef.current.key === key,
     })
     readsRef.current = reads
     return () => {
       closed = true
-      reads.close()
+      unreadRef.current = reads.close() ? { memory, key } : null
       if (readsRef.current === reads) readsRef.current = null
     }
   }, [iii, key, token])

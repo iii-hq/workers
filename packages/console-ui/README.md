@@ -299,12 +299,14 @@ How often it reads:
 - In a background tab, calls wait until the person is back, then it reads once.
   Until that read has answered, `fresh` is false.
 - After a lost connection it reads once.
-- A read that reached nobody is tried again after 1, 2, 4, 8 and 16 seconds,
-  then with the next call. The data stays, with its `readAt`.
+- When a call has to be read and the read reaches nobody, it is tried again
+  after 1, 2, 4, 8 and 16 seconds. Then the next call asks, at most every 32
+  seconds. The data stays, with its `readAt`.
 - `refresh()` reads at once, always. Call it after the page changed something.
 
 When an event carries the changed row, `onEvent` puts it into the data and
-nothing is read:
+nothing is read. It is asked again about the answer of a read that was on its
+way, which may be from before the event:
 
 ```tsx
 onEvent: (orders, event) => {
