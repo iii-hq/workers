@@ -643,11 +643,7 @@ async fn a_stopped_chat_goes_on_once_and_takes_what_waited_along() {
     let stack = waiting().await;
     assert!(stop_and_hold(&stack, &[]).await);
     after_a_stop::step(&stack, after_a_stop::FIRST).await;
-    let mut stopped = turn(&stack).await;
-    stopped.turn_count = 1;
-    crate::state::put_turn(&stack.deps.iii, &stopped, 1000)
-        .await
-        .unwrap();
+    let stopped = turn(&stack).await;
     let before = transcript(&stack).len();
 
     let (one, two) = tokio::join!(
@@ -675,6 +671,11 @@ async fn a_stopped_chat_goes_on_once_and_takes_what_waited_along() {
 async fn a_stop_after_the_click_wins() {
     let stack = Stack::new().await;
     stack.reset("s", TurnStatus::Cancelled).await;
+    let mut stopped = turn(&stack).await;
+    stopped.turn_count = 0;
+    crate::state::put_turn(&stack.deps.iii, &stopped, 1000)
+        .await
+        .unwrap();
     let picked = Default::default();
     let asked_at = stack.deps.cancels.tick(None);
     let stopped_at = stack.deps.cancels.tick(None);
