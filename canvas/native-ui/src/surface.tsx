@@ -14,6 +14,7 @@ export function DeskSurface(props: {
   onCopy?: () => void
 }) {
   const { desk } = props
+  desk.carryOn()
   /**
    * While one points or writes it would lie over the spot, and a tap that is meant for the screen would press it. On a
    * phone the panel under the screens has all this, and the bar comes in its place.

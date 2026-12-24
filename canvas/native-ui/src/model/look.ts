@@ -178,14 +178,29 @@ export function inSight(now: Region, of: Rect, at: Rect, high: number, begins = 
   const isAcross = Math.abs(at.x - x) <= w / 2 - PIN / zoom
   const to = { x: isAcross ? x : near(x, w, at.x, of.x, of.x + of.w), y: near(y, high / zoom, at.y, of.y, of.y + of.h) }
   if (to.x === x && to.y === y && zoom === now.zoom) return null
-  return { x: to.x - w / 2, y: to.y - 0.5, w, h: 1, pad: 0 }
+  return lineAt(to.x, to.y, w)
 }
 
+/** A line of the world, `w` wide, with this place in its middle: it says how large, and not how much is seen over it. */
+export const lineAt = (x: number, y: number, w: number): CanvasView => ({ x: x - w / 2, y: y - 0.5, w, h: 1, pad: 0 })
+export const isLineOf = (view: CanvasView): boolean => 'h' in view && view.h === 1
+
+/** Over the screens that are gone to, and under them: at the most what a host keeps free for titles and the bar. */
+const ITS_OWN = 60
 /** Whether the surface came to rest where `view` asks: then nobody moved it since. */
 export function restsAt(view: CanvasView, region: Region, boards: readonly Rect[]): boolean {
   if ('all' in view) return boards.every((b) => inside(b, region))
-  if (!('w' in view)) return false
   const { x, y, w, h, zoom } = region
+  if ('boards' in view) {
+    // Titles and the bar have room of their own over them and under: how much of it only the host knows.
+    const on = around(boards.filter((b) => view.boards.includes((b as { id?: string }).id ?? '')))
+    const pad = 2 * (view.pad ?? 24)
+    const [most, least] = [(w * zoom - pad) / on.w, (h * zoom - pad - 2 * ITS_OWN) / on.h]
+    const isThere =
+      Math.abs(x + w / 2 - on.x - on.w / 2) * zoom < 3 && Math.abs(y + h / 2 - on.y - on.h / 2) * zoom < ITS_OWN
+    return isThere && zoom < most * 1.02 && zoom > Math.min(most, least) * 0.98
+  }
+  if (!('w' in view)) return false
   const asked = Math.min((w * zoom) / view.w, (h * zoom) / view.h)
   const far = Math.max(Math.abs(x + w / 2 - view.x - view.w / 2), Math.abs(y + h / 2 - view.y - view.h / 2))
   return Math.abs(asked / zoom - 1) < 0.02 && far * zoom < 3
