@@ -97,7 +97,7 @@ node_guard:
 | `shields` | turning shields-up on or off |
 | `login`, `logout`, `down`, `account-switch` | `login` and `connect`; `logout`; `disconnect`; `accounts::switch` |
 | `update` | updating the client, or turning on automatic updates |
-| `this-device` | `devices::*` changes to this node's own device |
+| `this-device` | `devices::*` changes to this node's own device, suspending or deleting the user who owns it, and turning the tailnet's MagicDNS or HTTPS certificates off |
 | `cert`, `file-send`, `file-receive`, `drive` | those functions, with files in `data/tailscale/files` under the project folder only |
 | `bugreport` | sending diagnostics to Tailscale |
 

@@ -44,7 +44,9 @@ pub enum NodeAction {
     AccountSwitch,
     /// `update`, and turning on automatic updates.
     Update,
-    /// Admin API changes (`devices::*`) to the device this worker runs on.
+    /// Admin API changes that can cut this node off: to its own device (`devices::*`), suspending
+    /// or deleting the user who owns it, and turning the tailnet's MagicDNS or HTTPS certificates
+    /// off.
     ThisDevice,
     /// `cert`: write a certificate and its key.
     Cert,

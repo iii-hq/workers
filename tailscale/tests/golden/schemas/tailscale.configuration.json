@@ -83,7 +83,7 @@
             "type": "string"
           },
           {
-            "description": "Admin API changes (`devices::*`) to the device this worker runs on.",
+            "description": "Admin API changes that can cut this node off: to its own device (`devices::*`), suspending or deleting the user who owns it, and turning the tailnet's MagicDNS or HTTPS certificates off.",
             "enum": [
               "this-device"
             ],

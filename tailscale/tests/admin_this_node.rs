@@ -1,5 +1,5 @@
-//! Without `this-device` in the node guard, admin API changes aimed at the node the worker runs
-//! on are refused before any change is sent.
+//! Without `this-device` in the node guard, admin API changes that can cut off the node the worker
+//! runs on are refused before any change is sent.
 #![cfg(unix)]
 
 mod stand_in;
@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use stand_in::{World, hook_token, world_with};
 use tailscale::functions::devices::{
     self, AuthorizeInput, DeviceInput, IpInput, KeyExpiryInput, RenameInput, RoutesInput, TagsInput,
+};
+use tailscale::functions::tailnet::{
+    self, DnsSetInput, SettingsSetInput, TailnetSettings, UserInput,
 };
 use tailscale::guard::{NodeAction, NodeGuard};
 use wiremock::matchers::{method, path};
@@ -186,4 +189,163 @@ async fn the_guard_can_allow_this_device() {
     devices::delete(&w.api, DeviceInput { device })
         .await
         .unwrap();
+}
+
+/// `person@example.com` owns the node.
+fn owned() -> Value {
+    json!({
+        "Self": {"ID": THIS_NODE, "UserID": 7},
+        "User": {"7": {"LoginName": "person@example.com"}}
+    })
+}
+
+/// Has the API answer every write, and `user` with `body`.
+async fn answers(w: &World, user: &str, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v2/users/{user}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&w.server)
+        .await;
+    for verb in ["POST", "PATCH"] {
+        Mock::given(method(verb))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&w.server)
+            .await;
+    }
+}
+
+/// Suspending and deleting `user`.
+async fn cut_off(w: &World, user: &str) -> [Result<(), String>; 2] {
+    let input = || UserInput { user: user.into() };
+    [
+        tailnet::users_suspend(&w.api, input()).await.map(drop),
+        tailnet::users_delete(&w.api, input()).await.map(drop),
+    ]
+}
+
+#[tokio::test]
+async fn the_owner_of_this_node_is_not_suspended_or_deleted() {
+    let w = guarded("owner", owned(), vec![]).await;
+    answers(
+        &w,
+        "u1",
+        json!({"id": "u1", "loginName": "Person@example.com"}),
+    )
+    .await;
+    for result in cut_off(&w, "u1").await {
+        let error = result.unwrap_err();
+        assert!(
+            error.starts_with("refused:") && error.contains("`this-device`"),
+            "{error}"
+        );
+    }
+    assert_eq!(writes(&w).await, 0);
+
+    // Anyone else is changed as usual, and so is anyone when the node is tagged.
+    let w = guarded("not-owner", owned(), vec![]).await;
+    answers(
+        &w,
+        "u2",
+        json!({"id": "u2", "loginName": "other@example.com"}),
+    )
+    .await;
+    let tagged = json!({"Self": {"ID": THIS_NODE, "UserID": 9, "Tags": ["tag:server"]}});
+    let t = guarded("tagged", tagged, vec![]).await;
+    answers(
+        &t,
+        "u1",
+        json!({"id": "u1", "loginName": "person@example.com"}),
+    )
+    .await;
+    for (w, user) in [(&w, "u2"), (&t, "u1")] {
+        let results = cut_off(w, user).await;
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        assert_eq!(writes(w).await, 2);
+    }
+}
+
+#[tokio::test]
+async fn a_user_who_may_own_this_node_is_refused() {
+    // The local client does not say who owns the node.
+    let w = guarded(
+        "unknown-owner",
+        json!({"Self": {"ID": THIS_NODE, "UserID": 7}}),
+        vec![],
+    )
+    .await;
+    answers(
+        &w,
+        "u1",
+        json!({"id": "u1", "loginName": "person@example.com"}),
+    )
+    .await;
+    for result in cut_off(&w, "u1").await {
+        let error = result.unwrap_err();
+        assert!(error.contains("who owns this node"), "{error}");
+    }
+    assert_eq!(writes(&w).await, 0);
+
+    // The API does not say who the user is.
+    let w = guarded("unknown-user", owned(), vec![]).await;
+    answers(&w, "u1", json!({"id": "u1"})).await;
+    for result in cut_off(&w, "u1").await {
+        let error = result.unwrap_err();
+        assert!(error.contains("could not tell whether"), "{error}");
+    }
+    assert_eq!(writes(&w).await, 0);
+}
+
+#[tokio::test]
+async fn magicdns_and_https_stay_on() {
+    let dns = |magic_dns: bool| -> DnsSetInput {
+        serde_json::from_value(json!({"config": {
+            "nameservers": [], "split_dns": {}, "search_paths": [],
+            "magic_dns": magic_dns, "override_local_dns": false,
+        }}))
+        .unwrap()
+    };
+    let https = |https_enabled: Option<bool>| SettingsSetInput {
+        settings: TailnetSettings {
+            https_enabled,
+            devices_approval_on: Some(true),
+            ..TailnetSettings::default()
+        },
+    };
+    let w = guarded("tailnet-wide", owned(), vec![]).await;
+    answers(&w, "u1", json!({})).await;
+    let error = tailnet::dns_set(&w.api, dns(false)).await.unwrap_err();
+    assert!(
+        error.starts_with("refused:") && error.contains("MagicDNS"),
+        "{error}"
+    );
+    let error = tailnet::settings_set(&w.api, https(Some(false)))
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("refused:") && error.contains("HTTPS"),
+        "{error}"
+    );
+    assert_eq!(writes(&w).await, 0);
+
+    // Everything else about them can change.
+    tailnet::dns_set(&w.api, dns(true)).await.unwrap();
+    for enabled in [None, Some(true)] {
+        tailnet::settings_set(&w.api, https(enabled)).await.unwrap();
+    }
+    assert_eq!(writes(&w).await, 3);
+
+    // With `this-device`, both can be turned off, and the owner suspended.
+    let w = guarded("all-allowed", owned(), vec![NodeAction::ThisDevice]).await;
+    answers(
+        &w,
+        "u1",
+        json!({"id": "u1", "loginName": "person@example.com"}),
+    )
+    .await;
+    tailnet::dns_set(&w.api, dns(false)).await.unwrap();
+    tailnet::settings_set(&w.api, https(Some(false)))
+        .await
+        .unwrap();
+    let results = cut_off(&w, "u1").await;
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
 }

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{EmptyInput, FunctionSpec, register_api_fn, spec};
-use crate::api::{Api, Request, segment};
+use crate::api::{Api, Request, segment, this_node};
 
 pub const DNS_GET_ID: &str = "tailscale::dns::config::get";
 pub const DNS_SET_ID: &str = "tailscale::dns::config::set";
@@ -515,6 +515,7 @@ pub async fn dns_get(api: &Api, _: EmptyInput) -> Result<DnsConfig, String> {
 }
 
 pub async fn dns_set(api: &Api, input: DnsSetInput) -> Result<Change<DnsConfig>, String> {
+    this_node::allow_off(api, "MagicDNS", !input.config.magic_dns)?;
     let write = Request::post(
         api.tailnet_path("/dns/configuration"),
         input.config.to_api(),
@@ -566,6 +567,7 @@ pub async fn users_approve(api: &Api, input: UserInput) -> Result<Change<User>, 
 }
 
 pub async fn users_suspend(api: &Api, input: UserInput) -> Result<Change<User>, String> {
+    this_node::allow_user(api, &input.user).await?;
     user_change(api, input.user, "/suspend", json!({})).await
 }
 
@@ -574,6 +576,7 @@ pub async fn users_restore(api: &Api, input: UserInput) -> Result<Change<User>, 
 }
 
 pub async fn users_delete(api: &Api, input: UserInput) -> Result<UserDeleteOutput, String> {
+    this_node::allow_user(api, &input.user).await?;
     let write = Request::post(user_path(&input.user, "/delete")?, json!({}));
     api.send(write.discard_body()).await?;
     Ok(UserDeleteOutput {
@@ -604,6 +607,8 @@ pub async fn settings_set(
     api: &Api,
     input: SettingsSetInput,
 ) -> Result<Change<TailnetSettings>, String> {
+    let https_off = input.settings.https_enabled == Some(false);
+    this_node::allow_off(api, "HTTPS certificates", https_off)?;
     let body = input.settings.to_api();
     if body.is_empty() {
         return Err("invalid_request: give at least one setting to change".to_string());
