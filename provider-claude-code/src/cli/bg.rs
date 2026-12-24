@@ -1446,6 +1446,7 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         (dir, config)
     }

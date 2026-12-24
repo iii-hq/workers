@@ -75,6 +75,10 @@
           "null"
         ]
       },
+      "provider_options": {
+        "default": null,
+        "description": "`{ \"claude-code\": { \"reasoning_effort\": \"max\" } }`: the effort by the model's own name, before `thinking_level`. One the model does not have is lowered, and the conversation says so; a word that is no effort fails the turn."
+      },
       "retry": {
         "default": false,
         "description": "Continue after the failed last turn, with no new message (`harness::retry`).",

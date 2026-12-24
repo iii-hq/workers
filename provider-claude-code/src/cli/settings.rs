@@ -278,7 +278,7 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -339,7 +339,7 @@ case "$1" in
 esac
 "#;
 
-    fn worker(root: &Path) -> Arc<Worker> {
+    pub(crate) fn worker(root: &Path) -> Arc<Worker> {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
         for dir in ["jobs", "ended"] {
@@ -364,13 +364,14 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
         tests_support::record_calls(&w);
         w
     }
 
-    fn read(path: PathBuf) -> String {
+    pub(crate) fn read(path: PathBuf) -> String {
         std::fs::read_to_string(path).unwrap_or_default()
     }
 

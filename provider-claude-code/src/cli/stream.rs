@@ -149,11 +149,18 @@ impl Worker {
         if used == 0 {
             return;
         }
+        // The API leaves out the `[1m]` the model was started with.
         let model = model
             .and_then(crate::cli::catalog::model_id)
+            .filter(|m| launch_model.as_deref().map(crate::cli::catalog::bare) != Some(m.as_str()))
             .or(launch_model)
             .unwrap_or_else(|| "claude-opus-5-6".into());
-        let size = crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
+        // Of a model nobody described the size is not known, so none is said.
+        let Some(size) =
+            crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model)
+        else {
+            return;
+        };
         self.call_void(
             "harness::turn::report",
             json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": used, "size": size } }),

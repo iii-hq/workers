@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
-use crate::cli::config::{Config, NS, PROVIDER};
+use crate::cli::config::{Config, NS};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Turn, Want};
@@ -819,10 +819,10 @@ impl Worker {
             .model
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.model.clone()));
-        let effort = want
-            .effort
-            .clone()
-            .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
+        let effort = want.effort.clone().or_else(|| {
+            let kept = launch.as_ref()?.effort.as_deref()?;
+            self.kept_effort(kept, model.as_deref())
+        });
         // What ends with the restart, for its notice (D392): the background
         // shells and monitors, and the account it ran on.
         let (ended_commands, was_in_use) = self
@@ -1202,7 +1202,7 @@ impl Worker {
             "{}{}{}",
             model
                 .as_deref()
-                .map(crate::cli::catalog::model_name)
+                .map(|m| crate::cli::models::name(&self.config, m))
                 .unwrap_or_else(|| "default model".into()),
             effort
                 .as_deref()
@@ -1392,19 +1392,11 @@ impl Worker {
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
         // What a turn that types its message wants `claude` to run with.
-        let provider = payload["provider"].as_str();
+        let model = self.turn_model(&payload);
+        let (effort, effort_told) = self.turn_effort(&session_id, &payload, model.as_deref());
         let want = Want {
-            model: if provider.is_none_or(|p| p == PROVIDER) {
-                payload["model"]
-                    .as_str()
-                    .and_then(crate::cli::catalog::model_id)
-            } else {
-                None
-            },
-            effort: payload["thinking_level"]
-                .as_str()
-                .and_then(crate::cli::catalog::effort_for)
-                .map(str::to_string),
+            model,
+            effort,
             skip_permissions: crate::cli::skip::from_turn(&payload),
         };
         let plan = self.with(&session_id, |s| {
@@ -1504,6 +1496,9 @@ impl Worker {
             }
             None => (None, Value::Null, None),
         };
+        if matches!(plan, Some(Plan::Run | Plan::Behind(_))) {
+            self.tell_effort(&session_id, effort_told);
+        }
         match plan {
             Some(Plan::Follow { wake, ended }) => {
                 tracing::info!(turn = %turn_id, "turn follows {}", if wake { "output that started by itself" } else { "a prompt typed in the terminal" });

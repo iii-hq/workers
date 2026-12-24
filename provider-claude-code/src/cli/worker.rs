@@ -640,6 +640,8 @@ pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
     if let Ok(binary) = std::fs::canonicalize(&worker.config.claude_bin) {
         worker.spawn_check(binary.to_string_lossy().into_owned());
     }
+    // Asked now, so the first picker finds the answer.
+    crate::cli::models::refresh(&worker.config);
     let w = worker.clone();
     tokio::spawn(async move {
         if let Err(error) = w.boot().await {
@@ -873,6 +875,10 @@ fn register(worker: &Arc<Worker>) {
                 let w = w.clone();
                 async move {
                     w.wait_resumed().await;
+                    // The harness shows an error's words, not a refusal's.
+                    if let Some(why) = w.effort_refusal(&payload) {
+                        return Err(Error::Handler(why));
+                    }
                     Ok::<Value, Error>(w.on_turn(payload).await)
                 }
             }),
@@ -935,9 +941,7 @@ fn register(worker: &Arc<Worker>) {
         typed(
             RegisterFunction::new_async(move |_: Value| {
                 let w = w.clone();
-                async move {
-                    Ok::<Value, Error>(crate::cli::catalog::model_list(&w.config.config_dir))
-                }
+                async move { Ok::<Value, Error>(crate::cli::models::model_list(&w.config).await) }
             }),
             surface::MODELS_ID,
         )
@@ -1298,6 +1302,7 @@ pub(crate) mod tests_support {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }

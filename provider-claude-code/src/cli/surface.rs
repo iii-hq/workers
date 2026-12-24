@@ -440,6 +440,12 @@ pub struct TurnRequest {
     pub provider: Option<String>,
     #[serde(default)]
     pub thinking_level: Option<String>,
+    /// `{ "claude-code": { "reasoning_effort": "max" } }`: the effort by the
+    /// model's own name, before `thinking_level`. One the model does not
+    /// have is lowered, and the conversation says so; a word that is no
+    /// effort fails the turn.
+    #[serde(default)]
+    pub provider_options: Option<Value>,
     /// The conversation's folder.
     #[serde(default)]
     pub cwd: Option<String>,
