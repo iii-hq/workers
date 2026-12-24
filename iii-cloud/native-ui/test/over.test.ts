@@ -93,13 +93,15 @@ describe('the bars of a log', () => {
   /** Where each bar begins and ends, by the parts of the row. */
   const edges = (t: ReturnType<typeof tally>) => {
     const { before, parts, after } = barsOver(t, span)
-    let x = span.from + before
+    const long = span.to - span.from
+    let x = span.from + before * long
     const out = parts.flatMap((p) => {
       const from = x
-      x += p.wide
-      return p.warn.map((_, i) => [from + (p.wide / p.warn.length) * i, from + (p.wide / p.warn.length) * (i + 1)])
+      const one = (p.wide * long) / p.warn.length
+      x += p.wide * long
+      return p.warn.map((_, i) => [from + one * i, from + one * (i + 1)])
     })
-    expect(x + after).toBeCloseTo(span.to)
+    expect(x + after * long).toBeCloseTo(span.to)
     return out
   }
   it('are where iii cloud counted them: after the span began, and past its end', () => {

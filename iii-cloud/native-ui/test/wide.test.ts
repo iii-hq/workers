@@ -35,6 +35,18 @@ function widths(): string[] {
   for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root, '')
   return out
 }
+/** The shares that no app takes: over a million, or not more than none, it is as if there were none, and what has it isn't seen. */
+function lost(): string[] {
+  const out: string[] = []
+  const walk = (n: Drawn) => {
+    const w = n.props?.weight
+    if (w !== undefined && w !== null && !(Number(w) > 0 && Number(w) <= 1e6))
+      out.push(`${n.type} ${n.props?.testTag ?? ''} ${w}`)
+    for (const all of Object.values(n.slots ?? {})) all.forEach(walk)
+  }
+  for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
+  return out
+}
 const whole = () => {
   const w = giveComputers(giveInside(worker(world(), { without: new Set() }), inside()), farm())
   const other = w.more['iii-cloud::api']
@@ -100,6 +112,7 @@ describe.each(Object.entries(ROOMS))('on %s', (_, [room, wider]) => {
     }
     // It is really there, beside what stood near it.
     if (page === 'request') expect(host.findAll('near')).toHaveLength(room.platform === 'ipados' ? 1 : 0)
+    expect(lost()).toEqual([])
     const was = widths()
     await host.env({ width: wider })
     expect(widths()).toEqual(was)

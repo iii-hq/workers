@@ -96,7 +96,7 @@ export function numbersOver<T extends { number: number; at: number }>(marks: rea
   }
 }
 
-/** Some bars of a log, in a part of the chart as wide as their time. */
+/** Some bars of a log, in a part of the chart (0 to 1) as wide as their time. */
 export interface Bars {
   wide: number
   warn: readonly number[]
@@ -106,7 +106,8 @@ export interface Bars {
  * The bars of a log at their own time. iii cloud begins them at its own whole
  * steps, up to one after the span begins, and the last one may end after it:
  * drawn from edge to edge each would stand up to a step off. The last one is a
- * part of its own then, as wide as what the span has of it.
+ * part of its own then, as wide as what the span has of it. Every part is one
+ * of the span, and not its time: no app takes a share over a million.
  */
 export function barsOver(
   t: { from: number; every: number; warn: readonly number[]; error: readonly number[] } | null,
@@ -115,17 +116,18 @@ export function barsOver(
   const n = t ? Math.min(t.warn.length, Math.ceil((span.to - t.from) / t.every)) : 0
   if (!t || n < 1) return { before: 0, parts: [], after: 0 }
   const over = t.from + n * t.every - span.to
+  const long = span.to - span.from
   const cut = (from: number, to: number, wide: number): Bars => ({
-    wide,
+    wide: wide / long,
     warn: t.warn.slice(from, to),
     error: t.error.slice(from, to),
   })
   return {
-    before: Math.max(0, t.from - span.from),
+    before: Math.max(0, t.from - span.from) / long,
     parts:
       over > 0
         ? [cut(0, n - 1, (n - 1) * t.every), cut(n - 1, n, t.every - over)].filter((x) => x.warn.length)
         : [cut(0, n, n * t.every)],
-    after: Math.max(0, -over),
+    after: Math.max(0, -over) / long,
   }
 }
