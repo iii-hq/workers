@@ -1289,11 +1289,16 @@ impl Town {
 /// `to`: the problem was not there, what was changed served, and the numbers are of the time they name.
 fn untrue(t: &Town, l: &Live, all: &[(At, Verify)]) -> Option<String> {
     let mut before: Option<&Verify> = None;
+    // The limit of a second look that comes late: iii cloud tells the time after a short first watch in longer parts by
+    // then, and none begins where that one ended. The numbers stay, with their time. Never when they are all there is.
+    let until = l.clock.tally.until();
+    let stays = until.is_some_and(|at| at.timestamp() % 900 != 0)
+        && !Sign::all(l).is_some_and(|sign| sign.requests_alone());
     for (now, v) in all {
         let of = |s: &Seen| (time(&s.from).unwrap(), time(&s.to).unwrap());
         let told = v.seen.as_ref().map(of);
         let looked = before.and_then(|v| v.seen.as_ref()).map(|s| of(s).1);
-        let wrong = told.and_then(|told| t.wrong_time(told, v, *now, before));
+        let wrong = told.and_then(|told| t.wrong_time(told, v, *now, before, stays));
         let wrong = wrong.or_else(|| match v.state {
             VerifyState::CameBack => t.never_was(v, *now, looked),
             VerifyState::NotSeen if told.is_none() => Some("not seen, and not when".into()),
@@ -1356,6 +1361,7 @@ impl Town {
         v: &Verify,
         now: At,
         before: Option<&Verify>,
+        stays: bool,
     ) -> Option<String> {
         let day = self.change + Duration::hours(24);
         if from >= to || from < self.change || to > now || to > day {
@@ -1386,7 +1392,8 @@ impl Town {
         // After a day iii cloud counts in parts of two hours.
         let long = now - self.change > Duration::hours(20);
         let late = mins(if long { 130.0 } else { 40.0 });
-        if self.fails == 0 && time(&r.to).unwrap() < until - late && self.away.is_none() {
+        let ends = time(&r.to).unwrap() < until - late;
+        if ends && self.fails == 0 && self.away.is_none() && !(stays && before.is_some()) {
             return Some(format!("the requests are not counted any more: {r:?}"));
         }
         miscounted(self, r)
@@ -1626,15 +1633,13 @@ impl Town {
     }
 }
 
-/// The time after the change that a sentence names: "in the first 34 minutes after the change".
+/// The time after the change that a text names: "in the first 34 minutes after the change".
 fn named(text: &str) -> Option<(Duration, Duration)> {
-    let before = text
-        .split(" after the change")
-        .next()
-        .filter(|b| *b != text)?;
-    let words: Vec<&str> = before.split(' ').collect();
-    let last = |n: usize| words[words.len().saturating_sub(n)..].join(" ");
-    span(&last(4)).or_else(|| span(&last(2)))
+    text.match_indices(" after the change").find_map(|(at, _)| {
+        let words: Vec<&str> = text[..at].split(' ').collect();
+        let last = |n: usize| words[words.len().saturating_sub(n)..].join(" ");
+        span(&last(4)).or_else(|| span(&last(2)))
+    })
 }
 
 /// What a length of time says: `34 minutes` is less than 35.

@@ -428,6 +428,9 @@ And what it says, and doesn't:
   back, or it stays `not_known` with the numbers.
 - **After it was watched long enough.** A problem that showed fast is watched for two hours. When it comes back
   after that, nobody is told.
+- **The second look came late.** When it comes more than about an hour after the change, because this computer slept or
+  the app was down, the numbers of the requests may stay as they were: `requests.to` says until when they are. The
+  problem itself is still looked for.
 - **Later looks tell three things.** A later look doesn't say that the worker isn't ready, is in a crash loop
   or has a new error.
 
