@@ -5,11 +5,23 @@ import { catalog } from './protocol.mjs'
 
 const { maxHtmlChars } = catalog.limits
 
-/** What each type shows (its own docs): the most bytes it takes and the types it draws. A character is 3 bytes at most (4 count as two characters). */
+const PICTURE = { maxBytes: catalog.limits.maxPictureBytes, mimes: ['image/png', 'image/jpeg', 'image/webp'] }
+/**
+ * What each type shows (its own docs): the most bytes it takes and the types it draws. A character is 3 bytes at most
+ * (4 count as two characters). In small letters, what has no type of its own (catalogue 7): the picture of a board, a
+ * Compare, a cover or the clipboard, and the clipboard's text.
+ */
 const SHOWN = {
-  Image: { maxBytes: catalog.limits.maxPictureBytes, mimes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] },
+  Image: { ...PICTURE, mimes: [...PICTURE.mimes, 'image/gif'] },
   Video: { maxBytes: catalog.limits.maxFileBytes, mimes: ['video/mp4', 'video/webm'] },
   HtmlView: { maxBytes: 3 * maxHtmlChars, maxChars: maxHtmlChars, mimes: ['text/html'] },
+  picture: PICTURE,
+  text: { maxBytes: 3 * maxHtmlChars, maxChars: maxHtmlChars, utf8: true },
+}
+
+/** What the reader finds wrong, with the code a host gives it (media.failure). */
+function wrongFile(code, message) {
+  return Object.assign(new Error(`readFile: ${message}`), { code })
 }
 
 /**
@@ -19,13 +31,13 @@ const SHOWN = {
  * not even the one failure per part that a host does.
  */
 export async function readWholeFile(file, call, { type, chunkBytes = catalog.limits.fileChunkBytes } = {}) {
-  const { maxBytes, maxChars, mimes } = SHOWN[type] ?? { maxBytes: catalog.limits.maxFileBytes, mimes: null }
+  const { maxBytes, maxChars, mimes, utf8 } = SHOWN[type] ?? { maxBytes: catalog.limits.maxFileBytes, mimes: null }
   const { payload = {}, key } = file
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error(`readFile: the payload of ${file.fn} is ${JSON.stringify(payload)}, not an object`)
+    throw wrongFile('invalid', `the payload of ${file.fn} is ${JSON.stringify(payload)}, not an object`)
   }
   if (key !== undefined && typeof key !== 'string') {
-    throw new Error(`readFile: the key of ${file.fn} is ${JSON.stringify(key)}, not a string`)
+    throw wrongFile('invalid', `the key of ${file.fn} is ${JSON.stringify(key)}, not a string`)
   }
   let size = null
   let mime = null
@@ -33,7 +45,7 @@ export async function readWholeFile(file, call, { type, chunkBytes = catalog.lim
 
   const ask = async (offset, length) => {
     const where = `${file.fn} at offset ${offset}, length ${length}`
-    const wrong = (what) => new Error(`readFile: ${where}: ${what}`)
+    const wrong = (what, code = 'bad_answer') => wrongFile(code, `${where}: ${what}`)
     calls++
     const answer = await call({ ...payload, offset, length })
     if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) {
@@ -49,9 +61,9 @@ export async function readWholeFile(file, call, { type, chunkBytes = catalog.lim
     if (size !== null && answer.size !== size) throw wrong(`size is ${answer.size}, and was ${size}`)
     size = answer.size
     mime ??= answer.mime
-    if (size > maxBytes) throw wrong(`too_big: ${size} bytes, and ${type ?? 'a file'} takes ${maxBytes}`)
+    if (size > maxBytes) throw wrong(`too_big: ${size} bytes, and ${type ?? 'a file'} takes ${maxBytes}`, 'too_big')
     if (mimes && !mimes.includes(mime.split(';')[0].trim().toLowerCase())) {
-      throw wrong(`unsupported: ${type} does not show ${mime}`)
+      throw wrong(`unsupported: ${type} does not show ${mime}`, 'unsupported')
     }
     if (bytes.length > length) throw wrong(`answered ${bytes.length} bytes, more than asked`)
     if (offset + bytes.length > size) throw wrong(`answered ${bytes.length} bytes, past the end (size ${size})`)
@@ -76,8 +88,10 @@ export async function readWholeFile(file, call, { type, chunkBytes = catalog.lim
   for (const [from, to] of parts.reverse()) await fill(from, to)
 
   if (maxChars) {
-    const { length } = new TextDecoder().decode(whole)
-    if (length > maxChars) throw new Error(`readFile: too_big: ${length} characters, and ${type} takes ${maxChars}`)
+    const { length } = read(whole, file, utf8)
+    if (length > maxChars) {
+      throw wrongFile('too_big', `too_big: ${length} characters, and ${type} takes ${maxChars}`)
+    }
   }
 
   // A place no base64 group begins at, across what was read: the same bytes.
@@ -85,8 +99,17 @@ export async function readWholeFile(file, call, { type, chunkBytes = catalog.lim
     const at = Math.min(size - 1, Math.max(1, first.length - 2))
     const again = await ask(at, Math.min(chunkBytes, 7))
     if (!again.equals(whole.subarray(at, at + again.length))) {
-      throw new Error(`readFile: ${file.fn} answers other bytes at offset ${at} than it did before`)
+      throw wrongFile('bad_answer', `${file.fn} answers other bytes at offset ${at} than it did before`)
     }
   }
   return { bytes: new Uint8Array(whole), size, mime, calls }
+}
+
+/** The characters of `bytes`; with `strict`, `unsupported` when they aren't UTF-8. */
+function read(bytes, file, strict) {
+  try {
+    return new TextDecoder('utf-8', { fatal: strict === true }).decode(bytes)
+  } catch {
+    throw wrongFile('unsupported', `unsupported: ${file.fn} answers bytes that are no UTF-8 text`)
+  }
 }

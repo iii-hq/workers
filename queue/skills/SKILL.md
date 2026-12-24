@@ -49,6 +49,8 @@ because both serve the same queues.
 
 ## Functions
 
+The `data` of a job is nested at most 122 levels deep (arrays and objects).
+
 - `iii::durable::publish`: publish a JSON payload to the listeners of a topic.
   Input accepts `{ "topic": "...", "data": ... }` and also accepts `queue` as an
   alias. A named queue is no topic and is refused: call the function itself with

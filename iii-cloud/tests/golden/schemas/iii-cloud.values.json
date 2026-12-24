@@ -1,5 +1,5 @@
 {
-  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers, and the names of the committed example of an `env_file` the repository does not commit, such as a gitignored `.env` beside `.env.example`) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.",
+  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers, and the names of the committed example of an `env_file` the repository does not commit, such as a gitignored `.env` beside `.env.example`) for the environment in use, or the one `environment_id` names (what is in use stays): whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`).",
   "function_id": "iii-cloud::values",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -27,6 +27,14 @@
     },
     "description": "`iii-cloud::values` input.",
     "properties": {
+      "environment_id": {
+        "default": null,
+        "description": "The environment to read, whichever is in use; what is in use stays. Default: the one in use.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "from": {
         "anyOf": [
           {
@@ -468,6 +476,10 @@
       },
       "manifest": {
         "type": "string"
+      },
+      "names_from_cloud": {
+        "description": "The compose file isn't on this machine (the project has no folder here, or the folder hasn't got the file): the names are the ones iii cloud says the environment reads.",
+        "type": "boolean"
       },
       "read_from": {
         "$ref": "#/definitions/ValuesFrom"

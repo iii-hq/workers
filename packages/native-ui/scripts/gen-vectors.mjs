@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * vectors/words.json, vectors/region.json and vectors/chat.json: what the
- * hosts' own code for three rules of catalog.json must find, worked out by
- * the reference implementations here.
+ * vectors/words.json, vectors/region.json, vectors/chat.json and
+ * vectors/surface.json: what the hosts' own code for these rules of
+ * catalog.json must find, worked out by the reference implementations here
+ * (region's and surface's are in src/surface.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -23,11 +24,76 @@
  *   [{name, text, literal}]
  *   literal: what goes in the composer for text. The same as text where it
  *   has only words. What nobody sees is written \uXXXX.
+ * surface.json, `surface` (Canvas, HtmlView with page): an object, a list of
+ *   cases for each rule. A box is [w, h] in dp, a place [x, y], a rectangle
+ *   [x, y, w, h], a camera {x, y, zoom} (surface.camera); everything drawn
+ *   is in dp of the node's box, from its left and top. Doubles compare
+ *   within 1e-6. A key that isn't there is what the prop's own absence is.
+ *   lines: {role: dp}, the line heights the cases were worked out with
+ *     (surface.words at the default text size): give them to your code in
+ *     place of the theme's.
+ *   sets: {name: {boards, labels}}, the worlds the cases name in `set`, as
+ *     Canvas.boards and labels take them.
+ *   free: [{name, box, inset, rtl?, area}], the free area.
+ *   drawn: [{name, box, inset?, camera, board, pin, at: {board, pin}, region}]
+ *     board: a rectangle of the world; pin: fractions of it. at: where they
+ *     are drawn. region: what the event says with this camera.
+ *   views: [{name, set, box, inset?, rtl?, selected?, bar?, from?, view, to}]
+ *     from: the camera when the view comes. bar: the bar's height, when
+ *     there is something in it. to: the camera it goes to; null when the
+ *     view asks for nothing, or waits.
+ *   moves: [{name, set, box, inset?, from, move, to}], one move of the
+ *     person: {drag: [dx, dy]} a finger's; {wheel: [dx, dy]}, in dp, or
+ *     with notches: true or lines: true in what the system counts; {wheel:
+ *     [0, dy], zoom: true, at} with Ctrl or Cmd, the pointer at `at`;
+ *     {pinch: [[x, y], [x, y]], to: [[x, y], [x, y]]} two fingers;
+ *     {times: n, at}, a trackpad's pinch.
+ *   changes: [{name, set, box, inset?, from, now: {box, inset?}, to}], the
+ *     node's box changed and no view holds.
+ *   arrives: [{name, set, box, inset?, from, board, to}], the camera after
+ *     an arrow's select made the script select `board` (surface.keys).
+ *   plays: [{name, set, box, inset?, selected?, bar?, from, board, page?,
+ *     to}], the camera after `board` starts to play a page laid out at
+ *     `page` (missing: the board's own size); the same as from: it stays.
+ *   holds: [{name, set, box, inset?, view, steps: [{selected?, bar?, again?,
+ *     to}]}], a view that holds while the selection and the bar change, step
+ *     by step; again: the script asks for it once more.
+ *   taps: [{name, set, camera, at, press}], press: the event's [board, x, y].
+ *   meets: [{name, set, pins?, camera, at, hears, playing?, says}], what of
+ *     all that lies there a tap is for. hears: the events subscribed.
+ *     playing: the board that plays. says: [event, ...arguments]. No label,
+ *     bar nor map is near.
+ *   nearest: [{name, set, selected, box?, camera?, left, right, up, down}],
+ *     the board each arrow takes, or null. With nothing selected the four
+ *     are the same one, and box and camera say where the middle is.
+ *   pictures: [{name, widths, board, zoom, density, has?, need, asks, draws}]
+ *     widths: the files' w. board: its w in units. has: the widths the host
+ *     has already. asks: the w to fetch now, or null; draws: the w shown
+ *     meanwhile, or null.
+ *   outlines: [{name, set, selected, camera, at}], where the inner edge of
+ *     the line around the selected boards is: [x, y, w, h].
+ *   bars: [{name, set, board, box, inset?, camera, size, playing?, plate}]
+ *     size: the plate's, with its padding. plate: where it is, or null.
+ *   pages: [{name, box, page, resize?, w, h, scale, at}], HtmlView.page: the
+ *     size it is laid out at, how large it is drawn, and where. resize:
+ *     there are handles.
+ *   compares: [{name, box: [w, h | null], before, after, aspect?, fit?,
+ *     region?, frame: [w, h], drawn: {before, after}}], a Compare (its frame
+ *     in each half in side, on each page with fold). before and after: a
+ *     picture's own size in px, null while it isn't there. box: h null where
+ *     nothing gives it a height. drawn: where each is in the frame, [x, y,
+ *     w, h], or null.
+ *   handles: [{name, page, scale, out, resize, end}], a handle let go `out`
+ *     dp further out than it was taken: end is the page's new {w, h?}.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as surface from '../src/surface.mjs'
+
+export { placeRegion, readRegion } from '../src/surface.mjs'
+
 import { formatJson } from './gen-conformance.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -153,38 +219,7 @@ export function spaceBefore(segments) {
   )
 }
 
-// ── media.region ────────────────────────────────────────────────────────────
-
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v))
-
-/** A region as the host reads it: cut to the picture; null when it is not one, or nothing of it is on the picture. */
-export function readRegion(region) {
-  if (!Array.isArray(region) || region.length !== 4) return null
-  if (!region.every((v) => typeof v === 'number' && Number.isFinite(v))) return null
-  const [x, y, w, h] = region
-  if (!(w > 0 && h > 0)) return null
-  const [left, top] = [clamp(x, 0, 1), clamp(y, 0, 1)]
-  const [right, bottom] = [clamp(x + w, 0, 1), clamp(y + h, 0, 1)]
-  return right > left && bottom > top ? [left, top, right - left, bottom - top] : null
-}
-
-/** Where `picture` goes in `box` to show `region`: `media.region`. */
-export function placeRegion(box, picture, region) {
-  const [bw, bh] = box
-  const [pw, ph] = picture
-  const whole = Math.min(bw / pw, bh / ph)
-  const [rx, ry, rw, rh] = readRegion(region) ?? [0, 0, 1, 1]
-  const scale = clamp(Math.min(bw / (rw * pw), bh / (rh * ph)), whole, whole * limits.maxZoom)
-  /** Along one side: `size` the picture's there, `middle` the region's. */
-  const place = (room, size, middle) =>
-    size > room ? clamp(room / 2 - middle * size, room - size, 0) : (room - size) / 2
-  const x = place(bw, pw * scale, rx + rw / 2)
-  const y = place(bh, ph * scale, ry + rh / 2)
-  const inView = (at, room, size) => (size > room ? [-at / size, room / size] : [0, 1])
-  const [vx, vw] = inView(x, bw, pw * scale)
-  const [vy, vh] = inView(y, bh, ph * scale)
-  return { scale, x, y, view: [vx, vy, vw, vh] }
-}
 
 /** Without the last bits a double's arithmetic leaves, far under what the hosts compare within. */
 const tidy = (v) => (Array.isArray(v) ? v.map(tidy) : Math.round(v * 1e9) / 1e9)
@@ -481,6 +516,842 @@ const CHATS = [
   ['words made literal once already', '\\/\u2060skill:x #\u2060file(a) @\u2060kanban(id="1") \\@.env /\u2060skill:y'],
 ]
 
+// ── surface ─────────────────────────────────────────────────────────────────
+
+const PHONE = { w: 390, h: 844 }
+const screen = (id, title, x, y = 0, size = PHONE, more = {}) => ({ id, x, y, ...size, title, ...more })
+
+/** The worlds of the cases: Checkout is the drawing of the approved pictures. */
+const SETS = {
+  checkout: {
+    boards: [
+      screen('cart', 'Cart', 0, 0, PHONE, { playable: true }),
+      screen('addr', 'Address', 470),
+      screen('pay', 'Payment', 940),
+      screen('done', 'Order placed', 1410),
+      screen('late', 'No connection', 1960),
+      screen('kept', 'Kept for later', 2430),
+      screen('fold', 'Checkout, unfolded', 0, 1140, { w: 851, h: 882 }),
+      screen('wide', 'Checkout, computer', 931, 1140, { w: 1440, h: 900 }),
+    ],
+    labels: [
+      { id: 'way', x: 0, y: 0, text: 'The way through' },
+      { id: 'slow', x: 1960, y: 0, text: 'When it is slow' },
+      { id: 'bigger', x: 0, y: 1140, text: 'Bigger screens' },
+    ],
+  },
+  library: {
+    boards: ['a', 'b', 'c', 'd', 'e', 'f'].map((id, i) => ({ id, x: i * 230, y: 0, w: 195, h: 422 })),
+    labels: [
+      { id: 'checkout', x: 0, y: 422, text: 'Checkout', detail: '8 screens', place: 'below' },
+      { id: 'tracking', x: 690, y: 422, text: 'Order tracking', detail: '3 screens', place: 'below' },
+    ],
+  },
+  // Tall, with words in the middle, where they take no room at an end.
+  beside: {
+    boards: [
+      { id: 'plan', x: 0, y: 0, w: 700, h: 1500 },
+      { id: 'note', x: 800, y: 600, w: 300, h: 400, title: 'A note' },
+    ],
+    labels: [
+      { id: 'over', x: 800, y: 300, text: 'Beside it' },
+      { id: 'under', x: 800, y: 1100, text: 'And under it', detail: 'two lines', place: 'below' },
+    ],
+  },
+  // The same with words a little in from its ends: they ask for what they take past it, and no more.
+  inside: {
+    boards: [
+      { id: 'plan', x: 0, y: 0, w: 700, h: 1500 },
+      { id: 'note', x: 800, y: 20, w: 300, h: 400, playable: true },
+    ],
+    labels: [
+      { id: 'big', x: 800, y: 60, text: 'Large words', role: 'display' },
+      { id: 'under', x: 800, y: 1480, text: 'Under it', detail: 'two lines', place: 'below' },
+      { id: 'small', x: 0, y: 1500, text: 'Small words', role: 'small', place: 'below' },
+    ],
+  },
+  // Wide: nothing is as tall as the room, and the middle is that of all of it, words included.
+  wide: {
+    boards: [{ id: 'plan', x: 0, y: 0, w: 4000, h: 600 }],
+    labels: [
+      { id: 'over', x: 0, y: 40, text: 'A little in' },
+      { id: 'under', x: 0, y: 600, text: 'Right at the end', place: 'below' },
+    ],
+  },
+  one: { boards: [{ id: 'cart', x: 100, y: 200, ...PHONE }], labels: [] },
+  // One that plays, one that doesn't, one with an arrow and no title, and one whose title lies over the first.
+  plays: {
+    boards: [
+      { id: 'cart', x: 0, y: 0, ...PHONE, title: 'Cart', playable: true },
+      { id: 'addr', x: 480, y: 0, ...PHONE, title: 'Address' },
+      { id: 'pay', x: 960, y: 0, ...PHONE, playable: true },
+      { id: 'over', x: 200, y: 600, ...PHONE, title: 'Over it' },
+    ],
+    labels: [],
+  },
+  tiny: { boards: [{ id: 'dot', x: 0, y: 0, w: 4, h: 4 }], labels: [] },
+  words: { boards: [], labels: [{ id: 'here', x: 300, y: 80, text: 'Nothing here yet' }] },
+  empty: { boards: [], labels: [] },
+  stacked: {
+    boards: [
+      { id: 'under', x: 0, y: 0, w: 400, h: 400 },
+      { id: 'over', x: 200, y: 100, w: 400, h: 400 },
+      { id: 'planned', x: 0, y: 600, w: 400, h: 400, state: 'planned' },
+    ],
+    labels: [],
+  },
+  broken: {
+    boards: [
+      { id: 'flat', x: 0, y: 0, w: 390, h: 0 },
+      { id: 'far', x: 1_000_001, y: 0, w: 390, h: 844 },
+      { id: 'nowhere', x: null, y: 0, w: 390, h: 844 },
+      { id: 'cart', x: 100, y: 200, ...PHONE },
+    ],
+    labels: [{ id: 'lost', x: '0', y: 0, text: 'Lost' }],
+  },
+}
+
+const DESKTOP = [1028, 760]
+const PHONE_BOX = [412, 780]
+const FOLD_BOX = [851, 770]
+/** The strip of rounds over the surface's end. */
+const STRIP = { bottom: 132 }
+
+/** [name, box, inset, rtl] */
+const FREE = [
+  ['no inset', DESKTOP, {}],
+  ['a strip at the bottom', DESKTOP, STRIP],
+  ['all four sides', DESKTOP, { top: 48, end: 320, bottom: 100, start: 60 }],
+  ['start and end change sides, right to left', DESKTOP, { top: 48, end: 320, bottom: 100, start: 60 }, true],
+  ['less than 48 dp left across: that axis has none', PHONE_BOX, { start: 200, end: 170, bottom: 90 }],
+  ['48 dp left is enough', PHONE_BOX, { start: 200, end: 164 }],
+  ['less than 48 dp left down', PHONE_BOX, { top: 700, bottom: 60, start: 20 }],
+  ['a side below 0, or no number, is 0', PHONE_BOX, { top: -40, bottom: null, start: 24 }],
+]
+
+/** [name, box, inset, camera, board, pin] */
+const DRAWN = [
+  ['at zoom 1', DESKTOP, {}, { x: 0, y: 0, zoom: 1 }, [100, 200, 390, 844], [0.5, 0.5]],
+  ['a third of its size', DESKTOP, {}, { x: -173.93, y: -228.04, zoom: 0.3245 }, [470, 0, 390, 844], [0.5, 0.86]],
+  [
+    'twice its size, past the left and the top',
+    PHONE_BOX,
+    {},
+    { x: 120, y: 300, zoom: 2 },
+    [100, 200, 390, 844],
+    [0, 1],
+  ],
+  [
+    'with a strip and a panel: what region says is the free area',
+    DESKTOP,
+    { bottom: 132, start: 280 },
+    { x: -900, y: 100, zoom: 0.5 },
+    [0, 0, 1440, 900],
+    [0.25, 0.1],
+  ],
+  ['a pin past the board is held to its edge', DESKTOP, {}, { x: 0, y: 0, zoom: 1.5 }, [0, 0, 390, 844], [1.4, -0.2]],
+  ['at the largest zoom', FOLD_BOX, {}, { x: 940.5, y: 610.25, zoom: 4 }, [940, 0, 390, 844], [0.33, 0.75]],
+]
+
+/** [name, set, box, view, {inset, rtl, selected, bar, from}] */
+const VIEWS = [
+  ['all of a drawing, as a computer opens it', 'checkout', DESKTOP, { all: true }],
+  ['all of it on a phone', 'checkout', PHONE_BOX, { all: true }],
+  ['all of it on a fold, over the rounds', 'checkout', FOLD_BOX, { all: true }, { inset: STRIP }],
+  ['all, with no pad', 'checkout', DESKTOP, { all: true, pad: 0 }],
+  ['all, with a wide pad', 'checkout', DESKTOP, { all: true, pad: 80 }],
+  ['all, with a panel at the end', 'checkout', DESKTOP, { all: true }, { inset: { end: 320 } }],
+  [
+    'the same, right to left: the panel is at the left',
+    'checkout',
+    DESKTOP,
+    { all: true },
+    { inset: { end: 320 }, rtl: true },
+  ],
+  ['all of a library, with names under the drawings', 'library', DESKTOP, { all: true }],
+  ['all, with words in the middle: no room for them at the ends', 'beside', DESKTOP, { all: true }],
+  ['all, with words a little in from the ends: room for what they take past them', 'inside', DESKTOP, { all: true }],
+  ['the same, with no pad', 'inside', PHONE_BOX, { all: true, pad: 0 }],
+  [
+    'the same, in a low box: 48 dp left by the pad and the most a word takes at each end is enough',
+    'inside',
+    [700, 180],
+    { all: true },
+  ],
+  ['the same, in a lower one: the pad and the words count as 0', 'inside', [700, 179], { all: true }],
+  ['all of something wide: its words are in the middle with it', 'wide', DESKTOP, { all: true }],
+  ['all of one board: larger than its size', 'one', [1200, 2400], { all: true }],
+  ['all of something tiny: no further than limits.maxCanvasZoom', 'tiny', DESKTOP, { all: true }],
+  ['all of a label alone', 'words', DESKTOP, { all: true }],
+  ['all of nothing: it waits', 'empty', DESKTOP, { all: true }],
+  ['all, past boards that can not be placed', 'broken', DESKTOP, { all: true }],
+  ['a pad that leaves less than 48 dp counts as 0', 'one', [120, 120], { all: true, pad: 40 }],
+  ['one board', 'checkout', DESKTOP, { boards: ['cart'] }],
+  [
+    'one board, selected, with room for the bar',
+    'checkout',
+    DESKTOP,
+    { boards: ['cart'] },
+    { selected: ['cart'], bar: 44 },
+  ],
+  ['one board while another is selected', 'checkout', DESKTOP, { boards: ['cart'] }, { selected: ['pay'], bar: 44 }],
+  ['selected, and nothing in the bar', 'checkout', DESKTOP, { boards: ['cart'] }, { selected: ['cart'] }],
+  ['one board with no title: no room for one', 'one', DESKTOP, { boards: ['cart'] }],
+  ['two boards, one that is not there', 'checkout', DESKTOP, { boards: ['late', 'gone', 'kept'], pad: 40 }],
+  ['a wide board on a phone', 'checkout', PHONE_BOX, { boards: ['wide'] }],
+  ['no board that is there: it waits', 'checkout', DESKTOP, { boards: ['gone'] }],
+  ['a pad so wide that they would be smaller than half of all', 'library', DESKTOP, { boards: ['a', 'f'], pad: 330 }],
+  ['a part of the world', 'checkout', DESKTOP, { x: 900, y: 300, w: 480, h: 360 }],
+  ['a part of the world, with no pad', 'checkout', DESKTOP, { x: 900, y: 300, w: 480, h: 360, pad: 0 }],
+  ['a tiny part: no further than limits.maxCanvasZoom', 'checkout', DESKTOP, { x: 1000, y: 400, w: 10, h: 10 }],
+  ['a huge part: no smaller than half of all', 'checkout', DESKTOP, { x: -9000, y: -9000, w: 20000, h: 20000 }],
+  [
+    'a part far from every board: something of them stays in view',
+    'checkout',
+    DESKTOP,
+    { x: 20000, y: 0, w: 1000, h: 700 },
+  ],
+  ['a step larger', 'checkout', DESKTOP, { by: 1.35 }, { from: { x: 0, y: 0, zoom: 0.5 } }],
+  [
+    'a step smaller, around the middle of what is free',
+    'checkout',
+    DESKTOP,
+    { by: 1 / 1.35 },
+    { inset: STRIP, from: { x: 400, y: 200, zoom: 0.8 } },
+  ],
+  ['a step past the largest', 'checkout', DESKTOP, { by: 2 }, { from: { x: 1000, y: 300, zoom: 3 } }],
+  ['a step past the smallest', 'checkout', DESKTOP, { by: 0.01 }, { from: { x: 0, y: 0, zoom: 0.4 } }],
+  ['nothing', 'checkout', DESKTOP, null],
+  ['no step: 0', 'checkout', DESKTOP, { by: 0 }, { from: { x: 0, y: 0, zoom: 0.5 } }],
+  ['a part with no width', 'checkout', DESKTOP, { x: 0, y: 0, w: 0, h: 100 }],
+  ['something else', 'checkout', DESKTOP, { near: 'cart' }],
+]
+
+const AT = { x: 300, y: 150, zoom: 0.6 }
+/** [name, set, box, from, move, inset] */
+const MOVES = [
+  ['a finger to the right and down', 'checkout', PHONE_BOX, AT, { drag: [90, 45] }],
+  ['the wheel down and to the right', 'checkout', DESKTOP, AT, { wheel: [30, 120] }],
+  ['the wheel of a mouse, a notch down', 'checkout', DESKTOP, AT, { wheel: [0, 1], notches: true }],
+  ['the same, where the system counts lines', 'checkout', DESKTOP, AT, { wheel: [0, 3], lines: true }],
+  ['a finger, too far: 48 dp of the boards stay', 'checkout', PHONE_BOX, AT, { drag: [5000, 5000] }],
+  ['the wheel, too far the other way', 'checkout', DESKTOP, AT, { wheel: [9000, 9000] }],
+  ['too far, with a strip: they stay in the free area', 'checkout', DESKTOP, AT, { wheel: [0, -9000] }, STRIP],
+  [
+    'too far, a world smaller than 48 dp: all of it stays',
+    'tiny',
+    DESKTOP,
+    { x: -100, y: -100, zoom: 2 },
+    { drag: [-900, 0] },
+  ],
+  ['nothing in the world: nothing holds it', 'empty', DESKTOP, { x: 0, y: 0, zoom: 1 }, { drag: [-5000, 0] }],
+  [
+    'Ctrl and the wheel up: larger around the pointer',
+    'checkout',
+    DESKTOP,
+    AT,
+    { wheel: [0, -120], zoom: true, at: [700, 200] },
+  ],
+  ['Ctrl and the wheel down', 'checkout', DESKTOP, AT, { wheel: [0, 96], zoom: true, at: [100, 700] }],
+  [
+    'Ctrl and the wheel of a mouse, a notch up',
+    'checkout',
+    DESKTOP,
+    AT,
+    { wheel: [0, -1], zoom: true, at: [514, 380], notches: true },
+  ],
+  [
+    'Ctrl and a wheel that counts lines',
+    'checkout',
+    DESKTOP,
+    AT,
+    { wheel: [0, -3], zoom: true, at: [514, 380], lines: true },
+  ],
+  [
+    'Ctrl and the wheel, past the largest: the point stays',
+    'checkout',
+    DESKTOP,
+    { x: 900, y: 300, zoom: 3.5 },
+    { wheel: [0, -480], zoom: true, at: [200, 600] },
+  ],
+  [
+    'Ctrl and the wheel, past the smallest',
+    'checkout',
+    DESKTOP,
+    { x: 0, y: 0, zoom: 0.2 },
+    { wheel: [0, 4800], zoom: true, at: [514, 380] },
+  ],
+  ['a trackpad pinch', 'checkout', DESKTOP, AT, { times: 1.2, at: [300, 300] }],
+  [
+    'two fingers apart',
+    'checkout',
+    PHONE_BOX,
+    AT,
+    {
+      pinch: [
+        [150, 400],
+        [250, 400],
+      ],
+      to: [
+        [100, 400],
+        [300, 400],
+      ],
+    },
+  ],
+  [
+    'two fingers together, going up',
+    'checkout',
+    PHONE_BOX,
+    AT,
+    {
+      pinch: [
+        [60, 300],
+        [360, 700],
+      ],
+      to: [
+        [120, 260],
+        [300, 500],
+      ],
+    },
+  ],
+  [
+    'two fingers that only move',
+    'checkout',
+    PHONE_BOX,
+    AT,
+    {
+      pinch: [
+        [100, 300],
+        [200, 300],
+      ],
+      to: [
+        [160, 380],
+        [260, 380],
+      ],
+    },
+  ],
+  [
+    'two fingers that turn: no larger',
+    'checkout',
+    PHONE_BOX,
+    AT,
+    {
+      pinch: [
+        [100, 400],
+        [300, 400],
+      ],
+      to: [
+        [200, 300],
+        [200, 500],
+      ],
+    },
+  ],
+  [
+    'two fingers past the largest: the middle still goes along',
+    'checkout',
+    PHONE_BOX,
+    { x: 1000, y: 300, zoom: 3 },
+    {
+      pinch: [
+        [180, 400],
+        [220, 400],
+      ],
+      to: [
+        [80, 500],
+        [380, 500],
+      ],
+    },
+  ],
+]
+
+/** [name, set, box, inset, from, now] */
+const CHANGES = [
+  ['a phone turned', 'checkout', PHONE_BOX, {}, AT, { box: [780, 412] }],
+  ['a panel beside it', 'checkout', DESKTOP, {}, AT, { box: [708, 760] }],
+  ['a window made taller, with a strip', 'checkout', DESKTOP, STRIP, AT, { box: [1028, 1000], inset: STRIP }],
+  ['so small that the boards would go: held', 'one', DESKTOP, {}, { x: 480, y: 900, zoom: 1 }, { box: [300, 300] }],
+]
+
+/** [name, set, box, inset, from, board] */
+const ARRIVES = [
+  ['whole in view: it stays', 'checkout', DESKTOP, {}, { x: 0, y: -100, zoom: 0.5 }, 'addr'],
+  [
+    'whole, though nearer than 24 dp to the edge: it stays',
+    'checkout',
+    DESKTOP,
+    {},
+    { x: 460, y: -100, zoom: 0.5 },
+    'addr',
+  ],
+  ['past the right: in, with 24 dp', 'checkout', DESKTOP, {}, { x: 0, y: -100, zoom: 0.9 }, 'pay'],
+  ['past the bottom, over the strip', 'checkout', DESKTOP, STRIP, { x: 0, y: 0, zoom: 0.5 }, 'fold'],
+  ['wider than the view: its middle', 'checkout', PHONE_BOX, {}, { x: 0, y: 0, zoom: 0.5 }, 'wide'],
+]
+
+const LARGE = [1920, 2000]
+/** [name, set, box, from, board, page, {inset, selected, bar}] */
+const PLAYS = [
+  ['whole, its page at exactly half: it stays', 'checkout', DESKTOP, { x: 0, y: -100, zoom: 0.5 }, 'addr'],
+  ['whole, its page under half: to it', 'checkout', DESKTOP, { x: 0, y: -100, zoom: 0.49 }, 'addr'],
+  ['large enough, and not whole: to it', 'checkout', DESKTOP, { x: 0, y: 300, zoom: 0.8 }, 'addr'],
+  ['room for more than its size: at its size', 'checkout', LARGE, { x: 0, y: -100, zoom: 0.3 }, 'addr'],
+  ['whole and larger than its size: it stays', 'checkout', LARGE, { x: 0, y: -100, zoom: 1.5 }, 'cart'],
+  ['larger than its size, and not whole: back to its size', 'checkout', LARGE, { x: 100, y: -100, zoom: 1.5 }, 'cart'],
+  [
+    'a page twice as wide as its board is at half its scale',
+    'checkout',
+    DESKTOP,
+    { x: 0, y: -100, zoom: 0.8 },
+    'cart',
+    { w: 780, h: 1688 },
+  ],
+  [
+    'and one of half the width at twice: it stays',
+    'checkout',
+    LARGE,
+    { x: -100, y: -100, zoom: 0.4 },
+    'fold',
+    { w: 425 },
+  ],
+  [
+    'one narrower than limits.minPageWidth is at that',
+    'checkout',
+    LARGE,
+    { x: 0, y: -100, zoom: 0.2 },
+    'cart',
+    { w: 100 },
+  ],
+  [
+    "a computer's on a phone: as large as there is room, under half still",
+    'checkout',
+    PHONE_BOX,
+    { x: 900, y: 1000, zoom: 0.2 },
+    'wide',
+  ],
+  [
+    'over a strip, with room for its bar',
+    'checkout',
+    DESKTOP,
+    { x: 0, y: -100, zoom: 0.3 },
+    'pay',
+    undefined,
+    { inset: STRIP, selected: 'pay', bar: 44 },
+  ],
+]
+
+/** [name, set, selected, camera] */
+const OUTLINES = [
+  ['one, under its title', 'checkout', 'cart', { x: -100, y: -200, zoom: 0.5 }],
+  ['two, over their titles', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.5 }],
+  ['two of two rows', 'checkout', ['addr', 'fold'], { x: -100, y: -200, zoom: 0.4 }],
+  ['too small for their titles: around the boards', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.1 }],
+  ['62 dp wide: still too small', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.16 }],
+  ['66 dp wide: over their titles', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.17 }],
+  [
+    'the narrow one on top has no title, the wide one under it has',
+    'checkout',
+    ['late', 'fold'],
+    { x: -100, y: -200, zoom: 0.1 },
+  ],
+  ['with no titles', 'library', ['a', 'b', 'c'], { x: -20, y: -20, zoom: 1 }],
+  ['a title that is lower than the top of the other', 'beside', ['plan', 'note'], { x: -50, y: -50, zoom: 0.4 }],
+  ['a title that goes past the top of the other', 'inside', ['plan', 'note'], { x: -50, y: -50, zoom: 0.4 }],
+]
+
+/** [name, set, camera, at] */
+const TAPS = [
+  ['on a board', 'checkout', { x: 0, y: 0, zoom: 0.5 }, [97.5, 211]],
+  ['on the one over another', 'stacked', { x: 0, y: 0, zoom: 1 }, [300, 200]],
+  ['on the part that is not covered', 'stacked', { x: 0, y: 0, zoom: 1 }, [100, 200]],
+  ['on one still to be drawn', 'stacked', { x: -50, y: 500, zoom: 2 }, [300, 400]],
+  ['between them: a place in the world', 'checkout', { x: 300, y: 100, zoom: 0.5 }, [65, 100]],
+  ['on nothing, left of the origin', 'checkout', { x: -200, y: -300, zoom: 0.4 }, [20, 40]],
+]
+
+const ALL_EARS = ['press', 'open', 'play', 'select']
+/** A camera under which `plays` has its first board at (100, 100), 195 dp wide. */
+const NEARBY = { x: -200, y: -200, zoom: 0.5 }
+const NOTES = [
+  { id: 'n1', board: 'cart', x: 0.5, y: 0.5 },
+  { id: 'n2', board: 'cart', x: 0.5, y: 0.6 },
+  { id: 'corner', board: 'cart', x: 0, y: 0 },
+]
+/** [name, set, camera, at, {pins, hears, playing}] */
+const MEETS = [
+  ['the arrow', 'plays', NEARBY, [104, 86]],
+  ['as far as 32 dp after it', 'plays', NEARBY, [139, 70]],
+  ['further on: the title', 'plays', NEARBY, [142, 86]],
+  ['left of the board: nothing', 'plays', NEARBY, [97, 86]],
+  ['under it, on the board: the board', 'plays', NEARBY, [104, 101]],
+  ['the top of the strip', 'plays', NEARBY, [104, 68.5]],
+  ['over the strip: nothing', 'plays', NEARBY, [104, 67]],
+  ['play is not heard: the title', 'plays', NEARBY, [104, 86], { hears: ['press', 'open', 'select'] }],
+  ['nor is select: nothing', 'plays', NEARBY, [104, 86], { hears: ['press'] }],
+  ['play alone: the arrow', 'plays', NEARBY, [104, 86], { hears: ['press', 'play'] }],
+  ['play alone, further on: nothing', 'plays', NEARBY, [142, 86], { hears: ['press', 'play'] }],
+  ['one that is not playable: its title', 'plays', NEARBY, [344, 86]],
+  ['playable and with no title: its arrow', 'plays', NEARBY, [584, 86]],
+  ['and its strip', 'plays', NEARBY, [640, 86]],
+  ['too small for its title: nothing', 'plays', { x: -1000, y: -1000, zoom: 0.16 }, [164, 146]],
+  ['a pin near the arrow comes first', 'plays', NEARBY, [104, 86], { pins: NOTES }],
+  ['the nearest of two pins', 'plays', NEARBY, [197, 336], { pins: NOTES }],
+  ['open is not heard: the board under the pin', 'plays', NEARBY, [197.5, 311], { pins: NOTES, hears: ['press'] }],
+  ['no pin on the board that plays: its arrow', 'plays', NEARBY, [104, 86], { pins: NOTES, playing: 'cart' }],
+  ['a title that lies over another board: the title', 'plays', NEARBY, [250, 386]],
+]
+
+/** [name, set, box, inset, view, [{selected, bar, again}]] */
+const HOLDS = [
+  [
+    'the selection goes: nothing moves',
+    'checkout',
+    DESKTOP,
+    {},
+    { boards: ['cart'] },
+    [{ selected: 'cart', bar: 44 }, {}],
+  ],
+  [
+    'another board is selected, out of the view: nothing moves',
+    'checkout',
+    DESKTOP,
+    STRIP,
+    { boards: ['cart'] },
+    [
+      { selected: 'cart', bar: 44 },
+      { selected: 'pay', bar: 44 },
+    ],
+  ],
+  [
+    'room is made when one of it is selected, and stays',
+    'checkout',
+    DESKTOP,
+    {},
+    { boards: ['cart', 'addr'] },
+    [{}, { selected: 'addr', bar: 44 }, {}],
+  ],
+  [
+    'a taller bar: more room; then gone: that room stays',
+    'checkout',
+    DESKTOP,
+    {},
+    { boards: ['cart'] },
+    [{ selected: 'cart', bar: 44 }, { selected: 'cart', bar: 92 }, {}, { selected: 'cart', bar: 44 }],
+  ],
+  [
+    'asked for again: the room is given back',
+    'checkout',
+    DESKTOP,
+    {},
+    { boards: ['cart'] },
+    [{ selected: 'cart', bar: 44 }, {}, { again: true }],
+  ],
+  ['all makes none', 'checkout', DESKTOP, {}, { all: true }, [{ selected: 'cart', bar: 44 }, {}]],
+]
+
+/** [name, set, selected, {box, camera}] */
+const NEAREST = [
+  ...SETS.checkout.boards.map((b) => [`from ${b.title}`, 'checkout', b.id]),
+  ['from two: the middle of the rectangle around them', 'checkout', ['cart', 'addr']],
+  ['from the end of a row: it never jumps to another', 'library', 'f'],
+  [
+    'from nothing: the one nearest to the middle of the view',
+    'checkout',
+    null,
+    { box: DESKTOP, camera: { x: 900, y: 0, zoom: 0.6 } },
+  ],
+  [
+    'from one that is not there: as from nothing',
+    'checkout',
+    'gone',
+    { box: PHONE_BOX, camera: { x: 0, y: 1100, zoom: 0.4 } },
+  ],
+  ['the only one', 'one', 'cart'],
+]
+
+/** [name, widths, board, zoom, density, has] */
+const PICTURES = [
+  ['a phone at a third, on a phone', [320, 640, 1280], 390, 0.32, 2.625],
+  ['the same, larger', [320, 640, 1280], 390, 0.8, 2.625],
+  ['exactly as wide as needed', [320, 640, 1280], 320, 1, 2],
+  ['a fraction more is not a pixel more', [320, 640, 1280], 320.4, 1, 2],
+  ['one pixel more is', [320, 640, 1280], 320.5, 1, 2],
+  ['none wide enough: the widest', [320, 640], 1440, 1, 2],
+  ['one alone', [780], 390, 0.1, 1],
+  ['in any order', [1280, 320, 640], 390, 0.5, 2],
+  ['none', [], 390, 1, 1],
+  ['a smaller one is there: shown until the other comes', [320, 640, 1280], 390, 0.8, 2, [320]],
+  ['a wide enough one is there: nothing is asked', [320, 640, 1280], 390, 0.32, 1, [1280]],
+  ['the one is there', [320, 640, 1280], 390, 0.5, 2, [320, 640]],
+  ['the widest is there, and not wide enough', [320, 640], 1440, 1, 2, [640]],
+  ['two smaller ones: the wider of them', [320, 640, 1280], 390, 1, 3, [640, 320]],
+]
+
+/** [name, set, board, box, camera, size, {inset, playing}] */
+const BARS = [
+  ['under it', 'checkout', 'cart', DESKTOP, { x: -400, y: -200, zoom: 0.5 }, [180, 44]],
+  ['no room under: over its title', 'checkout', 'cart', DESKTOP, { x: -400, y: -600, zoom: 0.8 }, [180, 44]],
+  [
+    'no room under, over the strip',
+    'checkout',
+    'cart',
+    DESKTOP,
+    { x: -400, y: -400, zoom: 0.5 },
+    [180, 44],
+    { inset: STRIP },
+  ],
+  ['over one with no title', 'one', 'cart', DESKTOP, { x: -400, y: -400, zoom: 0.8 }, [180, 44]],
+  ['over one too small for its title', 'checkout', 'cart', DESKTOP, { x: -4000, y: -6500, zoom: 0.1 }, [180, 44]],
+  ['over one of 62 dp, still too small', 'checkout', 'cart', DESKTOP, { x: -2500, y: -3900, zoom: 0.16 }, [180, 44]],
+  ['over the title of one of 66 dp', 'checkout', 'cart', DESKTOP, { x: -2500, y: -3700, zoom: 0.17 }, [180, 44]],
+  [
+    'no room at either end: at the bottom, over the board',
+    'checkout',
+    'cart',
+    DESKTOP,
+    { x: -200, y: 100, zoom: 2 },
+    [180, 44],
+  ],
+  [
+    'the same while it plays: none',
+    'checkout',
+    'cart',
+    DESKTOP,
+    { x: -200, y: 100, zoom: 2 },
+    [180, 44],
+    { playing: true },
+  ],
+  [
+    'under a board that plays',
+    'checkout',
+    'cart',
+    DESKTOP,
+    { x: -400, y: -200, zoom: 0.5 },
+    [180, 44],
+    { playing: true },
+  ],
+  ['a board half out at the left: moved in', 'checkout', 'cart', DESKTOP, { x: 200, y: -200, zoom: 0.5 }, [180, 44]],
+  ['past the end', 'checkout', 'addr', PHONE_BOX, { x: 200, y: -200, zoom: 0.8 }, [180, 44]],
+  ['wider than the view: it scrolls inside', 'checkout', 'cart', PHONE_BOX, { x: -100, y: -200, zoom: 0.5 }, [520, 44]],
+  ['a board out of view: none', 'checkout', 'kept', DESKTOP, { x: 0, y: 0, zoom: 0.5 }, [180, 44]],
+]
+
+/** [name, box, page, resize] */
+const PAGES_AT = [
+  ['a phone on a computer: its own size', [1440, 900], { w: 390, h: 844 }],
+  ['a computer on a phone', [412, 780], { w: 1440, h: 900 }],
+  ['a phone on a low box', [412, 420], { w: 390, h: 844 }],
+  ['an unfolded screen with handles, as the approved picture', [1440, 740], { w: 851, h: 882 }, true],
+  ['a phone with handles, on a fold', [851, 722], { w: 390, h: 844 }, true],
+  ['no height: as tall as the box is at that scale', [412, 780], { w: 1440 }],
+  ['no height, narrower than the box', [1440, 900], { w: 390 }],
+  ['narrower than limits.minPageWidth', [412, 780], { w: 100, h: 500 }],
+  ['wider than limits.maxPageWidth', [1000, 800], { w: 9000, h: 2000 }],
+]
+
+const [SCREEN, HANDSET, LONG] = [
+  [1440, 900],
+  [390, 844],
+  [390, 1200],
+]
+/** [name, box, before, after, {region, fit, aspect}] */
+const COMPARES = [
+  ['all of both, the same size', [358, null], SCREEN, SCREEN],
+  ['all, a taller before: cut at the bottom', [358, null], LONG, HANDSET],
+  ['all, a shorter before: the ground under it', [358, null], HANDSET, LONG],
+  ['all, in a height', [358, 420], HANDSET, HANDSET],
+  ['all, cover: from the top', [358, 160], HANDSET, HANDSET, { fit: 'cover' }],
+  ['all, cover, where both would end before the bottom', [358, 420], SCREEN, SCREEN, { fit: 'cover' }],
+  ['a part: the frame has its shape', [358, null], SCREEN, SCREEN, { region: [0.5, 0.4, 0.4, 0.3] }],
+  ['a part in a height', [358, 120], SCREEN, SCREEN, { region: [0.5, 0.4, 0.4, 0.3] }],
+  [
+    'a part with cover: whole, more around it',
+    [358, 420],
+    SCREEN,
+    SCREEN,
+    { region: [0.5, 0.4, 0.4, 0.3], fit: 'cover' },
+  ],
+  ['a part past the edge: what is left of it', [358, null], SCREEN, SCREEN, { region: [0.8, -0.1, 0.4, 0.4] }],
+  ['a part at the bottom of a phone', [358, null], HANDSET, HANDSET, { region: [0, 0.75, 1, 0.25] }],
+  ['a part, the before at half the size', [358, null], [720, 450], SCREEN, { region: [0.5, 0.4, 0.4, 0.3] }],
+  ['a part, a wider before: more of it over and under', [358, null], SCREEN, HANDSET, { region: [0.3, 0.4, 0.4, 0.2] }],
+  ['a part, a taller before: more of it at the sides', [358, null], LONG, HANDSET, { region: [0.3, 0.3, 0.4, 0.3] }],
+  ['the same as wide as both: the ground at the sides', [358, null], LONG, HANDSET, { region: [0, 0.3, 1, 0.3] }],
+  [
+    'a strip of a long page: no further than limits.maxZoom',
+    [358, null],
+    [1440, 6000],
+    [1440, 6000],
+    { region: [0, 0.4, 1, 0.1] },
+  ],
+  ['no picture yet: aspect, and the part of it', [358, null], null, null, { region: [0, 0, 1, 0.5], aspect: 0.5 }],
+  ['no picture and no aspect: 1', [358, null], null, null],
+  ['only the before is there', [358, null], HANDSET, null, { region: [0, 0, 1, 0.5], aspect: 2 }],
+  ['a region that is not one: all', [358, null], SCREEN, SCREEN, { region: [0.2, 0.2, 0, 0.3] }],
+]
+
+const STOPS = [
+  { w: 390, h: 844, label: 'Phone' },
+  { w: 820, h: 1180, label: 'Tablet' },
+  { w: 1440, h: 900, label: 'Computer' },
+]
+const RANGE = { min: 320, max: 1600, stops: STOPS }
+/** [name, page, scale, out, resize] */
+const HANDLES = [
+  ['both sides move: twice as far', { w: 500 }, 1, 40, { min: 320, max: 1600 }],
+  ['at half its size, twice that again', { w: 500 }, 0.5, 40, { min: 320, max: 1600 }],
+  ['inwards', { w: 500, h: 700 }, 1, -60, { min: 320, max: 1600 }],
+  ['no further in than min', { w: 500 }, 1, -400, { min: 320, max: 1600 }],
+  ['no further out than max', { w: 1500 }, 0.5, 400, { min: 320, max: 1600 }],
+  ['no further in than limits.minPageWidth', { w: 300 }, 1, -200, { min: 10, max: 1600 }],
+  ['close to a stop: there, with its height', { w: 390, h: 844 }, 1, 205, RANGE],
+  ['24 away from a stop is close', { w: 414, h: 844 }, 1, 0, RANGE],
+  ['25 away is not', { w: 415, h: 844 }, 1, 0, RANGE],
+  ['between two: a height in proportion', { w: 390, h: 844 }, 1, 107, RANGE],
+  ['past the last: its height', { w: 1440, h: 900 }, 1, 60, RANGE],
+  ['before the first', { w: 390, h: 844 }, 1, -30, RANGE],
+  [
+    'stops with no height: the page keeps its own',
+    { w: 390, h: 844 },
+    1,
+    100,
+    { min: 320, max: 1600, stops: [{ w: 600, label: 'Wide' }] },
+  ],
+  ['a stop outside min and max is not one', { w: 390, h: 844 }, 1, 100, { min: 320, max: 700, stops: STOPS }],
+]
+
+const asCamera = (c) => c && { x: tidy(c.x), y: tidy(c.y), zoom: tidy(c.zoom) }
+const asList = (r) => r && tidy([r.x, r.y, r.w, r.h])
+/** Without the keys that say nothing. */
+const said = (o) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && JSON.stringify(v) !== '{}'))
+const listed = (ids) => (ids === null ? [] : Array.isArray(ids) ? ids : [ids])
+
+/** One move of the person, as `moves` writes it. */
+export function moved(from, move, world, free) {
+  if (move.drag) return surface.drag(from, move.drag, world, free)
+  if (move.pinch) return surface.pinch(from, move.pinch, move.to, world, free)
+  if (move.times) return surface.enlarge(from, move.times, move.at, world, free)
+  const wheel = move.wheel.map((d) => surface.wheelDp(d, move.notches ? 'notches' : move.lines ? 'lines' : null))
+  if (move.zoom) return surface.enlarge(from, surface.wheelZoom(wheel[1]), move.at, world, free)
+  return surface.scroll(from, wheel, world, free)
+}
+
+function surfaceVectors() {
+  const boardOf = (set, id) => SETS[set].boards.find((b) => b.id === id)
+  return {
+    lines: { ...surface.LINES },
+    sets: SETS,
+    free: unique(FREE).map(([name, box, inset, rtl]) => ({
+      ...said({ name, box, inset, rtl }),
+      area: asList(surface.freeArea(box, inset, rtl)),
+    })),
+    drawn: unique(DRAWN).map(([name, box, inset, camera, board, pin]) => {
+      const [x, y, w, h] = board
+      const [px, py] = pin.map((v) => clamp(v, 0, 1))
+      return {
+        ...said({ name, box, inset, camera, board, pin }),
+        at: {
+          board: asList(surface.drawnRect(camera, { x, y, w, h })),
+          pin: tidy(surface.drawn(camera, x + px * w, y + py * h)),
+        },
+        region: tidy(surface.regionOf(camera, surface.freeArea(box, inset))),
+      }
+    }),
+    views: unique(VIEWS).map(([name, set, box, view, { inset, rtl, selected, bar, from } = {}]) => ({
+      ...said({ name, set, box, inset, rtl, selected, bar, from }),
+      view,
+      to: asCamera(
+        surface.goTo(view, { world: SETS[set], free: surface.freeArea(box, inset, rtl), from, selected, bar }),
+      ),
+    })),
+    moves: unique(MOVES).map(([name, set, box, from, move, inset]) => ({
+      ...said({ name, set, box, inset, from, move }),
+      to: asCamera(moved(from, move, SETS[set], surface.freeArea(box, inset))),
+    })),
+    changes: unique(CHANGES).map(([name, set, box, inset, from, now]) => ({
+      ...said({ name, set, box, inset, from, now }),
+      to: asCamera(
+        surface.resized(from, surface.freeArea(box, inset), surface.freeArea(now.box, now.inset), SETS[set]),
+      ),
+    })),
+    arrives: unique(ARRIVES).map(([name, set, box, inset, from, board]) => ({
+      ...said({ name, set, box, inset, from, board }),
+      to: asCamera(surface.bringIn(from, boardOf(set, board), SETS[set], surface.freeArea(box, inset))),
+    })),
+    plays: unique(PLAYS).map(([name, set, box, from, board, page, { inset, selected, bar } = {}]) => ({
+      ...said({ name, set, box, inset, selected, bar, from, board, page }),
+      to: asCamera(
+        surface.toPlay(from, boardOf(set, board), page, {
+          ...{ world: SETS[set], free: surface.freeArea(box, inset), selected: listed(selected), bar },
+        }),
+      ),
+    })),
+    taps: unique(TAPS).map(([name, set, camera, at]) => ({
+      ...{ name, set, camera, at },
+      press: surface.pressAt(camera, SETS[set].boards, at).map((v) => (typeof v === 'number' ? tidy(v) : v)),
+    })),
+    holds: unique(HOLDS).map(([name, set, box, inset, view, steps]) => {
+      let kept = 0
+      return {
+        ...said({ name, set, box, inset, view }),
+        steps: steps.map(({ selected, bar, again }) => {
+          const now = { world: SETS[set], selected: listed(selected ?? null), bar }
+          const given = { ...now, free: surface.freeArea(box, inset), kept: again ? 0 : kept }
+          kept = surface.barRoom(view, given)
+          return { ...said({ selected, bar, again }), to: asCamera(surface.goTo(view, given)) }
+        }),
+      }
+    }),
+    meets: unique(MEETS).map(([name, set, camera, at, { pins, hears = ALL_EARS, playing } = {}]) => ({
+      ...said({ name, set, pins, camera, at, hears, playing }),
+      says: surface
+        .tapAt(camera, { boards: SETS[set].boards, pins }, at, { hears, playing })
+        .map((v) => (typeof v === 'number' ? tidy(v) : v)),
+    })),
+    nearest: unique(NEAREST).map(([name, set, selected, { box, camera } = {}]) => {
+      const middle = box && surface.under(camera, box[0] / 2, box[1] / 2)
+      const to = (way) => surface.nearest(SETS[set].boards, listed(selected), way, middle)
+      return {
+        ...said({ name, set, selected, box, camera }),
+        ...{ left: to('left'), right: to('right'), up: to('up'), down: to('down') },
+      }
+    }),
+    pictures: unique(PICTURES).map(([name, widths, board, zoom, density, has]) => {
+      const { need, asks, draws } = surface.pictureFor(widths, { w: board }, zoom, density, has)
+      return { ...said({ name, widths, board, zoom, density, has }), need, asks, draws }
+    }),
+    outlines: unique(OUTLINES).map(([name, set, selected, camera]) => ({
+      ...{ name, set, selected, camera },
+      at: asList(
+        surface.outlineOf(
+          camera,
+          listed(selected).map((id) => boardOf(set, id)),
+        ),
+      ),
+    })),
+    bars: unique(BARS).map(([name, set, board, box, camera, size, { inset, playing } = {}]) => ({
+      ...said({ name, set, board, box, inset, camera, size, playing }),
+      plate: asList(surface.barAt(camera, boardOf(set, board), size, surface.freeArea(box, inset), { playing })),
+    })),
+    pages: unique(PAGES_AT).map(([name, box, page, resize]) => {
+      const { w, h, scale, at } = surface.placePage(box, page, { resize })
+      return { ...said({ name, box, page, resize }), w, h: tidy(h), scale: tidy(scale), at: asList(at) }
+    }),
+    compares: unique(COMPARES).map(([name, box, before, after, { region, fit, aspect } = {}]) => {
+      const shape = (px) => px && px[0] / px[1]
+      const at = surface.placeCompare(box, { before: shape(before), after: shape(after) }, { region, fit, aspect })
+      return {
+        ...said({ name, box, before, after, aspect, fit, region }),
+        ...{ frame: tidy(at.frame), drawn: { before: asList(at.before), after: asList(at.after) } },
+      }
+    }),
+    handles: unique(HANDLES).map(([name, page, scale, out, resize]) => ({
+      ...{ name, page, scale, out, resize },
+      end: surface.resizeTo(page, scale, out, resize),
+    })),
+  }
+}
+
 const unique = (cases) => {
   const names = cases.map(([name]) => name)
   const twice = names.find((name, i) => names.indexOf(name) !== i)
@@ -504,7 +1375,7 @@ export function generateVectors() {
     return { name, before, after, segments, ...(spaces.length && { spaceBefore: spaces }) }
   })
   const regions = unique(REGIONS).map(([name, box, picture, region]) => {
-    const { scale, x, y, view } = placeRegion(box, picture, region)
+    const { scale, x, y, view } = surface.placeRegion(box, picture, region)
     return { name, box, picture, region, scale: tidy(scale), x: tidy(x), y: tidy(y), view: tidy(view) }
   })
   const chats = unique(CHATS).map(([name, text]) => ({ name, text, literal: literalText(text) }))
@@ -512,6 +1383,7 @@ export function generateVectors() {
     ['vectors/words.json', `${formatJson(words)}\n`],
     ['vectors/region.json', `${formatJson(regions)}\n`],
     ['vectors/chat.json', `${formatJson(chats).replace(UNSEEN, escaped)}\n`],
+    ['vectors/surface.json', `${formatJson(surfaceVectors())}\n`],
   ]
 }
 

@@ -7,13 +7,14 @@
  * ellipsized), and a close ✕ that appears on hover and on the active tab. A
  * sleeping tab (page closed, tab kept) dims and keeps its icon, a moon when
  * it has none; an incognito tab is dark with the hat-and-glasses glyph and
- * says so, since nothing done in it is kept.
+ * says so, since nothing done in it is kept. A raised hand marks a tab that
+ * waits for a person.
  * Middle-click closes, arrows step the selection, `+` opens a tab.
  */
 
 import { IconButton } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Globe, HatGlasses, LoaderCircle, Moon, Plus, X } from '@iii-workers/icons'
+import { Globe, Hand, HatGlasses, LoaderCircle, Moon, Plus, X } from '@iii-workers/icons'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
 import type { BrowserSessionInfo } from '../lib/browser'
@@ -25,6 +26,8 @@ interface TabStripProps {
   starting: boolean
   /** Tabs with a load in flight (started from this pane). */
   loadingIds?: ReadonlySet<string>
+  /** Tabs that wait for a person to do something in them. */
+  waitingIds?: ReadonlySet<string>
   onSelect: (sessionId: string) => void
   onClose: (sessionId: string) => void
   onNew: () => void
@@ -46,8 +49,12 @@ export function tabLabel(tab: Pick<BrowserSessionInfo, 'title' | 'url'>): string
   return hostOf(tab.url) || tab.url
 }
 
+const READ_ICON = /^data:(image\/|application\/octet-stream)/i
+
 /** The page's favicon, falling back to `fallback` when it has none or the
- * image fails to load (an icon URL this browser can't reach). */
+ * image fails to load. Only an icon the worker read itself (a `data:` URL) is
+ * shown: an address, which older workers send, would be loaded from the
+ * viewer's own machine and tell that site who is watching. */
 export function Favicon({
   src,
   fallback,
@@ -56,7 +63,7 @@ export function Favicon({
   fallback: ReactNode
 }) {
   const [failed, setFailed] = useState<string | null>(null)
-  if (!src || failed === src) return <>{fallback}</>
+  if (!src || !READ_ICON.test(src) || failed === src) return <>{fallback}</>
   return (
     <img
       src={src}
@@ -76,6 +83,7 @@ export function TabStrip({
   selectedId,
   starting,
   loadingIds,
+  waitingIds,
   onSelect,
   onClose,
   onNew,
@@ -112,9 +120,11 @@ export function TabStrip({
           const active = tab.session_id === selectedId
           const asleep = tab.active === false
           const loading = loadingIds?.has(tab.session_id) === true
+          const waiting = waitingIds?.has(tab.session_id) === true
           const label = tabLabel(tab)
           const hint = [
             label,
+            waiting ? 'Waiting for you' : null,
             tab.url,
             tab.incognito ? 'Incognito — nothing is saved' : null,
             asleep ? 'Asleep — select to load the page again' : null,
@@ -135,6 +145,7 @@ export function TabStrip({
                 active && 'is-active',
                 asleep && 'is-asleep',
                 tab.incognito && 'is-incognito',
+                waiting && 'is-waiting',
               )}
               onClick={() => onSelect(tab.session_id)}
               onKeyDown={(event) => {
@@ -152,7 +163,9 @@ export function TabStrip({
               }}
             >
               <span className="br-ui-tab-icon" aria-hidden>
-                {loading ? (
+                {waiting ? (
+                  <Hand size={16} />
+                ) : loading ? (
                   <LoaderCircle size={16} className={uiClasses.spin} />
                 ) : tab.incognito ? (
                   <HatGlasses size={16} />

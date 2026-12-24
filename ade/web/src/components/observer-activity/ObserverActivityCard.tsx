@@ -1,3 +1,5 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Bell,
   Check,
@@ -441,6 +443,7 @@ function ObserverActivityTerminal({
 }
 
 function ActivityStats({ activity }: { activity: ObserverActivityMessage }) {
+  useDateTimeFormat()
   const fires =
     activity.lifecycle.maxFires !== undefined
       ? `${activity.lifecycle.fires} / ${activity.lifecycle.maxFires}`
@@ -448,7 +451,7 @@ function ActivityStats({ activity }: { activity: ObserverActivityMessage }) {
   const firedAt =
     activity.firedAt === undefined
       ? '—'
-      : new Date(timestampMilliseconds(activity.firedAt)).toLocaleString()
+      : formatDateTime(timestampMilliseconds(activity.firedAt))
   const hasConditions = Boolean(activity.conditions?.length)
   const conditionsMet =
     hasConditions &&

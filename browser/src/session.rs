@@ -44,6 +44,7 @@ use crate::events::{
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
 use crate::functions::frame::ViewerLease;
+use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
@@ -535,9 +536,8 @@ pub struct Tab {
     dom_counter: AtomicU64,
     url: Mutex<String>,
     title: Mutex<String>,
-    /// The page's icon for the tab strip: a `data:` URL when the page could
-    /// hand the bytes over, else the icon's own `http(s)` URL; empty when the
-    /// page has none.
+    /// The page's icon for the tab strip, as a `data:` URL; empty when it has
+    /// none or it could not be read.
     favicon: Mutex<String>,
     /// Visited pages, newest last, for the history panel. Capped.
     pub history: Mutex<Vec<HistoryVisit>>,
@@ -627,9 +627,9 @@ impl Tab {
 
     /// The page reported its icon. False when it is what the tab already
     /// showed, or not something an `<img>` should load (an oversized or
-    /// non-image `data:` URL, a non-http scheme) — that clears the icon.
+    /// non-image `data:` URL, any address) — that clears the icon.
     pub fn set_favicon(&self, icon: &str) -> bool {
-        let icon = if favicon_ok(icon) { icon } else { "" };
+        let icon = shown_icon(icon);
         let mut current = self.favicon.lock().unwrap_or_else(|p| p.into_inner());
         if *current == icon {
             return false;
@@ -2024,9 +2024,13 @@ impl Session {
 
 /// A paused handoff waiting for confirmation: the sender resolves the
 /// `browser::handoff` call that parked on it. `session_id` lets a confirm
-/// addressed to a session find its pending handoff.
+/// addressed to a session find its pending handoff, and `waiting` is what a
+/// viewer shows of it.
 pub struct PendingHandoff {
     pub session_id: String,
+    pub waiting: WaitingHandoff,
+    /// Registration order.
+    seq: u64,
     pub confirm: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -2282,7 +2286,9 @@ impl Sessions {
                 dom_counter: AtomicU64::new(0),
                 url: Mutex::new(record.url),
                 title: Mutex::new(record.title),
-                favicon: Mutex::new(record.favicon),
+                // Older versions kept an icon's address when they could not
+                // read the icon itself.
+                favicon: Mutex::new(shown_icon(&record.favicon).to_string()),
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
@@ -3315,29 +3321,53 @@ impl Sessions {
         true
     }
 
-    /// Register a paused handoff and return its id plus the receiver the
-    /// caller awaits. A confirm addressed to the same session (or this id)
-    /// fires the sender.
+    /// Register a paused handoff and return what a viewer shows of it plus
+    /// the receiver the caller awaits. A confirm addressed to the same
+    /// session (or its id) fires the sender.
     pub fn register_handoff(
         &self,
         session_id: &str,
-    ) -> (String, tokio::sync::oneshot::Receiver<()>) {
-        let id = format!(
-            "h{}",
-            self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1
-        );
+        instructions: &str,
+        confirm_label: &str,
+    ) -> (WaitingHandoff, tokio::sync::oneshot::Receiver<()>) {
+        let seq = self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let timestamp = now_ms();
+        let waiting = WaitingHandoff {
+            // The time keeps a restarted worker from giving an id again: an
+            // answer to the earlier request must not count for this one.
+            handoff_id: format!("h{timestamp}-{seq}"),
+            instructions: instructions.to_string(),
+            confirm_label: confirm_label.to_string(),
+            timestamp,
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending_handoffs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(
-                id.clone(),
+                waiting.handoff_id.clone(),
                 PendingHandoff {
                     session_id: session_id.to_string(),
+                    waiting: waiting.clone(),
+                    seq,
                     confirm: tx,
                 },
             );
-        (id, rx)
+        (waiting, rx)
+    }
+
+    /// The handoffs a session waits on, oldest first.
+    pub fn waiting_handoffs(&self, session_id: &str) -> Vec<WaitingHandoff> {
+        let pending = self
+            .pending_handoffs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut of_session: Vec<_> = pending
+            .values()
+            .filter(|h| h.session_id == session_id)
+            .collect();
+        of_session.sort_by_key(|h| h.seq);
+        of_session.into_iter().map(|h| h.waiting.clone()).collect()
     }
 
     /// Drop a pending handoff without confirming (timeout or session stop).
@@ -3348,8 +3378,8 @@ impl Sessions {
             .remove(handoff_id);
     }
 
-    /// Confirm a paused handoff: by exact id, or the one pending handoff for
-    /// a session. Returns the resolved handoff id, or None when nothing
+    /// Confirm a paused handoff: by exact id, or the oldest pending handoff
+    /// of a session. Returns the resolved handoff id, or None when nothing
     /// matched (already confirmed, timed out, or wrong session).
     pub fn confirm_handoff(
         &self,
@@ -3364,14 +3394,14 @@ impl Sessions {
             (Some(id), _) => pending.contains_key(id).then(|| id.to_string()),
             (None, Some(sid)) => pending
                 .iter()
-                .find(|(_, h)| h.session_id == sid)
+                .filter(|(_, h)| h.session_id == sid)
+                .min_by_key(|(_, h)| h.seq)
                 .map(|(k, _)| k.clone()),
             (None, None) => None,
         }?;
         let handoff = pending.remove(&key)?;
-        // A closed receiver (parked call already gone) is fine: the confirm
-        // still succeeds in removing the stale entry.
-        let _ = handoff.confirm.send(());
+        // A closed receiver: the parked call is gone, and nobody hears it.
+        handoff.confirm.send(()).ok()?;
         Some(key)
     }
 
@@ -5119,21 +5149,30 @@ async fn note_favicon(sessions: &Arc<Sessions>, session: &Arc<Session>, icon: &s
 }
 
 /// Largest icon the tab keeps: a `data:` URL past this (a multi-size .ico)
-/// stays out of every `sessions::list` and `tabs.json`; the watcher sends
-/// the icon's URL instead.
+/// stays out of every `sessions::list` and `tabs.json`, and the tab shows no
+/// icon.
 const FAVICON_MAX_LEN: usize = 24 * 1024;
 
+/// What the tab strip gets for a reported or stored icon: it, or nothing.
+fn shown_icon(icon: &str) -> &str {
+    if favicon_ok(icon) { icon } else { "" }
+}
+
 /// Whether a reported icon is safe and small enough for the tab strip's
-/// `<img>`: an image `data:` URL under the cap, or an http(s) URL.
+/// `<img>`: an image `data:` URL under the cap. Never an address: the
+/// console would load it from the viewer's own machine, and the site would
+/// learn who watches the tab.
 fn favicon_ok(icon: &str) -> bool {
     if icon.len() > FAVICON_MAX_LEN {
         return false;
     }
-    let lower = icon.get(..24).unwrap_or(icon).to_ascii_lowercase();
-    lower.starts_with("data:image/")
-        || lower.starts_with("data:application/octet-stream")
-        || lower.starts_with("https://")
-        || lower.starts_with("http://")
+    // The second is what an icon served without a content type reads as.
+    ["data:image/", "data:application/octet-stream"]
+        .iter()
+        .any(|kind| {
+            icon.get(..kind.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(kind))
+        })
 }
 
 /// The tab's inactivity timer: sleeps until `last_used + inactive_after_ms`
@@ -5192,8 +5231,8 @@ const TITLE_WORLD: &str = "iii-title";
 /// changes). The icon is the page's `<link rel=icon>` (an SVG first, else
 /// the size closest to 32px), else `/favicon.ico` on an http(s) page, read
 /// into a `data:` URL so the tab strip needs nothing from the page's host;
-/// an icon the page can't read back (cross-origin, too big) goes as its URL,
-/// a missing one as "".
+/// one the page can't read back (cross-origin, too big) goes as "", like a
+/// missing one.
 const TITLE_WATCH_SCRIPT: &str = r#"(() => {
   if (window.top !== window) return;
   const report = globalThis.__iiiTitle;
@@ -5230,13 +5269,13 @@ const TITLE_WATCH_SCRIPT: &str = r#"(() => {
       .then((blob) => {
         if (!current()) return;
         if (!blob) return reportIcon('');
-        if (blob.size > 16384) return reportIcon(href);
+        if (blob.size > 16384) return reportIcon('');
         const reader = new FileReader();
         reader.onload = () => current() && reportIcon(String(reader.result));
-        reader.onerror = () => current() && reportIcon(href);
+        reader.onerror = () => current() && reportIcon('');
         reader.readAsDataURL(blob);
       })
-      .catch(() => current() && reportIcon(href));
+      .catch(() => current() && reportIcon(''));
   };
   const send = () => {
     sendIcon();
@@ -6244,6 +6283,31 @@ mod tests {
         assert!(renders.can_close(Some(&deadline)));
     }
 
+    /// Removes the profile of a Chromium that exited. Its helpers outlive the
+    /// main process by some milliseconds and may still write there, so this
+    /// waits until no process names the profile. The removal is tried again
+    /// for one that doesn't name it.
+    async fn remove_profile(profile: PathBuf) {
+        let path = profile.to_string_lossy();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let in_use = std::process::Command::new("ps")
+                .args(["-Awwo", "args="])
+                .output()
+                .is_ok_and(|ps| String::from_utf8_lossy(&ps.stdout).contains(&*path));
+            let left = if in_use {
+                "a process still uses it".to_string()
+            } else {
+                match std::fs::remove_dir_all(&profile) {
+                    Ok(()) => return,
+                    Err(error) => error.to_string(),
+                }
+            };
+            assert!(tokio::time::Instant::now() < deadline, "{path}: {left}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn render_reservations_release_on_exit_even_with_a_stale_browser_reference() {
         let cfg = WorkerConfig::default();
@@ -6279,14 +6343,6 @@ mod tests {
                 shared.close(CLOSE_GRACE).await;
             }
             pump.abort();
-            // Chromium's helpers may write a moment longer than it runs.
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                while std::fs::remove_dir_all(&profile).is_err() && profile.exists() {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("the profile can be removed once Chromium is gone");
             assert!(futures::poll!(&mut waiting).is_ready(), "lost={lost}");
             assert!(std::net::TcpListener::bind(address).is_ok());
             assert!(stale.browser.lock().await.try_wait().unwrap().is_some());
@@ -6297,6 +6353,7 @@ mod tests {
                 .unwrap()
                 .disposed(late, Err("lost".into()));
             assert!(futures::poll!(std::pin::pin!(slots.acquire())).is_ready());
+            remove_profile(profile).await;
         }
     }
 
@@ -6516,11 +6573,23 @@ mod tests {
         let tab = tab("https://a.test/", "A");
         assert!(tab.set_favicon("data:image/png;base64,AAAA"));
         assert!(!tab.set_favicon("data:image/png;base64,AAAA"));
-        assert!(tab.set_favicon("https://cdn.test/icon.svg"));
-        assert_eq!(tab.favicon(), "https://cdn.test/icon.svg");
-        // Anything else clears the icon rather than reaching an <img>.
-        assert!(tab.set_favicon("javascript:alert(1)"));
-        assert_eq!(tab.favicon(), "");
+        // An icon served without a content type.
+        assert!(tab.set_favicon("data:application/octet-stream;base64,AAAA"));
+        assert_eq!(tab.favicon(), "data:application/octet-stream;base64,AAAA");
+        // Anything else clears the icon rather than reaching an <img>, an
+        // address above all: loading it would tell the site who watches.
+        for other in [
+            "https://cdn.test/icon.svg",
+            "HTTP://cdn.test/icon.svg",
+            "//cdn.test/icon.svg",
+            "javascript:alert(1)",
+            "data:text/html,x",
+        ] {
+            assert!(tab.set_favicon(other), "{other}");
+            assert_eq!(tab.favicon(), "", "{other}");
+            assert!(tab.set_favicon("data:image/png;base64,AAAA"));
+        }
+        assert!(tab.set_favicon(""));
         let huge = format!("data:image/png;base64,{}", "A".repeat(FAVICON_MAX_LEN));
         assert!(!tab.set_favicon(&huge));
         assert_eq!(tab.favicon(), "");

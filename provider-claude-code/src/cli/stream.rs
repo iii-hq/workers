@@ -112,7 +112,7 @@ impl Worker {
 
     /// Waits for the transcript reader to be idle, then reads what is left:
     /// tool results land before the next reply.
-    async fn catch_up(self: &Arc<Self>, id: &str) {
+    pub(crate) async fn catch_up(self: &Arc<Self>, id: &str) {
         for _ in 0..40 {
             if self.with(id, |s| s.busy) != Some(true) {
                 break;
@@ -308,6 +308,8 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
                 chain.push(Box::pin(async move {
                     me.catch_up(&sid).await;
                     // Claude Code answers with no prompt from the Chat or the terminal: a turn of its own.
+                    // A message from another session opens it itself.
+                    me.wait_for_peer(&sid).await;
                     // During a "Switch now": what the stop caused opens no
                     // turn (`wake_on_output`).
                     if me.needs_wake(&sid) {

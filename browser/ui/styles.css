@@ -39,6 +39,18 @@
   min-width: 0;
 }
 
+[data-iii-ui="browser"] .br-ui-handoff {
+  overflow-wrap: anywhere;
+}
+/* the words on the button are the caller's: long ones wrap */
+[data-iii-ui="browser"] .br-ui-handoff > :last-child {
+  flex-shrink: 0;
+  max-width: 50%;
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+}
+
 /* the browser: tab strip over the selected tab's workspace */
 [data-iii-ui="browser"] .br-ui-browser {
   flex: 1;
@@ -160,6 +172,9 @@
   height: 16px;
   object-fit: contain;
   -webkit-user-drag: none;
+}
+[data-iii-ui="browser"] .br-ui-tab.is-waiting .br-ui-tab-icon {
+  color: var(--color-warn);
 }
 [data-iii-ui="browser"] .br-ui-tab-title {
   flex: 1;
@@ -2031,6 +2046,17 @@
     transform: none;
     pointer-events: auto;
   }
+}
+/* the tab waits for a person: the way to the page, always in view */
+[data-iii-ui="browser"] .br-ui-pip-asking {
+  position: absolute;
+  inset: auto 0 8px;
+  display: flex;
+  justify-content: center;
+}
+/* on the picture of a page, which may be as white as the button */
+[data-iii-ui="browser"] .br-ui-pip-asking > * {
+  box-shadow: 0 0 0 1px var(--color-edge), var(--shadow-floating);
 }
 /* the deck's reveal: translate + fade + cross-blur, exit a step quicker */
 [data-iii-ui="browser"] .br-ui-pip-reveal {

@@ -794,14 +794,14 @@ async fn a_refusal_of_the_session_leaves_the_later_chunks_untried() {
 #[tokio::test]
 async fn save_is_refused_whole_for_a_key_another_environment_or_a_bad_item() {
     let w = world(false, "developer").await;
-    let before = w.server.received_requests().await.unwrap().len();
     let err = save(
         &w.h.ctx,
         serde_json::from_value(json!({"environment_id": PROD, "items": []})).unwrap(),
     )
     .await
     .unwrap_err();
-    assert_eq!(err.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(err.code, "NO_ENVIRONMENT");
+    let before = w.server.received_requests().await.unwrap().len();
     let secret = "never-in-a-message-0005";
     for (items, needle) in [
         (
@@ -1710,7 +1710,7 @@ async fn a_provide_by_name_checks_its_input_and_its_environment_before_it_makes_
     .unwrap();
     assert_eq!(e.code, "INVALID_REQUEST");
     assert_eq!(requests(), 0);
-    // The page showed another environment than the selected one.
+    // An environment that isn't there (one that is, and isn't in use: tests/elsewhere.rs).
     let e = provide(
         &w.h.ctx,
         ProvideRequest {
@@ -1723,7 +1723,7 @@ async fn a_provide_by_name_checks_its_input_and_its_environment_before_it_makes_
     .await
     .err()
     .unwrap();
-    assert_eq!(e.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(e.code, "NO_ENVIRONMENT");
     assert_eq!(requests(), 0);
 }
 
