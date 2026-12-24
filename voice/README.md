@@ -744,7 +744,10 @@ speech:
   finalized by live transcription, failed attempts and timeouts.
 - **The Voices page.** The voice page's Voices section lists the presets with
   a Preview that sends the sample to the preset's providers for playback
-  in this browser. Providers may charge for these requests. The editor
+  in this browser. Providers may charge for these requests. Preview requires
+  `provider::model` for every voice the worker can try, including fallbacks.
+  Edit bare IDs first. Device-only entries are skipped. With fallback set
+  to `fail`, only the first worker voice needs a provider. The editor
   lets you change a preset's voices
   (models from `router::models::list`, voices from `router::voices::list`
   as suggestions, with any voice ID accepted as input), its fallback

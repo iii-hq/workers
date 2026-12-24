@@ -6,7 +6,7 @@
  */
 
 import type { SpeakResponse } from './types'
-import type { SpeechSettings } from './speech-settings'
+import type { Preset, SpeechSettings } from './speech-settings'
 
 /**
  * Orders overlapping `voice::settings::get` reads. Within one refresh cycle,
@@ -58,6 +58,21 @@ export class SettingsReads {
     this.lastError = Math.max(this.lastError, read)
     return true
   }
+}
+
+/** Match the worker's reachable chain before accepting any preview text. */
+export function previewRoute(preset: Preset) {
+  const workers = preset.chain.filter((entry) => entry.where !== 'device')
+  const entries = preset.fallback === 'fail' ? workers.slice(0, 1) : workers
+  if (!entries.length) return { attempts: 0, problem: 'Preview needs a voice the worker can play.' }
+  for (const entry of entries) {
+    const model = entry.model.trim()
+    const at = model.indexOf('::')
+    if (at < 1 || model.slice(0, at).trim().length !== at || !model.slice(at + 2).trim()) {
+      return { attempts: 0, problem: 'Preview needs provider::model for every voice it can try. Edit the preset first.' }
+    }
+  }
+  return { attempts: entries.length, problem: null }
 }
 
 /**

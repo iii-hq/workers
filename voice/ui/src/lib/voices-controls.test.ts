@@ -7,6 +7,7 @@ import { ChainSettingsNote } from '../page/ChainSettingsNote'
 import { useRouterSpeechModels } from './router'
 import { settingsFate } from './provider-settings'
 import { useSettingsChanged } from './settings-events'
+import type { Preset } from './speech-settings'
 
 // Run the section's handlers and hooks without a DOM, as in controls.test.
 const hooks = vi.hoisted(() => ({ cursor: 0, slots: [] as any[], effects: [] as Array<() => void | (() => void)> }))
@@ -116,8 +117,8 @@ it('offers manual refresh if subscribing to changes fails', async () => {
   expect(view().some(({ props }) => props.headline === 'Live updates unavailable' && props.detail.includes('Refresh'))).toBe(true)
 })
 
-function section() {
-  const settings = { worker_instance: 'boot', version: 3, speed: 1, presets: { a: { chain: [{ model: 'a' }] } }, languages: {}, modes: [], cleanup: {} }
+function section(preset: Preset = { chain: [{ model: 'demo::model' }] }) {
+  const settings = { worker_instance: 'boot', version: 3, speed: 1, presets: { a: preset }, languages: {}, modes: [], cleanup: {} }
   const call = vi.fn().mockResolvedValueOnce(settings)
   const host = { iii: { call } } as unknown as Host
   const view = () => {
@@ -153,7 +154,37 @@ it('asks storage for changes and previews the displayed revision', async () => {
   expect(hint).toContain('charge')
   controls.find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
   expect(call).toHaveBeenLastCalledWith('voice::speak', expect.objectContaining({
-    preset: 'a', if_speech_version: 3, if_instance: 'boot', max_attempts: 1,
+    preset: 'a', if_speech_version: 3, if_instance: 'boot', max_attempts: 1, require_provider: true,
+  }), { timeoutMs: 130_000 })
+})
+
+it.each([
+  [{ model: 'bare' }],
+  [{ model: 'demo::first' }, { model: 'bare' }],
+  [{ model: 'demo::first' }, { model: 'demo::' }],
+  [{ model: 'device', where: 'device' as const }],
+].map((chain) => ({ chain })))('blocks an unbound or device-only preview ($chain)', async ({ chain }) => {
+  const { view, call } = section({ chain })
+  await Promise.resolve()
+  const controls = view()
+  const button = controls.find(({ props }) => props['aria-label'] === 'Preview a')!.props
+  expect(button.disabled).toBe(true)
+  expect(controls.some(({ props }) => props.id === button['aria-describedby'] && props.children?.includes?.('Preview needs'))).toBe(true)
+  button.onClick()
+  expect(call).toHaveBeenCalledTimes(1)
+})
+
+it('checks only reachable worker attempts before a strict preview', async () => {
+  const { view, call } = section({ fallback: 'fail', chain: [
+    { model: 'device', where: 'device' }, { model: 'demo::first' }, { model: 'bare' },
+  ] })
+  await Promise.resolve()
+  call.mockResolvedValueOnce({ model: 'first' })
+  const button = view().find(({ props }) => props['aria-label'] === 'Preview a')!.props
+  expect(button.disabled).toBe(false)
+  button.onClick()
+  expect(call).toHaveBeenLastCalledWith('voice::speak', expect.objectContaining({
+    require_provider: true, max_attempts: 1,
   }), { timeoutMs: 130_000 })
 })
 

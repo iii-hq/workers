@@ -43,6 +43,7 @@ import {
   EMPTY_SPEED,
   languageRemovalBlock,
   PreviewRuns,
+  previewRoute,
   SettingsReads,
   type SpeedDraft,
   speedOnEdit,
@@ -202,14 +203,15 @@ export function VoicesSection({
       setPreviewing(null)
       return
     }
+    const { attempts, problem } = previewRoute(settings.presets[id])
+    if (problem || !sample.trim()) return
     const run = previews.current.start()
     setPreviewing(id)
     void playback.play(async () => {
       setHeard((all) => withoutHeard(all, id))
-      const preset = settings.presets[id]
-      const attempts = preset.fallback === 'fail' ? 1 : preset.chain.filter((entry) => entry.where !== 'device').length
       const reply = await speak(host.iii, {
-        text: sample, text_format: 'plain', preset: id, if_speech_version: settings.version, if_instance: settings.worker_instance,
+        text: sample, text_format: 'plain', preset: id, require_provider: true,
+        if_speech_version: settings.version, if_instance: settings.worker_instance,
       }, attempts)
       // Stopped or restarted meanwhile: this reply no longer describes what plays.
       if (previews.current.isCurrent(run)) setHeard((all) => ({ ...all, [id]: reply }))
@@ -291,6 +293,7 @@ export function VoicesSection({
               {presetIds.map((id) => {
                 const preset = settings.presets[id]
                 const reads = languagesUsing(settings, id)
+                const { problem } = previewRoute(preset)
                 const playing =
                   previewing === id && (playback.state.phase === 'loading' || playback.state.phase === 'speaking')
                 return (
@@ -304,6 +307,9 @@ export function VoicesSection({
                         {preset.fallback === 'fail' ? <StatusBadge tone="off">Never falls back</StatusBadge> : null}
                       </span>
                       <span className="voice-row-hint">{chainSummary(preset)}</span>
+                      {problem ? (
+                        <span id={`voice-preview-${id}-problem`} className="voice-row-hint">{problem}</span>
+                      ) : null}
                       {reads.length > 0 ? (
                         <span id={`voice-preset-${id}-in-use`} className="voice-row-hint">
                           Assign {reads.map(languageName).join(', ')} another preset to remove it.
@@ -331,7 +337,8 @@ export function VoicesSection({
                         size="sm"
                         variant="secondary"
                         aria-label={`${playing ? 'Stop' : 'Preview'} ${presetName(id, preset)}`}
-                        disabled={!playing && !sample.trim()}
+                        aria-describedby={problem && !playing ? `voice-preview-${id}-problem` : undefined}
+                        disabled={!playing && (problem !== null || !sample.trim())}
                         onClick={() => preview(id)}
                       >
                         {playing ? <Square /> : <Volume2 />}
