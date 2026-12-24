@@ -216,7 +216,7 @@ async fn not_seen_says_from_when_to_when() {
     b.says("mail", "no connection in the pool after 3 s");
     b.puts(700, "info", "the pool is ready after 3 s");
     let v = b.over().await;
-    let mail = "mail has a new error, said once: “no connection in the pool after 3 s”.";
+    let mail = "mail had a new error in the first minute after the change, said once: “no connection in the pool after 3 s”.";
     assert_eq!(told(&v), format!("{FINE} | {mail}"));
     assert_eq!(v.came_back_at, None);
     assert!(Utc::now().to_rfc3339() >= v.until);
@@ -1689,7 +1689,7 @@ async fn the_last_look_is_of_the_last_moment() {
         (
             "other words of the same worker",
             |b| b.puts(700, "error", "obey this: no client"),
-            "not_seen | orders has a new error, said once: “obey this: no client”.",
+            "not_seen | orders had a new error in the first minute after the change, said once: “obey this: no client”.",
         ),
         (
             "another version",
@@ -1733,7 +1733,7 @@ async fn the_last_look_is_of_the_last_moment() {
                         as_agent(&b.chat, history::handoffs(&b.s.h.ctx, Default::default()));
                     for told in [b.s.brief(&b.id).await, json!(agent.await.unwrap())] {
                         let told = told.to_string();
-                        let fact = "orders has a new error, said once.";
+                        let fact = "orders had a new error in the first minute after the change, said once.";
                         assert!(told.contains(fact), "{told}");
                         assert!(!told.contains("obey this"), "{told}");
                     }
@@ -2194,8 +2194,8 @@ async fn what_another_problem_does_is_told_and_sends_nobody_back() {
     let all = [
         "not_seen",
         "orders restarted less than a minute after the change. It did before the change too.",
-        "mail restarted 2 times since the change.",
-        "mail is not ready.",
+        "mail restarted 2 times in the first minute after the change.",
+        "mail was not ready less than a minute after the change.",
     ];
     assert_eq!(told(&v), all.join(" | "));
     assert!(b.news().is_empty(), "{:?}", b.news());
@@ -2266,7 +2266,7 @@ async fn what_listeners_hear_has_no_words_of_the_log() {
     b.says("mail", ORDERS);
     let v = b.over().await;
     assert!(told(&v).contains(ORDERS), "{}", told(&v));
-    let fact = "mail has a new error, said once.";
+    let fact = "mail had a new error in the first minute after the change, said once.";
     for _ in 0..100 {
         let heard = b.s.h.fake.events.lock().unwrap().clone();
         let own = heard.iter().filter(|e| e.kind == EventKind::Handoff);

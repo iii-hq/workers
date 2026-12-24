@@ -993,6 +993,7 @@ async fn look<S: Source>(s: &S, l: &Live, v: &Verify, clock: &mut Clock) -> Opti
     p.goal = end.map_or(p.goal, |end| p.goal.min(end - near(s)));
     let last = now >= p.goal + settle;
     let given_up = now >= planned.unwrap_or(until) + late;
+    p.until = end.unwrap_or(now);
     let window = (
         from.max(looked - Duration::hours(REACH_HOURS)),
         // A clock may be a little ahead.
@@ -1004,6 +1005,7 @@ async fn look<S: Source>(s: &S, l: &Live, v: &Verify, clock: &mut Clock) -> Opti
     } else {
         // The restart the agent asked for ended when that was ready.
         let begins = if v.restart.is_some() { since } else { from };
+        p.begins = begins;
         let span = (begins, end.unwrap_or(now));
         let health = s.health(span, &sign.workers(m)).await.map_err(unread);
         // The first watch reads all of it each time.
@@ -1112,10 +1114,14 @@ async fn look<S: Source>(s: &S, l: &Live, v: &Verify, clock: &mut Clock) -> Opti
         of.doubts = match p.before {
             None => p.doubts(),
             Some(_) => {
-                let heard = p.newest.is_some();
                 let mut all = v.doubts.clone();
-                all.retain(|d| !heard || d.kind != DoubtKind::LateLog);
-                all.extend(p.late_log());
+                let late = all.iter().position(|d| d.kind == DoubtKind::LateLog);
+                let was = late.map(|n| all.remove(n));
+                // What it was hours ago isn't how it is.
+                all.extend(match p.newest {
+                    Some(_) => p.late_log(),
+                    None => was.map(|_| p.not_heard()),
+                });
                 if let Some(around) = p.around() {
                     all.retain(|d| d.kind != DoubtKind::Around);
                     all.push(around);
@@ -1805,6 +1811,7 @@ impl Clock {
             self.calm = calm.map(|(failed, counted)| RequestsBefore { counted, failed });
         }
         counts.before = self.calm.map(|b| (b.failed, b.counted));
+        counts.asked = self.calm_read || live.is_none();
         p.counts = Ok(counts);
     }
 

@@ -924,6 +924,22 @@ fn what_a_person_reads() {
             }),
         ),
         (
+            "requests alone, nobody came before that version, and nearly all of them still fail",
+            new(Of::Requests).with(|t| {
+                t.requests.retain(|r| r.0 >= t.live);
+                t.requests.iter_mut().skip(3).for_each(|r| r.1 = true);
+                let failed = t.requests.iter().filter(|r| r.1).map(|r| r.0);
+                t.signs = failed.collect();
+            }),
+        ),
+        (
+            "the same, and half of them still fail",
+            new(Of::Requests).with(|t| {
+                t.requests.retain(|r| r.0 >= t.live);
+                t.requests.iter_mut().step_by(2).for_each(|r| r.1 = true);
+            }),
+        ),
+        (
             "requests that always failed a little, and more of them with the problem",
             new(Of::Requests).with(|t| {
                 let ordinary = t.requests.iter_mut().filter(|r| !r.1);
@@ -1150,9 +1166,15 @@ fn day(seed: u64) -> Town {
             when += d.far(0.2, 200.0);
         }
     }
-    // Some requests always failed: they are not the problem.
-    if d.one_in(4.0) {
-        let (first, one_in) = (d.of(0.0, 8.0) as usize, d.far(8.0, 60.0) as usize);
+    // Some requests always failed: they are not the problem. When requests are all there is of it, that is what is hard to
+    // tell; and harder when nobody came before the version that had it.
+    let alone = of == Of::Requests && d.one_in(2.0);
+    if alone && d.one_in(2.0) {
+        t.requests.retain(|r| r.0 >= t.live);
+    }
+    if alone || d.one_in(4.0) {
+        let least = if alone { 3.0 } else { 8.0 };
+        let (first, one_in) = (d.of(0.0, 8.0) as usize, d.far(least, 60.0) as usize);
         let ordinary = t.requests.iter_mut().filter(|r| !r.1).skip(first);
         ordinary.step_by(one_in).for_each(|r| r.1 = true);
     }
@@ -1295,6 +1317,7 @@ fn untrue(t: &Town, l: &Live, all: &[(At, Verify)]) -> Option<String> {
             }
             _ => None,
         });
+        let wrong = wrong.or_else(|| v.doubts.iter().find_map(|d| t.not_so(d, *now)));
         if wrong.is_some() || v.state == VerifyState::CameBack {
             return wrong.map(|why| format!("{why} (looked at {now}: {})", reads(t, v)));
         }
@@ -1422,6 +1445,89 @@ impl Town {
         there.map(|s| format!("not seen from {from} to {to}, and it was there at {s}"))
     }
 
+    /// A sentence that isn't true of the time it names. One that names none ("is", "since the change") is of the look that
+    /// tells it, however long after the first watch that is.
+    fn not_so(&self, d: &Doubt, now: At) -> Option<String> {
+        let wrong = |why: String| Some(format!("it says \"{}\", and {why}", d.text));
+        let minute = mins(1.0);
+        let (from, to) = named(&d.text).map_or((now - minute, now), |(from, to)| {
+            (self.change + from, self.change + to)
+        });
+        if from > now {
+            return wrong("that is still to come".into());
+        }
+        let number = |after: &str| -> Option<usize> {
+            let rest = d.text.split_once(after)?.1.trim_start_matches("at least ");
+            match rest.starts_with("once") {
+                true => Some(1),
+                false => rest.split_once(" times")?.0.parse().ok(),
+            }
+        };
+        // iii cloud looks once a minute, and nothing of the first 30 seconds counts.
+        let begin = self.change + Duration::seconds(30);
+        // Each with when iii cloud has it: what it had by then is told, and what came until the look may be.
+        let many = |all: Vec<Span>, told: usize, least: bool| {
+            let known = |x: &&Span| x.0 >= begin && x.0.max(x.1) < from - minute;
+            let surely = all.iter().filter(known).count();
+            let of = self.change..to + minute;
+            let maybe = all.iter().filter(|x| of.contains(&x.0)).count();
+            (told > maybe || told < surely && !least)
+                .then(|| format!("there were {surely} to {maybe}"))
+        };
+        for who in [ORDERS, "mail", "The engine"] {
+            let own = |e: &&(At, &str, Option<&str>)| {
+                e.1 != "crashloop" && e.2.unwrap_or("The engine") == who
+            };
+            let own = self.events.iter().filter(own).map(|e| e.0);
+            let own: Vec<At> = own.collect();
+            let least = d.text.contains("at least");
+            let why = match number(&format!("{who} restarted ")) {
+                Some(n) => many(own.iter().map(|at| (*at, *at)).collect(), n, least),
+                _ if d.text.starts_with(&format!("{who} restarted ")) => {
+                    let there = own.iter().any(|at| (from..to).contains(at));
+                    (!there).then(|| "it didn't then".into())
+                }
+                _ => None,
+            };
+            if let Some(why) = why {
+                return wrong(why);
+            }
+        }
+        if let Some((names, _)) = d.text.split_once(" not ready") {
+            for who in [ORDERS, "mail"]
+                .into_iter()
+                .filter(|who| names.contains(who))
+            {
+                let then = |x: Span| x.0 < to && x.1 > from - minute;
+                let ill = self.unready.iter().any(|x| x.2 == who && then((x.0, x.1)));
+                if !ill && !self.down.iter().any(|x| then(*x)) {
+                    return wrong(format!("{who} was ready"));
+                }
+            }
+        }
+        if d.kind == DoubtKind::NewError && d.text.contains("mail") {
+            let own = |l: &&Line| l.worker == Some("mail") && l.level == LogLevel::Error;
+            let own = self.lines.iter().filter(own);
+            let told = number(", said ").or_else(|| number("the change: "));
+            if let Some(why) = many(own.map(|l| (l.says, l.comes)).collect(), told?, false) {
+                return wrong(why);
+            }
+        }
+        let own = |l: &&Line| l.worker == Some(ORDERS) && l.comes <= now;
+        let newest = self.lines.iter().filter(own).map(|l| l.says).max();
+        if let Some(age) = d.text.strip_prefix("The newest line of orders is ") {
+            let (least, most) = span(age.split_once(" old")?.0)?;
+            let old = now - newest?;
+            if old < least - minute || old > most + minute {
+                return wrong(format!("it is {} minutes old", old.num_minutes()));
+            }
+        }
+        if d.text.starts_with("orders wrote nothing") && newest >= Some(begin) {
+            return wrong("it wrote again".into());
+        }
+        None
+    }
+
     /// A doubt that should be there and isn't.
     fn untold(
         &self,
@@ -1462,7 +1568,7 @@ impl Town {
                 }
             }
             let mail = &self.workers(self.checked(now))[1];
-            if taken.is_none() && !mail.ready && !has(Restarted, "mail is not ready") {
+            if taken.is_none() && !mail.ready && !has(Restarted, "mail was not ready") {
                 return gone("mail is not ready");
             }
             let new = |l: &&Line| l.worker == Some("mail") && l.level == LogLevel::Error;
@@ -1518,6 +1624,36 @@ impl Town {
         let over = now >= self.change + Duration::hours(24);
         (has(Rare, "") && !next && !over).then(|| "it is not looked at again".into())
     }
+}
+
+/// The time after the change that a sentence names: "in the first 34 minutes after the change".
+fn named(text: &str) -> Option<(Duration, Duration)> {
+    let before = text
+        .split(" after the change")
+        .next()
+        .filter(|b| *b != text)?;
+    let words: Vec<&str> = before.split(' ').collect();
+    let last = |n: usize| words[words.len().saturating_sub(n)..].join(" ");
+    span(&last(4)).or_else(|| span(&last(2)))
+}
+
+/// What a length of time says: `34 minutes` is less than 35.
+fn span(long: &str) -> Option<(Duration, Duration)> {
+    let hours = |n: f64| mins(n * 60.0);
+    Some(match long {
+        "less than a minute" => (mins(0.0), mins(1.0)),
+        "first minute" => (mins(0.0), mins(2.0)),
+        _ => {
+            let (n, of) = long.split_once(' ')?;
+            let n: f64 = n.parse().ok()?;
+            match of {
+                "minute" | "minutes" => (mins(n), mins(n + 1.0)),
+                "hours" => (hours(n - 0.5), hours(n + 0.5)),
+                "days" => (hours(n * 24.0 - 12.0), hours(n * 24.0 + 12.0)),
+                _ => return None,
+            }
+        }
+    })
 }
 
 /// The requests are those of the time it names, but for what iii cloud spreads over the parts at both ends of it.

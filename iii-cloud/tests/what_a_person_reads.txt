@@ -52,6 +52,12 @@ requests alone, and as many fail again
 other requests still fail
   NotSeen 1.1 to 9.1, all of the log [Around] 2 of 65 requests failed in the 15 minutes around the change. (next look: 60)
   NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Around] 4 of 184 requests failed in the 30 minutes around the change.
+requests alone, nobody came before that version, and nearly all of them still fail
+  CameBack 17.7 to 18.2, 60 of 60 requests failed. 60 of 60 requests failed.
+  CameBack 17.7 to 18.2, 60 of 60 requests failed. 60 of 60 requests failed.
+the same, and half of them still fail
+  NotKnown 17.7 to 23.2, 45 of 90 requests failed, all of the log. Requests failed after the change, and iii cloud doesn't say whether it was for the same reason. [StillFailing] 45 of 90 requests failed, the last about 22 minutes after the change. When the problem was there, 52 of 98 did. [Around] 46 of 91 requests failed in the 15 minutes around the change. (next look: 60)
+  NotKnown 17.7 to 1433.2, 4275 of 8550 requests failed. Requests failed after the change, and iii cloud doesn't say whether it was for the same reason. [StillFailing] 4275 of 8550 requests failed, the last about 24 hours after the change. When the problem was there, 52 of 98 did. [Around] 46 of 91 requests failed in the 15 minutes around the change.
 requests that always failed a little, and more of them with the problem
   NotKnown 17.7 to 23.2, 5 of 90 requests failed (before: 13 of 270), all of the log. Requests failed after the change, and iii cloud doesn't say whether it was for the same reason. [StillFailing] 5 of 90 requests failed, the last about 22 minutes after the change. Before the version that had the problem, 13 of 270 did. [Around] 5 of 91 requests failed in the 15 minutes around the change. (next look: 60)
   NotKnown 17.7 to 1433.2, 428 of 8550 requests failed (before: 13 of 270). Requests failed after the change, and iii cloud doesn't say whether it was for the same reason. [StillFailing] 428 of 8550 requests failed, the last about 24 hours after the change. Before the version that had the problem, 13 of 270 did. [Around] 5 of 91 requests failed in the 15 minutes around the change.
@@ -59,8 +65,8 @@ it had stopped long before the change
   NotSeen 1.1 to 9.1, all of the log [Rare] It hadn't shown for 52 minutes before the change. (next look: 60)
   NotSeen 1.1 to 239.5, 0 of 1260 requests failed (before: 0 of 270)
 another worker crashes over and over
-  NotSeen 1.1 to 9.1, all of the log [Restarted] mail restarted 2 times since the change. It did before the change too. (next look: 60)
-  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Restarted] mail restarted 2 times since the change. It did before the change too.
+  NotSeen 1.1 to 9.1, all of the log [Restarted] mail restarted 2 times in the first 8 minutes after the change. It did before the change too. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Restarted] mail restarted 2 times in the first 8 minutes after the change. It did before the change too.
 two versions between two looks
   NotSeen 1.1 to 9.1, all of the log (next look: 60)
   NotSeen 1.1 to 39 [Replaced] Not seen in 37 minutes, until #59 took its place.
@@ -71,8 +77,8 @@ the worker writes nothing any more after 35 minutes
   NotSeen 1.1 to 9.1, all of the log (next look: 60)
   NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [LateLog] The newest line of orders is 85 minutes old.
 an error of another worker that was never there
-  NotSeen 1.1 to 9.1, all of the log [NewError] mail has a new error, said 2 times: “no letter for the parcel”. (next look: 60)
-  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [NewError] mail has a new error, said 2 times: “no letter for the parcel”.
+  NotSeen 1.1 to 9.1, all of the log [NewError] mail had a new error in the first 9 minutes after the change, said 2 times: “no letter for the parcel”. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [NewError] mail had a new error in the first 9 minutes after the change, said 2 times: “no letter for the parcel”.
 something restarted by itself
   NotSeen 1.1 to 9.1, all of the log [Restarted] orders restarted 2 minutes after the change. (next look: 60)
   NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Restarted] orders restarted 2 minutes after the change.
@@ -102,5 +108,5 @@ it took 26 minutes, was back in 2, and a second change
   NotSeen 1.1 to 119.5, 0 of 633 requests failed (before: 0 of 270)
 an error that the first change brought, and a second change
   CameBack 1.1 to 12.1, all of the log. orders is not ready.
-  NotSeen 1.1 to 11.6, all of the log [Rare] It hadn't shown for 24 minutes before the change. [NewError] mail has a new error, said 11 times: “no letter for the parcel”. (next look: 60)
-  NotSeen 1.1 to 119.5, 0 of 573 requests failed (before: 0 of 270) [NewError] mail has a new error, said 11 times: “no letter for the parcel”.
+  NotSeen 1.1 to 11.6, all of the log [Rare] It hadn't shown for 24 minutes before the change. [NewError] mail had a new error in the first 12 minutes after the change, said 11 times: “no letter for the parcel”. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 573 requests failed (before: 0 of 270) [NewError] mail had a new error in the first 12 minutes after the change, said 11 times: “no letter for the parcel”.

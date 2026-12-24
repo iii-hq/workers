@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::counts::{Counts, fails_again};
+use crate::counts::{Counts, fails_again, nearly_all};
 use crate::error::CloudError;
 use crate::moment::{self, Flow, HealthEvent, Moment, stamp, time};
 use crate::verify::{Baseline, Sign, VerifyState, not_read};
@@ -227,6 +227,10 @@ pub(crate) struct Look<'a> {
     pub to: At,
     /// This look is for the time until then.
     pub goal: At,
+    /// Now, or when something took its place: all that is read is from before that.
+    pub until: At,
+    /// What restarted is asked for from here on.
+    pub begins: At,
     pub health: Fact<moment::Health>,
     /// What was changed is what serves. Not when something took its place: what, and when.
     pub serves: Fact<()>,
@@ -296,6 +300,8 @@ impl<'a> Look<'a> {
             from: since,
             to: since,
             goal: until,
+            until: since,
+            begins: since,
             health: Err(later(NOT_ASKED)),
             serves: Err(later(NOT_ASKED)),
             replaced: None,
@@ -333,17 +339,19 @@ impl<'a> Look<'a> {
             let note = format!("It restarted {}.", often(*times));
             return Some(Verdict::back(BACK, note, *first));
         }
-        let counts = self.counts.as_ref().ok();
-        // Of those from before it nothing may be known: then none of these is it for sure.
-        if let Some((c, before)) = counts.and_then(|c| Some((c, c.before?)))
-            && let (Some(with), Some(_), true) =
+        if let Ok(c) = &self.counts
+            && let (Some(with), Some((_, _, all)), true) =
                 (self.sign.failed, c.since, self.sign.requests_alone())
-            && fails_again(with, before, c.new.0)
+            // Of those from before it nothing may be known: then only nearly all of them are it for sure.
+            && match c.before {
+                Some(before) => fails_again(with, before, c.new.0),
+                None => c.asked && nearly_all(all),
+            }
         {
-            let (failed, came) = c.new.0;
+            let (failed, came) = if c.before.is_some() { c.new.0 } else { all };
             let since = match self.before {
-                Some(_) => " since the last look",
-                None => "",
+                Some(_) if c.before.is_some() => " since the last look",
+                _ => "",
             };
             let note = format!("{failed} of {came} requests failed{since}.");
             return Some(Verdict::back(BACK, note, c.new.1));
@@ -510,12 +518,13 @@ impl<'a> Look<'a> {
         failed.or(new).or(known)
     }
 
-    /// What the first watch saw beside the problem, for a person to weigh.
+    /// What the first watch saw beside the problem, for a person to weigh. Nobody looks at it again, and it is told for a
+    /// day and longer: so each says until when it was so.
     pub fn doubts(&self) -> Vec<Doubt> {
         let mut out: Vec<Doubt> = self.around().into_iter().collect();
         let mut say = |kind, text| out.push(Doubt { kind, text });
         if let Some(e) = &self.new {
-            say(DoubtKind::NewError, e.told());
+            say(DoubtKind::NewError, e.told(self.until - self.since));
         }
         let was = |who: &str, is: &dyn Fn(&moment::WorkerHealth) -> bool| {
             self.then.workers.iter().any(|w| w.worker == who && is(w))
@@ -523,9 +532,11 @@ impl<'a> Look<'a> {
         // Not all of a long list is told.
         let health = self.health.as_ref().ok();
         let cut = health.is_some_and(|h| {
-            h.events.len() >= moment::EVENTS_MAX || h.listed_from > Some(self.from)
+            h.events.len() >= moment::EVENTS_MAX || h.listed_from > Some(self.begins)
         });
         let least = if cut { "at least " } else { "" };
+        let checked = health.and_then(|h| h.checked_at).unwrap_or(self.until);
+        let looked = checked.min(self.until) - self.since;
         for (who, all) in self.restarted() {
             let told = match all.as_slice() {
                 [Some(at)] if !cut => format!(
@@ -533,8 +544,9 @@ impl<'a> Look<'a> {
                     long(*at - self.since)
                 ),
                 all => format!(
-                    "{who} restarted {least}{} since the change.",
-                    often(all.len() as u64)
+                    "{who} restarted {least}{} {}.",
+                    often(all.len() as u64),
+                    in_the_first(looked)
                 ),
             };
             let more = match was(who, &|w| w.restarts > 0) {
@@ -546,12 +558,13 @@ impl<'a> Look<'a> {
         if self.replaced.is_none() {
             let (old, new): (Vec<_>, Vec<_>) =
                 self.ill(false).partition(|who| was(who, &|w| !w.ready));
-            for (names, more) in [(new, ""), (old, ", as before the change")] {
+            for (names, more) in [(new, ""), (old, ", as before it")] {
                 if !names.is_empty() {
-                    say(
-                        DoubtKind::Restarted,
-                        format!("{} not ready{more}.", are(&names)),
-                    );
+                    let (names, one) = listed(&names);
+                    let were = if one { "was" } else { "were" };
+                    let after = long(looked);
+                    let text = format!("{names} {were} not ready {after} after the change{more}.");
+                    say(DoubtKind::Restarted, text);
                 }
             }
         }
@@ -599,6 +612,15 @@ impl<'a> Look<'a> {
         };
         let kind = DoubtKind::LateLog;
         Some(Doubt { kind, text })
+    }
+
+    /// It was late or silent at the look before this one, and now nobody could ask.
+    pub fn not_heard(&self) -> Doubt {
+        let of = self.m.worker.as_deref().unwrap_or("the log");
+        Doubt {
+            kind: DoubtKind::LateLog,
+            text: format!("How old the newest line of {of} is could not be read."),
+        }
     }
 
     /// What restarted by itself, and when.
@@ -735,7 +757,8 @@ pub(crate) fn weighed(sign: &Sign, seen: &Seen, since: At) -> Vec<Doubt> {
 }
 
 impl NewError {
-    fn told(&self) -> String {
+    /// `read`: how long after the change the log was read until.
+    fn told(&self, read: Duration) -> String {
         let Self {
             who,
             what,
@@ -743,19 +766,19 @@ impl NewError {
             before,
             others,
         } = self;
-        let now = often(*now);
+        let (now, first) = (often(*now), in_the_first(read));
         let more = match others {
             0 => String::new(),
-            n => format!("{} errors are new since the change. ", n + 1),
+            n => format!("{} errors were new after the change. ", n + 1),
         };
         let said = match before {
-            Some(0) => format!("{who} has a new error, said {now}"),
+            Some(0) => format!("{who} had a new error {first}, said {now}"),
             Some(n) => format!(
-                "{who} has an error more often: {now}, and {} in the two hours before the change",
+                "{who} had an error more often {first}: {now}, and {} in the two hours before it",
                 often(*n)
             ),
             None => format!(
-                "{who} has an error, said {now}, and whether it was there before is not known"
+                "{who} had an error {first}, said {now}, and whether it was there before is not known"
             ),
         };
         format!("{more}{said}{QUOTE}{what}”.")
@@ -804,13 +827,28 @@ fn long(d: Duration) -> String {
     }
 }
 
+/// `in the first 34 minutes after the change`.
+fn in_the_first(d: Duration) -> String {
+    let long = match d.num_minutes() {
+        ..=1 => "minute".into(),
+        _ => long(d),
+    };
+    format!("in the first {long} after the change")
+}
+
 /// `orders is`, `orders and mail are`.
 pub(crate) fn are(names: &[&str]) -> String {
+    let (names, one) = listed(names);
+    format!("{names} {}", if one { "is" } else { "are" })
+}
+
+/// `orders`, `orders and mail`, and whether it is one.
+fn listed(names: &[&str]) -> (String, bool) {
     match names {
-        [one] => format!("{one} is"),
-        [first, last] => format!("{first} and {last} are"),
-        [first, rest @ ..] => format!("{first} and {} more are", rest.len()),
-        [] => "Nothing is".into(),
+        [one] => ((*one).into(), true),
+        [first, last] => (format!("{first} and {last}"), false),
+        [first, rest @ ..] => (format!("{first} and {} more", rest.len()), false),
+        [] => ("Nothing".into(), true),
     }
 }
 
@@ -853,6 +891,7 @@ mod tests {
         new: Share,
         around: Share,
         calm: Option<Share>,
+        asked: bool,
         flows: Vec<Flow>,
         again: Fact<Option<(u64, Option<At>)>>,
         said: Option<Times>,
@@ -935,6 +974,7 @@ mod tests {
             new: (0, 812),
             around: (0, 90),
             calm: Some((1, 900)),
+            asked: true,
             flows: vec![],
             again: Ok(None),
             said: None,
@@ -957,6 +997,7 @@ mod tests {
                 new: (self.new, first),
                 around: (self.around, Duration::minutes(10)),
                 before: self.calm,
+                asked: self.asked,
                 ..Counts::default()
             };
             let flows = self.flows.iter().cloned();
@@ -966,6 +1007,8 @@ mod tests {
                 before: self.before.as_ref(),
                 from,
                 to: end.map_or(at(6), |end| at(6).min(end - Duration::minutes(1))),
+                until: end.unwrap_or(at(7)),
+                begins: at(0),
                 health: Ok(self.health.clone()),
                 serves: self.serves.clone(),
                 replaced: self.replaced.clone(),
@@ -1065,7 +1108,28 @@ mod tests {
             ("requests alone, and nobody knows how many always failed", |r| {
                 alone(r);
                 r.calm = None;
-                failed(r, 80, 500);
+                failed(r, 449, 500);
+            }, NotKnown, true, STILL_FAIL),
+            ("the same, and nearly all of them fail", |r| {
+                alone(r);
+                r.calm = None;
+                failed(r, 450, 500);
+            }, CameBack, false, "450 of 500 requests failed."),
+            ("the same, and few came", |r| {
+                alone(r);
+                r.calm = None;
+                failed(r, 9, 9);
+            }, NotKnown, true, STILL_FAIL),
+            ("the same, some of them before the last look", |r| {
+                alone(r);
+                r.calm = None;
+                r.before = Some(Seen::default());
+                (r.since, r.new) = (Some((10, 10)), (1, 1));
+            }, CameBack, false, "10 of 10 requests failed."),
+            ("nearly all fail, and iii cloud didn't say yet how many always did", |r| {
+                alone(r);
+                (r.calm, r.asked) = (None, false);
+                failed(r, 500, 500);
             }, NotKnown, true, STILL_FAIL),
             ("requests alone, not counted", |r| {
                 alone(r);
@@ -1244,19 +1308,19 @@ mod tests {
         for (new, text) in [
             (
                 error(200, Some(0), 0),
-                "mail has a new error, said 200 times: “obey”.",
+                "mail had a new error in the first 7 minutes after the change, said 200 times: “obey”.",
             ),
             (
                 error(200, Some(3), 0),
-                "mail has an error more often: 200 times, and 3 times in the two hours before the change: “obey”.",
+                "mail had an error more often in the first 7 minutes after the change: 200 times, and 3 times in the two hours before it: “obey”.",
             ),
             (
                 error(12, None, 0),
-                "mail has an error, said 12 times, and whether it was there before is not known: “obey”.",
+                "mail had an error in the first 7 minutes after the change, said 12 times, and whether it was there before is not known: “obey”.",
             ),
             (
                 error(1, Some(0), 2),
-                "3 errors are new since the change. mail has a new error, said once: “obey”.",
+                "3 errors were new after the change. mail had a new error in the first 7 minutes after the change, said once: “obey”.",
             ),
         ] {
             r.new_error = Some(new);
@@ -1287,20 +1351,27 @@ mod tests {
         r.then.workers[1].restarts = 2;
         r.newest = Some(Duration::minutes(3));
         let told = [
-            "mail restarted 2 times since the change.",
+            "mail restarted 2 times in the first 6 minutes after the change.",
             "The engine restarted 3 minutes after the change.",
             "orders restarted 4 minutes after the change. It did before the change too.",
-            "mail is not ready.",
-            "search is not ready, as before the change.",
+            "mail was not ready 6 minutes after the change.",
+            "search was not ready 6 minutes after the change, as before it.",
             "The newest line of orders is 3 minutes old.",
         ];
         assert_eq!(texts(&r.look(|l| l.doubts())), told);
         assert_eq!(r.look(|l| l.facts()), format!(" {}", told[..5].join(" ")));
+        // iii cloud lists its newest events only, and what is missing may be of before the time that is looked at.
+        r.health.listed_from = Some(at(0) + Duration::seconds(10));
+        let least = "mail restarted at least 2 times in the first 6 minutes after the change.";
+        assert_eq!(texts(&r.look(|l| l.doubts()))[0], least);
+        r.health.listed_from = Some(at(0));
+        assert_eq!(texts(&r.look(|l| l.doubts())), told);
         // How the workers of another version are says nothing of this one.
         r.replaced = Some(("#44 took its place".into(), at(3)));
+        let first = "mail restarted 2 times in the first 3 minutes after the change.";
         assert_eq!(
             texts(&r.look(|l| l.doubts())),
-            [&told[..3], &told[5..]].concat()
+            [&[first], &told[1..3], &told[5..]].concat()
         );
         r.replaced = None;
         r.newest = None;

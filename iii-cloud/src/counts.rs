@@ -74,8 +74,10 @@ pub(crate) struct Counts {
     pub new: (Share, Option<At>),
     /// Those that may be from before the change or after, and how long that is.
     pub around: (Share, Duration),
-    /// Before the version that had the problem went live.
+    /// Before the version that had the problem went live. None: nobody came, or iii cloud has it no more, when it was
+    /// `asked`.
     pub before: Option<Share>,
+    pub asked: bool,
     pub tally: Tally,
 }
 
@@ -197,6 +199,11 @@ pub(crate) fn fails_again(then: Share, before: Share, now: Share) -> bool {
     now.0 > 1
         && share(now) >= (with + share(before)) / 2.0
         && now.0 as f64 > chance + 3.0 * chance.sqrt()
+}
+
+/// So many failed that it can only be the problem, whatever it was like before: 9 in 10 of 10 or more.
+pub(crate) fn nearly_all((failed, came): Share) -> bool {
+    failed >= 10 && failed * 10 >= came * 9
 }
 
 #[cfg(test)]
@@ -353,6 +360,21 @@ mod tests {
         assert_eq!(before(&counted(120, 60, &day), at(-120), every), None);
         // None came: how many of them fail is not known.
         assert_eq!(before(&counted(5, 60, &[(-30, 0, 0)]), at(0), every), None);
+    }
+
+    #[test]
+    fn nearly_all_of_them_is_nine_in_ten() {
+        for (share, all) in [
+            ((10, 10), true),
+            ((9, 9), false),
+            ((10, 11), true),
+            ((10, 12), false),
+            ((450, 500), true),
+            ((449, 500), false),
+            ((0, 0), false),
+        ] {
+            assert_eq!(nearly_all(share), all, "{share:?}");
+        }
     }
 
     #[test]
