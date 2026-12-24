@@ -6371,12 +6371,31 @@ async fn the_button_always_reaches_the_agent_and_its_chat_goes_on_after_a_deploy
             if click == 2 {
                 w.until_it("began", |h| h.continue_at_ms.is_none()).await;
             }
-            let again = w.presses_for(&by, &check, &items).await;
+            // Looks at the chat that began before the first click leave the agent as they saw it, at rest.
+            let at_rest = async {
+                loop {
+                    w.h.ctx.store.update(|s| {
+                        let h = &mut s.handoffs[0];
+                        h.agent.state = AgentPhase::Stalled;
+                        h.continue_at_ms.get_or_insert(now_ms());
+                    });
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            let again = tokio::select! {
+                again = w.presses_for(&by, &check, &items) => again,
+                () = at_rest, if click == 1 => unreachable!(),
+            };
             assert_eq!(
                 (&again["id"], &again["delivered"]),
                 (&made["id"], &json!(true))
             );
-            assert_eq!(w.sent().len(), messages + 1, "{items}, click {click}");
+            let went = w.sent();
+            let went: Vec<_> = went[messages..]
+                .iter()
+                .map(|m| (&m["idempotency_key"], &m["message"]))
+                .collect();
+            assert_eq!(went.len(), 1, "{items}, click {click}: {went:#?}");
         }
     }
     let ready = w.agent_fixes(&by, "two again", true).await;
