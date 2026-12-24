@@ -359,6 +359,21 @@ pub fn answers_from_message(request: &Value, text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Whether `text` is what the apps send as the answer to the card of
+/// `questions`: a `Header: answer` line for each of them, and nothing before
+/// the first.
+pub fn is_card_answer(questions: &Value, text: &str) -> bool {
+    let questions = js::array(Some(questions));
+    let mut headers = js::lines(text)
+        .into_iter()
+        .map(|line| header_line(line).map(|(header, _)| js::trim(header)));
+    let of = |q: &Value, header: &str| q.get("header").and_then(Value::as_str) == Some(header);
+    let first = headers.next().flatten();
+    let lines: Vec<&str> = first.into_iter().chain(headers.flatten()).collect();
+    first.is_some_and(|h| questions.iter().any(|q| of(q, h)))
+        && questions.iter().all(|q| lines.iter().any(|h| of(q, h)))
+}
+
 /// [`answers_from_message`] for a message that may also attach files
 /// (`attached`: how the prompt names them). The picks come from the person's
 /// words alone, so the note does not spoil an option named exactly
