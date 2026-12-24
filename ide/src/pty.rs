@@ -2325,6 +2325,7 @@ mod tests {
         let adopted = harness
             .manager
             .adopt(AdoptRequest {
+                request_id: None,
                 session_id: opened.session_id.clone(),
                 output_function_id: another_browser.clone(),
                 cols: 80,
@@ -2368,6 +2369,7 @@ mod tests {
         let harness = PtyTestHarness::new("/bin/sh").await;
         let opened = harness.open().await;
         let request = |output: String| AdoptRequest {
+            request_id: None,
             session_id: opened.session_id.clone(),
             output_function_id: output,
             cols: 80,
