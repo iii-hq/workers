@@ -147,6 +147,14 @@ pub struct MessageUpdatedEvent {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct TurnStartedEvent {
+    pub session_id: String,
+    pub turn_id: String,
+    /// Epoch ms.
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TurnCompletedEvent {
     pub session_id: String,
     pub turn_id: String,
@@ -171,6 +179,10 @@ pub struct AgentMessage {
     pub role: String,
     #[serde(default)]
     pub content: Vec<ContentBlock>,
+    /// When it was written or finished (epoch ms). A replay of the store keeps
+    /// it.
+    #[serde(default)]
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
