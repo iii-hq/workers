@@ -216,6 +216,13 @@ async fn a_folder_that_can_have_no_worktree_says_so_by_its_code() {
     sh(&empty, &["init", "-q", "-b", "main"]);
     let unborn = create(ask(&empty, None), cfg()).await.unwrap_err();
     assert_eq!(unborn.code, "S223", "{}", unborn.message);
+    // Once a worktree, whose repository is gone: going on without a word
+    // would hide that.
+    let broken = r.dir.path().join("broken");
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /nowhere/at/all").unwrap();
+    let lost = create(ask(&broken, None), cfg()).await.unwrap_err();
+    assert_eq!(lost.code, "S216", "{}", lost.message);
 }
 
 #[tokio::test]

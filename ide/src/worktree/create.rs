@@ -101,8 +101,9 @@ async fn listed(cwd: At<'_>) -> Result<Vec<Listed>, FsError> {
         return Err(cannot("worktrees need git 2.36 or newer"));
     }
     // Only this one means that there is none. A repository git refuses or
-    // cannot read is one all the same.
-    if out.stderr.contains("not a git repository") {
+    // cannot read, or a link to one that has moved ("not a git repository:
+    // <path>"), is one all the same.
+    if out.stderr.contains("not a git repository (or any") {
         return Err(cannot(format!(
             "{} is not in a git repository",
             cwd.dir.display()
