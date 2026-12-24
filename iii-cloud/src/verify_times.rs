@@ -1448,8 +1448,8 @@ impl Town {
             return gone("another took its place");
         }
         let begin = self.change + Duration::seconds(30);
-        // Nobody knows when a value was changed first.
-        let until = taken.map_or(now, |at| match self.values.is_empty() {
+        // Nobody knows when a value was changed first. What is told is of the first day.
+        let until = taken.map_or(now.min(day), |at| match self.values.is_empty() {
             true => at,
             false => at.min(to),
         });

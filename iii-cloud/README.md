@@ -417,9 +417,9 @@ everything and production stays yours. The page and the hand-off say so
 - A schedule calls nothing that is yours here (`PERSON_ONLY`), one of your own either: it keeps
   the name its maker typed, and an agent can have one made with yours. To restart or go back at a
   time of your choice, let a script of yours call `iii call iii-cloud::api::write`.
-- What an agent puts in a queue is called without its mark, so what your permissions refuse to it
-  or ask you about is reached there: a program (`shell::exec`), and with it `iii call`. This worker
-  can't see that. Whoever keeps the permissions can close it with `!engine::queue::enqueue`.
+- An agent that puts a call in a queue (`engine::queue::enqueue`) has it made without its mark, and
+  your permissions are not asked about it: also `shell::exec`, and with it `iii call`. You are
+  asked before it puts one there, unless you always allow it: read which function it names.
 
 | Function | Args | Does |
 |---|---|---|

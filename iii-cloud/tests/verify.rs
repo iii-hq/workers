@@ -1140,6 +1140,8 @@ async fn failed_requests_alone_are_the_problem_when_more_fail_than_ever() {
         c.down.insert("logs");
         c.traffic = traffic.clone();
     }
+    // A look waits for a log that doesn't come for longer than iii cloud counts here.
+    b.until_in(20_000);
     let v = b.ends().await;
     assert_eq!(
         v.state,
