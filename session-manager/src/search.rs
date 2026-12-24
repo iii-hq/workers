@@ -23,7 +23,8 @@
 //!
 //! A query that is one pull request reference (`#12`, `owner/repo#12` or its
 //! link) finds the chats that pull request belongs to (see
-//! [`pull_request`]).
+//! [`pull_request`]). Any other query also finds the chats whose branch it
+//! names (see [`branch`]).
 //!
 //! An `origin` filter (see [`match_scoped`]) narrows a session to the
 //! messages a stamp covers: an assistant message by its own entry
@@ -38,6 +39,7 @@ use serde::Serialize;
 
 use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_matches};
 
+mod branch;
 mod pull_request;
 
 use pull_request::{ChatPullRequests, Reference};
@@ -333,6 +335,8 @@ pub enum Tier {
     PullRequestCreated,
     /// The query names a pull request this session only names.
     PullRequestMentioned,
+    /// The query, of several words, is the name of this session's branch.
+    Branch,
     /// The title holds the query as typed (case-insensitive).
     TitlePhrase,
     /// Every word starts a title word.
@@ -341,11 +345,17 @@ pub enum Tier {
     TitleFuzzy,
     /// One message holds the query's words in order.
     ContentPhrase,
+    /// The query, of several words, is a start or a part of this session's
+    /// branch.
+    BranchPart,
     /// One message holds every word (exact or prefix).
     ContentWords,
     /// Every word is somewhere — spread over messages or the title, or
     /// with a typo.
     ContentLoose,
+    /// The query's single word is this session's branch or starts a word in
+    /// it.
+    BranchWord,
 }
 
 /// A half-open `[start, end)` range in UTF-16 code units.
@@ -386,6 +396,8 @@ pub struct DocMatch {
     pub match_count: Option<u32>,
     /// The pull request the query names, when it is one of this session's.
     pub pull_request: Option<PullRequestHit>,
+    /// This session's branch, when that is what the query found.
+    pub branch: Option<String>,
 }
 
 /// A parsed query: its lowercase words and the phrase they make.
@@ -491,6 +503,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             snippet: None,
             match_count: None,
             pull_request: None,
+            branch: None,
         });
     }
 
@@ -560,6 +573,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         snippet,
         match_count: Some(match_count),
         pull_request: None,
+        branch: None,
     })
 }
 

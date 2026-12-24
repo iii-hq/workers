@@ -239,9 +239,18 @@ ordinary hits: `owner/repo#12`, the address without `https://` or a link in the
 title, and for the query `#12` also `#12`, `PR 12` and `pull request 12` of any
 repository. So does a chat whose pull request the person dismissed from the
 context pane, when its text names it. A bare `12` is a word like any other.
-With `origin`, only the words of the messages in scope count. The branch a chat
-works on is not stored on the session, so it is found only where a message
-names it.
+With `origin`, only the words of the messages in scope count.
+
+A chat is also found by the branch its folder was on at its last turn, in any
+case, by the whole name or from the start of any word in it (`feat/login`,
+`login-fix`): a query of one word (`main`, `fix`) finds chats by branch only
+below every title and message hit; one of several words joined as in `login-fix`
+puts the whole name first, and a start or part of a name below the messages that
+hold the query as it stands. Such a hit has `matched_in: "branch"` and the
+`branch`. The harness keeps the branch in the session's metadata as
+`git: { folder, branch, … }`; it counts only while `folder` is the session's
+`fs_scope.root`, is read at each search, and is left out under an `origin`
+filter. A query that reads as a pull request is never looked for as a branch.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,

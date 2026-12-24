@@ -31,6 +31,7 @@ pub(crate) struct Hit {
     pub(super) title: String,
     pub(super) snippet: Option<Snippet>,
     pull_request: Option<HitPullRequest>,
+    branch: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 struct HitPullRequest {
@@ -40,10 +41,11 @@ struct HitPullRequest {
 impl Hit {
     /// Why a hit without a message to show was found.
     pub(super) fn reason(&self) -> String {
-        self.pull_request.as_ref().map_or_else(
-            || "Title match".into(),
-            |pr| format!("{}#{}", pr.repo, pr.number),
-        )
+        match (&self.pull_request, &self.branch) {
+            (Some(pr), _) => format!("{}#{}", pr.repo, pr.number),
+            (None, Some(branch)) => branch.clone(),
+            (None, None) => "Title match".into(),
+        }
     }
 }
 #[derive(Debug, Deserialize)]
@@ -1008,14 +1010,16 @@ mod tests {
     }
 
     #[test]
-    fn a_hit_by_pull_request_is_not_called_a_title_match() {
-        let reason = |pull_request: Value| {
-            let hit = json!({"session_id": "s", "title": "Till", "pull_request": pull_request});
+    fn a_hit_by_pull_request_or_branch_is_not_called_a_title_match() {
+        let reason = |field: &str, found: Value| {
+            let mut hit = json!({"session_id": "s", "title": "Till"});
+            hit[field] = found;
             serde_json::from_value::<Hit>(hit).unwrap().reason()
         };
         let created = json!({"repo": "acme/shop", "number": 12, "url": "u", "source": "created"});
-        assert_eq!(reason(created), "acme/shop#12");
-        assert_eq!(reason(Value::Null), "Title match");
+        assert_eq!(reason("pull_request", created), "acme/shop#12");
+        assert_eq!(reason("branch", json!("feat/login-fix")), "feat/login-fix");
+        assert_eq!(reason("branch", Value::Null), "Title match");
     }
 
     #[test]

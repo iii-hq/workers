@@ -30,8 +30,10 @@ pub struct SearchRequest {
     /// Words to look for, in any order; each may be a word's start or carry
     /// a typo. A query that is only a pull request (`#12`, `owner/repo#12`
     /// or its GitHub link) finds the chats that created it, then those that
-    /// link it, then those that only write it out. An empty query returns no
-    /// hits. At most 256 characters and 16 words; longer is `session/invalid_request`.
+    /// link it, then those that only write it out. A branch finds the chats
+    /// that were on it at their last turn, by its name or a start or part of
+    /// it. An empty query returns no hits. At most 256 characters and 16
+    /// words; longer is `session/invalid_request`.
     pub query: String,
     /// Default 20, at most 100.
     pub limit: Option<usize>,
@@ -77,6 +79,9 @@ pub enum MatchedIn {
     /// The query names a pull request this chat created or mentions:
     /// `pull_request.source` says which.
     PullRequest,
+    /// The query is this chat's branch, or a start or part of its name
+    /// (`branch`).
+    Branch,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -94,6 +99,10 @@ pub struct SearchHit {
     /// it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<PullRequestHit>,
+    /// The branch this chat's folder was on at its last turn, when the query
+    /// found the chat by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// The best-matching message, when the messages answered; for a pull
     /// request, the newest that links it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,7 +121,7 @@ pub struct SearchHit {
     pub relation: Option<Relation>,
     /// How many of the session's messages hold every query word as a whole
     /// word or a word's start (typo matches are not counted); absent for a
-    /// title-only or a pull request hit.
+    /// hit by title or branch alone or by pull request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_count: Option<u32>,
 }
@@ -177,9 +186,10 @@ pub fn root_of<'a>(
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SearchResponse {
     /// Best first: chats that created the pull request asked for, then chats
-    /// that link it; title hits, then a message holding the phrase, then a
-    /// message holding every word, then looser hits; newest first within
-    /// each.
+    /// that link it; chats on the branch named; title hits; a message holding
+    /// the phrase, then chats on a branch with that start or part, then a
+    /// message holding every word, then looser hits; last, chats whose
+    /// branch holds the query's single word. Newest first within each.
     pub results: Vec<SearchHit>,
 }
 

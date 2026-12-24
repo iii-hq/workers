@@ -101,7 +101,7 @@ export interface SessionSearchHit {
   session_id: string
   title: string
   updated_at: number
-  matched_in: 'title' | 'content' | 'pull_request'
+  matched_in: 'title' | 'content' | 'pull_request' | 'branch'
   title_ranges: TextRange[]
   /** The best-matching message, when the messages answered. */
   snippet?: {
@@ -110,6 +110,16 @@ export interface SessionSearchHit {
     text: string
     ranges: TextRange[]
   }
+  /** The pull request the query named, when the chat has it. */
+  pull_request?: {
+    /** `owner/name`. */
+    repo: string
+    number: number
+    url: string
+    source: 'created' | 'mentioned'
+  }
+  /** The chat's branch, when the query found it by that. */
+  branch?: string
 }
 
 /**

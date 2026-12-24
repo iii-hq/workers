@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::branch::match_words_or_branch;
 use super::{DocMatch, Query, SearchDoc, Tier, mark, match_doc};
 use crate::types::{AgentMessage, ContentBlock, SessionMeta};
 
@@ -279,10 +280,10 @@ fn pull_requests_of<'a>(
 }
 
 /// Match one session: by its pull requests when the query names one, else by
-/// its words ([`match_doc`]).
+/// its words and its branch.
 pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Option<DocMatch> {
     let Some(reference) = &query.reference else {
-        return match_doc(query, &meta.title, doc);
+        return match_words_or_branch(query, meta, doc);
     };
     // `#12` can name one of several repositories' pull requests: the one this
     // chat created, else the one it linked last.
@@ -312,6 +313,7 @@ pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Opti
             url: format!("{GITHUB}{}/pull/{}", pr.repo, pr.number),
             source,
         }),
+        branch: None,
     })
 }
 
