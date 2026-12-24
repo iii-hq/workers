@@ -53,6 +53,7 @@ function setup(opts: {
   removeQueued: (cid: string, id: string) => Promise<boolean>
   listQueued?: (cid: string) => Promise<{ id: string }[]>
   canSend?: boolean
+  isPaused?: (id: string) => boolean
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
@@ -62,6 +63,7 @@ function setup(opts: {
     const ref = { current: drafts }
     const edits = useQueuedEdits({
       conversationId: 'c1',
+      isPaused: opts.isPaused,
       removeQueued: opts.removeQueued,
       listQueued: opts.listQueued,
       queuedDraftsRef: ref,
@@ -93,6 +95,34 @@ describe('useQueuedEdits', () => {
       'edit',
     )
     expect(hook.result.current.edits.held.size).toBe(0)
+    expect(hook.result.current.drafts).toEqual([])
+  })
+
+  it('a paused message leaves the queue only with an edit', async () => {
+    const removeQueued = vi.fn(async () => true)
+    const { hook, send, keepAsDraft } = setup({
+      removeQueued,
+      isPaused: () => true,
+    })
+    const { edits } = hook.result.current
+    act(() => void edits.reserve('q1'))
+    expect(hook.result.current.edits.held.has('q1')).toBe(true)
+    act(() => edits.release('q1'))
+    await flush()
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(keepAsDraft).not.toHaveBeenCalled()
+    expect(hook.result.current.edits.held.size).toBe(0)
+    expect(hook.result.current.drafts).toEqual([queued])
+
+    act(() => void edits.reserve('q1'))
+    act(() => edits.edit('q1', { text: 'edited', attachments: [] }))
+    await flush()
+    expect(removeQueued).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      { text: 'edited', attachments: [] },
+      'edit',
+    )
     expect(hook.result.current.drafts).toEqual([])
   })
 

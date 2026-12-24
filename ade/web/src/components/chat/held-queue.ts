@@ -1,0 +1,69 @@
+/**
+ * Messages the harness holds (`queued[].held`): they waited in the queue when
+ * it started again, and go on only when the person says so.
+ */
+
+import type { QueuedMessagePreview } from '@/lib/backend/types'
+import type { Message, UserMessage } from '@/types/chat'
+import type { QueuedStripRow } from './QueuedStrip'
+import { isPersonQueuedRow } from './queued-strip'
+
+/**
+ * What an idle chat shows of the queue: the held rows. One of `shown` that was
+ * released and still waits stays, until its turn takes it.
+ */
+export function heldRows(
+  rows: QueuedMessagePreview[],
+  shown: readonly QueuedMessagePreview[] = [],
+): QueuedMessagePreview[] {
+  const kept = rows.filter(
+    (row) =>
+      isPersonQueuedRow(row) &&
+      (row.held || shown.some((before) => before.id === row.id)),
+  )
+  return kept.length === rows.length ? rows : kept
+}
+
+/**
+ * The strip's rows: this tab's drafts, then the person's rows the harness has
+ * besides. `order` (ids) comes first where it names a row: what is held was
+ * there before what is written now.
+ */
+export function queuedStripRows(
+  drafts: readonly UserMessage[],
+  server: readonly QueuedMessagePreview[],
+  messages: readonly Message[],
+  order: readonly string[],
+): QueuedStripRow[] {
+  const row = (id: string, text: string, held?: boolean) => ({
+    id,
+    text: text || '(attachments only)',
+    ...(held ? { held } : {}),
+  })
+  const byId = new Map(server.map((r) => [r.id, r]))
+  const own = new Map(drafts.map((d) => [d.id, d]))
+  const seen = new Set([...own.keys(), ...messages.map((m) => m.id)])
+  const ofDrafts = drafts.map((d) => row(d.id, d.content, byId.get(d.id)?.held))
+  const ofServer = server
+    .filter((r) => isPersonQueuedRow(r) && !seen.has(r.id))
+    .map((r) => row(r.id, r.text, r.held))
+  const rows = [...ofDrafts, ...ofServer]
+  if (order.length === 0) return rows
+  const places = new Map(order.map((id, index) => [id, index]))
+  const place = (id: string) => places.get(id) ?? order.length
+  return rows.sort((a, b) => place(a.id) - place(b.id))
+}
+
+/**
+ * The order the strip keeps once messages were held: the harness's, as long
+ * as it holds any. After that a row keeps its place until it is gone, also
+ * while the harness has delivered it and the chat does not show it yet.
+ */
+export function orderAfterRead(
+  order: readonly string[],
+  read: readonly QueuedMessagePreview[],
+): readonly string[] {
+  const ids = read.map((row) => row.id)
+  if (read.some((row) => row.held)) return ids
+  return order.length === 0 ? order : [...new Set([...order, ...ids])]
+}

@@ -298,16 +298,17 @@ async function buildSendRequest(
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(reasoning ? { reasoning } : {}),
+      hold_on_restart: true,
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
   }
 }
 
 /**
- * A side chat's send on an engine with side chats: the message and the
- * tracing ids only. Everything the lock holds is left out, so the harness
- * fills it from the lock (and the first request reads the conversation's
- * prompt cache).
+ * A side chat's send on an engine with side chats: the message, the tracing
+ * ids and what a restart does with it. Everything the lock holds is left out,
+ * so the harness fills it from the lock (and the first request reads the
+ * conversation's prompt cache).
  */
 export function buildLockedSendRequest(
   prompt: string,
@@ -326,6 +327,7 @@ export function buildLockedSendRequest(
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
     options: {
+      hold_on_restart: true,
       metadata: { session_id: sessionId, message_id: messageId },
     },
   }
@@ -591,7 +593,19 @@ async function realListQueued(
     queuedAt: row.queued_at,
     channel: row.channel,
     origin: row.origin,
+    held: row.held,
   }))
+}
+
+/** `harness::resume_queued` — send what the harness holds since a restart. */
+async function realResumeQueued(sessionId: string): Promise<number> {
+  const client = await getIiiClient()
+  const res = await client.call<{ resumed?: number } | null>(
+    'harness::resume_queued',
+    { session_id: sessionId },
+    { timeoutMs: 30_000 },
+  )
+  return res?.resumed ?? 0
 }
 
 async function realConnected(): Promise<void> {
@@ -1285,6 +1299,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  resumeQueued: realResumeQueued,
   connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,

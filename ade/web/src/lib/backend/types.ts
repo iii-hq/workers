@@ -310,6 +310,9 @@ export interface QueuedMessagePreview {
   channel?: QueuedMessageChannel
   /** The row's origin as queued; `{notification: true}` marks a notification. */
   origin?: unknown
+  /** Held since the harness started again: sent on `resumeQueued`, or with
+   *  the person's next message, never by itself. */
+  held?: boolean
 }
 
 export type QueuedMessageChannel = 'direct' | 'invoked-agent' | 'notification'
@@ -383,9 +386,15 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle; rejects when it could not be read.
+   * tab's sends. When idle, only rows that are `held`; rejects when it
+   * could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /**
+   * Send what the harness holds since a restart (`harness::resume_queued`);
+   * resolves to how many messages that were.
+   */
+  resumeQueued?(sessionId: string): Promise<number>
   /** Resolves once the engine can be reached: at once while it is. */
   connected?(): Promise<void>
   /**

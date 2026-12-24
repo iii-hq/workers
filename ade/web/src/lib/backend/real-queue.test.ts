@@ -43,3 +43,28 @@ it('asks for the queue again after a reconnect, until it is let go', async () =>
   off?.()
   expect(offConnection).toHaveBeenCalledOnce()
 })
+
+it('says which queued messages are held', async () => {
+  const row = (entry_id: string, more = {}) => ({
+    entry_id,
+    message: { role: 'user', content: [{ type: 'text', text: entry_id }] },
+    queued_at: 1,
+    ...more,
+  })
+  call.mockResolvedValue({ queued: [row('a', { held: true }), row('b')] })
+  const rows = await realBackend.listQueued?.('s')
+  expect(rows?.map(({ id, held }) => [id, held])).toEqual([
+    ['a', true],
+    ['b', undefined],
+  ])
+})
+
+it('resumes what is held', async () => {
+  call.mockResolvedValue({ resumed: 2 })
+  await expect(realBackend.resumeQueued?.('s')).resolves.toBe(2)
+  expect(call).toHaveBeenCalledWith(
+    'harness::resume_queued',
+    { session_id: 's' },
+    expect.anything(),
+  )
+})

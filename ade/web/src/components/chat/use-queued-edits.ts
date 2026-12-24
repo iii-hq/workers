@@ -14,6 +14,11 @@ export type KeptReason = 'edit' | 'original'
 
 export interface QueuedEditsOptions {
   conversationId: string
+  /**
+   * The harness holds this message, so no step can take it: it stays in the
+   * queue while it is browsed, and leaves it only with an edit.
+   */
+  isPaused?: (id: string) => boolean
   /** `harness::unqueue`: true only when the message left the queue unsent. */
   removeQueued?: (conversationId: string, id: string) => Promise<boolean>
   /**
@@ -90,6 +95,7 @@ interface Hold {
  */
 export function useQueuedEdits({
   conversationId,
+  isPaused,
   removeQueued,
   listQueued,
   queuedDraftsRef,
@@ -197,6 +203,7 @@ export function useQueuedEdits({
         const original = originalOf(id)
         if (original) originalsRef.current.set(id, original)
       }
+      if (isPaused?.(id)) return Promise.resolve(true)
       // One request per message. Browsing back in while the first is still
       // out (↑, ↓, ↑ faster than the harness answers) adopts it: the
       // release that was waiting on it stands down, and no second request
@@ -230,7 +237,16 @@ export function useQueuedEdits({
         return outcome !== 'queued'
       })
     },
-    [removeQueued, conversationId, hold, unhold, warn, unqueue, originalOf],
+    [
+      removeQueued,
+      conversationId,
+      isPaused,
+      hold,
+      unhold,
+      warn,
+      unqueue,
+      originalOf,
+    ],
   )
 
   // Browsing moved on without a change: the original goes back to the agent.
