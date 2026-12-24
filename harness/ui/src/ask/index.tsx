@@ -12,6 +12,7 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
 import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { harnessRowSummary } from '../function-call-message/words'
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
@@ -743,6 +744,7 @@ export function createAskRenderer(host: Host): FunctionCallRenderer {
     id: 'harness/page.js#ask',
     isMatch: (functionId) => functionId === ASK_ID,
     metadata: { display: true },
+    rowSummary: harnessRowSummary,
     tryRender: render,
     tryRenderDisplay: render,
   }
