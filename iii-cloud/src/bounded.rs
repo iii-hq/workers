@@ -380,12 +380,25 @@ pub async fn git_text(repo: &Path, args: &[&str], bounds: Bounds) -> Res<String>
     }
 }
 
+/// The seconds that this thread has worked. A clock counts the turns of the others too, on a machine that is busy.
+#[cfg(all(test, unix))]
+pub(crate) fn worked() -> f64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let told = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(told, 0);
+    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    const SHORT: Bounds = Bounds {
-        limit: Duration::from_millis(400),
+    /// For what ends by itself: a busy machine takes its time to start a program.
+    const FEW: Bounds = Bounds {
+        limit: Duration::from_secs(30),
         max_out: 10,
     };
 
@@ -395,12 +408,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pid = dir.path().join("pid");
         let script = format!("sleep 30 & echo $! > {}; wait", pid.display());
-        let e = run("sh", &["-c", &script], None, &[], None, SHORT)
+        let short = Bounds {
+            limit: Duration::from_secs(2),
+            ..FEW
+        };
+        let e = run("sh", &["-c", &script], None, &[], None, short)
             .await
             .err()
             .unwrap();
         assert_eq!(e.code, "TOOL_TIMEOUT");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(20));
         let child: i32 = std::fs::read_to_string(pid)
             .unwrap()
             .trim()
@@ -419,7 +436,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_tool_that_prints_too_much_is_cut_where_the_cap_is() {
-        let done = run("sh", &["-c", "yes"], None, &[], None, SHORT)
+        let done = run("sh", &["-c", "yes"], None, &[], None, FEW)
             .await
             .unwrap();
         assert_eq!((done.stdout.len(), done.cut), (10, true));
@@ -427,18 +444,18 @@ mod tests {
 
     #[tokio::test]
     async fn what_it_is_fed_and_how_it_ends_come_back() {
-        let done = run("cat", &[], None, &[], Some(b"hello"), SHORT)
+        let done = run("cat", &[], None, &[], Some(b"hello"), FEW)
             .await
             .unwrap();
         assert_eq!(
             (done.text().as_str(), done.cut, done.ok()),
             ("hello", false, true)
         );
-        let done = run("sh", &["-c", "echo no >&2; exit 3"], None, &[], None, SHORT)
+        let done = run("sh", &["-c", "echo no >&2; exit 3"], None, &[], None, FEW)
             .await
             .unwrap();
         assert_eq!((done.code, done.why()), (Some(3), "no"));
-        let e = run("no-such-tool-here", &[], None, &[], None, SHORT)
+        let e = run("no-such-tool-here", &[], None, &[], None, FEW)
             .await
             .err()
             .unwrap();

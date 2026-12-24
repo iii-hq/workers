@@ -329,6 +329,7 @@ pub fn redact_named(text: &str, secrets: &[(Option<&str>, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Hider, Veiled, redact, redact_named};
+    use crate::bounded::worked;
 
     /// Hidden by its look first, then by its value, as a file is; and cut where the answer ends.
     #[test]
@@ -480,9 +481,9 @@ mod tests {
         let text = "a".repeat(1 << 20);
         let cost = |hider: &Hider| {
             let once = || {
-                let started = std::time::Instant::now();
+                let started = worked();
                 assert_eq!(hider.hide(&text), "[redacted]");
-                started.elapsed().as_secs_f64()
+                worked() - started
             };
             (0..3).map(|_| once()).fold(f64::MAX, f64::min)
         };
