@@ -396,6 +396,14 @@ rbac:
   endpoint; 1012 (service restart) would say the server is restarting, and
   the proxy sends it when a reload changes an id it calls. A client can tell
   4001 apart and reconnect at once.
+- Until the client is back, the functions it registered are gone, and a call to
+  one fails with `function_not_found` (or `FORBIDDEN`, for a caller behind the
+  proxy that only a `metadata` rule allows). The iii SDKs treat 4001 like any
+  other disconnect and wait before they reconnect: by default about 1 second in
+  the Node.js, browser, Python and Go SDKs (0.7 to 1.3 seconds, configurable),
+  and 2 seconds in the Rust SDK. Authenticating again adds to that. Sessions
+  opened together also expire together, so their functions are gone at the same
+  time.
 - Calls in flight at that moment go as on any other disconnect of the
   connection: no result for them reaches the client through it, the engine
   handles the calls routed to the client's functions as it does when a worker
