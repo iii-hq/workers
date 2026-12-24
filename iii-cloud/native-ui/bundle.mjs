@@ -12,4 +12,5 @@ export const SHIPS = {
   ],
   shortChildren: true,
   dropUnusedTypes: true,
+  shareStrings: true,
 }
