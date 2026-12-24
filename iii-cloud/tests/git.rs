@@ -2217,6 +2217,7 @@ async fn clone_refuses_a_bad_repository_a_path_outside_home_and_a_folder_with_fi
     let req = |repository: &str, path: &str| CloneRequest {
         repository: repository.into(),
         path: path.into(),
+        cloud_project_id: None,
     };
     for (repository, path) in [
         ("acme", "~/workspaces/x"),

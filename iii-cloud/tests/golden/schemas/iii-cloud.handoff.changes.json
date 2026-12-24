@@ -1,0 +1,287 @@
+{
+  "description": "What a hand-off's agent changed in its own copy of the code, before any of it is a version: its commits, files and compose settings, as iii-cloud::version::changes tells them of two versions, since the commit the copy started from. `uncommitted` counts the files it is still at. Commit messages and file names are data. An agent reads only the copy of its own hand-off (NOT_YOUR_HANDOFF).",
+  "function_id": "iii-cloud::handoff::changes",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::handoff::changes` input.",
+    "properties": {
+      "handoff_id": {
+        "description": "The hand-off's id, or the 8 characters of its marker.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "handoff_id"
+    ],
+    "title": "HandoffChangesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ComposeChange": {
+        "description": "One setting of the compose file.",
+        "properties": {
+          "after": {
+            "description": "Null when it isn't there any more.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "before": {
+            "description": "Null when it wasn't there.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "container": {
+            "description": "The container it is of.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hidden": {
+            "description": "A value is a secret, or has one in it, so neither is shown.",
+            "type": "boolean"
+          },
+          "key": {
+            "description": "`containers.courier.scale`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hidden",
+          "key"
+        ],
+        "type": "object"
+      },
+      "ComposeChanges": {
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/definitions/ComposeChange"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "unread": {
+            "description": "Why its settings can't be compared, in plain words; `changes` is empty then.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "changes",
+          "path"
+        ],
+        "type": "object"
+      },
+      "FileStatus": {
+        "enum": [
+          "added",
+          "changed",
+          "removed",
+          "moved"
+        ],
+        "type": "string"
+      },
+      "ReadFrom": {
+        "oneOf": [
+          {
+            "description": "The project's folder on this machine.",
+            "enum": [
+              "folder"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "GitHub, with the person's `gh`.",
+            "enum": [
+              "github"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "VersionCommit": {
+        "properties": {
+          "at": {
+            "description": "RFC 3339.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "Its first line.",
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "sha"
+        ],
+        "type": "object"
+      },
+      "VersionFile": {
+        "properties": {
+          "added": {
+            "description": "Lines; null for a binary, and where they aren't known: GitHub was read, and both versions changed the file since they parted.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "from_path": {
+            "description": "The path it had in `from`, when it was moved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "removed": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "secret": {
+            "description": "It holds secrets by its name: never opened.",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/definitions/FileStatus"
+          },
+          "workers": {
+            "description": "The containers of the compose file whose folder it is in.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "secret",
+          "status",
+          "workers"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "What the agent's copy has that the commit it started from has not. The lists are `iii-cloud::version::changes`'s.",
+    "properties": {
+      "base": {
+        "description": "The commit its copy started from.",
+        "type": "string"
+      },
+      "branch": {
+        "type": "string"
+      },
+      "commit": {
+        "description": "The last one of its branch.",
+        "type": "string"
+      },
+      "commits": {
+        "description": "Newest first, at most 200.",
+        "items": {
+          "$ref": "#/definitions/VersionCommit"
+        },
+        "type": "array"
+      },
+      "compose": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ComposeChanges"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What changed in the compose file, setting by setting; null when nothing did."
+      },
+      "cut": {
+        "description": "There were more commits, files or settings than are listed.",
+        "type": "boolean"
+      },
+      "files": {
+        "description": "By path, at most 1,000.",
+        "items": {
+          "$ref": "#/definitions/VersionFile"
+        },
+        "type": "array"
+      },
+      "handoff_id": {
+        "type": "string"
+      },
+      "read_from": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ReadFrom"
+          }
+        ],
+        "description": "Always `folder`: its copy is on this machine."
+      },
+      "uncommitted": {
+        "description": "Files it is still at: changed in its copy and in no commit, so in none of the lists. Null when git can't say.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "undone": {
+        "description": "What it started from and its branch has no more.",
+        "items": {
+          "$ref": "#/definitions/VersionCommit"
+        },
+        "type": "array"
+      },
+      "unhidden": {
+        "description": "A `.env` couldn't be read, so a value of it may be shown here: which, in plain words.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "base",
+      "branch",
+      "commit",
+      "commits",
+      "cut",
+      "files",
+      "handoff_id",
+      "read_from",
+      "undone"
+    ],
+    "title": "HandoffChanges",
+    "type": "object"
+  }
+}

@@ -20,12 +20,12 @@ const LINES: usize = 4;
 /// A chat line's most characters.
 const LINE_MAX: usize = 400;
 
-/// The selected environment's journey: its hand-off, when it has a chat. `page` is the hand-off the
-/// page shows: another one (the selection moved since it drew) is `WRONG_CHAT`, so the person's
-/// words never reach another environment's agent.
-fn journey(ctx: &Ctx, page: Option<&str>) -> Res<Option<Handoff>> {
+/// The environment's journey: its hand-off, when it has a chat. `env`: the one a screen names, else the
+/// selected one. `page` is the hand-off the page shows: another one (the selection moved since it drew) is
+/// `WRONG_CHAT`, so the person's words never reach another environment's agent.
+fn journey(ctx: &Ctx, env: Option<&str>, page: Option<&str>) -> Res<Option<Handoff>> {
     let h = ctx.store.read(|s| {
-        let env = s.environment_id()?;
+        let env = env.or_else(|| s.environment_id())?;
         s.handoffs.iter().find(|h| h.environment_id == env).cloned()
     });
     if let Some(id) = page
@@ -47,6 +47,7 @@ pub(crate) fn person_text(text: &str) -> String {
             !l.starts_with("iii-cloud hand-off ")
                 && !l.starts_with("iii-cloud mode: ")
                 && !l.starts_with("iii-cloud context: ")
+                && !l.starts_with("iii-cloud news: ")
                 && !l.starts_with("Log lines the person selected ")
                 && !l.starts_with("> ")
                 && !l.starts_with("Details: iii-cloud::handoff::brief")
@@ -208,9 +209,12 @@ fn choices_of(q: &Value) -> Vec<FeedChoice> {
 
 /// `iii-cloud::agent::feed`.
 pub async fn feed(ctx: &Arc<Ctx>, request: AgentFeedRequest) -> Res<AgentFeed> {
-    let Some(session) =
-        journey(ctx, request.handoff_id.as_deref())?.and_then(|h| h.agent.session_id)
-    else {
+    let Some(session) = journey(
+        ctx,
+        request.environment_id.as_deref(),
+        request.handoff_id.as_deref(),
+    )?
+    .and_then(|h| h.agent.session_id) else {
         return Ok(AgentFeed::default());
     };
     let secrets = env_values(ctx);
@@ -262,7 +266,7 @@ pub async fn feed(ctx: &Arc<Ctx>, request: AgentFeedRequest) -> Res<AgentFeed> {
 }
 
 /// The session's open questions as (question id, its questions).
-async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
+pub(crate) async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
     let list = ctx
         .plat
         .call(
@@ -308,15 +312,22 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
     if text.is_empty() {
         return Err(CloudError::invalid("Write something to send."));
     }
-    let h = journey(ctx, request.handoff_id.as_deref())?.ok_or_else(no_agent)?;
+    let h = journey(
+        ctx,
+        request.environment_id.as_deref(),
+        request.handoff_id.as_deref(),
+    )?
+    .ok_or_else(no_agent)?;
     let intent = request
         .intent
         .unwrap_or_else(|| intent_of(text, h.agent.intent));
     // The chat of a question holds no fix yet: one of a deployment begins there as every fix does.
     // So does the one of another deployment than the chat's, when they name it, and the one of a check that came
-    // after what this chat put up.
+    // after what this chat put up. All that is of the environment in use: in another, the one below starts it.
     let context = request.context.as_ref();
+    let in_use = |s: &crate::store::State| s.environment_id() == Some(h.environment_id.as_str());
     if intent == Intent::Fix
+        && ctx.store.read(in_use)
         && (crate::handoff::is_of_a_deployment(ctx, &h, text, context).await
             || crate::handoff::is_of_a_later_check(ctx, &h, context).await)
     {
@@ -331,6 +342,27 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
         return Ok(AgentSent {
             session_id: made.session_id.ok_or_else(no_agent)?,
             intent: Some(intent),
+            note: None,
+            confirm: None,
+        });
+    }
+    if intent == Intent::Fix
+        && let Some(fix) = crate::handoff::fix_anew(ctx, &h, text, request.context.as_ref())?
+    {
+        let session_id = crate::handoff::create(ctx, fix)
+            .await?
+            .session_id
+            .ok_or_else(|| {
+                CloudError::new(
+                    "NOT_SENT",
+                    "The agent's chat did not start. Try again from what you want fixed.",
+                )
+            })?;
+        return Ok(AgentSent {
+            session_id,
+            intent: Some(intent),
+            note: None,
+            confirm: None,
         });
     }
     let h = match intent {
@@ -352,15 +384,21 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
     Ok(AgentSent {
         session_id: session,
         intent: Some(intent),
+        note: None,
+        confirm: None,
     })
 }
 
 /// `iii-cloud::agent::answer`: the person's pick, or own words, for an open question of the agent's. The harness
 /// delivers the answer to the agent the way its own chat card does.
 pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSent> {
-    let session = journey(ctx, request.handoff_id.as_deref())?
-        .and_then(|h| h.agent.session_id)
-        .ok_or_else(no_agent)?;
+    let h = journey(
+        ctx,
+        request.environment_id.as_deref(),
+        request.handoff_id.as_deref(),
+    )?
+    .ok_or_else(no_agent)?;
+    let session = h.agent.session_id.clone().ok_or_else(no_agent)?;
     let asks = open_asks(ctx, &session).await?;
     let (_, questions) = asks
         .iter()
@@ -383,9 +421,20 @@ pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSen
             }),
         )
         .await?;
+    crate::history::keep_answer(
+        ctx,
+        &h.id,
+        &request.question_id,
+        crate::ctx::now(),
+        questions,
+        &answers,
+        &env_values(ctx),
+    );
     Ok(AgentSent {
         session_id: session,
         intent: None,
+        note: None,
+        confirm: None,
     })
 }
 

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -12,6 +12,7 @@ use crate::check::{Selected, differing_keys, fetch_plan, plan_digest, remote_hea
 use crate::cloud::{Req, cloud_error};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
+use crate::power::Permit;
 use crate::project::{Way, deploy_way};
 use crate::tool::{self, gh};
 use crate::types::*;
@@ -160,7 +161,7 @@ fn gh_error(code: &str, stderr: &str) -> CloudError {
     CloudError::new(code, cut(stderr.trim(), 2048))
 }
 
-fn same_commit(a: &str, b: &str) -> bool {
+pub(crate) fn same_commit(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a))
 }
 
@@ -288,7 +289,7 @@ async fn cancel_push(
     }
 }
 
-fn status_of(d: &Value) -> &str {
+pub(crate) fn status_of(d: &Value) -> &str {
     d.get("status").and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -728,8 +729,8 @@ async fn create_deployment(
     }
 }
 
-/// The environments with a deploy being sent, each with the commit that goes.
-static SENDING: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+/// The environments something is being sent to, each with the commit that goes when it is a deploy.
+static SENDING: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
 
 /// Keyed with the store's folder: one worker has one, a test process has many.
 fn sending_key(ctx: &Ctx, env: &str) -> String {
@@ -741,17 +742,22 @@ fn sending_key(ctx: &Ctx, env: &str) -> String {
 pub(crate) fn sending(ctx: &Ctx, env: &str) -> Option<String> {
     let key = sending_key(ctx, env);
     let busy = SENDING.lock().unwrap();
-    busy.iter().find(|(e, _)| *e == key).map(|(_, c)| c.clone())
+    busy.iter().find(|(e, _)| *e == key)?.1.clone()
 }
 
 /// Frees the environment when the deploy ends, however it ends.
-struct Sending {
+pub(crate) struct Sending {
     ctx: Arc<Ctx>,
     env: String,
+    /// A deploy goes, and not something else an agent does there.
+    deploy: bool,
 }
 
 impl Sending {
     fn tell(&self) {
+        if !self.deploy {
+            return;
+        }
         let going = SendingDeploy {
             environment_id: self.env.clone(),
             commit: sending(&self.ctx, &self.env),
@@ -776,36 +782,70 @@ impl Drop for Sending {
 
 /// One deploy of an environment at a time (a second tab's call refuses): two
 /// could read the same manifest and one's switch back would undo the other's.
+/// Whatever an agent does to the environment waits for it too, and it for that.
+/// `commit`: of a deploy, what goes.
+pub(crate) fn take(ctx: &Arc<Ctx>, env: &EnvironmentInfo, commit: Option<String>) -> Res<Sending> {
+    let key = sending_key(ctx, &env.id);
+    let deploy = commit.is_some();
+    {
+        let mut busy = SENDING.lock().unwrap();
+        if busy.iter().any(|(e, _)| *e == key) {
+            return Err(CloudError::new(
+                "DEPLOY_BUSY",
+                format!("A deploy of {} is already being sent.", env.name),
+            ));
+        }
+        busy.push((key, commit));
+    }
+    let going = Sending {
+        ctx: ctx.clone(),
+        env: env.id.clone(),
+        deploy,
+    };
+    going.tell();
+    Ok(going)
+}
+
 pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
     let sel = crate::kept::to_deploy(ctx, &request).await?;
     let commit = ctx
         .store
         .read(|s| s.find_check(&request.check_id).map(|c| c.commit.clone()));
-    let going = {
-        let key = sending_key(ctx, &sel.env.id);
-        let mut busy = SENDING.lock().unwrap();
-        if busy.iter().any(|(e, _)| *e == key) {
-            return Err(CloudError::new(
-                "DEPLOY_BUSY",
-                format!("A deploy of {} is already being sent.", sel.env.name),
-            ));
-        }
-        busy.push((key, commit.unwrap_or_default()));
-        Sending {
-            ctx: ctx.clone(),
-            env: sel.env.id.clone(),
-        }
-    };
-    going.tell();
+    let _sending = take(ctx, &sel.env, Some(commit.unwrap_or_default()))?;
+    sent(ctx, request, sel, None).await
+}
+
+/// An agent's deploy, under the permit it was given: asked again before each write.
+pub(crate) async fn deploy_for(
+    ctx: &Arc<Ctx>,
+    request: DeployRequest,
+    permit: &Permit,
+) -> Res<Deploy> {
+    sent(ctx, request, permit.sel.clone(), Some(permit)).await
+}
+
+/// Send it, then what is up with it: the kept fixes that it has.
+async fn sent(
+    ctx: &Arc<Ctx>,
+    request: DeployRequest,
+    sel: Selected,
+    permit: Option<&Permit>,
+) -> Res<Deploy> {
     let (env, check) = (sel.env.id.clone(), request.check_id.clone());
-    let sent = send(ctx, request, sel).await;
+    // Boxed: it is the longest of them, and every caller would keep it whole.
+    let sent = Box::pin(send(ctx, request, sel, permit)).await;
     // A merge stays when what comes after it fails.
     crate::kept::went_live(ctx, &env, &check).await;
     crate::taken_along::follow(ctx);
     sent
 }
 
-async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<Deploy> {
+async fn send(
+    ctx: &Arc<Ctx>,
+    request: DeployRequest,
+    mut sel: Selected,
+    permit: Option<&Permit>,
+) -> Res<Deploy> {
     let cfg = ctx.config().await;
     ctx.credential().await?;
     // 1. The check: deployable, the local run aside (`is_deployable`).
@@ -896,6 +936,22 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
         .clone()
         .filter(|m| current.as_deref() != Some(m.as_str()));
     let mut switched = false;
+    // What the person confirms by pressing the button themselves, an agent asks for.
+    if permit.is_some_and(|p| p.production) {
+        let c = &check.plan.confirmations;
+        if switch.is_some() {
+            return Err(crate::power::ask_the_person(format!(
+                "This deploy changes the compose file {} runs.",
+                sel.env.name
+            )));
+        }
+        if !c.resources.is_empty() || !c.overrides.is_empty() {
+            return Err(crate::power::ask_the_person(format!(
+                "This deploy creates resources in {} or replaces settings made in the console.",
+                sel.env.name
+            )));
+        }
+    }
 
     // 2. The target: the merge of the pull request, a waiting deployment, or the checked commit.
     // `landed`: the merge or the push made it the branch's head, so the cloud starts a push deployment.
@@ -982,6 +1038,21 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                         rebase,
                     )
                     .await?;
+                    // Merged a while ago, and the branch went on: an agent would take back what others landed.
+                    if permit.is_some()
+                        && remote_head(&sel.workspace, &sel.env.branch).await? != target
+                    {
+                        return Err(CloudError::new(
+                            "MAIN_MOVED",
+                            format!(
+                                "{} moved since the pull request was merged. Check again.",
+                                sel.env.branch
+                            ),
+                        ));
+                    }
+                    if let Some(p) = permit {
+                        p.merged_as(&target);
+                    }
                     since = parse_time(
                         saved
                             .as_ref()
@@ -993,10 +1064,7 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                 }
                 "OPEN" => {
                     if !same_commit(&head, &check.commit) {
-                        return Err(CloudError::new(
-                            "PR_HEAD_CHANGED",
-                            "The pull request's head is not the commit that was checked.",
-                        ));
+                        return Err(crate::pull::another_commit(number));
                     }
                     if v.get("baseRefName").and_then(Value::as_str) != Some(sel.env.branch.as_str())
                     {
@@ -1016,6 +1084,10 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                         set_manifest(ctx, &sel, to).await?;
                         switched = true;
                     }
+                    if permit.is_some() {
+                        crate::pull::no_queue(&cfg.gh_bin, &sel.workspace, &repo, number).await?;
+                    }
+                    asked_again(permit).await?;
                     let refused = match tool::run(
                         &cfg.gh_bin,
                         &[
@@ -1035,7 +1107,26 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                     .await
                     {
                         Ok(out) if out.ok() => None,
-                        Ok(out) => Some(gh_error("PR_NOT_MERGEABLE", &out.stderr)),
+                        Ok(out) => {
+                            let e = gh_error("PR_NOT_MERGEABLE", &out.stderr);
+                            Some(match permit {
+                                Some(p) => {
+                                    // `gh` can fail after GitHub merged: only an open one is a no.
+                                    if crate::pull::still_open(
+                                        &cfg.gh_bin,
+                                        &sel.workspace,
+                                        &repo,
+                                        &n,
+                                    )
+                                    .await
+                                    {
+                                        p.refused();
+                                    }
+                                    crate::pull::not_merged(e, number)
+                                }
+                                None => e,
+                            })
+                        }
                         Err(e) => Some(e),
                     };
                     if let Some(e) = refused {
@@ -1044,8 +1135,24 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                             None => e,
                         });
                     }
-                    let (target, merged_at) =
-                        merge_commit(&cfg.gh_bin, &sel.workspace, &repo, &n).await?;
+                    let merged = merge_commit(ctx, &cfg.gh_bin, &sel.workspace, &repo, &n).await;
+                    let (target, merged_at) = match (permit, merged) {
+                        // `gh` said yes and GitHub has not merged it: said as it is.
+                        (Some(_), Err(_))
+                            if crate::pull::still_open(&cfg.gh_bin, &sel.workspace, &repo, &n)
+                                .await =>
+                        {
+                            return Err(crate::pull::in_line(number));
+                        }
+                        (_, merged) => merged?,
+                    };
+                    if let Some(p) = permit {
+                        p.landed(format!(
+                            "Pull request #{number} is merged into {}, and iii cloud may deploy it.",
+                            sel.env.branch
+                        ));
+                        p.merged_as(&target);
+                    }
                     landed = true;
                     since = parse_time(merged_at.as_deref());
                     // Saved right after the merge: a second deploy resumes from the pin.
@@ -1262,9 +1369,14 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                                 ),
                             ));
                         }
-                        push_env_branch(&sel.workspace, &own, &check.commit, old.as_deref())
-                            .await?;
+                        asked_again(permit).await?;
+                        let pushed =
+                            push_env_branch(&sel.workspace, &own, &check.commit, old.as_deref())
+                                .await;
+                        push_told(permit, &pushed, &own);
+                        pushed?;
                     }
+                    asked_again(permit).await?;
                     // One write: the branch, and the compose file when this deploy switches it.
                     sel.env = set_branch(ctx, &sel, &own, switch.as_deref()).await?;
                     switched = switch.is_some();
@@ -1315,19 +1427,21 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                                 format!("{was_on} moved since the check. Check again."),
                             ));
                         }
+                        asked_again(permit).await?;
                         // Before the push: the push deployment it starts plans the new file.
                         if let Some(to) = &switch {
                             set_manifest(ctx, &sel, to).await?;
                             switched = true;
                         }
-                        if let Err(mut e) = push_env_branch(
+                        let pushed = push_env_branch(
                             &sel.workspace,
                             &sel.env.branch,
                             &check.commit,
                             (!gone).then_some(check.base.as_str()),
                         )
-                        .await
-                        {
+                        .await;
+                        push_told(permit, &pushed, &sel.env.branch);
+                        if let Err(mut e) = pushed {
                             return Err(match &switch {
                                 // It may have landed: its push deployment would carry the new file.
                                 Some(to) if e.code == "PUSH_UNKNOWN" => {
@@ -1368,8 +1482,12 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                 (Some(to), true) => format!(" {} now runs {to}.", sel.env.name),
                 _ => String::new(),
             };
+            let resume = match permit {
+                Some(_) => "Call `iii-cloud::auto::deploy` again to resume.",
+                None => "Press the deploy button again to resume.",
+            };
             e.message = format!(
-                "{} Pull request #{number} is merged into {}.{kept} Press the deploy button again to resume.",
+                "{} Pull request #{number} is merged into {}.{kept} {resume}",
                 e.message, sel.env.branch
             );
         }
@@ -1453,6 +1571,9 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
     // made with the old file: never adopted; the new deployment replaces a
     // waiting one.
     let late = switch.is_some() && !switched;
+    if late {
+        asked_again(permit).await.map_err(&after_move)?;
+    }
     if let (true, Some(to)) = (late, &switch) {
         set_manifest(ctx, &sel, to).await?;
     }
@@ -1472,6 +1593,13 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
     let (created, approved) = match adopted {
         Some(adopted) => (adopted, false),
         None => {
+            // Stopped or lowered since the merge: what is merged is said, and no deployment is made.
+            if let Err(e) = asked_again(permit).await {
+                return Err(after_move(match &switch {
+                    Some(to) if late => switch_back(ctx, &sel, current.as_deref(), to, e).await,
+                    _ => after_merge(e),
+                }));
+            }
             match create_deployment(ctx, &base, &check.id, &target, &confirmations, fingerprint)
                 .await
             {
@@ -1482,6 +1610,9 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                     // gateway that timed out, say) the deployment may exist.
                     let answered = e.status.is_some_and(|s| (400..500).contains(&s))
                         || matches!(e.code.as_str(), "NOT_CONNECTED" | "KEY_REJECTED");
+                    if let (Some(p), true) = (permit, answered) {
+                        p.refused();
+                    }
                     return Err(after_move(match &switch {
                         Some(to) if late && answered => {
                             switch_back(ctx, &sel, current.as_deref(), to, e).await
@@ -1502,6 +1633,9 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
 
     // 7. Record and follow.
     let release = !plan.pointer("/settings/release").is_none_or(Value::is_null);
+    if let Some(id) = created.get("id").and_then(Value::as_str) {
+        crate::home::keep_origin(ctx, request.handoff_id.as_deref(), id);
+    }
     let (team, project) = sel.slugs();
     let mut record_ = to_deploy(
         &cfg.cloud_url,
@@ -1521,6 +1655,7 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
     record_.checked_ready = check.ready;
     record_.check_id = Some(check.id.clone());
     record_.fixes = crate::kept::mends(ctx, &sel.env.id, &check).await;
+    record_.by = permit.map(Permit::by);
     if record_.environment_id.is_empty() {
         record_.environment_id = sel.env.id.clone();
     }
@@ -1542,8 +1677,28 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
     Ok(record_)
 }
 
+/// An agent's deploy asks again before each write; the person's own needs nobody's word.
+async fn asked_again(permit: Option<&Permit>) -> Res<()> {
+    match permit {
+        Some(p) => p.writing().await,
+        None => Ok(()),
+    }
+}
+
+/// What a push became, for the act's record. Only a lost answer leaves it open.
+fn push_told(permit: Option<&Permit>, pushed: &Res<()>, branch: &str) {
+    let Some(p) = permit else { return };
+    match pushed {
+        Ok(()) => p.landed(format!(
+            "The commit is on {branch}, and iii cloud may deploy it."
+        )),
+        Err(e) if e.code != "PUSH_UNKNOWN" => p.refused(),
+        Err(_) => {}
+    }
+}
+
 /// `a` is an ancestor of `b`, after fetching `branch` (so `origin/<branch>` and its head are here).
-async fn is_ancestor(ws: &Path, branch: &str, a: &str, b: &str) -> Res<bool> {
+pub(crate) async fn is_ancestor(ws: &Path, branch: &str, a: &str, b: &str) -> Res<bool> {
     let _ = crate::tool::git(ws, &["fetch", "origin", branch]).await;
     Ok(tool::run(
         "git",
@@ -1669,12 +1824,13 @@ async fn set_branch(
 
 /// The merge commit and the time of the merge, read until they appear (30 s).
 async fn merge_commit(
+    ctx: &Ctx,
     gh_bin: &str,
     ws: &Path,
     repo: &str,
     number: &str,
 ) -> Res<(String, Option<String>)> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + ctx.secs(30);
     loop {
         let out = gh(
             gh_bin,
@@ -1703,6 +1859,6 @@ async fn merge_commit(
                 "GitHub did not report the merge commit in 30 s.",
             ));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(ctx.secs(1)).await;
     }
 }

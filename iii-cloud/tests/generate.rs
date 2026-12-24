@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use iii_cloud::error::CloudError;
 use iii_cloud::generate::*;
+use iii_cloud::power::{Caller, persons_call};
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::repo::*;
@@ -175,12 +176,17 @@ async fn random_bytes_go_to_iii_cloud_and_only_the_name_comes_back() {
 
     let other = w.generate("OTHER_KEY").await.unwrap();
     assert_ne!(w.values()[1].1, first);
-    assert_eq!(other.unchecked, None);
+    let told = other.unchecked.unwrap();
+    assert!(
+        told.starts_with("Its name doesn't tell whether a random value works for OTHER_KEY."),
+        "{told}"
+    );
     // The project isn't here to tell whether iii cloud sets these: that is said.
     for name in ["STATE_URL", "QUEUE_URL", "STORAGE_LABELS_BUCKET"] {
         let told = w.generate(name).await.unwrap().unchecked.unwrap();
         assert!(
-            told.contains(&format!("whether iii cloud sets {name} itself")),
+            told.contains(&format!("whether iii cloud sets {name} itself"))
+                && told.contains(&format!("whether a random value works for {name}.")),
             "{told}"
         );
     }
@@ -196,7 +202,12 @@ async fn an_agent_has_no_value_replaced_whoever_calls_for_it() {
             replace: Some(true),
             ..request("SESSION_KEY")
         };
-        iii_sdk::scope(call, generate(&w.h.ctx, over))
+        let ctx = &w.h.ctx;
+        iii_sdk::scope(call, async move {
+            let caller = Caller::asking(ctx).await;
+            persons_call(ctx, "iii-cloud::secret::generate", &caller).await?;
+            generate(ctx, over).await
+        })
     };
     let mut observed = called_by("iii-engine", false);
     observed.activation = Some(iii_sdk::Activation {
@@ -246,7 +257,12 @@ async fn an_agent_clones_nothing_whoever_calls_for_it() {
     let ask = |call: Option<iii_sdk::InvocationCtx>| {
         let request = json!({"repository": "none", "path": "~/courier"});
         let request = serde_json::from_value(request).unwrap();
-        iii_sdk::scope(call, iii_cloud::project::clone(&w.h.ctx, request))
+        let ctx = &w.h.ctx;
+        iii_sdk::scope(call, async move {
+            let caller = Caller::asking(ctx).await;
+            persons_call(ctx, "iii-cloud::clone", &caller).await?;
+            iii_cloud::project::clone(ctx, request).await
+        })
     };
     for call in [
         called_by("harness", true),
@@ -256,7 +272,6 @@ async fn an_agent_clones_nothing_whoever_calls_for_it() {
     ] {
         let e = ask(Some(call)).await.unwrap_err();
         assert_eq!(e.code, "PERSON_ONLY");
-        assert!(e.message.starts_with("Only the person clones"), "{e}");
     }
     for call in [Some(called_by("browser:0a1b2c3d", false)), None] {
         assert_eq!(ask(call).await.unwrap_err().code, "INVALID_REQUEST");
@@ -269,11 +284,12 @@ async fn a_name_that_is_set_stays_unless_the_person_says_replace() {
     w.row("SESSION_KEY", "secret", "set", Some("2026-12-01T00:00:00Z"));
     w.row("PORT", "variable", "set", None);
     w.row("EMPTY", "variable", "empty_default", None);
-    let e = w.generate("SESSION_KEY").await.unwrap_err();
-    assert_eq!(
-        (e.code.as_str(), e.message.as_str()),
-        ("ALREADY_SET", "SESSION_KEY already has a value.")
-    );
+    // PORT has only its compose file's default: the app reads that one now.
+    for name in ["SESSION_KEY", "PORT"] {
+        let e = w.generate(name).await.unwrap_err();
+        assert_eq!(e.code, "ALREADY_SET");
+        assert_eq!(e.message, format!("{name} already has a value."));
+    }
     let no = SecretGenerate {
         replace: Some(false),
         ..request("SESSION_KEY")
@@ -290,8 +306,12 @@ async fn a_name_that_is_set_stays_unless_the_person_says_replace() {
     };
     generate(&w.h.ctx, yes).await.unwrap();
     assert_eq!(w.values()[0].1.len(), 32);
-    // Only the compose file's default: nobody gave it a value.
-    w.generate("PORT").await.unwrap();
+    let over = SecretGenerate {
+        replace: Some(true),
+        ..request("PORT")
+    };
+    generate(&w.h.ctx, over).await.unwrap();
+    // One without a value has nothing to lose.
     w.generate("EMPTY").await.unwrap();
 }
 
@@ -364,7 +384,53 @@ async fn a_name_that_is_not_the_persons_to_set_is_refused_and_nothing_is_sent() 
     );
     assert!(w.values().is_empty());
     // The compose file is here and has no queue: the name is the person's, and it's known.
-    assert_eq!(w.generate("QUEUE_URL").await.unwrap().unchecked, None);
+    let told = w.generate("QUEUE_URL").await.unwrap().unchecked.unwrap();
+    assert!(!told.contains("iii cloud sets"), "{told}");
+}
+
+/// The same table is the native screens' (`anyTextWorks`, which is true for `works` alone): what one of them learns, the
+/// other has to know.
+#[test]
+fn what_a_name_says_of_a_random_value() {
+    let table: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/random-names.json")).unwrap();
+    assert!(table.len() > 100);
+    for row in table {
+        let name = row["name"].as_str().unwrap();
+        let told = match random_for(name) {
+            Random::Works => "works",
+            Random::Doubt => "doubt",
+            Random::Given(_) => "given",
+        };
+        assert_eq!(json!(told), row["random"], "{name}");
+    }
+}
+
+/// It would be saved, deployed, and fail when somebody uses it.
+#[tokio::test]
+async fn what_another_service_gives_is_refused_and_says_where_it_comes_from() {
+    let w = world().await;
+    for (name, says) in [
+        (
+            "RESEND_API_KEY",
+            "RESEND_API_KEY comes from Resend: copy it from your account there. A random value would be saved, and fail when it is used.",
+        ),
+        (
+            "PAYMENTS_CLIENT_SECRET",
+            "PAYMENTS_CLIENT_SECRET comes from the service it is for: copy it from there. A random value would be saved, and fail when it is used.",
+        ),
+    ] {
+        let forced = SecretGenerate {
+            replace: Some(true),
+            ..request(name)
+        };
+        let e = generate(&w.h.ctx, forced).await.unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("GIVEN_ELSEWHERE", says)
+        );
+    }
+    assert!(w.values().is_empty());
 }
 
 #[tokio::test]

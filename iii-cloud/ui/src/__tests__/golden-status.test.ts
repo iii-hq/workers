@@ -33,6 +33,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   sending: true,
   running_deploys: true,
   agents: true,
+  production: true,
   project_missing: true,
   refresh_error: true,
   override_choices: true,

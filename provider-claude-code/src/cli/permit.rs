@@ -1773,7 +1773,7 @@ case "$1" in
 agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"waiting","waitingFor":"permission prompt","state":"blocked"}}]' ;;
 attach)
   stty raw -echo 2>/dev/null
-  prompt() {{ printf '\033[2J\033[H⏺ done\r\n'; [ -e '{root}/busy' ] && printf '✻ Working… (3s)\r\n'; printf '────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; }}
+  prompt() {{ printf '\033[?2004h\033[2J\033[H⏺ done\r\n'; [ -e '{root}/busy' ] && printf '✻ Working… (3s)\r\n'; printf '────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; }}
   if [ ! -e '{root}/held' ]; then prompt; sleep 5; exit 0; fi
   if [ -e '{root}/three' ]; then n=3; else n=2; fi
   tool=$(cat '{root}/held')

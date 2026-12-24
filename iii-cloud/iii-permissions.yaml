@@ -9,10 +9,11 @@
 # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
 # page's live streams and alerts; and the internal on-* functions. The agent
 # reads (api, status, check, values, propose) and prepares; the person confirms.
-# The one exception is iii-cloud::auto::deploy and iii-cloud::auto::fill: they check the hand-off
-# themselves (automatic, still going, not called from another chat, environment not production per
-# iii cloud now). auto::deploy
-# does what the page's assisted deploy does, including pointing the environment at its own branch
+# The one exception is iii-cloud::auto::*: each takes a hand-off, and one function of the worker
+# (`power::may`) decides from it and from iii cloud as it is now. Without the person's word they reach
+# what is not production; production takes the reach `production`, which the person gives
+# (handoff, handoff::reach), in that hand-off's own chat. None answers a call from another chat.
+# auto::deploy does what the page's deploy does, including pointing an environment at its own branch
 # and the checked compose file.
 # iii-cloud::secret::provide takes a secret value: the person types it on the
 # page, and the agent only sees that it was saved.
@@ -42,7 +43,10 @@ rules:
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
   - '!iii-cloud::handoff::bind'
-  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  # How far an agent may go in an environment: the person's word, never an agent's.
+  - '!iii-cloud::handoff::reach'
+  # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
+  - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
@@ -65,6 +69,8 @@ rules:
   - '!iii-cloud::on-config-change'
   - '!iii-cloud::on-federation'
   - '!iii-cloud::on-chat-frames'
+  - '!iii-cloud::on-pre-generate'
+  - '!iii-cloud::on-first-step'
   - '!iii-cloud::ui-content'
   # Person-only (owner decision, 26/11): deploy, approve, merge, and every
   # write to iii cloud (variables, secrets, settings, rollback).
@@ -99,18 +105,26 @@ rules:
   # with the page's button, which the gate asks `iii-cloud::handoff::allows` about. These rules can only
   # allow or deny, and a call no rule matches is held: no rule here, nor a glob such as `iii-cloud::*`,
   # may match it.
-  - 'iii-cloud::agent::feed'
   - 'iii-cloud::alerts'
   - 'iii-cloud::api'
+  - 'iii-cloud::auto::cancel'
   - 'iii-cloud::auto::deploy'
   - 'iii-cloud::auto::fill'
+  - 'iii-cloud::auto::restart'
+  - 'iii-cloud::auto::retry'
+  - 'iii-cloud::auto::rollback'
+  - 'iii-cloud::auto::set'
   - 'iii-cloud::check'
   - 'iii-cloud::check::get'
   - 'iii-cloud::check::read'
   - 'iii-cloud::connect'
+  - 'iii-cloud::environments::options'
   - 'iii-cloud::handoff::brief'
+  - 'iii-cloud::handoff::changes'
+  - 'iii-cloud::handoff::file'
   - 'iii-cloud::handoff::progress'
   - 'iii-cloud::handoff::worktree'
+  - 'iii-cloud::handoffs'
   - 'iii-cloud::logs::lines'
   - 'iii-cloud::logs::said'
   - 'iii-cloud::machine::status'

@@ -1046,6 +1046,10 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
     let h = crate::project::catches_up(ctx, h).await;
     let (Some(env), false) = (h.env.clone(), h.workspace_path.is_empty()) else {
+        // It knows its own project, and that project's code is not here: never the selection's.
+        if let Some(home) = &h.live.home {
+            return Err(crate::home::no_folder(home));
+        }
         // A hand-off made before it recorded its worktree: the global selection.
         return selected(ctx);
     };
@@ -1064,10 +1068,7 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
             ),
         ));
     }
-    let project = match h.fix {
-        Some(fix) => Some(Box::new(fix.project)),
-        None => ctx.store.read(|s| s.project.clone().map(Box::new)),
-    };
+    let project = crate::home::project_of(ctx, &h).map(Box::new);
     Ok(Selected {
         workspace,
         env,
@@ -1643,10 +1644,12 @@ pub(crate) async fn check_and(
         // A name skipped for now runs here with an empty value.
         .chain(skipped.iter().cloned())
         .collect();
+    let unread = crate::values::pipe_unread(&checkout, manifest_path.as_deref(), &sel.env);
     let here_problems = local_checks(&LocalInput {
         workspace: &sel.workspace,
         manifest: manifest.as_ref(),
         filled: &filled,
+        unread: unread.as_deref(),
         cloud_set: &cloud_set,
         settings: &settings,
         matrix: matrix.as_ref(),

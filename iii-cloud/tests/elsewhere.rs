@@ -4,21 +4,19 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::FutureExt;
 use iii_cloud::error::CloudError;
 use iii_cloud::follow::{follow_logs, follow_stream};
 use iii_cloud::generate::{SecretGenerate, generate};
-use iii_cloud::place::chosen_to_write;
+use iii_cloud::place::chosen;
 use iii_cloud::secret::provide;
 use iii_cloud::types::*;
 use iii_cloud::values::{save, skip, values};
 use serde_json::{Value, json};
 use support::repo::{ENV, TEAM, git};
-use support::{Fake, Harness, called_by, harness, not_the_person, the_person};
+use support::{Fake, Harness, harness, not_the_person, the_person};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -308,112 +306,103 @@ async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) ->
     let items = json!([{"name": "SAVED", "from": "typed", "type": "secret", "value": VALUE}]);
     let items = serde_json::from_value(json!({"environment_id": env, "items": items})).unwrap();
     let mut out = vec![];
-    let named = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(Some(env)))).await;
+    let provides = "iii-cloud::secret::provide";
+    let named =
+        w.h.as_called(by(&call), provides, provide(&w.h.ctx, answer(Some(env))));
+    let named = named.await;
     out.push(told(named.map(|_| ())));
     // By its id alone.
     w.h.ctx
         .store
         .update(|s| s.secrets[0].state = SecretState::Waiting);
-    let alone = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(None))).await;
+    let alone =
+        w.h.as_called(by(&call), provides, provide(&w.h.ctx, answer(None)));
+    let alone = alone.await;
     out.push(told(alone.map(|_| ())));
     // As it is kept when nothing here ran its environment.
     w.h.ctx.store.update(|s| {
         s.secrets[0].state = SecretState::Waiting;
         s.secrets[0].target.as_mut().unwrap().workspace = PathBuf::new();
     });
-    let unnamed = iii_sdk::scope(by(&call), provide(&w.h.ctx, answer(None))).await;
+    let unnamed =
+        w.h.as_called(by(&call), provides, provide(&w.h.ctx, answer(None)));
+    let unnamed = unnamed.await;
     out.push(told(unnamed.map(|_| ())));
-    let new = iii_sdk::scope(by(&call), w.give(env, "ADDED", VALUE)).await;
+    let new =
+        w.h.as_called(by(&call), provides, w.give(env, "ADDED", VALUE));
+    let new = new.await;
     out.push(told(new.map(|_| ())));
-    let saved = iii_sdk::scope(call, save(&w.h.ctx, items)).await;
+    let saved =
+        w.h.as_called(call, "iii-cloud::values::save", save(&w.h.ctx, items));
+    let saved = saved.await;
     out.push(told(saved.map(|_| ())));
     out
 }
 
-/// Before there was a choice of environment, a queue or the code of an agent could name the one in use alone.
+/// In any environment, in use here or not.
 #[tokio::test]
-async fn only_the_person_sets_a_value_in_an_environment_that_isnt_in_use() {
-    let w = world().await;
-    for call in not_the_person() {
-        let who = format!("{:?}", call.caller);
-        assert_eq!(
-            each_way(&w, PROD, Some(call)).await,
-            ["PERSON_ONLY"; 5],
-            "{who}"
-        );
+async fn only_the_person_sets_a_value() {
+    for env in [PROD, ENV] {
+        let w = world().await;
+        for call in not_the_person() {
+            let who = format!("{:?}", call.caller);
+            let told = each_way(&w, env, Some(call)).await;
+            assert_eq!(told, ["PERSON_ONLY"; 5], "{who}");
+        }
+        assert_eq!((w.writes(), w.requests().len()), (vec![], 1));
+        assert_eq!(w.asked("/variables").await, 0);
+        for call in the_person() {
+            let who = format!("{call:?}");
+            assert_eq!(each_way(&w, env, call).await, ["ok"; 5], "{who}");
+        }
+        assert_eq!(w.writes().len(), 5 * the_person().len());
     }
-    assert_eq!((w.writes(), w.requests().len()), (vec![], 1));
-    assert_eq!(w.asked("/variables").await, 0);
-    for call in the_person() {
-        let who = format!("{call:?}");
-        assert_eq!(each_way(&w, PROD, call).await, ["ok"; 5], "{who}");
-    }
-    assert_eq!(w.writes().len(), 5 * the_person().len());
 }
 
-/// Another environment is taken into use while a call looks whether it may: it writes in the one in use, or not at all.
+/// Another environment is taken into use while a value is given: it goes to the folder of the environment it names, or
+/// that one is no longer in use.
 #[tokio::test]
-async fn an_environment_taken_into_use_meanwhile_lets_no_call_through() {
+async fn an_environment_taken_into_use_meanwhile_gets_no_value_of_another() {
     let w = world().await;
     let used = w.h.ctx.store.read(|s| s.project.clone()).unwrap();
     let mut other = used.clone();
     other.environment.as_mut().unwrap().id = PROD.into();
     other.path = "/of/another".into();
+    // While it is the one in use, nothing here says whose ENV is, and iii cloud isn't asked.
+    other.environments = vec![];
+    w.h.ctx.store.update(|s| {
+        s.recent_projects = vec![];
+        let connection = s.connection.as_mut().unwrap();
+        (connection.teams, connection.api_key) = (vec![], None);
+    });
     let folder = Some(PathBuf::from(&used.path));
-    let (seen, changes) = (AtomicBool::new(false), AtomicUsize::new(0));
-    let (mut wrote, mut refused, mut wrong) = (0, 0, None);
-    std::thread::scope(|threads| {
-        // It goes on until the calls have seen enough of both.
-        threads.spawn(|| {
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let changing = std::thread::spawn({
+        let (ctx, done) = (w.h.ctx.clone(), done.clone());
+        move || {
             for now in [&other, &used].into_iter().cycle() {
-                w.h.ctx.store.update(|s| s.project = Some(now.clone()));
-                changes.fetch_add(1, Ordering::SeqCst);
-                if seen.load(Ordering::SeqCst) {
-                    break;
-                }
+                ctx.store.update(|s| s.project = Some(now.clone()));
                 // The records are free meanwhile: the next change may come at any moment of a call.
                 std::thread::sleep(Duration::from_micros(20));
-            }
-        });
-        while wrong.is_none()
-            && (wrote < 20 || refused < 20 || changes.load(Ordering::SeqCst) < 4_000)
-        {
-            let call = Some(called_by("queue", false));
-            let to = chosen_to_write(&w.h.ctx, Some(ENV));
-            match iii_sdk::scope(call, to).now_or_never() {
-                Some(Ok(to)) if to.in_use && to.folder == folder => wrote += 1,
-                Some(Err(e)) if e.code == "PERSON_ONLY" => refused += 1,
-                // Without an answer it asks iii cloud about an environment that isn't in use.
-                told => wrong = Some(told.map(|to| to.map(|to| (to.in_use, to.folder)))),
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
             }
         }
-        seen.store(true, Ordering::SeqCst);
     });
-    assert!(wrong.is_none(), "{wrong:?}");
-}
-
-/// What a queue, a schedule and the code of an agent could do in the one in use, they still can.
-#[tokio::test]
-async fn whoever_set_a_value_in_the_environment_in_use_still_does() {
-    let w = world().await;
-    let calls = not_the_person().into_iter().map(Some);
-    for call in calls.chain(the_person()) {
-        let who = format!("{call:?}");
-        assert_eq!(each_way(&w, ENV, call.clone()).await, ["ok"; 5], "{who}");
-        // Naming no environment is naming that one.
-        let request = ProvideRequest {
-            name: Some("PLAIN".into()),
-            value: Some(VALUE.into()),
-            ..Default::default()
-        };
-        iii_sdk::scope(call, provide(&w.h.ctx, request))
-            .await
-            .unwrap();
+    // It goes on until the calls have seen enough of both.
+    let (mut here, mut elsewhere, mut wrong) = (0, 0, None);
+    while wrong.is_none() && (here < 200 || elsewhere < 200) {
+        match chosen(&w.h.ctx, Some(ENV)).await {
+            Ok(to) if to.sel.env.id == ENV && (!to.in_use || to.folder == folder) => here += 1,
+            Err(e) if e.code == "NO_ENVIRONMENT" => elsewhere += 1,
+            Ok(to) => wrong = Some(format!("{} {:?}", to.sel.env.id, to.folder)),
+            Err(e) => wrong = Some(e.code),
+        }
     }
-    // With none in use, each one that is named isn't it.
-    w.h.ctx.store.update(|s| s.project = None);
-    let queue = Some(called_by("queue", false));
-    assert_eq!(each_way(&w, ENV, queue).await, ["PERSON_ONLY"; 5]);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    changing.join().unwrap();
+    assert_eq!(wrong, None);
 }
 
 /// Production's key must not take the place of the one the person develops with.
@@ -762,6 +751,7 @@ async fn a_pipe_in_place_of_the_env_file_holds_nothing_up() {
     let why = told.error.unwrap().message;
     assert!(why.contains("not a plain file"), "{why}");
     assert!(!w.folder.join(".env.tmp").exists());
+    assert!(support::pipe::is_pipe(&w.folder.join(".env")));
 }
 
 /// An agent asked for it when nothing here ran the environment; by now the person works in it.
@@ -1439,6 +1429,36 @@ async fn the_values_of_a_project_with_no_folder_here_are_the_ones_iii_cloud_name
     assert_eq!(v.items[3].suggestions, [copy]);
     assert!(v.items.iter().all(|i| i.here == Here::NotNeeded));
     assert_eq!(w.in_use(), before);
+}
+
+/// The same values as `iii-cloud::api` gives of `/variables`: an agent reads them without their secrets here too.
+#[tokio::test]
+async fn an_agent_reads_the_values_without_the_secrets_somebody_saved_as_variables() {
+    let w = world().await;
+    let set = |name: &str, value: &str| {
+        let mut row = row(name, "variable", "set", &["courier"], None);
+        row["value"] = json!(value);
+        row
+    };
+    let relay = "smtp://ana:natal@mail.example.test";
+    variables(&w, PROD, vec![set("CITY", "Lisbon"), set("RELAY", relay)]).await;
+    let read =
+        |v: &Values| -> Vec<Option<String>> { v.items.iter().map(|i| i.value.clone()).collect() };
+    let told = || iii_cloud::values::told(&w.h.ctx, of(PROD));
+    let agents = support::live::as_agent("a-chat", told()).await.unwrap();
+    let hidden = "smtp://ana:[redacted]@mail.example.test";
+    assert_eq!(
+        read(&agents),
+        [Some("Lisbon".to_string()), Some(hidden.to_string())]
+    );
+    assert_eq!(agents.hidden, Some(1));
+    // The page saves what it reads.
+    let whole = support::live::as_person(told()).await.unwrap();
+    assert_eq!(
+        read(&whole),
+        [Some("Lisbon".to_string()), Some(relay.to_string())]
+    );
+    assert_eq!(whole.hidden, None);
 }
 
 #[tokio::test]

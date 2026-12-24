@@ -313,6 +313,8 @@ const OWN_WORDS = new Set([
   'RUN_BUSY',
   'DOCKER_FAILED',
   'PROJECT_DELETED',
+  'CHAT_CANT_ACT',
+  'CONFIRM_AGAIN',
   'MERGE_IN_PROGRESS',
   'NO_ACCESS',
   'OWN_BRANCH_TAKEN',
@@ -321,6 +323,7 @@ const OWN_WORDS = new Set([
   'PROJECT_EXISTS',
   'NO_GITHUB_REMOTE',
   'FOLDER_MISSING',
+  'GIVEN_ELSEWHERE',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:

@@ -409,7 +409,8 @@ fn forbidden_unprefixed_step(
     }
     // What only the person does on iii cloud's page: deploy, write values and
     // secrets, make a project or an environment, stop a hand-off. The policy
-    // denies them to the agent; the rest of iii-cloud::* stays open.
+    // denies them to the agent; the rest of iii-cloud::* stays open. The list is
+    // `PERSONS` of iii-cloud/src/power.rs, and iii-cloud's tests compare them.
     if matches!(
         function_id,
         "iii-cloud::deploy"
@@ -418,6 +419,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::handoff::allows"
             | "iii-cloud::handoff::bind"
             | "iii-cloud::handoff::check_again"
+            | "iii-cloud::handoff::reach"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
             | "iii-cloud::project::create_environment"
@@ -437,14 +439,19 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::disconnect"
             | "iii-cloud::project::forget"
             | "iii-cloud::check::cancel"
+            | "iii-cloud::project::checkout"
             | "iii-cloud::stream::follow"
             | "iii-cloud::stream::unfollow"
             | "iii-cloud::on-change"
             | "iii-cloud::on-config-change"
             | "iii-cloud::on-federation"
+            | "iii-cloud::on-chat-frames"
+            | "iii-cloud::on-pre-generate"
+            | "iii-cloud::on-first-step"
             | "iii-cloud::ui-content"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
+            | "iii-cloud::agent::feed"
             | "iii-cloud::secret::generate"
             | "iii-cloud::folders"
             | "iii-cloud::clone"

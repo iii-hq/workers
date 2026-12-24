@@ -178,11 +178,94 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
 }
 
 /// `iii-cloud::clone`: `git clone https://github.com/<repository> <path>`, the command the page
-/// shows under "Not cloned yet?", into a new folder under the home folder.
-pub async fn clone(_ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
-    crate::generate::only_the_person("clones a project")?;
+/// shows under "Not cloned yet?", into a new folder under the home folder. With a cloud project, the folder is
+/// remembered as that project's.
+pub async fn clone(ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
     let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
-    clone_under(Path::new(&home), request).await
+    clone_for(ctx, Path::new(&home), request, CLONE).await
+}
+
+/// `clone`, with `home` as the home folder, given up past `limit`.
+pub async fn clone_for(
+    ctx: &Ctx,
+    home: &Path,
+    request: CloneRequest,
+    limit: Bounds,
+) -> Res<Cloned> {
+    let Some(id) = request.cloud_project_id.clone() else {
+        return clone_within(home, request, limit).await;
+    };
+    let (repository, dest) = new_folder(home, &request)?;
+    // Before anything is on the disk: a folder of one project is never another's.
+    let (team, project) = crate::place::project(ctx, &id).await?;
+    let name = str_of(&project, "name").unwrap_or_else(|| repository.clone());
+    let built_from = project
+        .pointer("/repository/full_name")
+        .and_then(Value::as_str);
+    if !built_from.is_some_and(|r| r.eq_ignore_ascii_case(&repository)) {
+        let built_from = match built_from {
+            Some(other) => format!("is built from {other}"),
+            None => "has no repository in iii cloud".into(),
+        };
+        return Err(CloudError::new(
+            "REPOSITORY_MISMATCH",
+            format!("{name} {built_from}, not from {repository}."),
+        ));
+    }
+    let cloned = match code_at(ctx, &dest, &repository).await? {
+        Some(path) => Cloned {
+            path: path.to_string_lossy().into_owned(),
+            already_there: true,
+        },
+        None => clone_within(home, request, limit).await?,
+    };
+    ctx.store.update(|s| {
+        let team_name = (s.connection.iter().flat_map(|c| &c.teams))
+            .find(|t| t.id == team)
+            .map(|t| t.name.clone());
+        // Taken up before: the environment and the way the person chose stay. Else no environment is said to run
+        // here, and an agent works in a copy.
+        let before = (s.recent_projects.iter())
+            .find(|r| r.path == cloned.path && r.cloud_project_id == id)
+            .cloned();
+        let (environment_id, environment_name, mode) = match before {
+            Some(r) => (r.environment_id, r.environment_name, r.mode),
+            None => (None, None, WorkspaceMode::Worktree),
+        };
+        s.remember_project(RecentProject {
+            path: cloned.path.clone(),
+            repository,
+            cloud_project_id: id,
+            cloud_project_name: name,
+            team_id: Some(team),
+            team_name,
+            environment_id,
+            environment_name,
+            mode,
+            used_at: now(),
+            missing: false,
+        });
+    });
+    Ok(cloned)
+}
+
+/// The folder, when it is the top of a git work tree whose `origin` is this repository. It is only read. An agent's
+/// own copy is refused.
+async fn code_at(ctx: &Ctx, dir: &Path, repository: &str) -> Res<Option<PathBuf>> {
+    if !crate::home::has_repository(dir, repository).await {
+        return Ok(None);
+    }
+    let top = ["rev-parse", "--show-toplevel"];
+    let Ok(top) = crate::bounded::git_text(dir, &top, crate::bounded::READ).await else {
+        return Ok(None);
+    };
+    // A folder inside a repository has its `origin` too.
+    let top = Path::new(top.trim_end_matches('\n')).canonicalize().ok();
+    let Some(top) = top.filter(|t| Some(t) == dir.canonicalize().ok().as_ref()) else {
+        return Ok(None);
+    };
+    refuse_agent_copy(ctx, &top.to_string_lossy()).await?;
+    Ok(Some(top))
 }
 
 /// A big repository on a slow line; the caller waits for it.
@@ -196,8 +279,8 @@ pub async fn clone_under(home: &Path, request: CloneRequest) -> Res<Cloned> {
     clone_within(home, request, CLONE).await
 }
 
-/// `clone_under`, given up past `limit`.
-pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> Res<Cloned> {
+/// The repository a clone is of, and the new folder it goes into.
+fn new_folder(home: &Path, request: &CloneRequest) -> Res<(String, PathBuf)> {
     let repository = parse_remote(&format!("https://github.com/{}", request.repository.trim()))
         .ok_or_else(|| CloudError::invalid("repository must be owner/name"))?;
     let home = home
@@ -223,6 +306,12 @@ pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> 
             "path is a link to another folder. Pick the name of a new folder.",
         ));
     }
+    Ok((repository, dest))
+}
+
+/// `clone_under`, given up past `limit`.
+pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> Res<Cloned> {
+    let (repository, dest) = new_folder(home, &request)?;
     let url = format!("https://github.com/{repository}");
     let dest_arg = dest.to_string_lossy().into_owned();
     // Given up past the limit, git takes the half-made folder back.
@@ -257,7 +346,10 @@ pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> 
             CloudError::new("CLONE_FAILED", message).with_fix(Some(crate::error::cut(&why, 300)))
         );
     }
-    Ok(Cloned { path: dest_arg })
+    Ok(Cloned {
+        path: dest_arg,
+        already_there: false,
+    })
 }
 
 /// `~` and `~/x` as typed on the page, under `home`; any other path as it is.
@@ -1509,6 +1601,148 @@ pub async fn worktree_for(
         conflict,
     })
 }
+
+/// The worktree of work about what runs now: it starts at the head of the environment's branch on origin, and has
+/// nothing else in it. Never the person's own commits (`handoff_worktree` takes them) and never an earlier try's: what
+/// it changes may go live by itself. Its branch is its own (`tag`); its folder is the environment's, used again while
+/// nothing in it is uncommitted.
+pub async fn live_worktree(
+    ctx: &Ctx,
+    top: &Path,
+    env: &EnvironmentInfo,
+    tag: &str,
+) -> Res<HandoffWorktree> {
+    if env.branch.is_empty() {
+        return Err(CloudError::invalid(format!(
+            "{} has no branch in iii cloud yet, so there is no code to start from.",
+            env.name
+        )));
+    }
+    let tracking = format!("refs/remotes/origin/{}", env.branch);
+    git(
+        top,
+        &[
+            "fetch",
+            "origin",
+            &format!("+refs/heads/{}:{tracking}", env.branch),
+        ],
+    )
+    .await?;
+    let base = git(
+        top,
+        &["rev-parse", "--verify", &format!("{tracking}^{{commit}}")],
+    )
+    .await?
+    .trim()
+    .to_string();
+    exclude_run_files(top).await?;
+    let _ = git(top, &["worktree", "prune"]).await;
+    let list = parse_worktrees(&git(top, &["worktree", "list", "--porcelain"]).await?);
+    let branch = format!("{LIVE_PREFIX}{tag}");
+    let folder = top
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".into());
+    // The environment's name is iii cloud's: only a plain one names a folder.
+    let plain = !env.name.is_empty()
+        && env
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let name = match plain {
+        true => format!("{folder}-iii-cloud-live-{}", env.name),
+        false => format!("{folder}-iii-cloud-live"),
+    };
+    let parent = top.parent().unwrap_or(top);
+    let mut n = 1;
+    let (path, created) = loop {
+        let path = match n {
+            1 => parent.join(&name),
+            n => parent.join(format!("{name}-{n}")),
+        };
+        n += 1;
+        let ours = list.iter().find(|w| {
+            same_path(Path::new(&w.path), &path)
+                && w.branch
+                    .as_deref()
+                    .is_some_and(|b| b.starts_with(LIVE_PREFIX))
+        });
+        if ours.is_some() {
+            let busy = ctx
+                .runs
+                .lock()
+                .unwrap()
+                .contains_key(&path.to_string_lossy().into_owned());
+            let clean = git(&path, &["status", "--porcelain"])
+                .await
+                .is_ok_and(|s| s.trim().is_empty());
+            if clean && !busy {
+                break (path, false);
+            }
+        } else if !path.exists() {
+            break (path, true);
+        }
+        if n > 20 {
+            return Err(worktree_failed(CloudError::new(
+                "GIT_FAILED",
+                format!(
+                    "{} and the ones after it are in use.",
+                    parent.join(&name).display()
+                ),
+            )));
+        }
+    };
+    let target = path.to_string_lossy().into_owned();
+    if created {
+        git(
+            top,
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "-b",
+                &branch,
+                &target,
+                &base,
+            ],
+        )
+        .await
+        .map_err(worktree_failed)?;
+    } else {
+        git(
+            &path,
+            &["checkout", "--no-track", "-q", "-b", &branch, &base],
+        )
+        .await
+        .map_err(worktree_failed)?;
+    }
+    let base = (env.branch.clone(), base);
+    ctx.store.update(|s| {
+        let w = Workspace {
+            mode: WorkspaceMode::Worktree,
+            path: target.clone(),
+            branch: branch.clone(),
+            from_head: None,
+            source: None,
+            source_sha: None,
+        };
+        remember_worktree(s, &w, Start::Fresh, Some(base.clone()));
+    });
+    Ok(HandoffWorktree {
+        path: target,
+        branch,
+        base: Some(BriefBase {
+            branch: base.0,
+            sha: base.1,
+        }),
+        created,
+        merged_from: None,
+        conflict: None,
+    })
+}
+
+/// The branches of `live_worktree`: fix branches like the others (`iii-cloud/ready-`), one per hand-off.
+const LIVE_PREFIX: &str = "iii-cloud/ready-live-";
 
 /// The repository's default branch: the cloud's word, else what origin's HEAD points at.
 pub async fn default_branch_of(top: &Path, known: Option<&str>) -> Option<String> {
@@ -2972,6 +3206,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
     }
     // Its environments are watched no more.
     crate::alerts::reconcile(ctx);
+    ctx.forget_pipes();
     out.removed = true;
     Ok(out)
 }

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::bounded;
 use crate::check::problem_id;
+use crate::pipe::Look;
 use crate::types::*;
 
 // ------------------------------------------------------------ the manifest
@@ -880,8 +881,9 @@ fn vault_reference(text: &str) -> Option<(&'static str, &str)> {
 /// folder's (which wins), the last line of a name winning.
 pub fn worktree_env(workspace: &Path, m: &Manifest) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
+    let look = Look::to_use();
     for dir in [workspace, m.dir.as_path()] {
-        if let Ok(text) = bounded::text(&dir.join(".env"), bounded::WRITTEN) {
+        if let Ok(text) = bounded::env(&dir.join(".env"), bounded::WRITTEN, look) {
             let own = parse_env(&text);
             let names: HashSet<&str> = own.iter().map(|(n, _)| n.as_str()).collect();
             out.retain(|(n, _)| !names.contains(n.as_str()));
@@ -893,8 +895,9 @@ pub fn worktree_env(workspace: &Path, m: &Manifest) -> Vec<(String, String)> {
 
 /// Why a `.env` of the run that is there can't be read.
 fn env_unread(workspace: &Path, m: &Manifest) -> Option<String> {
+    let look = Look::to_use();
     [workspace, m.dir.as_path()].iter().find_map(|dir| {
-        let e = bounded::text(&dir.join(".env"), bounded::WRITTEN).err()?;
+        let e = bounded::env(&dir.join(".env"), bounded::WRITTEN, look).err()?;
         (e.kind() == std::io::ErrorKind::Other).then(|| e.to_string())
     })
 }
@@ -1242,6 +1245,8 @@ pub struct LocalInput<'a> {
     /// Names the run here takes from the person's folder's env files
     /// (`values::here_values`): they have a value here.
     pub filled: &'a [String],
+    /// An env file of that folder that is a pipe and gave nothing, and why: a name may be in it.
+    pub unread: Option<&'a str>,
     /// Names iii cloud has a value for in this environment (the plan's variables with status `set`).
     pub cloud_set: &'a [String],
     /// `settings` of the environment (`GET .../environments/{e}`).
@@ -1661,7 +1666,9 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
         }
         // `${NAME}` with no default and no value here (the run's `.env`, or
         // the folder's env files it fills from), outside resource bindings.
-        let env_unread = env_unread(i.workspace, m);
+        let env_unread = env_unread(i.workspace, m)
+            .map(|why| format!("its `.env` can't be read: {why}"))
+            .or_else(|| i.unread.map(str::to_owned));
         let mut env: Vec<String> = worktree_env(i.workspace, m)
             .into_iter()
             .map(|(k, _)| k)
@@ -1748,7 +1755,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
                     if let Some(why) = &env_unread {
                         unset.title = format!("{name} can't be read here");
                         unset.detail = Some(format!(
-                            "The run here needs it, and its `.env` can't be read: {why}. Put it in a plain file, or in another env file of your folder."
+                            "The run here needs it, and {why}. Put it in a plain file, or in another env file of your folder."
                         ));
                     }
                     unset.variable = Some(name.to_string());
@@ -2019,6 +2026,7 @@ mod tests {
             workspace: Path::new("/r"),
             manifest: Some(&m),
             filled: &[],
+            unread: None,
             cloud_set: &[],
             settings: &serde_json::json!({}),
             matrix: None,

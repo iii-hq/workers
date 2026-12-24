@@ -45,6 +45,10 @@ pub trait Platform: Send + Sync {
     fn emit(&self, event: ChangeEvent);
     /// Fire-and-forget call of an `on-*` function (`on-log`, `on-stream`), only when someone observes it.
     fn push(&self, function: &'static str, payload: Value);
+    /// Whether somebody hears what is pushed of this follow.
+    fn is_heard(&self, _function: &str, _follow: &str) -> bool {
+        true
+    }
     /// Call another function on the engine (the session and harness reads of a hand-off).
     fn call<'a>(&'a self, function: &'a str, payload: Value) -> Fut<'a, Res<Value>>;
     /// `call` for a function that may take longer than a read.
@@ -155,6 +159,14 @@ impl Platform for IiiPlatform {
         );
     }
 
+    fn is_heard(&self, function: &str, follow: &str) -> bool {
+        let heard = |o: &iii_sdk::Observer| {
+            let of = crate::observed::follow_of(o.filters());
+            of.is_none_or(|of| of == follow)
+        };
+        self.iii.observers(function).iter().any(heard)
+    }
+
     fn push(&self, function: &'static str, payload: Value) {
         if !self.iii.is_observed(function) {
             return;
@@ -218,6 +230,8 @@ pub struct Ctx {
     pub link: Mutex<Option<crate::cloud::Link>>,
     /// The open follows (`logs::follow`, `stream::follow`) by id: abort one to close it.
     pub follows: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The observers of the lines whose handler somebody else may observe, each with the follow it hears (None: all).
+    pub overheard: Mutex<HashMap<String, Option<String>>>,
     /// The alerts now (`alerts.rs`), and what the person dismissed.
     pub alerts: Mutex<crate::alerts::AlertBook>,
     /// Logs being read (`said.rs`): two at a time in the whole worker.
@@ -234,6 +248,14 @@ pub struct Ctx {
     pub linked: crate::linked::Cache,
     /// When the session was last asked whether it still holds (`Ctx::verify`).
     pub verified_at: Mutex<Option<std::time::Instant>>,
+    /// What a screen has to send back before an agent may act on production (`screen.rs`).
+    pub confirms: crate::screen::Confirms,
+    /// What every screen was last told of who may act on production (`production.rs`).
+    pub told: Mutex<Vec<crate::production::InProduction>>,
+    /// What a widget's form was last offered as environments (`options.rs`).
+    pub environments: Mutex<crate::options::Kept>,
+    /// How far iii cloud's clock is ahead of this computer's (ms), by its last answer.
+    pub cloud_ahead: std::sync::atomic::AtomicI64,
 }
 
 impl Ctx {
@@ -281,6 +303,7 @@ impl Ctx {
             searches: tokio::sync::Semaphore::new(2),
             crashes: Mutex::default(),
             follows: Mutex::new(HashMap::new()),
+            overheard: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
             verified_at: Mutex::new(None),
             linked: crate::linked::Cache::default(),
@@ -289,6 +312,10 @@ impl Ctx {
                     t * crate::fleet::KEEPALIVE_S as u32
                 }),
             ),
+            confirms: Default::default(),
+            told: Default::default(),
+            environments: Default::default(),
+            cloud_ahead: Default::default(),
         })
     }
 
@@ -300,6 +327,12 @@ impl Ctx {
             Err(_) => self.store.read(|s| s.fleet.cloud_url.clone()),
         };
         url.trim_end_matches('/').to_owned()
+    }
+
+    /// The time it is for iii cloud. This computer's clock may be off, and what iii cloud tells is in its own.
+    pub fn cloud_time(&self) -> chrono::DateTime<chrono::Utc> {
+        let ahead = self.cloud_ahead.load(std::sync::atomic::Ordering::Relaxed);
+        chrono::Utc::now() + chrono::Duration::milliseconds(ahead)
     }
 
     /// The live configuration. A changed `cloud_url` signs out first: the
@@ -337,8 +370,28 @@ impl Ctx {
             .unwrap_or_else(|| Connection::signed_out(&cfg.cloud_url))
     }
 
+    /// Forgets what each `.env` that is a pipe gave, also what of it was kept to be hidden.
+    pub fn forget_pipes(&self) {
+        let gave: HashSet<String> = crate::pipe::forget()
+            .iter()
+            .flat_map(|text| crate::local::parse_env(&String::from_utf8_lossy(text)))
+            .map(|(_, value)| value)
+            .collect();
+        if !gave.is_empty() {
+            let mut known = self.known_secrets.lock().unwrap();
+            known.retain(|value| !gave.contains(value));
+        }
+    }
+
     /// Store the connection and emit `connection`; terminal unless waiting.
     pub fn set_connection(&self, connection: Connection) {
+        // Nobody's, or about to be somebody's else.
+        if matches!(
+            connection.status,
+            ConnStatus::SignedOut | ConnStatus::Waiting
+        ) {
+            self.forget_pipes();
+        }
         let terminal = connection.status != ConnStatus::Waiting;
         // A person who signs in again is the one a machine waiting at `signed_out` needs.
         if connection.status == ConnStatus::Connected {

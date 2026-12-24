@@ -40,6 +40,14 @@ describe('follow', () => {
     expect(h.handlers.size).toBe(0)
   })
 
+  it('lets nobody observe what it gets', () => {
+    const h = fakeHost({} as never)
+    follow(h.host, { fn: 'logs', environment_id: 'e1' }, () => undefined)
+    expect(h.host.iii.on).toHaveBeenCalledWith(expect.stringMatching(/^iii::iii-cloud-ui::logs::/), expect.anything(), {
+      observable: false,
+    })
+  })
+
   it('a refused follow is an end the page can read, not an error', async () => {
     const h = fakeHost({} as never, { 'iii-cloud::logs::follow': new Error('NOT_CONNECTED') })
     const seen: { type: string; reason?: string }[] = []

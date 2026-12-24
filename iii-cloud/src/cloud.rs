@@ -15,9 +15,11 @@
 //! leaves its functions unanswered until the engine drops it, about 15 minutes.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use iii_sdk::protocol::StreamChannelRef;
 use iii_sdk::runtime::{IIIConnectionState, WorkerMetadata};
@@ -187,6 +189,7 @@ impl Ctx {
         if let Some(key) = key {
             builder = builder.header("Idempotency-Key", key);
         }
+        let asked = Utc::now();
         let mut response = builder.send().await.map_err(|e| {
             CloudError::new(
                 "CLOUD_UNREACHABLE",
@@ -196,6 +199,10 @@ impl Ctx {
                 ),
             )
         })?;
+        let date = response.headers().get(reqwest::header::DATE);
+        if let Some(ahead) = date.and_then(|d| ahead(d.to_str().ok()?, asked, Utc::now())) {
+            self.cloud_ahead.store(ahead, Ordering::Relaxed);
+        }
         let status = response.status().as_u16();
         // As it comes: a log of long lines may be larger than is worth keeping.
         let mut bytes = Vec::new();
@@ -490,6 +497,21 @@ pub fn stale((status, body): &(u16, Value)) -> bool {
     (*status == 404 && message == "No such function.")
         || (*status == 422 && message.ends_with(": not a field of this function."))
 }
+
+/// How far ahead iii cloud's clock is (ms), when it said this `Date` to a call asked and answered at these times of this
+/// computer. It is cut to the second, and written somewhere between the two: a difference that explains, or one of a few
+/// seconds, is none.
+fn ahead(date: &str, asked: DateTime<Utc>, answered: DateTime<Utc>) -> Option<i64> {
+    let said = DateTime::parse_from_rfc2822(date).ok()?.to_utc();
+    let least = (said - answered).num_milliseconds();
+    let most = (said - asked).num_milliseconds() + 1000;
+    let apart = (least + most) / 2;
+    let unsure = ((most - least) / 2).max(CLOCK_LEAST_MS);
+    Some(if apart.abs() <= unsure { 0 } else { apart })
+}
+
+/// Clocks this near are the same.
+const CLOCK_LEAST_MS: i64 = 5_000;
 
 fn too_slow() -> CloudError {
     CloudError::new(
@@ -921,6 +943,23 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iii_clouds_clock_is_read_from_its_answers() {
+        let at = |t: &str| format!("2026-12-01T{t}Z").parse::<DateTime<Utc>>().unwrap();
+        let said = |date: &str, asked, answered| {
+            let date = format!("Tue, 01 Dec 2026 {date} GMT");
+            ahead(&date, at(asked), at(answered))
+        };
+        // The same time, cut to the second, and a few seconds of the way.
+        assert_eq!(said("10:00:00", "10:00:00.100", "10:00:00.900"), Some(0));
+        assert_eq!(said("10:00:04", "10:00:00", "10:00:01"), Some(0));
+        // Somewhere in a slow answer.
+        assert_eq!(said("10:00:20", "10:00:00", "10:00:20"), Some(0));
+        assert_eq!(said("10:30:00", "10:00:00", "10:00:01"), Some(1_800_000));
+        assert_eq!(said("09:59:00", "10:00:00", "10:00:01"), Some(-60_000));
+        assert_eq!(ahead("yesterday", at("10:00:00"), at("10:00:01")), None);
+    }
 
     fn route(id: &str, method: &str, path: &str, fields: &[&str]) -> Route {
         Route {

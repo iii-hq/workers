@@ -15,6 +15,46 @@ const SECRETS_READS: &[&str] = &[
     "secrets::detect",
 ];
 
+/// What only the person does in iii cloud: give an agent its work, its words or its power there, deploy, and write.
+/// A guest's call carries no agent's mark, so iii-cloud would take it for a screen's. `PERSONS` of
+/// `iii-cloud/src/power.rs` without its events, which a guest may observe; iii-cloud's tests compare them.
+const IIICLOUD_PERSONS: &[&str] = &[
+    "iii-cloud::handoff",
+    "iii-cloud::handoff::reach",
+    "iii-cloud::handoff::bind",
+    "iii-cloud::handoff::stop",
+    "iii-cloud::handoff::allows",
+    "iii-cloud::handoff::check_again",
+    "iii-cloud::agent::feed",
+    "iii-cloud::agent::send",
+    "iii-cloud::agent::answer",
+    "iii-cloud::deploy",
+    "iii-cloud::promote",
+    "iii-cloud::api::write",
+    "iii-cloud::secret::provide",
+    "iii-cloud::secret::generate",
+    "iii-cloud::values::save",
+    "iii-cloud::values::skip",
+    "iii-cloud::problem::skip",
+    "iii-cloud::config::import",
+    "iii-cloud::override::choose",
+    "iii-cloud::project::create",
+    "iii-cloud::project::create_environment",
+    "iii-cloud::folders",
+    "iii-cloud::clone",
+    "iii-cloud::project::forget",
+    "iii-cloud::disconnect",
+    "iii-cloud::check::cancel",
+    "iii-cloud::project::checkout",
+    "iii-cloud::logs::follow",
+    "iii-cloud::logs::unfollow",
+    "iii-cloud::stream::follow",
+    "iii-cloud::stream::unfollow",
+    "iii-cloud::alerts::dismiss",
+    "iii-cloud::state::reset::dismiss",
+    "iii-cloud::ui-content",
+];
+
 fn validate_function(function_id: &str) -> Result<(), String> {
     // Match the harness agent-call boundary. Scope guards on private state do
     // not authenticate the caller, and `internal` metadata is not authorization.
@@ -27,6 +67,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
+        || IIICLOUD_PERSONS.contains(&function_id)
         // Another harness's turn controls (a message typed into its running
         // turn included), release, the adoption of a session and the list of
         // its agent's sessions, its background shells and monitors (read and
@@ -61,17 +102,6 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
-        // The person's own in iii cloud: a random value over a secret, a pull request towards
-        // production, a clone, the folders of the home. The policy denies them to the agent, and a
-        // guest's call goes past it. A list of all that is the person's there takes the place of
-        // these four.
-        || [
-            "iii-cloud::secret::generate",
-            "iii-cloud::promote",
-            "iii-cloud::clone",
-            "iii-cloud::folders",
-        ]
-        .contains(&function_id)
         || [
             "harness::state::",
             "harness::handoff::",

@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. Agents never call it.",
+  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. reach production is asked for on one of the person's screens and takes two calls: the hand-off starts at prepare, and the same screen sends the answer's `confirm` back with handoff::reach, within 60 seconds and once (after handoff::bind, when the page opens the chat). `reach_note` says when nobody knows yet whether its chat can use it. Agents never call it.",
   "function_id": "iii-cloud::handoff",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -119,13 +119,6 @@
             "type": "string"
           },
           {
-            "description": "What is live is not well: the evidence is the health and the error lines of now. Needs a `target`.",
-            "enum": [
-              "live_fix"
-            ],
-            "type": "string"
-          },
-          {
             "description": "The project is not in iii cloud yet.",
             "enum": [
               "import"
@@ -143,6 +136,13 @@
             "description": "The person asks about the environment (`intent` ask or investigate): the agent explains and changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.",
             "enum": [
               "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The environment is up and something is wrong in it: `moment` says when and where. No check is needed. With a `target`, a fix of that project: the evidence is the health and the error lines of now.",
+            "enum": [
+              "live_fix"
             ],
             "type": "string"
           }
@@ -203,6 +203,134 @@
             "type": "string"
           }
         ]
+      },
+      "Moment": {
+        "additionalProperties": false,
+        "description": "When and where something was wrong. Times in RFC 3339.",
+        "properties": {
+          "deployment_id": {
+            "description": "The version that served then (default: what serves now).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MomentLine"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The log line the person pointed at."
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MomentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request the person pointed at."
+          },
+          "to": {
+            "type": "string"
+          },
+          "worker": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "MomentLine": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "MomentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "trace_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "path",
+          "status"
+        ],
+        "type": "object"
+      },
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "description": "`iii-cloud::handoff` input: the page hands work to the agent.",
@@ -243,11 +371,27 @@
           "null"
         ]
       },
+      "device": {
+        "description": "A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes `given.known_device` true, when the same device gives production later. The worker keeps a hash of it and answers it to nobody.",
+        "type": [
+          "string",
+          "null"
+        ],
+        "writeOnly": true
+      },
       "draft": {
         "default": null,
-        "description": "The page leaves the message in a new chat for the person to send (after choosing the model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.",
+        "description": "The page leaves the message in a new chat for the person to send (after choosing the model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s. `false` with a `deploy_fix`: the worker starts its chat itself, as it does for a `live_fix`, on the model of the person's newest chat. Without it the caller opens the chat (`handoff::bind`).",
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "environment_id": {
+        "default": null,
+        "description": "The environment it is about: any the person can open. Default: the selected one, which stays as it is.",
+        "type": [
+          "string",
           "null"
         ]
       },
@@ -294,6 +438,18 @@
         "default": null,
         "description": "Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready)."
       },
+      "moment": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Moment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "For `live_fix`, and for a question about something that went wrong: when and where. The worker gathers the evidence of it."
+      },
       "pressed": {
         "default": null,
         "description": "true from a button of the page that says beside it what the press lets the fix do with no OK (`Leave`). Never for a hand-off the page starts by itself.",
@@ -312,6 +468,18 @@
           "array",
           "null"
         ]
+      },
+      "reach": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks."
       },
       "target": {
         "anyOf": [
@@ -351,6 +519,32 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "WaitsFor": {
         "description": "What a fix in the queue waits for.",
         "properties": {
@@ -405,6 +599,13 @@
         "description": "With `reused`: the agent has a real ask of its own open. Nothing was delivered, not even the page's `text` (it would read as the answer): the person answers in the chat.",
         "type": "boolean"
       },
+      "confirm": {
+        "description": "`production` was asked for, and it goes as far as `reach` until the same screen sends this back with `iii-cloud::handoff::reach`, within 60 seconds and once. Name its chat first, when the page opens it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "delivered": {
         "description": "False: nothing was sent; the page starts a new chat with the marker.",
         "type": "boolean"
@@ -415,6 +616,24 @@
       "marker": {
         "description": "A short line the page puts at the top of the prompt; the worker finds the agent's session by it.",
         "type": "string"
+      },
+      "reach": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "How far it goes now. Absent when nobody said: what its kind always could."
+      },
+      "reach_note": {
+        "description": "With `production`: what the person should know before they walk away.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "reused": {
         "default": false,

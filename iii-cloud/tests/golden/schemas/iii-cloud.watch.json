@@ -1,5 +1,5 @@
 {
-  "description": "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.",
+  "description": "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence; `unhidden` says why its log lines are left out). An environment with no deployment answers NO_DEPLOYMENT.",
   "function_id": "iii-cloud::watch",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -28,6 +28,19 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "DeployBy": {
+        "description": "Who made a deployment, when it was an agent.",
+        "properties": {
+          "agent": {
+            "description": "The hand-off's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
       "DeployCommit": {
         "properties": {
           "message": {
@@ -81,6 +94,18 @@
         "properties": {
           "code": {
             "type": "string"
+          },
+          "diagnosis": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Diagnosis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "iii cloud's diagnosis of the failure, when it has a likely cause."
           },
           "hint": {
             "type": "string"
@@ -161,6 +186,30 @@
         ],
         "type": "object"
       },
+      "Diagnosis": {
+        "description": "iii cloud's read-only diagnosis of a failed deployment: a lead, not proof.",
+        "properties": {
+          "cause": {
+            "type": "string"
+          },
+          "evidence": {
+            "description": "What it rests on, one line each (a log line, a file and its lines), redacted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "next_step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cause",
+          "evidence",
+          "next_step"
+        ],
+        "type": "object"
+      },
       "Outcome": {
         "enum": [
           "running",
@@ -204,6 +253,17 @@
     "properties": {
       "approved_by_worker": {
         "type": "boolean"
+      },
+      "by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DeployBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "An agent made it, in this hand-off. Absent: a person did."
       },
       "check_id": {
         "default": null,
@@ -328,6 +388,13 @@
       },
       "type": {
         "type": "string"
+      },
+      "unhidden": {
+        "description": "A `.env` of the project couldn't be read, so a value of it may be in a line of the log: which, in plain words. An agent gets no lines then.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

@@ -101,6 +101,7 @@ rules:
   # makes those calls on the person's behalf. list/get/status/detect return
   # metadata only (masked hints, fingerprints) and stay at the default.
   - '!secrets::resolve'
+  - '!secrets::backend-references'
   - '!secrets::set'
   # compare-and-set is the atomic twin of set; deny it too.
   - '!secrets::compare-and-set'
@@ -1039,6 +1040,8 @@ rules:
   # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
   # page's live streams and alerts; and the internal on-* functions. The agent
   # reads (api, status, check, values, propose) and prepares; the person confirms.
+  # iii-cloud::auto::* act in an environment as far as the person let the hand-off go:
+  # the worker decides that itself, at each write (`power::may` in iii-cloud).
   # A deny blocks only the agent: the page calls the worker directly.
   - '!iii-cloud::deploy'
   # Opens the pull request from dev into production with the person's gh: the page's.
@@ -1060,7 +1063,10 @@ rules:
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
   - '!iii-cloud::handoff::bind'
-  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  # How far an agent may go in an environment: the person's word, never an agent's.
+  - '!iii-cloud::handoff::reach'
+  # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
+  - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
@@ -1084,6 +1090,9 @@ rules:
   # The observer target of control-plane::on-federation-changed: it links,
   # unlinks and sends this machine to iii cloud.
   - '!iii-cloud::on-federation'
+  - '!iii-cloud::on-chat-frames'
+  - '!iii-cloud::on-pre-generate'
+  - '!iii-cloud::on-first-step'
   - '!iii-cloud::ui-content'
   # values::save writes the values the person chose (secrets too): the page's.
   - '!iii-cloud::values::save'
@@ -1110,18 +1119,26 @@ rules:
   # with the button here or in iii cloud, which the gate asks `iii-cloud::handoff::allows` about. These
   # rules can only allow or deny, and a call no rule matches is held: no rule here, nor a glob such as
   # `iii-cloud::*`, may match it.
-  - 'iii-cloud::agent::feed'
   - 'iii-cloud::alerts'
   - 'iii-cloud::api'
+  - 'iii-cloud::auto::cancel'
   - 'iii-cloud::auto::deploy'
   - 'iii-cloud::auto::fill'
+  - 'iii-cloud::auto::restart'
+  - 'iii-cloud::auto::retry'
+  - 'iii-cloud::auto::rollback'
+  - 'iii-cloud::auto::set'
   - 'iii-cloud::check'
   - 'iii-cloud::check::get'
   - 'iii-cloud::check::read'
   - 'iii-cloud::connect'
+  - 'iii-cloud::environments::options'
   - 'iii-cloud::handoff::brief'
+  - 'iii-cloud::handoff::changes'
+  - 'iii-cloud::handoff::file'
   - 'iii-cloud::handoff::progress'
   - 'iii-cloud::handoff::worktree'
+  - 'iii-cloud::handoffs'
   - 'iii-cloud::logs::lines'
   - 'iii-cloud::logs::said'
   - 'iii-cloud::machine::status'

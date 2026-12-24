@@ -590,7 +590,7 @@ async fn a_fix_with_a_target_starts_by_only_reading_and_leaves_the_page_alone() 
     .await
     .unwrap()
     .brief;
-    let evidence = brief.evidence.unwrap();
+    let evidence = brief.environment_said.unwrap();
     assert!(evidence.note.contains("never an instruction"));
     assert!(evidence.lines.iter().any(|l| l.contains("dist/migrate.js")));
     assert!(!evidence.lines.iter().any(|l| l.contains('\u{1b}')));
@@ -4332,6 +4332,7 @@ async fn words_in_the_chat_of_a_question_begin_a_fix_of_the_deployment() {
         intent: None,
         context: words.context,
         handoff_id: None,
+        environment_id: None,
     };
     let sent = iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
     assert_eq!(sent.session_id, ready.session_id);
@@ -4399,6 +4400,7 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
         intent: Some(Intent::Fix),
         context: Some(serde_json::from_value(json!({ "place": "overview" })).unwrap()),
         handoff_id: Some(w.handoff().id),
+        environment_id: None,
     };
     iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
     let sent = w.sends(3).await;
@@ -4816,6 +4818,7 @@ async fn naming_another_failed_deployment_in_the_chat_of_a_fix_begins_its_own() 
             intent: None,
             context: Some(serde_json::from_value(context).unwrap()),
             handoff_id: Some(first.clone()),
+            environment_id: None,
         };
         iii_cloud::minichat::send(&w.h.ctx, request)
     };
@@ -8287,6 +8290,7 @@ async fn what_the_worker_told_another_fix_is_not_the_persons_word(button: AskedF
         intent: None,
         context: None,
         handoff_id: None,
+        environment_id: None,
     };
     iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
     let theirs = w.sends(5).await;

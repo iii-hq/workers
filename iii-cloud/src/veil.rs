@@ -295,7 +295,7 @@ fn how_many(name: &str) -> bool {
 }
 
 /// The same, or what became of so many: `tokens_in`, `secrets_loaded`, `otp_sent`, `password_expires_on`.
-fn counted(name: &str) -> bool {
+pub fn counted(name: &str) -> bool {
     let words = words(name);
     let last = words.last().map_or("", String::as_str);
     how_many(name) || matches!(last, "in" | "on" | "loaded" | "sent" | "total")
@@ -498,9 +498,25 @@ pub fn plain_address(value: &str) -> bool {
     !rest.contains(['@', '?', '#', ' ']) && !rest.split('/').any(random)
 }
 
-/// What a signed link is good for, after its `://`: `?sig=…`, `&X-Amz-Signature=…`, `#access_token=…`. Whoever has it has
-/// what it opens, whatever it is called where it stands.
+/// What a signed link is good for, after its `://`: `?sig=…`, `&X-Amz-Signature=…`, `#access_token=…`, `?invite_code=…`.
+/// Whoever has it has what it opens, whatever it is called where it stands. The screen has the same names, in its
+/// `src/model/secret.ts`.
 fn signed(link: &str) -> Vec<Span> {
+    const NAMES: &[&str] = &[
+        "sig",
+        "signature",
+        "token",
+        "key",
+        "code",
+        "auth",
+        "jwt",
+        "hmac",
+    ];
+    // `design` and `assign` end in it too.
+    let sign = |name: &str| {
+        name.strip_suffix("sign")
+            .is_some_and(|before| before.is_empty() || before.ends_with(['_', '.', '-']))
+    };
     let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
     let mut found = Vec::new();
     let mut from = 0;
@@ -509,10 +525,7 @@ fn signed(link: &str) -> Vec<Span> {
         let end = link[name..].find(|c| !named(c));
         from = end.map_or(link.len(), |n| name + n);
         let last = link[name..from].to_ascii_lowercase();
-        if link[from..].starts_with('=')
-            && ["sig", "signature", "token"]
-                .iter()
-                .any(|w| last.ends_with(w))
+        if link[from..].starts_with('=') && (NAMES.iter().any(|w| last.ends_with(w)) || sign(&last))
         {
             let start = from + 1;
             let end = link[start..].find(['&', '#', ')']);
@@ -875,6 +888,14 @@ fn base64(c: u8) -> bool {
 /// Where `word` comes after dashes: a hyphen each, or what an editor makes of them.
 fn dashed<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
     let after = |at: &usize| {
+        // As JSON may write a dash.
+        let coded = text[..*at].strip_suffix("\\u002d");
+        if coded
+            .or_else(|| text[..*at].strip_suffix("\\u002D"))
+            .is_some()
+        {
+            return true;
+        }
         let before = text[..*at].chars().rev().take(6);
         let mut before = before.filter(|c| !matches!(c, ' ' | '\\'));
         match before.next() {
@@ -974,15 +995,29 @@ fn keys(text: &str) -> Vec<Span> {
             None => found.extend(endless(text, count)),
         }
     }
-    // A whole one in Base64, as a cluster's settings have it.
+    // A whole one in Base64, as a cluster's settings have it, or a service account's: what is before it in there (a line
+    // break, other settings) moves its letters by one or two.
+    let mut coded: Vec<(usize, usize)> = Vec::new();
+    for (begin, lost) in [
+        ("LS0tLS1CRUdJTi", 0),
+        ("0tLS0tQkVHSU4g", 2),
+        ("tLS0tLUJFR0lO", 3),
+    ] {
+        coded.extend(text.match_indices(begin).map(|(at, _)| (at, lost)));
+    }
+    coded.sort_unstable();
+    let other = |c: char| !c.is_ascii() || !base64(c as u8) && !matches!(c, '-' | '_');
     let mut read = 0;
-    for (start, _) in text.match_indices("LS0tLS1CRUdJTi") {
-        if start < read {
+    for (at, lost) in coded {
+        if at < read {
             continue;
         }
+        let line = text[..at]
+            .rfind(other)
+            .map_or(0, |to| text.ceil_char_boundary(to + 1));
+        let start = at.saturating_sub(lost).max(line);
         let rest = &text[start..];
-        let end = rest.find(|c: char| !c.is_ascii() || !base64(c as u8) && !matches!(c, '-' | '_'));
-        let end = end.unwrap_or(rest.len());
+        let end = rest.find(other).unwrap_or(rest.len());
         read = start + end;
         let named = |name| rest[..end.min(100)].contains(name);
         if ["UFJJVkFURSBLRV", "BSSVZBVEUgS0VZ", "QUklWQVRFIEtFW"]
@@ -990,7 +1025,7 @@ fn keys(text: &str) -> Vec<Span> {
             .any(named)
         {
             // In lines of 64 or 76.
-            let more = key(&rest[end..]).filter(|_| matches!(end, 64 | 76));
+            let more = key(&rest[end..]).filter(|_| matches!(read - line, 64 | 76));
             found.push((start, read + more.map_or(0, |m| m.1)));
         }
     }
@@ -2671,6 +2706,51 @@ mod tests {
             "{}\n{wrong}",
             lines.len()
         );
+    }
+
+    /// The names of a link that open it, as the screen has them.
+    #[test]
+    fn what_opens_a_link_is_hidden() {
+        let told = |line: &str| masked(line, (0, line.len()), &logged(line));
+        for name in [
+            "sig",
+            "token",
+            "key",
+            "api_key",
+            "apikey",
+            "X-Api-Key",
+            "code",
+            "invite_code",
+            "inviteCode",
+            "auth",
+            "x-auth",
+            "oauth",
+            "jwt",
+            "id.jwt",
+            "hmac",
+            "x-hmac",
+            "sign",
+            "x_sign",
+        ] {
+            let link = |of: &str| format!("https://acme.example/in?a=1&{name}={of}&b=2");
+            assert_eq!(told(&link("plainwords")), link(HIDDEN), "{name}");
+        }
+        for rest in [
+            "in?assign=me",
+            "in?campaign=spring",
+            "in?codes=2",
+            "in?design-size=2",
+            "in?keyword=shoes",
+            "in?author=ana",
+            "in?signed=yes",
+            "in?size=2&design=flat",
+            "in?code=&key=&auth=&jwt=&hmac=&sign=",
+            "code=1/key=2",
+            "in?token=${TOKEN}",
+        ] {
+            let link = format!("https://acme.example/{rest}");
+            assert_eq!(told(&link), link);
+        }
     }
 
     /// A text made to be slow takes no longer than its length, and is never cut in a character.
