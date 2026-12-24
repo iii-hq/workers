@@ -57,7 +57,7 @@ pub enum Filled {
 }
 
 pub struct CheckoutCache {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     /// One checkout is written at a time.
     writing: tokio::sync::Mutex<()>,
 }
@@ -119,6 +119,12 @@ impl CheckoutCache {
             Ok(())
         })
         .await;
+    }
+
+    /// Where a repository's are kept, by its canonical common folder.
+    pub(super) fn bucket(&self, common: &Path) -> PathBuf {
+        self.dir
+            .join(digest([common.as_os_str().as_encoded_bytes()]))
     }
 
     async fn try_fill(&self, worktree: At<'_>) -> Option<()> {
@@ -248,7 +254,6 @@ impl CheckoutCache {
             return None;
         }
         let common = common.canonicalize().ok()?;
-        let repository = digest([common.as_os_str().as_encoded_bytes()]);
 
         let mut attributes = vec![common.join("info/attributes")];
         for file in [system, global].into_iter().flatten() {
@@ -268,7 +273,7 @@ impl CheckoutCache {
         Some(Target {
             tree,
             settings: digest(parts.iter().map(Vec::as_slice)),
-            bucket: self.dir.join(repository),
+            bucket: self.bucket(&common),
             index: os_path(index),
             hook,
         })

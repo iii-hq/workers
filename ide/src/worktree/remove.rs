@@ -11,7 +11,7 @@ use super::base::default_branch;
 use super::create::allowed;
 use super::elsewhere::Remotes;
 use super::git::{At, QUICK, git, hold};
-use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
+use super::list::{Listed, Repository, drop_branch, gone, listed, real, refuse};
 use super::losses::{last_look, losses};
 use super::mark::{self, Marked};
 use super::running::running;
@@ -69,36 +69,46 @@ pub async fn remove(
         Err(e) => main_beside(&folder, &cfg).await.ok_or(e)?,
     };
     let at = |dir| At { dir, cfg: &cfg };
-    let all = listed(at(&from)).await?;
-    let main = all
-        .first()
-        .ok_or_else(|| cannot(format!("{} is not in a git repository", from.display())))?;
-    let shown = folder.display();
-    if real(&main.path) == folder {
-        return Err(refuse(format!(
-            "{shown} is the repository's main checkout, not a worktree of it"
-        )));
-    }
-    let Some(wt) = all.iter().find(|wt| real(&wt.path) == folder) else {
-        return Err(refuse(format!("{shown} is not a worktree's own folder")));
-    };
-    let repo = at(&main.path);
-    let Some(marked) = mark::of(&mark::common_dir(repo).await?, &folder) else {
-        return Err(refuse(format!(
-            "{shown} was not made by this worker's shell::worktree::create; remove it with git worktree remove"
-        )));
-    };
+    let repository = Repository::of(at(&from)).await?;
+    let (wt, marked) = marked_at(&repository, &folder)?;
     set_right(&folder, &marked)?;
+    let (repo, all) = (at(&repository.main), &repository.all);
     let order = Order {
         remotes: &Remotes::default(),
         terminals: terminals.as_ref(),
         asked: true,
         dry_run: req.dry_run,
     };
-    match take_away(repo, &all, wt, &marked, &order).await? {
+    match take_away(repo, all, wt, &marked, &order).await? {
         Fate::Goes(removed) => Ok(removed),
-        Fate::Stays(why) => Err(FsError::new("S224", format!("{shown} stays: {why}"))),
+        Fate::Stays(why) => {
+            let shown = folder.display();
+            Err(FsError::new("S224", format!("{shown} stays: {why}")))
+        }
     }
+}
+
+/// The worktree at `folder` (as [`real`] gives it), when `create` made it.
+pub(super) fn marked_at<'a>(
+    repository: &'a Repository,
+    folder: &Path,
+) -> Result<(&'a Listed, Marked), FsError> {
+    let shown = folder.display();
+    if real(&repository.main) == folder {
+        return Err(refuse(format!(
+            "{shown} is the repository's main checkout, not a worktree of it"
+        )));
+    }
+    let mut all = repository.all.iter();
+    let Some(wt) = all.find(|wt| real(&wt.path) == folder) else {
+        return Err(refuse(format!("{shown} is not a worktree's own folder")));
+    };
+    let Some(marked) = mark::of(&repository.common, folder) else {
+        return Err(refuse(format!(
+            "{shown} was not made by this worker's shell::worktree::create; remove it with git worktree remove"
+        )));
+    };
+    Ok((wt, marked))
 }
 
 /// The repository of a worktree whose folder is gone: `<repo>` or `<repo>.git`

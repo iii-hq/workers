@@ -98,27 +98,39 @@ pub async fn touch(worktree: At<'_>) {
     }
 }
 
-/// The mark of the worktree at `folder` (as [`real`] gives it), also when that
-/// folder is gone. `None` without a readable one, for one of another worker's,
-/// and when git has two entries for the folder.
-pub fn of(common: &Path, folder: &Path) -> Option<Marked> {
-    let serves = |admin: &PathBuf| {
-        let Ok(text) = fs::read_to_string(admin.join("gitdir")) else {
-            return false;
+/// Git's own folders for the worktrees of a repository.
+pub struct Marks(Vec<(PathBuf, PathBuf)>);
+
+impl Marks {
+    pub fn read(common: &Path) -> Self {
+        let entries = common.join("worktrees").read_dir();
+        let admins = entries.into_iter().flatten().flatten();
+        let served = admins.filter_map(|entry| {
+            let admin = entry.path();
+            let text = fs::read_to_string(admin.join("gitdir")).ok()?;
+            // Relative to `admin` with `worktree.useRelativePaths`.
+            let dot_git = admin.join(text.trim_end_matches(['\n', '\r']));
+            Some((real(dot_git.parent()?), admin))
+        });
+        Self(served.collect())
+    }
+
+    /// The mark of the worktree at `folder` (as [`real`] gives it), also when
+    /// that folder is gone. `None` without a readable one, for one of another
+    /// worker's, and when git has two entries for the folder.
+    pub fn of(&self, folder: &Path) -> Option<Marked> {
+        let mut admins = self.0.iter().filter(|(served, _)| served == folder);
+        let (Some((_, admin)), None) = (admins.next(), admins.next()) else {
+            return None;
         };
-        // Relative to `admin` with `worktree.useRelativePaths`.
-        let dot_git = admin.join(text.trim_end_matches(['\n', '\r']));
-        dot_git.parent().is_some_and(|top| real(top) == folder)
-    };
-    let mut admins = fs::read_dir(common.join("worktrees"))
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(serves);
-    let (Some(admin), None) = (admins.next(), admins.next()) else {
-        return None;
-    };
-    let text = fs::read(admin.join(FILE)).ok()?;
-    let mark: Mark = serde_json::from_slice(&text).ok()?;
-    (mark.owner.as_deref() == Some(owner())).then_some(Marked { admin, mark })
+        let text = fs::read(admin.join(FILE)).ok()?;
+        let mark: Mark = serde_json::from_slice(&text).ok()?;
+        let admin = admin.clone();
+        (mark.owner.as_deref() == Some(owner())).then_some(Marked { admin, mark })
+    }
+}
+
+/// [`Marks::of`] for one worktree, read now.
+pub fn of(common: &Path, folder: &Path) -> Option<Marked> {
+    Marks::read(common).of(folder)
 }

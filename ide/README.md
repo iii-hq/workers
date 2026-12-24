@@ -119,6 +119,10 @@ commit_messages:             # the Commit panel's Generate button (read live on 
   thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
+worktrees:                   # git worktrees made by shell::worktree::create (read live on every call)
+  fast_checkout: true        # let a new worktree share its files' disk space with a kept checkout (APFS, Btrfs, XFS)
+  keep_free_mb: 10240        # refuse a new worktree (S225) that would leave less than this free on its disk; 0 = off
+
 code:
   templates:                 # worker templates for coder::list-templates / coder::scaffold-worker
     dir: null                # local templates checkout (repo root or its iii/ dir), read on every call; III_TEMPLATE_DIR overrides
@@ -210,6 +214,8 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::worktree::create` | *(console only)* Make a git worktree of a repository, from the newest commit of the remote: see [Worktrees](#worktrees-shellworktree). |
+| `shell::worktree::list` | *(console only)* The worktrees `create` made in a repository: `{ path }` → `{ worktrees: [{ path, branch?, last_used_at, folder_gone? }] }`. See [Disk space](#disk-space-of-worktrees). |
+| `shell::worktree::usage` | *(console only)* What removing one of them would free: `{ path }` → `{ frees_bytes, linked_bytes, at_most, complete }`. See [Disk space](#disk-space-of-worktrees). |
 | `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
 
@@ -381,7 +387,26 @@ Errors carry `{ code, message }`:
 
 **Fast checkout.** The worker keeps up to three checkouts per repository under `data/shell/worktree-checkouts`, and the files of a new worktree share their disk space with one of them until they change. That works on APFS (macOS), and on Btrfs or XFS with reflinks (Linux), on the same volume and with git 2.42 or newer. Any other disk, a sparse checkout, Git LFS and other filters get an ordinary checkout. `worktrees.fast_checkout: false` turns it off.
 
-It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` is the subfolder `path` named, inside the worktree. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
+It answers `{ path, folder, branch, created, base?, commit?, note?, disk? }`. `folder` is the subfolder `path` named, inside the worktree. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
+
+### Disk space of worktrees
+
+On most Linux disks (ext4) every worktree takes its full size. Before `create` fetches or writes anything it works out what the new one will take: the files of the checkout `path` is in, by the sizes in git's index, each rounded up to 4 KiB. When a kept checkout can share its files (see Fast checkout), that is nothing; the first worktree of a repository always takes its full size. In a bare repository it is not known. If less than `worktrees.keep_free_mb` (default 10240, `0` turns this off) would be left free on the disk, `create` refuses with `S225` and says what is needed, what is free and what has to stay free. A disk that does not say what is free is no reason to refuse. A checkout is only kept for the next worktree when the disk has room for it by the same rule.
+
+`create` answers with `disk: { bytes, shared }`: what the files of the new worktree take, and whether they share their space with another copy until they change (then `bytes` is 0). It is left out for a worktree that was there already, and when it is not known.
+
+`shell::worktree::list` takes `path`, any folder in the repository, and gives the worktrees this worker's `create` made there (see the mark below): `{ worktrees: [{ path, branch?, last_used_at, folder_gone? }] }`. `last_used_at` is in milliseconds since 1970 and is what `sweep` goes by. It does not look at the worktrees' files.
+
+`shell::worktree::usage` takes the folder of one of them and looks at every file in it, so ask for one at a time:
+
+| Field | Meaning |
+|-------|---------|
+| `frees_bytes` | The disk space removing it would free. Blocks count, not lengths. |
+| `linked_bytes` | The space of files that also have a name outside the worktree, as with pnpm's store. Not freed, and not in `frees_bytes`. |
+| `at_most` | `true` on a disk that lets files share their space (APFS, Btrfs, XFS, ZFS, bcachefs): it does not say which do, so `frees_bytes` is a limit. |
+| `complete` | `false` when it took longer than 30 s or a folder could not be read; the numbers are then too low. |
+
+It follows no links and does not leave the disk.
 
 ### Removing worktrees
 
@@ -779,6 +804,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S223` | `shell::worktree::*` cannot work on this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
 | `S224` | `shell::worktree::remove` would lose something; the message says what. Nothing was changed. |
+| `S225` | `shell::worktree::create` would leave less free on the disk than `worktrees.keep_free_mb`. Nothing was fetched or written. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.

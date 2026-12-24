@@ -9,6 +9,7 @@ mod aside;
 mod base;
 mod clone_dir;
 mod create;
+mod disk;
 mod elsewhere;
 mod fast_checkout;
 mod git;
@@ -17,20 +18,28 @@ mod index_stat;
 mod list;
 mod losses;
 mod mark;
+mod overview;
 mod processes;
 mod remove;
 mod running;
 mod sweep;
 #[cfg(test)]
 mod testing;
+mod usage;
 
 pub use aside::bring_all_back;
 // The binary names only some of these; the library's tests use the rest.
 #[allow(unused_imports)]
 pub use create::{CREATE_FN_ID, CreateRequest, CreateResponse, create};
 #[allow(unused_imports)]
+pub use disk::{DiskUse, free_bytes};
+#[allow(unused_imports)]
 pub use fast_checkout::{CheckoutCache, Filled};
+#[allow(unused_imports)]
+pub use overview::{LIST_FN_ID, ListRequest, ListResponse, MadeWorktree, list};
 #[allow(unused_imports)]
 pub use remove::{REMOVE_FN_ID, RemoveRequest, Removed, remove};
 #[allow(unused_imports)]
 pub use sweep::{Kept, SWEEP_FN_ID, SweepRequest, SweepResponse, sweep};
+#[allow(unused_imports)]
+pub use usage::{USAGE_FN_ID, UsageRequest, UsageResponse, usage};

@@ -736,8 +736,46 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              `chat-<id>`) starts from `base`, by default the default branch, fetched first so \
              that it starts from the remote's newest commit; `from_remote: false` skips the \
              fetch. An existing branch is checked out, or its worktree returned with `created: \
-             false`. Returns { path, folder, branch, created, base?, commit?, note? }; `folder` is \
-             the asked-for subfolder inside it. S223: no worktree can be made of this folder.",
+             false`. Returns { path, folder, branch, created, base?, commit?, note?, disk? }; \
+             `folder` is the asked-for subfolder inside it, `disk` { bytes, shared } what its \
+             files take. S223: no worktree can be made of this folder. S225: too little disk \
+             space.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::LIST_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::ListRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::LIST_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::list(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: the worktrees shell::worktree::create made in the repository `path` \
+             is in. Returns { worktrees: [{ path, branch?, last_used_at, folder_gone? }] }; \
+             `last_used_at` is in milliseconds since 1970. Reads no files of theirs.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::USAGE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::UsageRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::USAGE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::usage(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: the disk space that removing the worktree at `path`, one that \
+             shell::worktree::create made, would free. Returns { frees_bytes, linked_bytes, \
+             at_most, complete }: `linked_bytes` also have a name outside the worktree and are \
+             not freed; `at_most` when the disk lets files share their space; `complete: false` \
+             when not all was looked at, as after 30 s.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );

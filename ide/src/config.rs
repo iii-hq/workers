@@ -155,12 +155,17 @@ pub struct WorktreesConfig {
     /// (APFS, Btrfs, XFS). Any other disk gets an ordinary checkout. Default
     /// true.
     pub fast_checkout: bool,
+    /// How much of the disk a new worktree has to leave free, in MB. One that
+    /// would leave less is refused before anything is fetched or written. `0`
+    /// turns this off. Default 10240 (10 GB).
+    pub keep_free_mb: u64,
 }
 
 impl Default for WorktreesConfig {
     fn default() -> Self {
         Self {
             fast_checkout: true,
+            keep_free_mb: 10_240,
         }
     }
 }

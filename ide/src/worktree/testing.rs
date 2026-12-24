@@ -54,6 +54,8 @@ pub fn repos() -> Repos {
 pub fn cfg() -> Arc<ShellConfig> {
     let mut cfg = ShellConfig::default();
     cfg.fs.allow_unjailed = true;
+    // Nobody knows how full the disk is a test runs on.
+    cfg.worktrees.keep_free_mb = 0;
     Arc::new(cfg)
 }
 

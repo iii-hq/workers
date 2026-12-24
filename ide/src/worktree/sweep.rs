@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::elsewhere::Remotes;
 use super::git::{At, hold};
-use super::list::{cannot, listed, real, refuse};
-use super::mark;
+use super::list::{Repository, listed, real, refuse};
+use super::mark::{self, Marks};
 use super::remove::{Fate, Order, Removed, set_right, take_away};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
@@ -96,17 +96,14 @@ async fn sweep_at(
     let request = WorkspaceValidateRequest { path: req.path };
     let from = PathBuf::from(handle_validate(request, cfg.clone()).await?.path);
     let at = |dir| At { dir, cfg: &cfg };
-    let all = listed(at(&from)).await?;
-    let main = all
-        .first()
-        .ok_or_else(|| cannot(format!("{} is not in a git repository", from.display())))?;
-    let repo = at(&main.path);
-    let common = mark::common_dir(repo).await?;
+    let Repository { main, common, all } = Repository::of(at(&from)).await?;
+    let repo = at(&main);
+    let marks = Marks::read(&common);
 
     let mut answer = SweepResponse::default();
     for wt in &all {
         let folder = real(&wt.path);
-        if mark::of(&common, &folder).is_none() {
+        if marks.of(&folder).is_none() {
             continue;
         }
         let _one_at_a_time = hold(&folder).await;
@@ -173,7 +170,7 @@ fn comparable(path: &Path) -> PathBuf {
 }
 
 /// The newest time of what a use leaves behind.
-fn last_use(folder: &Path, admin: &Path) -> Option<SystemTime> {
+pub(super) fn last_use(folder: &Path, admin: &Path) -> Option<SystemTime> {
     let time = |path: PathBuf| path.symlink_metadata().ok()?.modified().ok();
     traces(folder, admin).into_iter().filter_map(time).max()
 }

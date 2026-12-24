@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::git::{At, QUICK, git};
+use super::mark::common_dir;
 use crate::fs::error::FsError;
 
 /// One entry of `git worktree list`; the first is the main checkout.
@@ -66,6 +67,28 @@ pub async fn listed(cwd: At<'_>) -> Result<Vec<Listed>, FsError> {
             })
         })
         .collect())
+}
+
+/// A repository with its worktrees.
+pub struct Repository {
+    /// The main checkout, or a bare repository's own folder.
+    pub main: PathBuf,
+    /// The repository's own folder, which all its worktrees share.
+    pub common: PathBuf,
+    pub all: Vec<Listed>,
+}
+
+impl Repository {
+    /// The one `cwd` is in.
+    pub async fn of(cwd: At<'_>) -> Result<Self, FsError> {
+        let all = listed(cwd).await?;
+        let Some(main) = all.first().map(|wt| wt.path.clone()) else {
+            let dir = cwd.dir.display();
+            return Err(cannot(format!("{dir} is not in a git repository")));
+        };
+        let common = common_dir(At { dir: &main, ..cwd }).await?;
+        Ok(Self { main, common, all })
+    }
 }
 
 /// The worktree that has `branch` checked out.

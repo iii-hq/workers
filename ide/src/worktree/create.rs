@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::aside::all_back;
 use super::base::{self, Start};
+use super::disk::{self, DiskUse};
 use super::fast_checkout::{CheckoutCache, Filled};
 use super::git::{At, QUICK, git, hold};
 use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
@@ -66,6 +67,10 @@ pub struct CreateResponse {
     /// not be fetched, local commits were left out, or a hook failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What the new worktree's files take. Left out for one that was there
+    /// before, and when it is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk: Option<DiskUse>,
 }
 
 /// `cwd`'s subfolder below the checkout it is in, looked up in `worktree`.
@@ -163,6 +168,7 @@ pub async fn create(
             base: None,
             commit: None,
             note: None,
+            disk: None,
         });
     }
     let folder = folder_for(repo.dir, &branch);
@@ -174,6 +180,11 @@ pub async fn create(
         ));
     }
     allowed(&folder, &cfg)?;
+    let beside = folder.parent().unwrap_or(repo.dir);
+    if cfg.worktrees.keep_free_mb > 0 {
+        let need = disk::need(at(&cwd), repo, beside, cache.as_deref()).await;
+        disk::check(beside, need, &cfg)?;
+    }
 
     let start = if base::exists(repo, &format!("refs/heads/{branch}")).await? {
         // An existing branch keeps its own history.
@@ -184,11 +195,19 @@ pub async fn create(
     } else {
         Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
     };
-    let hook_note = add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
+    let Added { shared, hook_note } =
+        add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
     let made_at = start.as_ref().map(|start| start.commit.clone());
     let made = Mark::new(branch.clone(), made_at);
     mark::write(at(&folder), &made).await;
-    if let Some(cache) = cache {
+    let bytes = if shared {
+        Some(0)
+    } else {
+        disk::checkout_bytes(at(&folder)).await
+    };
+    if let Some(cache) = cache
+        && disk::check(beside, bytes, &cfg).is_ok()
+    {
         // Writes a whole checkout the first time: nobody waits for it.
         let folder = folder.clone();
         let cfg = cfg.clone();
@@ -207,6 +226,7 @@ pub async fn create(
         base,
         commit,
         note: (!notes.is_empty()).then(|| notes.join(" ")),
+        disk: bytes.map(|bytes| DiskUse { bytes, shared }),
     })
 }
 
@@ -230,6 +250,12 @@ async fn post_checkout(folder: At<'_>) -> Result<Option<String>, FsError> {
     Ok((!hook.ok()).then(|| HOOK_FAILED.into()))
 }
 
+struct Added {
+    /// The files came from a kept checkout.
+    shared: bool,
+    hook_note: Option<String>,
+}
+
 /// `git worktree add`. On failure nothing is left behind: no folder, no entry
 /// in git's list, no new branch. A `post-checkout` hook that failed is not a
 /// failure, since every file is there by then; it comes back as a note.
@@ -239,7 +265,7 @@ async fn add(
     branch: &str,
     start: Option<&Start>,
     cache: Option<&CheckoutCache>,
-) -> Result<Option<String>, FsError> {
+) -> Result<Added, FsError> {
     let path = folder.to_string_lossy();
     let what = match start {
         Some(start) => vec!["-b", branch, "--", &path, &start.rev],
@@ -252,11 +278,14 @@ async fn add(
         let made = git(repo, &empty, QUICK).await?;
         if made.ok() {
             if cache.fill(folder, repo.cfg).await == Filled::Yes {
-                return post_checkout(At {
+                let worktree = At {
                     dir: folder,
                     ..repo
-                })
-                .await;
+                };
+                return Ok(Added {
+                    shared: true,
+                    hook_note: post_checkout(worktree).await?,
+                });
             }
             // The branch stays, so the plain checkout below only opens it.
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
@@ -272,8 +301,12 @@ async fn add(
         Some(out) => out,
         None => git(repo, &plain, CHECKOUT_LIMIT).await?,
     };
+    let ordinary = |hook_note| Added {
+        shared: false,
+        hook_note,
+    };
     if out.ok() {
-        return Ok(None);
+        return Ok(ordinary(None));
     }
     // Somebody else made the branch or the folder in this very moment: theirs
     // stays. Git's own words only, since a hook can print anything.
@@ -291,7 +324,7 @@ async fn add(
     } else if !refused("") && holder(repo, branch).await?.as_deref() == Some(folder) {
         // Git takes a worktree back itself when its checkout fails. One it
         // still lists is whole: only the hook after the checkout failed.
-        return Ok(Some(HOOK_FAILED.into()));
+        return Ok(ordinary(Some(HOOK_FAILED.into())));
     }
     // `-b` makes the branch before the folder. It goes only while nothing
     // has it checked out and it still is where it was made.

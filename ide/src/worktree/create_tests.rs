@@ -413,6 +413,7 @@ async fn a_hook_sees_the_environment_shell_exec_gives() {
     for (branch, inherit) in [("a", false), ("b", true)] {
         let mut cfg = ShellConfig::default();
         cfg.fs.allow_unjailed = true;
+        cfg.worktrees.keep_free_mb = 0;
         cfg.env.inherit = inherit;
         let made = create(ask(&r.repo, Some(branch)), Arc::new(cfg), None)
             .await
