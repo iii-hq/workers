@@ -5,11 +5,12 @@
 # that changes what the network can reach or how this node behaves (connect,
 # login, publishing routes, preferences, exit node, Taildrop, Taildrive, certs,
 # account switch, update) stays at the needs_approval default. Every
-# tailscale::devices::* function, reads included, does too: with an admin API
-# credential the reads see owners, hostnames and subnet routes across the
-# credential's whole inventory, not just this node's peers, so an operator
-# grants them explicitly. The config-reload callback and the Console asset
-# function are bus-internal.
+# tailscale::devices::*, dns::config::*, users::* and tailnet::settings::*
+# function, reads included, does too: with an admin API credential the reads
+# see every user's login, hostnames, subnet routes, internal domains and
+# security settings across the credential's whole inventory, not just this
+# node's peers, so an operator grants them explicitly. The config-reload
+# callback and the Console asset function are bus-internal.
 version: 1
 
 rules:

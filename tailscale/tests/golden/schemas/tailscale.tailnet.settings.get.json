@@ -1,0 +1,106 @@
+{
+  "description": "The tailnet's settings: device and user approval, key duration, auto-updates, HTTPS, flow logging, route selection, admin console session timeout, who manages the policy. A setting the API does not answer, or this worker does not know, is left out.",
+  "function_id": "tailscale::tailnet::settings::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "EmptyInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "Tailnet settings; in `settings::set`, only fields given change.",
+    "properties": {
+      "acls_external_link": {
+        "description": "Where the externally managed policy lives, shown in the admin console.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "acls_externally_managed_on": {
+        "description": "The policy is managed outside the admin console (GitOps).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "admin_console_session_timeout_minutes": {
+        "description": "Admin console session timeout in minutes (up to 43200); 0 disables it.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "devices_approval_on": {
+        "description": "New devices wait for an admin's approval.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "devices_auto_updates_on": {
+        "description": "Clients update themselves.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "devices_key_duration_days": {
+        "description": "Days until a device's key expires (1 to 180).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "https_enabled": {
+        "description": "HTTPS certificates for MagicDNS names.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "network_flow_logging_on": {
+        "description": "Network flow logs are recorded.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "posture_identity_collection_on": {
+        "description": "Device posture identity collection.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "route_selection": {
+        "description": "How devices choose between routers of the same route: `active-passive-failover`, `regional-routing`, `regional-routing-failover` or `magicroute`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "users_approval_on": {
+        "description": "New users wait for an admin's approval.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "users_role_allowed_to_join_external_tailnets": {
+        "description": "Who may join other tailnets: `none`, `admin` or `member`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "TailnetSettings",
+    "type": "object"
+  }
+}

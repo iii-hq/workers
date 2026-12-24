@@ -1,0 +1,109 @@
+{
+  "description": "List the tailnet's users: login, name, role, status, devices and when last seen. Users of other tailnets that a device is shared with are left out unless type is `shared` or `all`.",
+  "function_id": "tailscale::users::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "role": {
+        "default": null,
+        "description": "Only users with this role.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "default": null,
+        "description": "`member` (the default), `shared` (users of other tailnets a device is shared with) or `all`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "UsersListInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "User": {
+        "properties": {
+          "created": {
+            "description": "When they joined (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currently_connected": {
+            "description": "Whether any of their devices is connected now.",
+            "type": "boolean"
+          },
+          "device_count": {
+            "description": "Devices the user owns.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "display_name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "id": {
+            "description": "User id; pass it as `user` to the other functions.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`member` or `shared`.",
+            "type": "string"
+          },
+          "last_seen": {
+            "description": "When last seen (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "login_name": {
+            "description": "Login name.",
+            "type": "string"
+          },
+          "role": {
+            "description": "`owner`, `admin`, `network-admin`, `it-admin`, `billing-admin`, `auditor` or `member`.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`active`, `idle`, `suspended`, `needs-approval` or `over-billing-limit`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currently_connected",
+          "device_count",
+          "display_name",
+          "id",
+          "kind",
+          "login_name",
+          "role",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "users": {
+        "description": "Users of the tailnet.",
+        "items": {
+          "$ref": "#/definitions/User"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "users"
+    ],
+    "title": "UsersListOutput",
+    "type": "object"
+  }
+}
