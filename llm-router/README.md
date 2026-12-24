@@ -563,10 +563,11 @@ provider marked one itself. No mark means nobody says.
 A new model needs an edit of that file and no release: the router downloads it
 from this repository every hour and keeps the last good copy in its state for
 the next start. The copy built into the router covers a machine that has never
-been online. What main says counts, so reverting an edit there undoes it; for
-routers built with that edit, the revert must also move `updated_at` forward. A
-file that is unreachable, broken or older than the built-in copy changes
-nothing, and no request waits for a download. When a new file changes how a
+been online. Every edit must move `updated_at` forward, a revert too: a router
+starts on the newer of its kept and its built-in copy, and of two with the same
+time on the built-in one. CI refuses an edit that does not. A file that is
+unreachable, broken or older than the built-in copy changes nothing, and no
+request waits for a download. When a new file changes how a
 provider's models read, `router::models::on-changed` is sent for it. The
 download is a plain request for that file, with no key and no model names in
 it; `settings.model_manifest_url` points it elsewhere or, empty, turns it off
