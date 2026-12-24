@@ -112,6 +112,13 @@
 
 ### Fixed
 
+- **A message sent as the worker starts is no longer lost.** Sent within
+  about a second of a restart, it failed after 10 s with "Claude Code did not
+  start the turn: invocation timed out". The start took its turn for one the
+  last run had left, and reported it ended; the harness took no report while
+  it handed the message over, and the hand-over waited for the start. The end
+  of a turn left behind is now reported 3 s after the start, and only if the
+  harness has not handed the turn over by then.
 - **An answer from the Chat reaches the permission dialog of an MCP tool
   that has a title.** Claude Code 2.1.356 writes the title there, not the
   tool's name, so a tool that asks the person each time was said to be

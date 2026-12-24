@@ -137,6 +137,10 @@ pub struct Turn {
     /// The message it types waited behind a card: how many turns failed
     /// before they typed it.
     pub waited: Option<u8>,
+    /// The harness ran it when this worker started, and Claude Code does
+    /// not: over, unless the harness is only now handing it over
+    /// (`Worker::end_left_turn`).
+    pub left: bool,
 }
 
 impl Turn {
@@ -160,6 +164,7 @@ impl Turn {
             behind: false,
             borrowed: false,
             waited: None,
+            left: false,
         }
     }
 

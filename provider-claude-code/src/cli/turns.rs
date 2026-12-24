@@ -53,6 +53,9 @@ const IDLE_END_MS: u64 = 30_000;
 /// running, and how often it asks.
 const HARNESS_WAIT_MS: u64 = 30_000;
 const HARNESS_POLL_MS: u64 = 500;
+/// How long after the start a turn Claude Code does not run waits for the
+/// harness to hand it over, before it is reported ended.
+const HAND_OVER_MS: u64 = if cfg!(test) { 300 } else { 3_000 };
 /// The idempotency key of a wake's send (and its marker in `Sess::external`).
 const WAKE_PREFIX: &str = "cc_wake_";
 /// How long after Claude Code's sign-in error a wake's turn ends (D396):
@@ -2987,7 +2990,8 @@ impl Worker {
                 .collect()
         };
         for (id, turn, asking, last_activity, bg_id) in running {
-            if now_ms() - turn.started_at < 5_000 {
+            // One the start found over ends on its own (`end_left_turn`).
+            if turn.left || now_ms() - turn.started_at < 5_000 {
                 continue;
             }
             // A launch owns the session and its pane until it returns: the
@@ -3157,19 +3161,18 @@ impl Worker {
             match running {
                 Ok(false) => {
                     self.give_up_steers(&id, "Claude Code exited").await;
-                    self.end_turn(
+                    self.end_left_turn(
                         &id,
+                        turn_id,
                         "failed",
                         json!({ "reason": "Claude Code exited.", "error_kind": "agent_exited" }),
-                        false,
-                    )
-                    .await;
+                    );
                 }
                 // Idle, unless a message sent into the turn is still to run:
                 // Claude Code may be about to (the liveness pass ends the
                 // turn, and says it lost, if it does not).
                 _ if !on_their_way && self.idle_in_transcript(&id) => {
-                    self.end_turn(&id, "completed", json!({}), false).await;
+                    self.end_left_turn(&id, turn_id, "completed", json!({}));
                 }
                 Ok(true) => {
                     if let Some(b) = &bg_id {
@@ -3184,6 +3187,39 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Reports the end of a turn the harness runs and Claude Code does not,
+    /// [`HAND_OVER_MS`] after the start and off its path. The turn may be a
+    /// message sent as this worker started: the harness hands it over under
+    /// the conversation's lock, the handler waits for the start, and a
+    /// report, which needs that lock, would hold the start until the harness
+    /// gave the message up. Handed over meanwhile (`on_turn` put a turn of
+    /// its own there), it goes on.
+    fn end_left_turn(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        status: &'static str,
+        extra: Value,
+    ) {
+        self.with(id, |s| {
+            if let Some(t) = s.turn.as_mut().filter(|t| t.id == turn_id) {
+                t.left = true;
+            }
+        });
+        let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
+        tokio::spawn(async move {
+            me.wait_resumed().await;
+            sleep_ms(HAND_OVER_MS).await;
+            if me.with(&id, |s| {
+                s.turn.as_ref().is_some_and(|t| t.left && t.id == turn_id)
+            }) == Some(true)
+            {
+                me.end_turn_of(&id, Some(&turn_id), status, extra, false)
+                    .await;
+            }
+        });
     }
 
     /// A Chat conversation was deleted: stop following it. A main
@@ -3784,6 +3820,52 @@ mod tests {
         std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(iii_on_path(&path, dir.path()));
         assert!(iii_on_path("bin", dir.path()));
+    }
+
+    // Prevents: a message sent as the worker starts failing after 10 s. The
+    // start took its turn for one the last run left, and its report waited
+    // for the harness, which waited for the start.
+    #[tokio::test]
+    async fn a_message_sent_as_the_worker_starts_is_not_a_turn_left_behind() {
+        use crate::cli::worker::tests_support::{calls, record_calls, reply, worker};
+        for handed_over in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = worker(dir.path());
+            w.world()
+                .sessions
+                .insert("c1".into(), crate::cli::sess::Sess::new("c1", "/w"));
+            record_calls(&w);
+            reply(
+                &w,
+                "harness::status",
+                |_| json!({ "status": "running", "turn_id": "t1" }),
+            );
+            // The harness takes no report while it hands the message over.
+            reply(
+                &w,
+                "harness::turn::report",
+                |_| json!({ "ok": true, "__wait_ms": 10_000 }),
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(5), w.resume_turns())
+                .await
+                .expect("the start waits for no report");
+            w.mark_resumed();
+            if handed_over {
+                w.with("c1", |s| s.turn = Some(Turn::new("t1", now_ms())));
+            }
+            sleep_ms(HAND_OVER_MS + 700).await;
+            let exited = calls(&w)
+                .iter()
+                .filter(|(f, p)| {
+                    f == "harness::turn::report"
+                        && p["turn_id"] == "t1"
+                        && p["reason"] == "Claude Code exited."
+                })
+                .count();
+            assert_eq!(exited, usize::from(!handed_over));
+            assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(handed_over));
+            w.stop();
+        }
     }
 
     // `Worker::new` starts tasks on the runtime.
