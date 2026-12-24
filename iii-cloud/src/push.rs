@@ -888,7 +888,7 @@ fn next(done: &HandoffPushed, ready: bool, branch: &str, env: &EnvironmentInfo) 
     let run = done.check.as_ref().and_then(|c| c.run.as_ref());
     if let Some(pull) = &done.pull_request {
         return format!(
-            "Done: the pull request is {}. Tell the person: they merge and deploy it on the page.",
+            "Done: the pull request is {}. Tell the person what you changed, and that they merge and deploy it on the page.",
             pull.url
         );
     }

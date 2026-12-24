@@ -701,7 +701,7 @@ fn plain(line: &str) -> String {
 }
 
 /// `text` in at most [`LINE_MAX`] characters, cut after a whole word.
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     if text.chars().count() <= LINE_MAX {
         return text.to_owned();
     }

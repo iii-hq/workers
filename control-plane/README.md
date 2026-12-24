@@ -506,7 +506,8 @@ The control plane takes it out before the provider sees the input, refuses it wi
 not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in the folder of the link, which refuses
 with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
 the sealed set (`fixes`, by activity, for 14 days), never in the clear. `line` of an entry that is over is what its agent said last of
-it, up to the next request of the same conversation (with Conversations on). `commits` and `leaves_out` (`{count, names}`,
+it, up to the next request of the same conversation (with Conversations on); of one that is ready, what it changed, when
+the agent told it (the first of `changes[].what`, and how many more). `commits` and `leaves_out` (`{count, names}`,
 the newest three subjects) of a ready entry are the person's commits that go live with it, said only of one `about`
 `unpublished`, and the ones that stay in their folder; without `commits`, none of theirs goes. `work_id` of an entry is the order that began it,
 absent when the fix began on the machine: one conversation has the fixes of many orders. The agent stops when the fix is ready; the

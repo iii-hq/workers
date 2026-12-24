@@ -4249,6 +4249,20 @@ async fn each_fix_says_its_own_last_sentence() {
         })
         .await;
     assert!(!view.to_string().contains(&first));
+
+    // One that is ready says what it changed, once its agent told it: its last sentence may be of anything.
+    let changes = json!([
+        { "what": "Closes the bracket.", "files": [{ "file": "a.py" }] },
+        { "what": "The same in b", "files": [{ "file": "b.py" }] },
+        { "files": [{ "file": "c.py" }] },
+    ]);
+    linked.fixes.lock().unwrap()[1]["changes"] = changes;
+    w.moved().await;
+    w.view_where("the second, what it changed", |v| {
+        line_of(v, nine) == Some(says(&first))
+            && line_of(v, ten) == Some(json!("Closes the bracket, and 1 more change"))
+    })
+    .await;
     w.share(json!({ "chat": false })).await;
     w.view_where("none with Conversations off", |v| {
         line_of(v, nine) == Some(Value::Null) && line_of(v, ten) == Some(Value::Null)
