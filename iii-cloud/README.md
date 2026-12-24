@@ -34,6 +34,12 @@ cannot read some of its records after an upgrade, it sets them aside in a dated
 if it cannot set the file aside it leaves it as it is and saves nothing over
 it. Nothing changes in iii cloud. The page shows the worker's version in its settings.
 
+### What changes for you
+
+- A schedule can no longer deploy, promote, restart, go back or change values in iii cloud. It answers
+  `PERSON_ONLY`, one of your own too: a schedule can't show who made it, and an agent can have one made
+  with your name. Do it on the screen.
+
 The worker needs these on the machine:
 
 - `git`.
@@ -243,7 +249,10 @@ What the log, the versions and the files can't tell, so that nobody takes them f
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
 - **A program that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make
   a secret is refused, and so is one from the code it gives to `code-runner`, from a queue, from a schedule and from an
-  observer that one of those made. `iii call` in a shell is not: it is what you type too.
+  observer that one of those made. `iii call` in a shell is not. An agent can also put that shell in a queue
+  (`shell::exec` through `engine::queue::enqueue`). With approvals on, you are asked first, and the question names
+  `shell::exec`. With approvals off, or once you always allow `engine::queue::enqueue`, nobody asks about anything it
+  puts there.
 
 ## Automatic mode
 
@@ -414,12 +423,6 @@ everything and production stays yours. The page and the hand-off say so
 - A worker that joins this iii to another one (`bridge`) calls there like any program and
   brings the answer back, so it reaches what is yours there (`iii-cloud::deploy` too). Keep
   `bridge.invoke` from your agents.
-- A schedule calls nothing that is yours here (`PERSON_ONLY`), one of your own either: it keeps
-  the name its maker typed, and an agent can have one made with yours. To restart or go back at a
-  time of your choice, let a script of yours call `iii call iii-cloud::api::write`.
-- An agent that puts a call in a queue (`engine::queue::enqueue`) has it made without its mark, and
-  your permissions are not asked about it: also `shell::exec`, and with it `iii call`. You are
-  asked before it puts one there, unless you always allow it: read which function it names.
 
 | Function | Args | Does |
 |---|---|---|

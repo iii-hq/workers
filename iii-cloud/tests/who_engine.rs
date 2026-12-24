@@ -1071,7 +1071,10 @@ async fn what_an_agent_has_called_later_changes_nothing_in_production() {
         });
         called.push(ended.await.unwrap());
     }
-    let refused = |e: &String| e.starts_with("PERSON_ONLY") || e.starts_with("NOT_YOUR_HANDOFF");
+    let refused = |e: &String| {
+        e.starts_with("PERSON_ONLY: A schedule can't show who made it")
+            || e.starts_with("NOT_YOUR_HANDOFF")
+    };
     let reached: Vec<_> = fires
         .iter()
         .zip(&called)

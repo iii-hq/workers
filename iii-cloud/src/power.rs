@@ -120,6 +120,9 @@ pub const NOTHING: &str = "none";
 /// the harness; code that connects to the engine by itself can.
 const SESSION_STAMP: &str = "__harness_session";
 
+/// The worker of the schedules.
+const CRON: &str = "cron";
+
 /// Workers that call whatever function somebody else names, in their own name: their call says nothing of who asked.
 /// `*` ends a name that goes on.
 const RELAYS: [&str; 12] = [
@@ -140,7 +143,7 @@ const RELAYS: [&str; 12] = [
     "workflow",
     // What a schedule calls. It keeps the name that whoever made it typed, and an agent can have one made through the
     // queue: the person's name on it proves nothing.
-    "cron",
+    CRON,
 ];
 
 /// Whose call is being served.
@@ -407,13 +410,19 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
             }
         }
     };
-    Err(CloudError::new(
-        "PERSON_ONLY",
-        format!(
+    let schedule =
+        matches!(caller, Caller::Relay(name) if name.split(':').any(|part| part == CRON));
+    let why = match schedule {
+        true => SCHEDULED.to_string(),
+        false => format!(
             "Only the person calls {id}, and this came through {hidden}, which does not say who asked. Do it on the screen."
         ),
-    ))
+    };
+    Err(CloudError::new("PERSON_ONLY", why))
 }
+
+/// The person reads it in the runs of a schedule of theirs.
+const SCHEDULED: &str = "A schedule can't show who made it, so it can't change anything in iii cloud. Do this on the screen.";
 
 /// Whoever made this observer is a worker of the person's: not one that makes them for others.
 async fn observer_of(ctx: &Ctx, id: &str) -> Result<(), String> {

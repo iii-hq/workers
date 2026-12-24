@@ -702,7 +702,11 @@ async fn a_relay_never_reaches_what_is_the_persons() {
                 Err(e) => {
                     assert!(!less.contains(&id) && !hook, "{id} from {name}");
                     assert_eq!(e.code, "PERSON_ONLY");
-                    assert!(e.message.contains(name), "{}", e.message);
+                    let schedule = "A schedule can't show who made it, so it can't change anything in iii cloud. Do this on the screen.";
+                    match name {
+                        "cron" => assert_eq!(e.message, schedule),
+                        _ => assert!(e.message.contains(name), "{}", e.message),
+                    }
                 }
             }
         }
