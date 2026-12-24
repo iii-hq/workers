@@ -259,13 +259,18 @@ impl Microphone {
     }
 
     async fn push(&mut self, harness: &Harness, chunk: &[i16], done: bool) {
+        let answer = self.pushes(harness, chunk, done).await;
+        assert!(answer["error"].is_null(), "{answer}");
+    }
+
+    async fn pushes(&mut self, harness: &Harness, chunk: &[i16], done: bool) -> Value {
         self.seq += 1;
         let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
         let mut push = self.about();
         push["seq"] = json!(self.seq);
         push["done"] = json!(done);
         push["pcm16_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
-        harness.call("voice::call::push", push).await;
+        harness.ask("voice::call::push", push).await
     }
 
     /// What every function of the call asks for.
@@ -704,5 +709,32 @@ async fn a_new_call_without_that_yes_takes_back_what_was_being_said() {
         let turns = ended["turns"].as_array().unwrap();
         let asked = listened.lock().unwrap().asked;
         assert_eq!((asked, turns.len()), (sent, sent), "{agreed}: {ended}");
+    }
+}
+
+/// Turned off, or its service taken out, in the middle of a sentence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_hears_the_rest_once_listening_is_turned_off() {
+    let (hears, listened) = listener(Duration::ZERO).await;
+    let hears = format!("http://127.0.0.1:{hears}/v1");
+    let yes = json!(["address:127.0.0.1"]);
+    for goes_on in [true, false] {
+        let mut talk = talk_between(Some(&hears), "http://127.0.0.1:9/v1", yes.clone()).await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        microphone.says(harness, 0.0).await;
+        harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("off");
+        let changed = json!({ "id": "voice" });
+        harness.call("voice::on-config-change", changed).await;
+        if goes_on {
+            // The silence that closes the sentence, and the end of a muted one.
+            for (samples, done) in [(16_000, false), (16_000, false), (0, false), (0, true)] {
+                let refused = microphone.pushes(harness, &vec![0; samples], done).await;
+                let refused = refused["error"]["message"].as_str().unwrap();
+                assert!(refused.contains("listening_off"), "{refused}");
+            }
+        }
+        let ended = microphone.stops(harness, false).await;
+        assert_eq!(ended["turns"], json!([]), "goes on: {goes_on}: {ended}");
+        assert_eq!(listened.lock().unwrap().asked, 0, "goes on: {goes_on}");
     }
 }

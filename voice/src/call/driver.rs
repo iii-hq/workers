@@ -22,12 +22,12 @@ use tokio::time::Instant;
 use super::machine::{Effect, Machine, Message, Sound, idempotency_key};
 use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
 use crate::agreed::{self, Agreed};
-use crate::config::WorkerConfig;
+use crate::config::{SttBackend, WorkerConfig};
 use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
 use crate::functions::speak;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
-use crate::problem::Side;
+use crate::problem::{Problem, Side};
 use crate::session::{self, Output, Session, Sessions, TakenBack, now_ms};
 use crate::speech_text::TextFormat;
 
@@ -297,6 +297,9 @@ impl Call {
             return Err(ended);
         }
         let samples = session::decode(pcm16_base64).map_err(Refused::Other)?;
+        if self.turned_off(&state.sessions).await {
+            return Err(Refused::Other(Problem::off(Side::Listening).into()));
+        }
         let turn = self.line.turn(seq).await.map_err(Refused::Other)?;
         let mut hears = self.ear.lock().await;
         let Some(ear) = hears.as_mut() else {
@@ -367,6 +370,16 @@ impl Call {
         self.taken_back.say();
     }
 
+    /// Nobody is to listen any more, by the settings: they were turned off, or
+    /// the service was taken out. Then what is held goes to nobody either.
+    async fn turned_off(&self, sessions: &Sessions) -> bool {
+        let off = sessions.config().await.stt.backend == SttBackend::Off;
+        if off {
+            self.take_back();
+        }
+        off
+    }
+
     /// Whether `agreed` has no yes to who hears the person now.
     async fn heard_without(&self, iii: &IIIClient, agreed: &Agreed) -> bool {
         let had = match &*self.ear.lock().await {
@@ -396,6 +409,7 @@ impl Call {
     async fn hear_out(&self, sessions: &Sessions) {
         // The last chunks may still be on their way in.
         self.line.quiet().await;
+        self.turned_off(sessions).await;
         if let Some(ear) = self.ear.lock().await.take() {
             // With nothing said, a model may write words of the silence.
             let discard = !ear.session.lock().await.owes_words();

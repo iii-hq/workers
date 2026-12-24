@@ -152,7 +152,11 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - **What goes on stays with who has it.** A dictation keeps who it began with to
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
-  goes on as it was. The one list is for who listens and for who reads.
+  goes on as it was. The one list is for who listens and for who reads. A stretch
+  ends when the app closes a sentence, with `done` or, muted, an empty chunk.
+- **Turned off, or taken out with `voice::choices::remove`**, who listens hears
+  no more of a call: `push` is refused with `listening_off`, and the sentence that
+  was being said goes to nobody. A dictation goes on to its end.
 - **A yes taken back in the middle** ends the call or the dictation:
   `voice::call::stop` or `voice::dictation::stop`, with `discard: true`. Without
   it the last sentence still goes to who listens, to be written.
