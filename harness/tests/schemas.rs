@@ -393,7 +393,8 @@ fn hook_inputs_validate_against_their_published_formats() {
     let cases: [(HookPoint, Value); 6] = [
         (
             HookPoint::PreTurn,
-            json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true } }] }),
+            json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
+                "attachments": [{ "id": "a_1", "name": "a.pdf", "mime": "application/pdf" }] }] }),
         ),
         (
             HookPoint::PreGenerate,

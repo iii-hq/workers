@@ -5,8 +5,8 @@
 ### Added
 
 - **`on-pre-turn` gets the message.** Its input carries `prompt`, the messages
-  the turn opens with (`entry_id`, `text`, `origin?`), so a hook can decide by
-  what was written. They are read only when an observer judges the session.
+  the turn opens with (`entry_id`, `text`, `attachments?`, `origin?`), so a hook
+  can decide by what was written and which files came with it. They are read only when an observer judges the session.
   A refused message stays in the transcript, so the next turn's hook is asked
   about it again, until a compaction summarises it.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook

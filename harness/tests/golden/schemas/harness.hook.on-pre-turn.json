@@ -90,17 +90,51 @@
   "request_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "PromptAttachment": {
+        "description": "A file or picture of a message, without its bytes.",
+        "properties": {
+          "id": {
+            "description": "What `session::get-attachment` reads it by; absent on a picture that is only in the message (`session::get-message`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name; a picture without a stored file has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mime"
+        ],
+        "type": "object"
+      },
       "PromptMessage": {
         "description": "One message a turn opens with.",
         "properties": {
+          "attachments": {
+            "description": "The files and pictures that came with it.",
+            "items": {
+              "$ref": "#/definitions/PromptAttachment"
+            },
+            "type": "array"
+          },
           "entry_id": {
-            "description": "Its transcript entry; `session::get-message` reads its files.",
+            "description": "Its transcript entry; `session::get-message` reads it in full.",
             "type": "string"
           },
           "origin": {
             "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
           },
           "text": {
+            "description": "Its words, without its files and pictures.",
             "type": "string"
           }
         },
@@ -173,17 +207,51 @@
   "response_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "PromptAttachment": {
+        "description": "A file or picture of a message, without its bytes.",
+        "properties": {
+          "id": {
+            "description": "What `session::get-attachment` reads it by; absent on a picture that is only in the message (`session::get-message`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name; a picture without a stored file has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mime"
+        ],
+        "type": "object"
+      },
       "PromptMessage": {
         "description": "One message a turn opens with.",
         "properties": {
+          "attachments": {
+            "description": "The files and pictures that came with it.",
+            "items": {
+              "$ref": "#/definitions/PromptAttachment"
+            },
+            "type": "array"
+          },
           "entry_id": {
-            "description": "Its transcript entry; `session::get-message` reads its files.",
+            "description": "Its transcript entry; `session::get-message` reads it in full.",
             "type": "string"
           },
           "origin": {
             "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
           },
           "text": {
+            "description": "Its words, without its files and pictures.",
             "type": "string"
           }
         },

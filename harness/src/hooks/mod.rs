@@ -64,13 +64,65 @@ pub struct PreTurnInput {
 /// One message a turn opens with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PromptMessage {
-    /// Its transcript entry; `session::get-message` reads its files.
+    /// Its transcript entry; `session::get-message` reads it in full.
     pub entry_id: String,
+    /// Its words, without its files and pictures.
     pub text: String,
+    /// The files and pictures that came with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PromptAttachment>,
     /// Who wrote it, as its writer says: absent on a person's message,
     /// `notification: true` on an observer's. A note, not proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+}
+
+/// A file or picture of a message, without its bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptAttachment {
+    /// What `session::get-attachment` reads it by; absent on a picture that is
+    /// only in the message (`session::get-message`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The file's name; a picture without a stored file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub mime: String,
+}
+
+/// The files and pictures of a message. A stored picture is there as its file
+/// and inline: it counts once, as the file.
+fn prompt_attachments(content: &[crate::types::content::ContentBlock]) -> Vec<PromptAttachment> {
+    use crate::types::content::ContentBlock::{File, Image};
+    let stored = |id: &str| {
+        let mut blocks = content.iter();
+        blocks.any(|block| matches!(block, File { attachment_id, .. } if attachment_id == id))
+    };
+    content
+        .iter()
+        .filter_map(|block| match block {
+            File {
+                attachment_id,
+                name,
+                mime,
+                ..
+            } => Some(PromptAttachment {
+                id: Some(attachment_id.clone()),
+                name: Some(name.clone()),
+                mime: mime.clone(),
+            }),
+            Image {
+                mime,
+                attachment_id,
+                ..
+            } if !attachment_id.as_deref().is_some_and(stored) => Some(PromptAttachment {
+                id: attachment_id.clone(),
+                name: None,
+                mime: mime.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The messages turn `turn_id` opens with among `entries` (oldest first): the
@@ -95,6 +147,7 @@ pub(crate) fn opening_prompt(
                 prompt.push(PromptMessage {
                     entry_id: entry.entry_id.clone(),
                     text: crate::types::content::ContentBlock::join_text(&user.content),
+                    attachments: prompt_attachments(&user.content),
                     origin: entry.origin.clone(),
                 });
             }
@@ -888,6 +941,29 @@ mod tests {
             ])
         );
         assert!(opening_prompt(&entries[..2], "t_2").is_empty());
+    }
+
+    #[test]
+    fn a_prompt_names_its_files_and_pictures_once_each() {
+        let entry = json!({ "entry_id": "e_1", "message": {
+            "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "Summarise this" },
+                { "type": "file", "attachment_id": "a_1", "name": "report.pdf",
+                  "mime": "application/pdf", "size": 9 },
+                { "type": "file", "attachment_id": "a_2", "name": "gate.png",
+                  "mime": "image/png", "size": 9 },
+                { "type": "image", "mime": "image/png", "data": "QQ==", "attachment_id": "a_2" },
+                { "type": "image", "mime": "image/jpeg", "data": "QQ==" },
+            ] } });
+        let entries = [serde_json::from_value(entry).unwrap()];
+        assert_eq!(
+            serde_json::to_value(opening_prompt(&entries, "t_1")).unwrap(),
+            json!([{ "entry_id": "e_1", "text": "Summarise this", "attachments": [
+                { "id": "a_1", "name": "report.pdf", "mime": "application/pdf" },
+                { "id": "a_2", "name": "gate.png", "mime": "image/png" },
+                { "mime": "image/jpeg" },
+            ] }])
+        );
     }
 
     #[test]
