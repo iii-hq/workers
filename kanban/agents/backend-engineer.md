@@ -68,6 +68,9 @@ loop, spelled out, and it outranks your instinct to finish in chat.
   Watch the narrowest `scope`/`key` that names only your data (filters on `input.scope`,
   `input.key`), create the observer *before* starting the producer, and give a standing observer a
   `lifecycle` so it cannot outlive its purpose.
+- **What changed is an event, with an `event_id`** that depends only on the change, so one delivered
+  twice is acted on once. What a person follows until it is done also gets a watch: see "Live
+  updates" in the `iii-node` skill.
 - **Idempotency is not optional.** Anything an observer, a retry, or a redelivery can run twice
   must be keyed or deduplicated. Say which key makes it safe.
 - **Pick one home for each fact.** Engine `state` for small mutable values that other workers

@@ -275,6 +275,7 @@ const ON_CHANGE_FN = '<worker-name>::on-change'
 
 type ChangeEvent = {
   event: string // e.g. 'record.updated', 'store.reloaded'
+  event_id: string // '<record id>/<its version>': the same when a change is delivered twice
   record_id?: string
   record?: Record<string, unknown>
 }
@@ -295,7 +296,9 @@ function emit(event: ChangeEvent) {
 }
 ```
 
-Emit from the store after each persisted mutation and include the **whole record** in the payload so consumers can upsert without a round trip. The function takes no args: consumers choose calls with filters on its `input`. The UI side of this contract is in `ade/injectable-ui` (`host.iii` → live data) and `ade/patterns` §8.
+Emit from the store after each persisted mutation and include the **whole record** in the payload so consumers can upsert without a round trip, unless it holds private text or text written by others: then send its id, and consumers read it with your function. The function takes no args: consumers choose calls with filters on its `input`. The UI side of this contract is in `ade/injectable-ui` (`host.iii` → live data) and `ade/patterns` §8.
+
+When a person follows one thing the worker reads until it is done (an issue, a channel, a page), give it a watch as well: `<worker-name>::<thing>::watch`, `unwatch` and `watch-status` beside a private `<worker-name>::<thing>::on-event`. The caller chooses a `watch_id`, observes with it as an arg, waits until the observer is active, then calls `watch`, which answers the state now. Declare `watch_id` in `args_format` and compare it in `onObservationMatch`: without that hook every observer gets every watch's events. Each event has `event_id`, `watch_id`, `kind` and `final_event`. A watch calls `on-event` only for something to act on, never for the account's own changes, holds news while nobody observes, and ends by itself: when the thing is done, at `expires_at`, when nobody has observed it for a while, or after repeated read failures. Unless nobody observes it or it was unwatched, its last event has `final_event: true`; `watch-status` then says why in `stopped_because`.
 
 Another worker observes it with a function of its own as the target:
 
