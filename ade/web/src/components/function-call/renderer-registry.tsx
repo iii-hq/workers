@@ -34,6 +34,14 @@ import {
   StateFunctionView,
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
+import {
+  coderRowSummary,
+  engineRowSummary,
+  harnessRowSummary,
+  routerRowSummary,
+  stateRowSummary,
+  webRowSummary,
+} from '@/components/function-call/built-in-words'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
@@ -64,6 +72,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     id: 'first-party/engine',
     isMatch: EngineFunctionView.isEngineListFunction,
     tryRender: EngineFunctionView.tryRender,
+    rowSummary: engineRowSummary,
     tryRenderRunning: EngineFunctionView.tryRenderRunning,
     tryRenderPreview: EngineFunctionView.tryRenderPreview,
     FunctionIdLabel: EngineFunctionIdLabel,
@@ -74,6 +83,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     id: 'first-party/web',
     isMatch: WebFunctionView.isWebFunction,
     tryRender: WebFunctionView.tryRender,
+    rowSummary: webRowSummary,
     tryRenderRunning: WebFunctionView.tryRenderRunning,
     tryRenderPreview: WebFunctionView.tryRenderPreview,
     FunctionIdLabel: WebFunctionIdLabel,
@@ -82,6 +92,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     id: 'first-party/coder',
     isMatch: CoderFunctionView.isCoderFunction,
     tryRender: CoderFunctionView.tryRender,
+    rowSummary: coderRowSummary,
     tryRenderRunning: CoderFunctionView.tryRenderRunning,
     tryRenderPreview: CoderFunctionView.tryRenderPreview,
     FunctionIdLabel: CoderFunctionIdLabel,
@@ -94,6 +105,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     id: 'first-party/router',
     isMatch: RouterFunctionView.isRouterFunction,
     tryRender: RouterFunctionView.tryRender,
+    rowSummary: routerRowSummary,
     tryRenderRunning: RouterFunctionView.tryRenderRunning,
     tryRenderPreview: RouterFunctionView.tryRenderPreview,
     FunctionIdLabel: RouterFunctionIdLabel,
@@ -107,6 +119,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     id: 'first-party/harness-spawn',
     isMatch: HarnessSpawnFunctionView.isHarnessSpawnFunction,
     tryRender: HarnessSpawnFunctionView.tryRender,
+    rowSummary: harnessRowSummary,
     tryRenderRunning: HarnessSpawnFunctionView.tryRenderRunning,
     tryRenderDisplay: HarnessSpawnFunctionView.tryRenderDisplay,
     FunctionIdLabel: HarnessFunctionIdLabel,
@@ -116,6 +129,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     id: 'first-party/harness',
     isMatch: HarnessFunctionView.isHarnessFunction,
     tryRender: HarnessFunctionView.tryRender,
+    rowSummary: harnessRowSummary,
     tryRenderRunning: HarnessFunctionView.tryRenderRunning,
     FunctionIdLabel: HarnessFunctionIdLabel,
   },
@@ -131,6 +145,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     id: 'first-party/state',
     isMatch: StateFunctionView.isStateFunction,
     tryRender: StateFunctionView.tryRender,
+    rowSummary: stateRowSummary,
     tryRenderRunning: StateFunctionView.tryRenderRunning,
     tryRenderPreview: StateFunctionView.tryRenderPreview,
     FunctionIdLabel: StateFunctionIdLabel,
@@ -273,8 +288,8 @@ export function rawRedactor(
 /**
  * The collapsed row's words for one message: the first renderer that declares
  * `rowSummary`, claims the function id and returns a usable summary. Null
- * when none does (first-party families never declare it). Called with the
- * message after `redactRaw`, like the args digest.
+ * when none does. Called with the message after `redactRaw`, like the args
+ * digest.
  */
 export function rowSummaryOf(
   renderers: readonly FunctionCallRenderer[],

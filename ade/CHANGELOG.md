@@ -4,6 +4,21 @@
 
 ### Changed
 
+- **A row in the chat says what happened in the worker's words, and links to the thing.** A
+  renderer's `rowSummary` title now leads over the agent's description, which moves to the line under
+  it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
+  whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
+  worker the state of a call (declined and stopped included) and the sentence for it.
+- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
+  turn ended first". One that ended while the chat was closed or offline is known to be over and
+  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
+- **The console's own calls read as sentences.** `coder::*`, `web::fetch`, `engine::*`, `state::*`,
+  `router::models::list`, `harness::spawn` and `submit_result` say "Read a.ts", "Fetched
+  example.com/docs" or "Declined to edit 2 files", and the file, address or sub-agent opens with a
+  click. A batch that failed inside a call that succeeded shows as failed.
+- **A call nobody worded shows the function's title.** Where a row had only the function id, it shows
+  the `metadata.title` the worker published, such as "Skip only the next run"; the id is on hover and
+  in the opened row.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
