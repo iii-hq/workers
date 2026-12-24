@@ -74,10 +74,8 @@ function isRefStart(node) {
   if (node.operator === '??=' || node.operator === '||=') return true
   const block = node.parent.parent
   const test = (block?.type === 'BlockStatement' ? block.parent : block)?.test
-  return (
-    test !== undefined &&
-    some(test, (part) => nameOf(part.property) === 'current')
-  )
+  // `null` for `default:` and `for (;;)`.
+  return !!test && some(test, (part) => nameOf(part.property) === 'current')
 }
 
 /** `useRef(…)`, `useState(…)` and `useMemo(…, [])`: made once. */

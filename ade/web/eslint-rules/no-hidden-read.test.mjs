@@ -121,6 +121,14 @@ tester.run('no-hidden-read', rule, {
       }`,
     ),
     ok(
+      'a ref that is set where there is no test',
+      `function Card({ kind, x }) {
+        switch (kind) { case 'a': break; default: ref.current = x }
+        for (;;) { ref.current = x; break }
+        return <p />
+      }`,
+    ),
+    ok(
       'what stays the same for as long as the page is open, and writes',
       `function Card() {
         const go = () => { location.href = '/' }
@@ -239,6 +247,16 @@ tester.run('no-hidden-read', rule, {
       }`,
       /reads (the address|browser storage|the clock)/,
       3,
+    ),
+    bad(
+      'a ref that gets the clock where there is no test',
+      `function Card({ kind }) {
+        switch (kind) { default: ref.current = Date.now() }
+        for (;;) { ref.current = Date.now(); break }
+        return <p />
+      }`,
+      /reads the clock/,
+      2,
     ),
     bad(
       'without a name, and with forwardRef',
